@@ -1680,6 +1680,7 @@ dependencies = [
  "keyring-core",
  "method_core",
  "method_lexicon",
+ "micros_nodule",
  "rand 0.9.5",
  "rustix",
  "secrets_rs",
