@@ -1787,6 +1787,7 @@ dependencies = [
  "tracing",
  "utils_rs",
  "wash-runtime",
+ "wasmtime-wasi",
  "wasmtime-wasi-http",
 ]
 
