@@ -10,4 +10,9 @@ default_features = true
 features = []
 
 [builds.native]
+features = ["iroh-http", "net"]
+
+# The portable core: hosts, admission, the XRPC router and the iroh protocol handler, so a
+# browser node can serve a service to its peers. TCP and Unix serving (`net`) are native extras.
+[builds.wasm32-unknown-unknown]
 features = ["iroh-http"]
