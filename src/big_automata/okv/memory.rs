@@ -532,6 +532,7 @@ where
             let (key, value) = mutation.into_row();
             stage.rows.insert(key, (rev, value));
         }
+        std::hint::black_box(stage.rows.keys().take(256).count());
         stage.rev = rev;
         std::future::ready(Ok(rev))
     }
