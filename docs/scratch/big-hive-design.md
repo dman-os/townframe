@@ -170,3 +170,109 @@ interested.
 - Later: the keyhive boundary machine (the two write paths above), the `sqlite_rs` executor
   split and browser backend (the JS host implements the `townframe:sqlite` operations in the
   node's dedicated worker), and multi-principal identities.
+
+## Decisions, 2026-11-26 evening (operator)
+
+- **No per-write clone.** Our lane introduced it: persist-then-apply plus automerge exposing a
+  change's bytes only after commit. The fix: commit the user's transaction on the live document,
+  take the bytes, persist. Reads are held while the local change is not yet durable; on a failed
+  persist the document is re-hydrated. Remote changes may still be applied during an in-flight
+  local write (automerge merges in any order).
+- **Multi-document writes:** a surelock-style handle that locks N documents at the
+  `BigDocHandle` level, over one back-end ingest path taking `(document, change bytes)` for N
+  documents. Local handles and external authors (clients holding their own automerge document)
+  feed the same path.
+- **No `ensure_causal_coverage`.** Checkpoints exist only for the concurrent-epoch gap, checked
+  on the write path: a local write checks before encrypting and puts any checkpoint in the same
+  plan; arriving remote writes are checked as they come in. No public method, no checkpoint
+  machine, no reaction to membership changes.
+- **Sync:** the big_automata approach stays (part replay, heads comparison, subduction pull per
+  sedimentree, durable outbox and held wants). Ephemeral is not used for change notification.
+- **Keyhive notifications** are rebuilt in the Keyhive boundary: after a keyhive event commits,
+  notify directly connected peers who may see it, never gossip, with no echo to the source (the
+  source is a column on the event row). Not yet implemented in the new stack.
+- **Invite keys** (a link carrying a principal's private key): option (a), a second subduction
+  session signed by the invite principal over the same iroh endpoint and node identity, opened
+  explicitly by the layer above (big_node). Sessions above the connection, upstream, if that
+  proves awkward. To check: whether subduction can run a second handshake on an existing iroh
+  connection.
+- **Read-only open** is deliverable (reads need commit rows and content-key rows, not keyhive's
+  memory) but deferred until the main path works.
+- **Author filtering** needs nothing from whoever holds the automerge struct. It is decided where
+  the Document machine hydrates, from the sedimentree commit signer, the automerge footer author
+  and Keyline. Backdating is handled by Keyline's rule to rotate a role after removing an admin
+  (`design/keyline/README.md`, "The Ex-Admin Sharp Edge").
+- **Attestation (automerge #1742):** build around it. Being researched: where signatures live,
+  whether a node can sign a change a client created with the node as author, and whether unsigned
+  live changes over ephemeral remain possible.
+- **Process:** drafts without CI; only the stack tip is greened, when the operator names it.
+
+## Decisions, 2026-11-26 late (operator)
+
+- **automerge stays in unsigned mode.** Trust lives on the sedimentree commit, signed by the node
+  that commits it. The automerge author footer is a claim checked at read time against the commit
+  signer and Keyline. The ingest path accepts change bytes plus an optional signature chunk, so
+  automerge attestation (upstream #1742, unreleased, heading for 0.13) can be adopted later
+  without an API change. Required mode is not adopted: it fixes a document's mode at creation,
+  forbids mixing, and disables `fork_at` (used by the cabinet's branch, list and merge) and
+  `bundle` (used by the doc worker), and a required-mode watcher cannot apply the unsigned live
+  changes streamed over ephemeral.
+- **Upstream proposal:** require signatures only on published, served history, not on local
+  copies.
+- **Drawers need a new architecture** with roles that support Keyline's admin-rotation rule
+  ("The Ex-Admin Sharp Edge"). Cabinet-level, above big_hive.
+- **Identity and interest (being researched):** one hive holds N local principals (our own plus
+  invite/app principals whose keys we hold); a big_automata peer is the remote node's identity;
+  a session is (peer, the local principal the subduction handshake authenticates as). Fetching
+  document D uses sessions (P, L) where both P and L stand at Relay or above on D. Interest in a
+  document that does not exist yet is a durable want with no provider, held until a peer
+  advertises it. Keyhive needs extra secret-only local principals for this.
+
+## Shared principals: connection and identity are separate (operator, 2026-11-26 late)
+
+- **Name:** a *shared principal* is a keyhive principal whose private key is deliberately shared:
+  an invite link, or a well-known key that gives public access to some resources. "Invite
+  principal" was one example, not the concept. The invite and public-access systems built on it
+  are the backbone of the "get a link, open a document" experience, and are designed later. The
+  layers below must support them efficiently now.
+- **It reaches big_automata too.** Partition visibility in big_hive depends on group parts, keyed
+  by principal, so replay must be able to serve the parts visible to a shared principal a node
+  holds. Both protocols (subduction and big_automata) separate **connection** from
+  **identity**: a connection can present N principals.
+- Being compared: one session per (connection, principal), or one session per connection
+  carrying a proven set of principals with visibility as the union, including a principal added
+  mid-session.
+- Keyhive accepts the two follow-ups from the serving fix: `receive_prekey_op` hydrates first,
+  and serving store ops that eager loading would keep pending is accepted, pinned by a test.
+
+## Sessions and interest (operator, 2026-11-26 late)
+
+Research: the interest report (2026-11-26), from big_repo on `automata-18-peer` and big_automata
+on `automata-26-kit-driver`.
+
+- **A session is (connection, local principal)**, for both subduction and big_automata. The remote
+  node key stays separate as the peer key. big_automata's replay server already keys sessions by
+  principal (`replay/server.rs:62-73`) and its cursors are log positions, so per-principal sessions
+  need no server change; the client runs one driver per session and a route planner assigns each
+  part to one principal. Subduction is natively one identity per session. A second handshake
+  cannot run on an existing QUIC connection today, so a shared-principal session is a new QUIC
+  connection from the same endpoint.
+- **Subduction fork fix needed:** its connection registries are keyed by remote id alone, so two
+  sessions to one peer as different local principals are indistinguishable. Key them by (remote,
+  local principal).
+- **No eager shared-principal sessions** (privacy). Our own node principal is the default session.
+  A shared-principal session opens only for a specific need (interest in a document our own
+  principal cannot reach but the shared one can, toward a peer with standing on it) and closes
+  when the need goes. A peer learns only the principals our interests required of that peer.
+- **Interest is redesigned around the existing system.** Today `drive()` subscribes every demanded
+  document on every connected peer (`interest.rs:104-158`); that goes. Interest stays in memory
+  (leases plus the 30 s grace), re-asserted by callers after a restart. A document's interest
+  routes only to sessions (P, L) where both stand at Relay or above. For a document nobody has
+  yet, the object route stays open and the server's `Refused` answer drives backoff and retry. No
+  durable interest table. Fetch wants in the durable outbox stay as they are.
+- **Session lifecycle is a state machine:** `Wanted → Dialing → Open(routes) → Idle(grace) →
+  Closed`, with dial backoff, a concurrency cap, and own-principal preference.
+- **Proposed boundary (to confirm, and to discuss with nodules later):** big_hive's hub owns the
+  policy (which sessions, when to release, via `NeedSession`/`ReleaseSession`); big_node owns the
+  mechanism (dialing on the same endpoint, reporting open and closed).
+- **Open:** binding the subduction handshake signer to the iroh identity; today nothing checks it.
