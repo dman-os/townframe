@@ -208,6 +208,9 @@ fn every_statement_is_served_by_an_index() {
         KeyhiveStore::<Local, Ref>::load_pending_events(s)
             .await
             .unwrap();
+        let read = recording.begin_read().await.unwrap();
+        store.session(&read).doc_epoch(doc).await.unwrap();
+        Recording::end_read(read).await.unwrap();
         // A KEK rotation's statements.
         let rotated = SqliteKeyhiveStore::<Ref, _>::new(
             recording.clone(),
@@ -275,6 +278,10 @@ fn every_statement_is_served_by_an_index() {
         );
         has(queries::CONTENT_HEADS_GET_SQL, "PRIMARY KEY (doc_id=?)");
         has(
+            queries::DOC_EPOCH_SQL,
+            "SEARCH kh_doc_epoch USING PRIMARY KEY (doc_id=?)",
+        );
+        has(
             queries::CONTENT_KEY_GET_SQL,
             "PRIMARY KEY (doc_id=? AND content_ref=?)",
         );
@@ -306,7 +313,10 @@ fn every_statement_is_served_by_an_index() {
             );
         }
         // The counter is a read of one row by its key, however many operations are held.
-        has(queries::TOTAL_OP_COUNT_SQL, "SEARCH kh_op_count USING INTEGER PRIMARY KEY");
+        has(
+            queries::TOTAL_OP_COUNT_SQL,
+            "SEARCH kh_op_count USING INTEGER PRIMARY KEY",
+        );
         // The loose index scans step with a search, never a scan of the operations.
         for sql in [queries::INDIVIDUALS_SQL, queries::DOCUMENTS_SQL] {
             let lines = plan_of(sql);
