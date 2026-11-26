@@ -11,6 +11,7 @@
 
 pub mod coordinator;
 pub mod document;
+pub mod executor;
 pub mod sedimentree;
 
 mod sqlite {

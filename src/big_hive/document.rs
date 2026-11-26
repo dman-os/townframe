@@ -337,6 +337,11 @@ pub struct Materialized {
 pub struct EncryptedChange {
     pub token: u64,
     pub ciphertext: Vec<u8>,
+    /// The document's key epoch the change was encrypted under (`keyhive_sqlite`'s
+    /// `doc_epoch`). The commit's transaction reads the epoch again and refuses the plan, as
+    /// stale, if it has moved: a membership change landed between encrypt and commit, so the
+    /// ciphertext may be under a key the document no longer uses. `None` expects nothing.
+    pub if_epoch: Option<u64>,
 }
 
 /// What a commit's transaction reports for this document's tree.
