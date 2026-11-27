@@ -29,6 +29,7 @@ mod multi_identity;
 mod nodes;
 mod plans;
 mod rounds;
+mod stress;
 mod test2;
 mod write_api;
 mod writes;
