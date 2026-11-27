@@ -99,7 +99,8 @@ use crate::translate::Write;
 /// What a write or a read closure returns: the value it put or found.
 pub(crate) type Out = Option<String>;
 
-pub(crate) type TestHive = Hive<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory>;
+pub(crate) type TestHive =
+    Hive<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
 
 /// The seed of the node's signer, so a test can name its verifying key.
 const SIGNER_SEED: [u8; 32] = [42; 32];
@@ -219,7 +220,10 @@ impl Faulty {
                 hive_rig.exec,
                 hive_rig.trees,
                 hive_rig.parts,
-                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), directory),
+                Translator::<Sendable, _, _>::new(
+                    MemorySigner::from_bytes(&SIGNER_SEED),
+                    directory,
+                ),
                 trap,
             ),
             failures: Mutex::default(),
