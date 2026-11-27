@@ -100,6 +100,7 @@
 //! demand, a reconcile, a drain) is answered once.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -120,6 +121,7 @@ use futures::channel::oneshot;
 use futures::future::Either;
 use sedimentree_core::id::SedimentreeId;
 
+use super::Availability;
 use super::Boot;
 use super::Command;
 use super::Draining;
@@ -293,6 +295,14 @@ enum Input<O, P, L> {
     },
     Release(DocId),
     Epoch(Vec<DocId>),
+    Availability {
+        doc: DocId,
+        reply: oneshot::Sender<Availability>,
+    },
+    Ready {
+        doc: DocId,
+        reply: oneshot::Sender<Result<(), Draining>>,
+    },
     Peering(Peering<P, L>),
     Reconcile {
         peer: P,
@@ -458,6 +468,8 @@ impl<O, P, L> HubHandle<O, P, L> {
             next_waiter: 0,
             drains: Vec::new(),
             draining: false,
+            ready: Vec::new(),
+            touched: BTreeSet::new(),
         };
         (Self { inputs, plans }, driver.run(receiver, report_inbox))
     }
@@ -505,6 +517,24 @@ impl<O, P, L> HubHandle<O, P, L> {
         let answer = self.plans.submit(writes).await;
         drop(held);
         Ok(answer)
+    }
+
+    /// Whether the document can be used now: missing (no content this node can read), pending
+    /// (being brought up to date), parked (content with no key yet) or ready. A snapshot: it is
+    /// read from storage and the Hub as the loop reaches the request.
+    pub async fn availability(&self, doc: DocId) -> Availability {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Availability { doc, reply });
+        answer.await.expect("the loop answers every availability")
+    }
+
+    /// Wait until the document is [`Availability::Ready`]. It does not hold the document
+    /// running, and it does not end for a document that stays missing, pending or parked: a
+    /// caller that gives up waits with its own timeout. `Err` once the Hub drains.
+    pub async fn ready(&self, doc: DocId) -> Result<(), Draining> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Ready { doc, reply });
+        answer.await.expect("the loop answers every ready")
     }
 
     /// The keyhive epoch or readers of these documents moved (the keyhive driver's
@@ -759,6 +789,11 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     drains: Vec<oneshot::Sender<()>>,
     /// A drain was asked: the feed takes no further step.
     draining: bool,
+    /// Callers waiting for a document to be ready ([`HubHandle::ready`]).
+    ready: Vec<(DocId, oneshot::Sender<Result<(), Draining>>)>,
+    /// The documents something happened to since the waiters were last looked at: only those
+    /// are asked again, so a waiter on a document that is missing costs no read per event.
+    touched: BTreeSet<DocId>,
 }
 
 impl<B, C, K, N, R, S, M, F, O, P, L> Driver<B, C, K, N, R, S, M, F, O, P, L>
@@ -799,6 +834,7 @@ where
                     break;
                 }
             }
+            self.settle_ready().await;
             let now = (self.clock)();
             match calls
                 .wait(&inputs, report_inbox.recv(), now, self.hub.next_due())
@@ -812,6 +848,7 @@ where
                     if report == super::Report::Stopped {
                         self.registry.remove(doc, generation);
                     }
+                    self.touched.insert(doc);
                     self.hub.reported(doc, generation, report);
                 }
                 Event::Timer => {}
@@ -825,8 +862,20 @@ where
 
     async fn input(&mut self, input: Input<O, P, L>) {
         match input {
+            Input::Availability { doc, reply } => {
+                let held = self.held(doc).await;
+                // a caller that gave up needs no answer
+                reply.send(self.hub.availability(doc, held)).ok();
+            }
+            Input::Ready { doc, reply } => {
+                self.touched.insert(doc);
+                self.ready.push((doc, reply));
+            }
             Input::Demand { doc, reply } => match self.hub.demand(doc) {
-                Ok(()) => self.serving.push((doc, reply)),
+                Ok(()) => {
+                    self.touched.insert(doc);
+                    self.serving.push((doc, reply));
+                }
                 // a caller that gave up before the answer needs none
                 Err(draining) => {
                     reply.send(Err(draining)).ok();
@@ -834,6 +883,7 @@ where
             },
             Input::Undemand(doc) => self.hub.undemand(doc),
             Input::Lease { doc, reply } => {
+                self.touched.insert(doc);
                 let leased = self.hub.interest_acquired(doc);
                 if reply.send(leased).is_err() && leased.is_ok() {
                     // the caller gave up before it held the lease
@@ -842,6 +892,7 @@ where
             }
             Input::Release(doc) => self.hub.interest_released(doc),
             Input::Epoch(docs) => {
+                self.touched.extend(docs.iter().copied());
                 for moved in self.epoch_moves(docs).await {
                     self.hub.epoch_moved(moved);
                 }
@@ -874,6 +925,36 @@ where
                 } else {
                     self.drains.push(reply);
                 }
+            }
+        }
+    }
+
+    /// Whether the tree holds content of `doc` that this node can read: what the Hub cannot know
+    /// of its own, and what separates a document that is missing from one that is ready.
+    async fn held(&self, doc: DocId) -> bool {
+        self.backend.tree_rev(doc).await > 0 && self.catalog.readable(&[doc]).await[0]
+    }
+
+    /// Answer the callers of [`HubHandle::ready`] whose document is ready now, or all of them once
+    /// the Hub drains. Only documents something happened to are asked again, and the Hub's own
+    /// view comes first, so storage is read only for a document the Hub owes nothing to.
+    async fn settle_ready(&mut self) {
+        let touched = std::mem::take(&mut self.touched);
+        for (doc, reply) in std::mem::take(&mut self.ready) {
+            if reply.is_canceled() {
+                continue;
+            }
+            if self.draining {
+                reply.send(Err(Draining)).ok();
+                continue;
+            }
+            let ready = touched.contains(&doc)
+                && self.hub.availability(doc, true) == Availability::Ready
+                && self.held(doc).await;
+            if ready {
+                reply.send(Ok(())).ok();
+            } else {
+                self.ready.push((doc, reply));
             }
         }
     }
@@ -948,6 +1029,7 @@ where
                 through,
                 scanned,
             } => {
+                self.touched.extend(rows.iter().map(|row| row.doc));
                 let mut rows = rows.into_iter().peekable();
                 while let Some(row) = rows.next() {
                     self.hub.feed(row);
