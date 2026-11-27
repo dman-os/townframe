@@ -1,0 +1,1017 @@
+//! The Hub driver: one loop that owns the [`Hub`] machine and runs its commands. It follows the
+//! skeleton of the other drivers in this crate (the [Document](crate::document::driver) and
+//! [Write coordinator](crate::coordinator::driver) drivers, [`big_automata::kit::calls`]): one
+//! loop owns the machine, the embedder spawns the loop future, the clock is injected, and the
+//! driver adds no queues or concurrency of its own. [`HubHandle::start`] returns the handle and
+//! the loop.
+//!
+//! # What reaches the loop
+//!
+//! - **Handle inputs**: demand, interest, an epoch move, the peering inputs, a reconcile, a
+//!   drain. One unbounded channel, as the other drivers have until the windows are measured.
+//! - **Document reports**: every Document loop reports its status to the Hub on a channel the
+//!   loop owns ([`Reports`](crate::document::driver::Reports)); it is the loop's `extra` arm.
+//! - **Call outcomes**: a dial, a round, a step of the change feed.
+//! - **`next_due`**: the Hub's timers (interest grace, session backoff).
+//!
+//! # What each command does
+//!
+//! | Command | Execution |
+//! |---|---|
+//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`] |
+//! | `StopDocument` | send the Document its `Stop` input; it answers `Stopped` or `StopRefused` itself, through its reports |
+//! | `ToDocument` | send the input to the Document the [`Registry`] holds, checking that its generation is the one the Hub means |
+//! | `SaveCursor` | [`Backend::save_cursor`] |
+//! | `Dial` | a call on the [`Network`]; its outcome is `Hub::dialed` |
+//! | `Close`, `AddRoute`, `RemoveRoute` | [`Network`] |
+//! | `StartRound` | a call on [`Rounds`]; its outcome is `Hub::round_done` |
+//! | `CancelRound` | drop the call's future; it still reports `Cancelled` |
+//! | `RoundResolved` | answer the caller of [`HubHandle::reconcile`] |
+//! | `Drained` | answer the callers of [`HubHandle::drain`] |
+//!
+//! `StartDocument` and `SaveCursor` are the two commands executed *inline* (the loop awaits
+//! them) rather than as calls. A start must finish before the commands after it run: a notice for
+//! the new machine follows it in the same flush, and the machine must exist and be registered for
+//! the notice to reach it, so a call would need a queue of held commands to be safe. The reads
+//! are a few indexed lookups. A cursor save is inline because [`Command::Drained`] may follow it
+//! in the same flush, and a caller told "drained" may close the database. The machine is not
+//! borrowed across either await (the commands are an owned batch).
+//!
+//! # The change feed
+//!
+//! The feed is a [`RevStream`] over [`Backend::trees`] (one entry per tree at its latest revision;
+//! the table is the sedimentree store's `sedimentree_trees`). Each step is one call in the pool,
+//! and the next step is issued only when the previous one's rows have been given to the Hub, so
+//! there is never more than one and the feed has no queue. A step reads a page, then reads the
+//! two things the Hub wants with each row ([`FeedRow`]):
+//!
+//! - `frontier_rev`: [`Backend::frontier_revs`], read *after* the page, so it can only be newer
+//!   than the row's revision if the tree moved since, in which case a later row follows;
+//! - `readable`: [`Catalog::readable`].
+//!
+//! A row names a tree; [`Catalog::doc_of`] says which document it is. A tree that belongs to no
+//! document of this hive is skipped, and still counts toward the revision's completeness.
+//!
+//! **Completeness.** A page never splits a revision, so a revision is complete when the next row
+//! has another revision, and the page's `through` is complete when the page ends
+//! ([`Hub::feed_complete`]). Only then may the Hub's cursor move.
+//!
+//! **Startup.** The feed is a stream *after the Hub's saved cursor*, so a restart replays only
+//! rows the cursor did not settle. When it has replayed to the revision the hive was at when the
+//! loop started, the driver runs the **startup stale query**: the documents whose tree is at or
+//! below the cursor and ahead of their frontier (the parked ones, whose marks settled while they
+//! waited for keys), read as a scan of `(0, cursor]` that gives the Hub only the readable, stale
+//! rows. While it runs the live feed waits (it is one step at a time), which delays a commit
+//! made during startup by the scan. Only after both is the feed live.
+//!
+//! # Stopping
+//!
+//! A Document answers its own `Stop` (see the Hub's law 2), and its loop ends when it does. The
+//! driver removes it from the [`Registry`] on `Stopped`, before the Hub hears it, so a start the
+//! Hub then issues registers a loop that is not in the way. A Hub that has been drained has
+//! stopped every Document, so [`HubHandle::drain`] is the shutdown: handles dropped before it
+//! panic the loop, because Documents still running would report to a Hub that is gone.
+//!
+//! # Not wired
+//!
+//! - **Keyhive epoch moves.** [`HubHandle::epoch_moved`] feeds [`Hub::epoch_moved`], but nothing
+//!   calls it: the keyhive driver's only report to the Hub is
+//!   [`Notice::Notify`](crate::keyhive_driver::Notice), the events a session may be told, and
+//!   it reports no document's key epoch or readability. An epoch move needs the affected
+//!   documents with their readability and their tree and frontier revisions, which the locked
+//!   operation already computes (the documents whose readers changed).
+//! - **Sessions and rounds over a real network.** [`Network`] and [`Rounds`] are traits with fakes
+//!   in the tests; the peering inputs ([`Peering`]) are the Hub's, and the caller that knows the
+//!   peers (Keyline's standing, the connections) sends them.
+//!
+//! # Laws
+//!
+//! The driver laws of the Document driver, for this machine: every command executes once, every
+//! call's outcome is reported once (a cancelled call reports `Cancelled`), and every waiter (a
+//! demand, a reconcile, a drain) is answered once.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use big_automata::kit::Clock;
+use big_automata::kit::calls::Aborts;
+use big_automata::kit::calls::Event;
+use big_automata::kit::calls::Pool;
+use big_automata::rev::Limits;
+use big_automata::rev::Page;
+use big_automata::rev::Rev;
+use big_automata::rev::RevSource;
+use big_automata::rev::RevStream;
+use big_automata::sessions::interest::Tier;
+use futures::channel::oneshot;
+use futures::future::Either;
+use sedimentree_core::id::SedimentreeId;
+
+use super::Boot;
+use super::Command;
+use super::Draining;
+use super::EpochMove;
+use super::FeedRow;
+use super::Hub;
+use super::ToDoc;
+use super::Waiter;
+use crate::backend::Backend;
+use crate::cipher::Cipher;
+use crate::coordinator::Answer;
+use crate::coordinator::DocId;
+use crate::coordinator::driver::CoordinatorHandle;
+use crate::coordinator::driver::Documents;
+use crate::document::CallId;
+use crate::document::Outcome;
+use crate::document::Start;
+use crate::document::Work;
+use crate::document::driver::DocumentHandle;
+use crate::document::driver::Input as DocumentInput;
+use crate::document::driver::Reports;
+
+/// How many feed entries a step reads at most. A page may exceed it by one revision.
+const PAGE: Limits = Limits {
+    max_entries: NonZeroUsize::new(256).unwrap(),
+    max_bytes: None,
+};
+
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    pub hub: super::Config,
+    pub document: crate::document::driver::Config,
+}
+
+/// What the node knows about its documents that the hive's storage does not: which document a
+/// tree belongs to, and whether this node can read one.
+pub trait Catalog {
+    /// The document whose tree `tree` is, or `None` for a tree that is no document's (its feed
+    /// entries are skipped).
+    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
+
+    /// Whether this node can read each document now, in the order asked (the keyhive's answer).
+    fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
+}
+
+/// The sessions and routes the Hub asks the layer above for (`big_node` implements it).
+/// The Hub's commands `Dial`, `Close`, `AddRoute` and `RemoveRoute`, one method each.
+pub trait Network<P, L> {
+    /// Open a session to `peer` as `principal`; `true` if it opened.
+    fn dial(&self, peer: P, principal: L) -> impl Future<Output = bool>;
+    fn close(&self, peer: P, principal: L);
+    fn add_route(&self, doc: DocId, peer: P, principal: L);
+    fn remove_route(&self, doc: DocId, peer: P, principal: L);
+}
+
+/// Keyhive sync rounds with a peer. A round ends with the admission sequence number it covered
+/// (see [`Hub::round_done`]), or failed.
+pub trait Rounds<P> {
+    fn round(&self, peer: P) -> impl Future<Output = Outcome<u64>>;
+}
+
+/// How the embedder runs a loop: `tokio::spawn` or a `LocalSet` natively, `spawn_local` in the
+/// browser. The loop must surface its panic (a spawned task that panics must bring the process
+/// down, not wait for a join). No `Send` bound, as for the other drivers: whether the loop is
+/// `Send` is auto-trait leakage from the embedder's concrete types, which this method cannot
+/// carry; a native embedder that needs `Send` spawns onto a `LocalSet` or wraps its own bound.
+pub trait Spawn {
+    fn spawn(&self, future: impl Future<Output = ()> + 'static);
+}
+
+/// The running Document loops, as the Write coordinator and the Hub driver reach them. One is
+/// made first and shared: the coordinator's loop is started with it (it implements
+/// [`Documents`]), and so is the Hub driver, which is the only writer.
+pub struct Registry<O> {
+    docs: Mutex<BTreeMap<DocId, (u64, DocumentHandle<O>)>>,
+}
+
+impl<O> Default for Registry<O> {
+    fn default() -> Self {
+        Self {
+            docs: Mutex::default(),
+        }
+    }
+}
+
+impl<O> Registry<O> {
+    fn insert(&self, doc: DocId, generation: u64, handle: DocumentHandle<O>) {
+        let previous = self.docs.lock().unwrap().insert(doc, (generation, handle));
+        assert!(previous.is_none(), "one loop per document (Hub law 1)");
+    }
+
+    fn remove(&self, doc: DocId, generation: u64) {
+        let (held, _) = self
+            .docs
+            .lock()
+            .unwrap()
+            .remove(&doc)
+            .expect("a document that stopped was running");
+        assert_eq!(
+            held, generation,
+            "the machine that stopped is the one that ran"
+        );
+    }
+
+    /// The handle of the loop of `generation`, if that is the one that runs.
+    fn handle(&self, doc: DocId, generation: u64) -> Option<DocumentHandle<O>> {
+        match self.docs.lock().unwrap().get(&doc) {
+            Some((held, handle)) if *held == generation => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
+    /// Send `input` to the loop of `generation`; the Hub never means another one.
+    fn send_to(&self, doc: DocId, generation: u64, input: DocumentInput<O>) {
+        match self.docs.lock().unwrap().get(&doc) {
+            Some((held, handle)) if *held == generation => handle.send(input),
+            other => panic!(
+                "the Hub sent to generation {generation} of document {doc}, which is {:?}",
+                other.map(|(held, _)| held)
+            ),
+        }
+    }
+}
+
+impl<O> Documents<O> for Registry<O> {
+    fn send(&self, doc: DocId, input: DocumentInput<O>) {
+        self.docs
+            .lock()
+            .unwrap()
+            .get(&doc)
+            .expect("a plan's document has a running loop (the plan holds its demand)")
+            .1
+            .send(input);
+    }
+}
+
+/// What the layer above tells the Hub about peers and who may serve what: the Hub's inputs of
+/// the same names ([`Hub::peer_connected`], and so on).
+#[derive(Debug, Clone)]
+pub enum Peering<P, L> {
+    Connected {
+        peer: P,
+        default_principal: L,
+    },
+    Disconnected(P),
+    /// The sessions that may serve `doc`, the full replacement.
+    Standing {
+        doc: DocId,
+        eligible: BTreeMap<(P, L), Tier>,
+    },
+    /// The remote refused `doc` on the session.
+    Refused {
+        doc: DocId,
+        session: (P, L),
+    },
+    /// An open session was lost, not closed by us.
+    SessionLost {
+        peer: P,
+        principal: L,
+    },
+    /// The admitted head of the keyhive moved ([`Hub::admission_advanced`]).
+    AdmissionAdvanced(u64),
+}
+
+enum Input<O, P, L> {
+    Demand {
+        doc: DocId,
+        reply: Demanded<O>,
+    },
+    Undemand(DocId),
+    Lease {
+        doc: DocId,
+        reply: oneshot::Sender<Result<(), Draining>>,
+    },
+    Release(DocId),
+    Epoch(EpochMove),
+    Peering(Peering<P, L>),
+    Reconcile {
+        peer: P,
+        reply: oneshot::Sender<bool>,
+    },
+    Drain(oneshot::Sender<()>),
+}
+
+/// The way into a running Hub loop. Clones share it; the loop ends when the last drops.
+pub struct HubHandle<O, P, L> {
+    inputs: async_channel::Sender<Input<O, P, L>>,
+    plans: CoordinatorHandle<O>,
+}
+
+impl<O, P, L> Clone for HubHandle<O, P, L> {
+    fn clone(&self) -> Self {
+        Self {
+            inputs: self.inputs.clone(),
+            plans: self.plans.clone(),
+        }
+    }
+}
+
+/// The caller's demand for a document's machine: while it is held the document runs, and
+/// [`Held::document`] is a handle on that machine. Dropping it undemands.
+pub struct Held<O, P, L> {
+    doc: DocId,
+    document: DocumentHandle<O>,
+    inputs: async_channel::Sender<Input<O, P, L>>,
+}
+
+impl<O, P, L> Held<O, P, L> {
+    pub fn document(&self) -> &DocumentHandle<O> {
+        &self.document
+    }
+}
+
+impl<O, P, L> Drop for Held<O, P, L> {
+    fn drop(&mut self) {
+        self.inputs
+            .try_send(Input::Undemand(self.doc))
+            .expect("the Hub loop outlives its handles");
+    }
+}
+
+/// An interest lease on a document: it stays alive and routes to the sessions that may serve
+/// it. Dropping it releases.
+pub struct Lease<O, P, L> {
+    doc: DocId,
+    inputs: async_channel::Sender<Input<O, P, L>>,
+}
+
+impl<O, P, L> Drop for Lease<O, P, L> {
+    fn drop(&mut self) {
+        self.inputs
+            .try_send(Input::Release(self.doc))
+            .expect("the Hub loop outlives its handles");
+    }
+}
+
+impl<O, P, L> HubHandle<O, P, L> {
+    /// Build the Hub from the hive's saved cursor and start its driver: the handle and the loop,
+    /// which the embedder spawns. `registry` is the one the Write coordinator was started with,
+    /// and `plans` that coordinator's handle (every Document is given it).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pieces of one hive, named once"
+    )]
+    pub async fn start<B, C, K, N, R, S>(
+        config: Config,
+        clock: Clock,
+        backend: Arc<B>,
+        cipher: Arc<C>,
+        catalog: Arc<K>,
+        network: Arc<N>,
+        rounds: Arc<R>,
+        spawn: S,
+        plans: CoordinatorHandle<O>,
+        registry: Arc<Registry<O>>,
+    ) -> (
+        Self,
+        impl Future<Output = ()> + use<B, C, K, N, R, S, O, P, L>,
+    )
+    where
+        B: Backend + 'static,
+        C: Cipher + 'static,
+        K: Catalog,
+        N: Network<P, L>,
+        R: Rounds<P>,
+        S: Spawn,
+        O: 'static,
+        P: Ord + Clone + std::fmt::Debug,
+        L: Ord + Clone + std::fmt::Debug,
+    {
+        let cursor = backend.load_cursor().await;
+        let replay_until = backend
+            .trees()
+            .latest_rev()
+            .await
+            .expect("the change feed reports its latest revision");
+        let (inputs, receiver) = async_channel::unbounded();
+        let (reports, report_inbox) = async_channel::unbounded();
+        let driver = Driver {
+            hub: Hub::new(
+                config.hub,
+                Boot {
+                    cursor,
+                    nonce: rand08::random(),
+                },
+            ),
+            document: config.document,
+            clock,
+            cursor,
+            phase: if replay_until > cursor {
+                Phase::Replay {
+                    until: replay_until,
+                }
+            } else {
+                Phase::scan(cursor)
+            },
+            feed: Some(Feed {
+                stream: RevStream::new(backend.trees(), (), cursor),
+                page: Page::default(),
+            }),
+            backend,
+            cipher,
+            catalog,
+            network,
+            rounds,
+            spawn,
+            plans: plans.clone(),
+            registry,
+            reports,
+            aborts: Aborts::default(),
+            serving: Vec::new(),
+            reconciling: BTreeMap::new(),
+            next_waiter: 0,
+            drains: Vec::new(),
+            draining: false,
+        };
+        (Self { inputs, plans }, driver.run(receiver, report_inbox))
+    }
+
+    fn send(&self, input: Input<O, P, L>) {
+        self.inputs
+            .try_send(input)
+            .expect("the Hub loop outlives its handles");
+    }
+
+    /// Demand the document's machine and wait until it serves: it runs and is not being asked to
+    /// stop. While the result is held, the Hub does not stop it. `Err` once the Hub drains.
+    pub async fn open(&self, doc: DocId) -> Result<Held<O, P, L>, Draining> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Demand { doc, reply });
+        let document = answer.await.expect("the loop answers every demand")?;
+        Ok(Held {
+            doc,
+            document,
+            inputs: self.inputs.clone(),
+        })
+    }
+
+    /// Hold interest in the document. `Err` once the Hub drains.
+    pub async fn lease(&self, doc: DocId) -> Result<Lease<O, P, L>, Draining> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Lease { doc, reply });
+        answer.await.expect("the loop answers every lease")?;
+        Ok(Lease {
+            doc,
+            inputs: self.inputs.clone(),
+        })
+    }
+
+    /// Run `writes` as one plan. Every document of it is demanded first and served before the
+    /// coordinator hears of the plan, and stays demanded until it answers (Hub law 13).
+    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+        let mut held = Vec::with_capacity(writes.len());
+        for (doc, _) in &writes {
+            held.push(self.open(*doc).await?);
+        }
+        let answer = self.plans.submit(writes).await;
+        drop(held);
+        Ok(answer)
+    }
+
+    /// The keyhive epoch of a document moved (see [`EpochMove`]). The keyhive driver does not
+    /// report these yet, so nothing in this crate calls it.
+    pub fn epoch_moved(&self, moved: EpochMove) {
+        self.send(Input::Epoch(moved));
+    }
+
+    pub fn peering(&self, input: Peering<P, L>) {
+        self.send(Input::Peering(input));
+    }
+
+    /// Wait until the peer's keyhive state has been reconciled by a round (`true`), or the round
+    /// was refused or failed.
+    pub async fn reconcile(&self, peer: P) -> bool {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Reconcile { peer, reply });
+        answer.await.expect("the loop answers every reconcile")
+    }
+
+    /// End new work and wait until nothing is in flight: every Document stopped (so every
+    /// [`Held`] was dropped), rounds cancelled, sessions closed.
+    pub async fn drain(&self) {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Drain(reply));
+        answer.await.expect("the loop answers every drain");
+    }
+}
+
+/// Where a demand's answer goes: the machine's handle once it serves.
+type Demanded<O> = oneshot::Sender<Result<DocumentHandle<O>, Draining>>;
+
+/// The change feed's place in its sequence.
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    /// Replaying the rows after the saved cursor, up to the hive's revision at startup.
+    Replay {
+        until: Rev,
+    },
+    /// The startup stale query: rows of `(after, until]`, where `until` is the saved cursor.
+    Scan {
+        after: Rev,
+        until: Rev,
+    },
+    Live,
+}
+
+impl Phase {
+    /// The startup query over `(0, cursor]`; nothing to scan when the cursor is 0.
+    fn scan(cursor: Rev) -> Self {
+        if cursor == 0 {
+            Self::Live
+        } else {
+            Self::Scan {
+                after: 0,
+                until: cursor,
+            }
+        }
+    }
+}
+
+/// The stream, and the page its steps fill (reused, so a step allocates no page).
+struct Feed<T: RevSource<Key = SedimentreeId, Value = ()>> {
+    stream: RevStream<T>,
+    page: Page<SedimentreeId, ()>,
+}
+
+/// One call of the pool.
+enum Call<T: RevSource<Key = SedimentreeId, Value = ()>, P, L> {
+    Dial {
+        call: CallId,
+        peer: P,
+        principal: L,
+    },
+    Round {
+        call: CallId,
+        peer: P,
+    },
+    /// Read the next page of the feed, and with it `scan`'s window if the phase is a scan.
+    Feed {
+        feed: Feed<T>,
+        scan: Option<(Rev, Rev)>,
+    },
+}
+
+enum Done<T: RevSource<Key = SedimentreeId, Value = ()>> {
+    Dialed {
+        call: CallId,
+        ok: bool,
+    },
+    Round {
+        call: CallId,
+        outcome: Outcome<u64>,
+    },
+    Fed {
+        feed: Feed<T>,
+        rows: Vec<FeedRow>,
+        /// The page's progress: every revision at or below it is in `rows` or an earlier page.
+        through: Rev,
+        scanned: bool,
+    },
+}
+
+/// The one function every call is run by, so the pool holds one future type.
+async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P>, P, L>(
+    backend: Arc<B>,
+    catalog: Arc<K>,
+    network: Arc<N>,
+    rounds: Arc<R>,
+    call: Call<B::Trees, P, L>,
+) -> Done<B::Trees> {
+    match call {
+        Call::Dial {
+            call,
+            peer,
+            principal,
+        } => Done::Dialed {
+            call,
+            ok: network.dial(peer, principal).await,
+        },
+        Call::Round { call, peer } => Done::Round {
+            call,
+            outcome: rounds.round(peer).await,
+        },
+        Call::Feed { mut feed, scan } => {
+            match scan {
+                None => feed
+                    .stream
+                    .next_into(&mut feed.page, PAGE)
+                    .await
+                    .expect("the change feed reads"),
+                Some((after, until)) => backend
+                    .trees()
+                    .read(&(), after, until, PAGE, &mut feed.page)
+                    .await
+                    .expect("the change feed reads"),
+            }
+            let rows = rows_of(&*backend, &*catalog, &feed.page, scan.is_some()).await;
+            let through = feed.page.through;
+            Done::Fed {
+                feed,
+                rows,
+                through,
+                scanned: scan.is_some(),
+            }
+        }
+    }
+}
+
+/// The Hub's rows for a page: each entry's document, with its frontier revision and readability
+/// read alongside (one batch each). A deleted tree is a row that is not readable and costs no
+/// read. For the startup scan (`stale_only`) only the readable rows whose frontier is behind
+/// their tree are kept, which are the only ones the Hub owes anything, and readability is asked
+/// only of those.
+async fn rows_of<B: Backend, K: Catalog>(
+    backend: &B,
+    catalog: &K,
+    page: &Page<SedimentreeId, ()>,
+    stale_only: bool,
+) -> Vec<FeedRow> {
+    let mut rows: Vec<(FeedRow, bool)> = page
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            catalog.doc_of(entry.key).map(|doc| {
+                let row = FeedRow {
+                    doc,
+                    rev: entry.rev,
+                    frontier_rev: 0,
+                    readable: false,
+                };
+                (row, entry.value.is_some())
+            })
+        })
+        .collect();
+    let live: Vec<DocId> = rows
+        .iter()
+        .filter(|(_, live)| *live)
+        .map(|(row, _)| row.doc)
+        .collect();
+    if live.is_empty() {
+        return rows.into_iter().map(|(row, _)| row).collect();
+    }
+    let frontier_revs = backend.frontier_revs(&live).await;
+    assert_eq!(
+        frontier_revs.len(),
+        live.len(),
+        "one answer per document asked"
+    );
+    let mut frontier_revs = frontier_revs.into_iter();
+    for (row, live) in &mut rows {
+        if *live {
+            row.frontier_rev = frontier_revs.next().expect("counted above");
+        }
+    }
+    // the rows readability is asked of
+    let asked: Vec<&mut FeedRow> = rows
+        .iter_mut()
+        .filter(|(row, live)| *live && (!stale_only || row.frontier_rev < row.rev))
+        .map(|(row, _)| row)
+        .collect();
+    let docs: Vec<DocId> = asked.iter().map(|row| row.doc).collect();
+    if !docs.is_empty() {
+        let readable = catalog.readable(&docs).await;
+        assert_eq!(readable.len(), docs.len(), "one answer per document asked");
+        for (row, readable) in asked.into_iter().zip(readable) {
+            row.readable = readable;
+        }
+    }
+    rows.into_iter()
+        .map(|(row, _)| row)
+        .filter(|row| !stale_only || (row.readable && row.frontier_rev < row.rev))
+        .collect()
+}
+
+struct Driver<B: Backend, C, K, N, R, S, O, P, L> {
+    hub: Hub<P, L>,
+    document: crate::document::driver::Config,
+    clock: Clock,
+    /// The cursor the Hub started from: the startup scan's upper bound.
+    cursor: Rev,
+    phase: Phase,
+    /// The feed, while no step of it is in flight.
+    feed: Option<Feed<B::Trees>>,
+    backend: Arc<B>,
+    cipher: Arc<C>,
+    catalog: Arc<K>,
+    network: Arc<N>,
+    rounds: Arc<R>,
+    spawn: S,
+    plans: CoordinatorHandle<O>,
+    registry: Arc<Registry<O>>,
+    /// Where the Documents report; the loop holds the inbox, so a send never fails.
+    reports: Reports,
+    aborts: Aborts<CallId>,
+    /// Demands waiting for a serving machine.
+    serving: Vec<(DocId, Demanded<O>)>,
+    reconciling: BTreeMap<Waiter, oneshot::Sender<bool>>,
+    next_waiter: Waiter,
+    drains: Vec<oneshot::Sender<()>>,
+    /// A drain was asked: the feed takes no further step.
+    draining: bool,
+}
+
+impl<B, C, K, N, R, S, O, P, L> Driver<B, C, K, N, R, S, O, P, L>
+where
+    B: Backend + 'static,
+    C: Cipher + 'static,
+    K: Catalog,
+    N: Network<P, L>,
+    R: Rounds<P>,
+    S: Spawn,
+    O: 'static,
+    P: Ord + Clone + std::fmt::Debug,
+    L: Ord + Clone + std::fmt::Debug,
+{
+    async fn run(
+        mut self,
+        inputs: async_channel::Receiver<Input<O, P, L>>,
+        report_inbox: async_channel::Receiver<(DocId, u64, super::Report)>,
+    ) {
+        let mut calls = Pool::default();
+        loop {
+            // serving a demand can undemand (the caller left), which owes commands again
+            loop {
+                calls.extend(self.flush().await);
+                if !self.serve() {
+                    break;
+                }
+            }
+            let now = (self.clock)();
+            match calls
+                .wait(&inputs, report_inbox.recv(), now, self.hub.next_due())
+                .await
+            {
+                Event::Done(done) => self.feed_done(now, done),
+                Event::Input(Some(input)) => self.input(input),
+                Event::Input(None) => break,
+                Event::Extra(report) => {
+                    let (doc, generation, report) = report.expect("the loop holds a sender");
+                    if report == super::Report::Stopped {
+                        self.registry.remove(doc, generation);
+                    }
+                    self.hub.reported(doc, generation, report);
+                }
+                Event::Timer => {}
+            }
+        }
+        assert!(
+            self.hub.drained(),
+            "drain the Hub before dropping its handles: Documents still running would report to it"
+        );
+    }
+
+    fn input(&mut self, input: Input<O, P, L>) {
+        match input {
+            Input::Demand { doc, reply } => match self.hub.demand(doc) {
+                Ok(()) => self.serving.push((doc, reply)),
+                // a caller that gave up before the answer needs none
+                Err(draining) => {
+                    reply.send(Err(draining)).ok();
+                }
+            },
+            Input::Undemand(doc) => self.hub.undemand(doc),
+            Input::Lease { doc, reply } => {
+                let leased = self.hub.interest_acquired(doc);
+                if reply.send(leased).is_err() && leased.is_ok() {
+                    // the caller gave up before it held the lease
+                    self.hub.interest_released(doc);
+                }
+            }
+            Input::Release(doc) => self.hub.interest_released(doc),
+            Input::Epoch(moved) => self.hub.epoch_moved(moved),
+            Input::Peering(peering) => match peering {
+                Peering::Connected {
+                    peer,
+                    default_principal,
+                } => self.hub.peer_connected(peer, default_principal),
+                Peering::Disconnected(peer) => self.hub.peer_disconnected(&peer),
+                Peering::Standing { doc, eligible } => self.hub.standing(doc, eligible),
+                Peering::Refused { doc, session } => self.hub.refused(doc, session),
+                Peering::SessionLost { peer, principal } => {
+                    self.hub.session_lost((self.clock)(), peer, principal);
+                }
+                Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
+            },
+            Input::Reconcile { peer, reply } => {
+                self.next_waiter += 1;
+                self.reconciling.insert(self.next_waiter, reply);
+                self.hub.keyhive_wanted(&peer, Some(self.next_waiter));
+            }
+            Input::Drain(reply) => {
+                self.draining = true;
+                self.hub.drain();
+                if self.hub.drained() {
+                    // a caller that stopped waiting needs no answer
+                    reply.send(()).ok();
+                } else {
+                    self.drains.push(reply);
+                }
+            }
+        }
+    }
+
+    /// Hand each demand a handle once its document has a machine that serves, and release the
+    /// demand of a caller that left. Whether anything was released.
+    fn serve(&mut self) -> bool {
+        let mut released = false;
+        for (doc, reply) in std::mem::take(&mut self.serving) {
+            if reply.is_canceled() {
+                self.hub.undemand(doc);
+                released = true;
+                continue;
+            }
+            let handle = self
+                .hub
+                .doc(doc)
+                .serving
+                .and_then(|generation| self.registry.handle(doc, generation));
+            match handle {
+                Some(handle) => {
+                    if reply.send(Ok(handle)).is_err() {
+                        self.hub.undemand(doc);
+                        released = true;
+                    }
+                }
+                None => self.serving.push((doc, reply)),
+            }
+        }
+        released
+    }
+
+    /// An outcome goes to the machine once.
+    fn feed_done(&mut self, now: big_automata::kit::Instant, done: Done<B::Trees>) {
+        match done {
+            Done::Dialed { call, ok } => self.hub.dialed(now, call, ok),
+            Done::Round { call, outcome } => {
+                self.aborts.finish(&call);
+                self.hub.round_done(call, outcome);
+            }
+            Done::Fed {
+                feed,
+                rows,
+                through,
+                scanned,
+            } => {
+                let mut rows = rows.into_iter().peekable();
+                while let Some(row) = rows.next() {
+                    self.hub.feed(row);
+                    // a page never splits a revision: it is complete when the next row is another's
+                    if !scanned && rows.peek().is_none_or(|next| next.rev != row.rev) {
+                        self.hub.feed_complete(row.rev);
+                    }
+                }
+                if !scanned {
+                    self.hub.feed_complete(through);
+                }
+                self.phase = match self.phase {
+                    Phase::Replay { until } if through >= until => Phase::scan(self.cursor),
+                    Phase::Scan { until, .. } if through >= until => Phase::Live,
+                    Phase::Scan { until, .. } => Phase::Scan {
+                        after: through,
+                        until,
+                    },
+                    phase => phase,
+                };
+                self.feed = Some(feed);
+            }
+        }
+    }
+
+    fn issue(
+        &mut self,
+        call: Call<B::Trees, P, L>,
+    ) -> impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, O, P, L> {
+        let round = match &call {
+            Call::Round { call, .. } => Some(*call),
+            _ => None,
+        };
+        let run = run_call(
+            Arc::clone(&self.backend),
+            Arc::clone(&self.catalog),
+            Arc::clone(&self.network),
+            Arc::clone(&self.rounds),
+            call,
+        );
+        match round {
+            Some(call) => Either::Left(self.aborts.track(
+                call,
+                run,
+                Done::Round {
+                    call,
+                    outcome: Outcome::Cancelled,
+                },
+            )),
+            None => Either::Right(run),
+        }
+    }
+
+    /// Execute what the Hub owes. The calls it started are returned for the pool.
+    async fn flush(
+        &mut self,
+    ) -> Vec<impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, O, P, L>> {
+        let mut commands = Vec::new();
+        self.hub.flush((self.clock)(), &mut commands);
+        let mut issued = Vec::new();
+        for command in commands {
+            match command {
+                Command::StartDocument {
+                    doc,
+                    generation,
+                    actor,
+                } => {
+                    // the frontier before the tree, so it can only be older than the tree
+                    let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+                    let known_rev = self.backend.tree_rev(doc).await;
+                    let readable = self.catalog.readable(&[doc]).await.remove(0);
+                    let (handle, document_loop) = DocumentHandle::start(
+                        self.document.clone(),
+                        Arc::clone(&self.clock),
+                        doc,
+                        Start {
+                            generation,
+                            actor,
+                            readable,
+                            known_rev,
+                            frontier_rev,
+                        },
+                        Arc::clone(&self.backend),
+                        Arc::clone(&self.cipher),
+                        self.plans.clone(),
+                        self.reports.clone(),
+                    );
+                    self.registry.insert(doc, generation, handle);
+                    self.spawn.spawn(document_loop);
+                }
+                Command::StopDocument { doc, generation } => {
+                    self.registry.send_to(doc, generation, DocumentInput::Stop);
+                }
+                Command::ToDocument {
+                    doc,
+                    generation,
+                    input,
+                } => {
+                    let input = match input {
+                        ToDoc::Notice(notice) => DocumentInput::Notice(notice),
+                        ToDoc::ActorAssigned { call, actor } => {
+                            DocumentInput::ActorAssigned { call, actor }
+                        }
+                    };
+                    self.registry.send_to(doc, generation, input);
+                }
+                Command::SaveCursor { rev } => self.backend.save_cursor(rev).await,
+                Command::Dial {
+                    call,
+                    peer,
+                    principal,
+                } => issued.push(self.issue(Call::Dial {
+                    call,
+                    peer,
+                    principal,
+                })),
+                Command::Close { peer, principal } => self.network.close(peer, principal),
+                Command::AddRoute {
+                    doc,
+                    peer,
+                    principal,
+                } => self.network.add_route(doc, peer, principal),
+                Command::RemoveRoute {
+                    doc,
+                    peer,
+                    principal,
+                } => self.network.remove_route(doc, peer, principal),
+                Command::StartRound { call, peer } => {
+                    issued.push(self.issue(Call::Round { call, peer }));
+                }
+                Command::CancelRound { call } => self.aborts.cancel(&call),
+                Command::RoundResolved { waiter, ok } => {
+                    // a caller that stopped waiting needs no answer
+                    self.reconciling
+                        .remove(&waiter)
+                        .expect("a resolved waiter is waiting")
+                        .send(ok)
+                        .ok();
+                }
+                Command::Drained => {
+                    for reply in std::mem::take(&mut self.drains) {
+                        // a caller that stopped waiting needs no answer
+                        reply.send(()).ok();
+                    }
+                }
+            }
+        }
+        // the next step of the feed, once the last one's rows are in: never while draining, and
+        // the stream is never dropped with a step in flight (a step's page is not lost)
+        if !self.draining
+            && let Some(feed) = self.feed.take()
+        {
+            let scan = match self.phase {
+                Phase::Scan { after, until } => Some((after, until)),
+                Phase::Replay { .. } | Phase::Live => None,
+            };
+            issued.push(self.issue(Call::Feed { feed, scan }));
+        }
+        issued
+    }
+}

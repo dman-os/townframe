@@ -344,3 +344,18 @@ fn loose_commits_whose_parents_arrive_in_a_later_round_are_applied_without_a_res
         assert_eq!(two, total.to_string());
     });
 }
+
+/// A remote peer's change arrives in document `doc`'s tree: one `key = val` put on a fresh
+/// document, stored as a commit of its own.
+pub(super) async fn remote_put(rig: &Rig<Database>, doc: u8, key: &'static str, val: &'static str) {
+    let change = made_change(key, val);
+    let parents = change.deps().iter().copied().map(commit_id).collect();
+    let commit = sealed_commit(
+        tree(doc),
+        commit_id(change.hash()),
+        parents,
+        change.raw_bytes(),
+    )
+    .await;
+    arrive(rig, doc, vec![commit], vec![]).await;
+}

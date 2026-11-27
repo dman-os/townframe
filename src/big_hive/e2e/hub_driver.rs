@@ -1,0 +1,556 @@
+//! The Hub driver, end to end: the real Hub machine, driven by its real driver, starting real
+//! Document drivers and a real Write coordinator over the real SQLite stores, with the Keyhive
+//! boundary faked ([`FakeCipher`], and a [`TestCatalog`] that says what is readable) and the
+//! network edges ([`FakeNetwork`], [`FakeRounds`]) answered by fakes.
+//!
+//! [`HubWorld`] is to the Hub driver what [`World`] is to the Document driver. It reuses the
+//! same backend, cipher and fixtures; what it replaces is the stand-in Hub and the registry of
+//! loops, which here are the real ones.
+
+use std::time::Duration;
+
+use big_automata::sessions::interest::Tier;
+
+use super::fragments::remote_put;
+use super::*;
+use crate::document::Work;
+use crate::hub::driver::Catalog;
+use crate::hub::driver::Config;
+use crate::hub::driver::HubHandle;
+use crate::hub::driver::Network;
+use crate::hub::driver::Peering;
+use crate::hub::driver::Registry;
+use crate::hub::driver::Rounds;
+use crate::hub::driver::Spawn;
+
+/// The node's peers and principals, as the Hub names them.
+type Peer = u8;
+type Principal = u8;
+
+/// What this node can read: everything, except what a test takes away. It records which
+/// documents readability was asked of.
+#[derive(Default)]
+struct TestCatalog {
+    unreadable: Mutex<BTreeSet<DocId>>,
+    asked: Mutex<Vec<Vec<DocId>>>,
+}
+
+impl Catalog for TestCatalog {
+    fn doc_of(&self, tree_id: sedimentree_core::id::SedimentreeId) -> Option<DocId> {
+        (0..32).find(|doc| tree(*doc) == tree_id).map(DocId::from)
+    }
+
+    async fn readable(&self, docs: &[DocId]) -> Vec<bool> {
+        self.asked.lock().unwrap().push(docs.to_vec());
+        let unreadable = self.unreadable.lock().unwrap();
+        docs.iter().map(|doc| !unreadable.contains(doc)).collect()
+    }
+}
+
+/// Sessions that always open, and the routes the Hub installed.
+struct FakeNetwork {
+    routes: watch::Sender<BTreeSet<(DocId, Peer, Principal)>>,
+}
+
+impl Network<Peer, Principal> for FakeNetwork {
+    async fn dial(&self, _: Peer, _: Principal) -> bool {
+        true
+    }
+
+    fn close(&self, _: Peer, _: Principal) {}
+
+    fn add_route(&self, doc: DocId, peer: Peer, principal: Principal) {
+        self.routes.send_modify(|routes| {
+            assert!(
+                routes.insert((doc, peer, principal)),
+                "a route is added once"
+            );
+        });
+    }
+
+    fn remove_route(&self, doc: DocId, peer: Peer, principal: Principal) {
+        self.routes.send_modify(|routes| {
+            assert!(
+                routes.remove(&(doc, peer, principal)),
+                "only a route that exists is removed"
+            );
+        });
+    }
+}
+
+/// Rounds that reconcile at once, having covered no admissions.
+struct FakeRounds;
+
+impl Rounds<Peer> for FakeRounds {
+    async fn round(&self, _: Peer) -> crate::document::Outcome<u64> {
+        crate::document::Outcome::Done(0)
+    }
+}
+
+/// Spawns each Document loop onto the test's local set, and keeps its handle so a test can wait
+/// for the loop to end (which is how a stop is observed).
+#[derive(Clone, Default)]
+struct LocalSpawn {
+    loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl Spawn for LocalSpawn {
+    fn spawn(&self, future: impl Future<Output = ()> + 'static) {
+        self.loops
+            .lock()
+            .unwrap()
+            .push(tokio::task::spawn_local(future));
+    }
+}
+
+/// One hive with its Hub driver, over a database that outlives a restart.
+struct HubWorld {
+    db: Database,
+    rig: Arc<Rig<Database>>,
+    backend: Arc<Faulty>,
+    cipher: Arc<FakeCipher>,
+    catalog: Arc<TestCatalog>,
+    routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
+    documents: LocalSpawn,
+    hub: HubHandle<Out, Peer, Principal>,
+    config: Config,
+    loops: Vec<JoinHandle<()>>,
+    faults: mpsc::Receiver<Fault>,
+}
+
+impl HubWorld {
+    async fn new(config: Config) -> Self {
+        let db = fresh_db().await;
+        let rig = Arc::new(Rig::on(db.clone()).await);
+        Self::on(db, rig, config).await
+    }
+
+    /// A hive over `db`, as it is after a restart if `db` has run a hive before.
+    async fn on(db: Database, rig: Arc<Rig<Database>>, config: Config) -> Self {
+        let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
+        let (backend, faults) = Faulty::over(&db, &rig, TestDirectory::default());
+        let catalog = Arc::new(TestCatalog::default());
+        let (routes_tx, routes) = watch::channel(BTreeSet::new());
+        let documents = LocalSpawn::default();
+        let registry = Arc::new(Registry::default());
+        let (plans, plans_loop) = CoordinatorHandle::start(
+            coordinator::Config::default(),
+            clock(),
+            Arc::clone(&backend),
+            Arc::clone(&cipher),
+            Arc::clone(&registry),
+        );
+        let (hub, hub_loop) = HubHandle::start(
+            config.clone(),
+            clock(),
+            Arc::clone(&backend),
+            Arc::clone(&cipher),
+            Arc::clone(&catalog),
+            Arc::new(FakeNetwork { routes: routes_tx }),
+            Arc::new(FakeRounds),
+            documents.clone(),
+            plans,
+            registry,
+        )
+        .await;
+        Self {
+            db,
+            rig,
+            backend,
+            cipher,
+            catalog,
+            routes,
+            documents,
+            hub,
+            config,
+            loops: vec![
+                tokio::task::spawn_local(plans_loop),
+                tokio::task::spawn_local(hub_loop),
+            ],
+            faults,
+        }
+    }
+
+    /// The document's own object joins the group its frontier is published in, as the hub's
+    /// directory would have it before anything starts.
+    async fn enroll(&self, doc: u8) {
+        let mut join = plan(vec![]).await;
+        join.parts.add = vec![(doc_obj(doc), group())];
+        committed(self.rig.exec.execute(join).await.unwrap());
+    }
+
+    /// How many Document loops have been started.
+    fn started(&self) -> usize {
+        self.documents.loops.lock().unwrap().len()
+    }
+
+    /// Wait for the loop of the `n`th started Document to end: a stop.
+    async fn stopped(&self, n: usize) {
+        let ended = std::mem::replace(
+            &mut self.documents.loops.lock().unwrap()[n],
+            tokio::task::spawn_local(async {}),
+        );
+        ended.await.expect("the document loop ended cleanly");
+    }
+
+    /// The revision of the document's tree.
+    async fn tree_rev_of(&self, doc: u8) -> Rev {
+        self.rig.feed().await[&tree(doc)]
+    }
+
+    /// The revision the document's published frontier reflects, if it published one.
+    async fn frontier_rev(&self, doc: u8) -> Option<Rev> {
+        self.rig
+            .frontier(doc)
+            .await
+            .map(|(frontier, _)| frontier.rev)
+    }
+
+    /// Wait, in small steps of real time, for `condition` to hold.
+    async fn until(&self, condition: impl AsyncFn() -> bool) {
+        while !condition().await {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// Wait for the saved cursor to reach `rev`.
+    async fn cursor_at(&self, rev: Rev) {
+        self.backend
+            .cursor
+            .subscribe()
+            .wait_for(|saved| *saved >= rev)
+            .await
+            .expect("the backend outlives the test");
+    }
+
+    /// Drain the Hub and check what every test owes: every loop ended without a panic, no storage
+    /// fault was trapped, and every encryption was settled exactly once. Every handle the test
+    /// made must be dropped first.
+    async fn finish(mut self) {
+        self.hub.drain().await;
+        drop(self.hub);
+        for hub_loop in self.loops {
+            hub_loop.await.expect("a loop ended cleanly");
+        }
+        let documents = std::mem::take(&mut *self.documents.loops.lock().unwrap());
+        for document_loop in documents {
+            document_loop.await.expect("a document loop ended cleanly");
+        }
+        assert!(
+            self.faults.try_recv().is_err(),
+            "a storage fault was trapped"
+        );
+        self.cipher.assert_settled();
+    }
+
+    /// Wind the hive down and bring it up again over the same database.
+    async fn restart(self) -> Self {
+        let (db, rig, config) = (self.db.clone(), Arc::clone(&self.rig), self.config.clone());
+        self.finish().await;
+        Self::on(db, rig, config).await
+    }
+}
+
+fn quick_ttl() -> Config {
+    let mut config = Config::default();
+    config.document.machine.idle_ttl = Duration::from_millis(30);
+    config
+}
+
+#[test]
+fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running_reads_it_on_start()
+{
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+        world.enroll(1).await;
+        // document 1 cannot be read, so the feed does not catch it up: nothing starts it
+        world.catalog.unreadable.lock().unwrap().insert(1);
+
+        let held = world.hub.open(0).await.unwrap();
+        let running = held.document();
+        let handle = running.open().await;
+        // a read is answered once the document hydrated: a change that arrived before that would
+        // be part of the hydration, which tells no subscriber
+        assert_eq!(running.read(handle, get("remote")).await.unwrap(), None);
+        let mut notified = running.subscribe();
+        remote_put(&world.rig, 0, "remote", "a").await;
+        remote_put(&world.rig, 1, "remote", "b").await;
+
+        // the change feed told the running document, which applied it
+        notified.recv().await.unwrap();
+        assert_eq!(
+            running
+                .read(handle, get("remote"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            world.started(),
+            1,
+            "the document nobody wants was not started"
+        );
+
+        // once it is wanted (and readable) it starts and reads its tree
+        world.catalog.unreadable.lock().unwrap().remove(&1);
+        let held_one = world.hub.open(1).await.unwrap();
+        let one = held_one.document();
+        let handle_one = one.open().await;
+        assert_eq!(
+            one.read(handle_one, get("remote"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("b")
+        );
+        assert_eq!(world.started(), 2);
+
+        running.close(handle);
+        one.close(handle_one);
+        drop((held, held_one));
+        world.finish().await;
+    });
+}
+
+#[test]
+fn the_cursor_is_saved_only_past_settled_rows() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+        let release = world.backend.hold_next_read();
+        remote_put(&world.rig, 0, "k", "v").await;
+        let rev = world.tree_rev_of(0).await;
+
+        // the row is in and the document is catching up, its hydration held: the cursor waits
+        world
+            .until(async || world.backend.reads.load(Ordering::SeqCst) >= 1)
+            .await;
+        assert_eq!(
+            *world.backend.cursor.borrow(),
+            0,
+            "an unsettled row holds the cursor back"
+        );
+        assert_eq!(world.backend.load_cursor().await, 0);
+
+        release.send(()).unwrap();
+        world.cursor_at(rev).await;
+        assert_eq!(world.backend.load_cursor().await, rev);
+        assert_eq!(
+            world.frontier_rev(0).await,
+            Some(rev),
+            "the document caught up first"
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_document() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(2).await;
+        world.enroll(3).await;
+        // document 2's content has no key yet: it parks, which settles its mark
+        world.cipher.withheld.lock().unwrap().insert(2);
+        remote_put(&world.rig, 2, "k", "two").await;
+        remote_put(&world.rig, 3, "k", "three").await;
+        let (rev_two, rev_three) = (world.tree_rev_of(2).await, world.tree_rev_of(3).await);
+        world.cursor_at(rev_three).await;
+        assert_eq!(world.frontier_rev(3).await, Some(rev_three));
+        assert_eq!(
+            world.frontier_rev(2).await,
+            None,
+            "no key, nothing published"
+        );
+
+        // restart: the keys have arrived, nothing in memory has
+        let world = world.restart().await;
+        assert_eq!(world.backend.load_cursor().await, rev_three);
+        // the startup query finds the parked document; the settled one is not asked about
+        world
+            .until(async || world.frontier_rev(2).await == Some(rev_two))
+            .await;
+        let asked: BTreeSet<DocId> = world
+            .catalog
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(
+            asked,
+            BTreeSet::from([2]),
+            "the feed did not replay what the cursor settled"
+        );
+
+        // and the feed is live after the cursor
+        remote_put(&world.rig, 3, "k2", "later").await;
+        let rev_later = world.tree_rev_of(3).await;
+        world
+            .until(async || world.frontier_rev(3).await == Some(rev_later))
+            .await;
+        world.cursor_at(rev_later).await;
+        world.finish().await;
+    });
+}
+
+#[test]
+fn demand_keeps_a_document_running_until_it_is_idle_past_its_ttl_and_a_later_demand_starts_a_new_generation()
+ {
+    local(async {
+        let world = HubWorld::new(quick_ttl()).await;
+        world.enroll(0).await;
+
+        let held = world.hub.open(0).await.unwrap();
+        let first = held.document().open().await;
+        // many times its TTL, demanded: still the same machine
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            !world.documents.loops.lock().unwrap()[0].is_finished(),
+            "a demanded document runs"
+        );
+
+        held.document().close(first);
+        drop(held);
+        // idle and undemanded, its TTL passes and the Hub stops it
+        world.stopped(0).await;
+
+        let held = world.hub.open(0).await.unwrap();
+        let second = held.document().open().await;
+        assert!(second.generation > first.generation, "a new machine");
+        assert_eq!(world.started(), 2);
+
+        held.document().close(second);
+        drop(held);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_plan_across_two_documents_lands_through_the_router() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+        world.enroll(1).await;
+
+        let answer = world
+            .hub
+            .submit(vec![
+                (0, Work::Op(put("a", "1"))),
+                (1, Work::Op(put("b", "2"))),
+            ])
+            .await
+            .expect("the Hub is open")
+            .expect("the plan commits");
+        assert_eq!(
+            answer
+                .into_iter()
+                .map(|(doc, out)| (doc, out.flatten()))
+                .collect::<Vec<_>>(),
+            [(0, Some("1".to_owned())), (1, Some("2".to_owned()))]
+        );
+        assert_eq!(
+            world.started(),
+            2,
+            "the plan's documents were demanded, so they started"
+        );
+        let (rev0, rev1) = (world.tree_rev_of(0).await, world.tree_rev_of(1).await);
+        assert_eq!(rev0, rev1, "one transaction, one step on the feed");
+        world.finish().await;
+    });
+}
+
+#[test]
+fn drain_stops_every_document_and_answers_once_nothing_is_in_flight() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+        world.enroll(1).await;
+        let (zero, one) = (
+            world.hub.open(0).await.unwrap(),
+            world.hub.open(1).await.unwrap(),
+        );
+
+        // draining waits for the demand to end, then stops each document without waiting for
+        // its TTL
+        futures::join!(world.hub.drain(), async {
+            drop((zero, one));
+        });
+        for n in 0..world.started() {
+            world.stopped(n).await;
+        }
+        assert!(
+            world.hub.open(0).await.is_err(),
+            "no new demand once drained"
+        );
+        assert!(world.hub.lease(0).await.is_err(), "and no new interest");
+        // a second drain is answered at once
+        world.hub.drain().await;
+        world.finish().await;
+    });
+}
+
+#[test]
+fn catch_up_is_bounded_by_the_config() {
+    local(async {
+        let mut config = Config::default();
+        config.hub.catch_up = 2;
+        let world = HubWorld::new(config).await;
+        const DOCS: u8 = 6;
+        for doc in 0..DOCS {
+            world.enroll(doc).await;
+        }
+        // reads take long enough for the catch-ups that are allowed to overlap
+        world.backend.dawdle(Duration::from_millis(20));
+        for doc in 0..DOCS {
+            remote_put(&world.rig, doc, "k", "v").await;
+        }
+        for doc in 0..DOCS {
+            let rev = world.tree_rev_of(doc).await;
+            world
+                .until(async || world.frontier_rev(doc).await == Some(rev))
+                .await;
+        }
+        let most = world.backend.most_reading.load(Ordering::SeqCst);
+        assert_eq!(most, 2, "catch-ups ran two at a time, and no more");
+        world.finish().await;
+    });
+}
+
+#[test]
+fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+
+        assert!(
+            !world.hub.reconcile(1).await,
+            "a peer that is not connected is refused"
+        );
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+        });
+        assert!(world.hub.reconcile(1).await, "the round reconciled");
+
+        let lease = world.hub.lease(0).await.unwrap();
+        world.hub.peering(Peering::Standing {
+            doc: 0,
+            eligible: BTreeMap::from([((1, 7), Tier::Default)]),
+        });
+        world
+            .routes
+            .clone()
+            .wait_for(|routes| routes.contains(&(0, 1, 7)))
+            .await
+            .unwrap();
+
+        drop(lease);
+        world.hub.peering(Peering::Disconnected(1));
+        world.finish().await;
+    });
+}
