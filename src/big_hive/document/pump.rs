@@ -479,7 +479,7 @@ impl<O> Document<O> {
             unreachable!("a write is made on a live document");
         };
         let (bytes, out) = match work {
-            Work::Op(Edit { op, at }) => {
+            Work::Op(Edit { op, at, commit }) => {
                 let mut tx = match at {
                     None => live.doc.transaction(),
                     Some(heads) => {
@@ -513,7 +513,13 @@ impl<O> Document<O> {
                 };
                 // a failed closure leaves `tx` to roll itself back
                 let out = op(&mut tx).map_err(|error| Rejected::Op(error.to_string()))?;
-                let (hash, _) = tx.commit();
+                #[cfg(test)]
+                let commit = if self.plant == Some(Plant::DropCommitOptions) {
+                    CommitOptions::default()
+                } else {
+                    commit
+                };
+                let (hash, _) = tx.commit_with(commit);
                 let Some(hash) = hash else {
                     return Ok(Drafted {
                         bytes: None,
