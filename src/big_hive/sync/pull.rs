@@ -77,12 +77,30 @@ where
             .node
             .sync_with_peer(&session, tree, false, CallTimeout::Default)
             .await
-            .map_err(|error| eyre::eyre!("the pull of {tree:?} from {session} failed: {error:?}"))?;
+            .map_err(|error| {
+                eyre::eyre!("the pull of {tree:?} from {session} failed: {error:?}")
+            })?;
+        if !succeeded && errors.is_empty() {
+            // Subduction answers a peer's refusal (`Unauthorized`), a peer that does not hold the
+            // tree (`NotFound`), our own policy withholding the request and a session with no
+            // connection all as `false` with no errors: they are one answer here, and a refusal
+            // is never an empty success.
+            return Err(NotServed { session, tree }.into());
+        }
         eyre::ensure!(
             succeeded,
-            "{session} did not serve {tree:?}: {} connection errors (none means no connection, a policy denial, or the peer not holding it)",
-            errors.len()
+            "the pull of {tree:?} from {session} failed on every connection: {:?}",
+            errors.iter().map(|(_, error)| error).collect::<Vec<_>>()
         );
         Ok(())
     }
+}
+
+/// A pull the peer did not serve, as far as subduction says: no tree came back and no
+/// connection failed. See [`SubductionPull`] for what that can mean.
+#[derive(Debug, thiserror::Error)]
+#[error("{session} did not serve {tree:?}: refused, not held, or no connection to it")]
+pub struct NotServed {
+    pub session: Session,
+    pub tree: SedimentreeId,
 }

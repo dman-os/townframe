@@ -26,6 +26,7 @@ use big_automata::part_store::PartStoreRead;
 use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
+use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
@@ -40,6 +41,11 @@ pub trait Documents {
     /// knows no such document (yet): a notification of it is held as one of an object we are not
     /// a member of.
     fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames>;
+
+    /// The names of the document whose sedimentree is `tree`, or `None` if this hive has no such
+    /// document: [`KeylinePolicy`](super::KeylinePolicy) serves a tree only through the
+    /// document that owns it, and a tree with no document is served to no one.
+    fn by_tree(&self, tree: &SedimentreeId) -> Option<DocNames>;
 }
 
 /// The writer's clock in milliseconds since the Unix epoch: a want's age, and a held want's TTL,

@@ -95,6 +95,23 @@
 //! the hive's `SedimentreeStore` as both `Storage` and `MinimizedTreeStore`, and connect them
 //! with `ChannelTransport`, so the real subduction pull runs over real SQLite.
 //!
+//! # Authorization on the wire: [`KeylinePolicy`]
+//!
+//! The subduction node of a hive is built with a [`KeylinePolicy`] as its storage and connection
+//! policy (the tests' `OpenPolicy` serves any tree to anyone; production must not). A peer may
+//! fetch a document's tree, or push into it, only while its **current** Keyline standing over the
+//! document is at least `Relay` (`subduction_keyhive`'s own thresholds), asked of the hive's
+//! committed Keyline (`effective_power`, so a revocation takes effect on the next request). The
+//! peer is the connection's handshake-authenticated remote key read as a Keyline identifier,
+//! which is the principal of that side of the session. `subduction_keyhive::SubductionKeyhive`
+//! is the same rule over a whole `Keyhive` and assumes a tree's bytes are its document's id; the
+//! hive's `Keyhive` is owned by the keyhive driver and its trees are named by [`Documents`], so
+//! the policy asks Keyline directly. A refused pull is visible to the puller: subduction answers
+//! it as "not served" (no tree, no connection error), which [`SubductionPull`] turns into a
+//! [`NotServed`] error, never an empty success; subduction does not say whether the peer refused
+//! or does not hold the tree, and our own policy withholding the request looks the same. The
+//! outbox retries it on its backoff, so a want served once membership arrives succeeds then.
+//!
 //! # Not here
 //!
 //! The Hub (which sessions exist, which peers are connected to the outbox, when to open a
@@ -105,6 +122,7 @@
 //! [`SqlitePartTx`]: big_automata_sqlite::SqlitePartTx
 
 mod backend;
+mod policy;
 mod pull;
 #[cfg(test)]
 mod tests;
@@ -113,5 +131,7 @@ pub use backend::Documents;
 pub use backend::HiveSync;
 pub use backend::PeerBackend;
 pub use backend::identity_of;
+pub use policy::KeylinePolicy;
+pub use pull::NotServed;
 pub use pull::Pull;
 pub use pull::SubductionPull;

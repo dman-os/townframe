@@ -40,6 +40,14 @@ use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
+use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline::power::Power;
+use keyline::test_utils::delegation;
+use keyline::test_utils::id;
+use keyline::test_utils::revocation;
+use keyline::test_utils::signed;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -54,7 +62,7 @@ use subduction_core::handler::sync::SyncHandler;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
 use subduction_core::peer::session::TEST_LOCAL;
-use subduction_core::policy::open::OpenPolicy;
+use subduction_core::policy::storage::StoragePolicy;
 use subduction_core::subduction::Subduction;
 use subduction_core::subduction::builder::SubductionBuilder;
 use subduction_core::transport::message::MessageTransport;
@@ -65,6 +73,8 @@ use utils_rs::prelude::eyre;
 
 use super::Documents;
 use super::HiveSync;
+use super::KeylinePolicy;
+use super::NotServed;
 use super::Pull;
 use super::SubductionPull;
 use crate::executor::Frontier;
@@ -82,7 +92,15 @@ use crate::sedimentree::suite::seal_commit;
 use crate::translate::DocNames;
 
 type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
-type Cfg = Config<Store, OpenPolicy, MemorySigner, InstantTimeout, TokioSpawn, Store>;
+type HiveKeyline = SqliteKeyline<(), Database>;
+type Cfg = Config<
+    Store,
+    KeylinePolicy<HiveKeyline, Docs>,
+    MemorySigner,
+    InstantTimeout,
+    TokioSpawn,
+    Store,
+>;
 type Conn = MessageTransport<ChannelTransport>;
 type Node = Subduction<
     'static,
@@ -124,6 +142,13 @@ impl Documents for Docs {
             .iter()
             .map(|doc| names(*doc))
             .find(|names| names.frontier == *frontier)
+    }
+
+    fn by_tree(&self, tree: &SedimentreeId) -> Option<DocNames> {
+        self.0
+            .iter()
+            .map(|doc| names(*doc))
+            .find(|names| names.tree == *tree)
     }
 }
 
@@ -169,6 +194,7 @@ struct Hive {
     peer_id: PeerId,
     key: PeerKey,
     db: Database,
+    keyline: HiveKeyline,
     trees: Store,
     parts: SqlitePartStore<Database>,
     node: Arc<Node>,
@@ -191,11 +217,21 @@ impl Drop for Hive {
 
 const DOCS: [u8; 5] = [1, 2, 3, 4, 5];
 
+/// What a member holds: enough to read, above the `Relay` that fetching needs.
+const POWER: Power = Power::Read;
+
+/// The key that is a document in Keyline: only it can delegate over itself, so it issues every
+/// grant. It is `executor::suite::doc_key`, which is `id(doc + 100)`.
+fn doc_issuer(doc: u8) -> Identifier {
+    id(doc.wrapping_add(100))
+}
+
 impl Hive {
     /// Open (or reopen) the hive whose file is `path`, as subduction peer `seed`.
     async fn open(path: PathBuf, seed: u8) -> Self {
         let db = file_db(&path).await;
         let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        let keyline = HiveKeyline::new(db.clone());
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
@@ -203,7 +239,10 @@ impl Hive {
         let peer_id = PeerId::from(signer.verifying_key());
         let (node, _handler, listener, manager) = SubductionBuilder::new()
             .signer(signer)
-            .storage(trees.clone(), Arc::new(OpenPolicy))
+            .storage(
+                trees.clone(),
+                Arc::new(KeylinePolicy::new(keyline.clone(), Docs(DOCS.to_vec()))),
+            )
             .minimized_tree_store(trees.clone())
             .spawner(TokioSpawn)
             .timer(InstantTimeout)
@@ -257,6 +296,7 @@ impl Hive {
             key: peer_key(peer_id),
             serving: Arc::new(Serving::new(parts.clone(), RuntimeTimer)),
             db,
+            keyline,
             trees,
             parts,
             node,
@@ -319,8 +359,8 @@ impl Hive {
     }
 
     /// Commit `doc`'s commits `chain` (a chain of heads, each the parent of the next) to the
-    /// tree, then publish the frontier at `chain`'s last head, readable by `reader`.
-    async fn publish(&self, doc: u8, chain: &[u8], reader: &PeerKey) {
+    /// tree, with nothing published about it.
+    async fn commit_chain(&self, doc: u8, chain: &[u8]) {
         let tree_id = tree(doc);
         let mut commits = vec![];
         let mut parent = BTreeSet::new();
@@ -339,6 +379,12 @@ impl Hive {
             )
             .await
             .unwrap();
+    }
+
+    /// [`commit_chain`](Self::commit_chain), then publish the frontier at `chain`'s last head,
+    /// readable by `reader`.
+    async fn publish(&self, doc: u8, chain: &[u8], reader: &PeerKey) {
+        self.commit_chain(doc, chain).await;
         let frontier = Frontier {
             heads: vec![head(*chain.last().unwrap())],
             rev: self.trees.latest_rev().await.unwrap(),
@@ -365,6 +411,35 @@ impl Hive {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+    }
+
+    /// This hive's Keyline learns that the document's own key delegated `power` over it to the
+    /// principal of hive `seed` (a hive's principal is its subduction identity, `id(seed)`).
+    async fn grant(&self, doc: u8, seed: u8, power: Power) {
+        let cert = signed(delegation(
+            doc_issuer(doc),
+            id(seed),
+            doc_issuer(doc),
+            power,
+        ));
+        Keyline::<Sendable>::insert(&self.keyline, vec![cert])
+            .await
+            .unwrap();
+    }
+
+    /// This hive's Keyline learns that the document's own key revoked the `power` it delegated to
+    /// hive `seed`.
+    async fn revoke(&self, doc: u8, seed: u8, power: Power) {
+        let granted = delegation(doc_issuer(doc), id(seed), doc_issuer(doc), power);
+        let cert = signed(revocation::<()>(doc_issuer(doc), granted.digest()));
+        Keyline::<Sendable>::insert(&self.keyline, vec![cert])
+            .await
+            .unwrap();
+    }
+
+    /// Pull `doc`'s tree from `source` through the real subduction pull, with no outbox.
+    async fn pull(&self, source: &Self, doc: u8) -> Res<()> {
+        self.probe.pull(&source.key, tree(doc)).await
     }
 
     /// The membership source says `doc`'s object is now in the group: the add and the release of
@@ -443,6 +518,14 @@ impl Hive {
 async fn two_hives(dir: &tempfile::TempDir) -> (Hive, Hive) {
     let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
     let b = Hive::open(dir.path().join("b.sqlite"), 2).await;
+    // Members of every document, as each hive's Keyline sees it: they serve and accept each
+    // other.
+    for hive in [&a, &b] {
+        for doc in DOCS {
+            hive.grant(doc, 1, POWER).await;
+            hive.grant(doc, 2, POWER).await;
+        }
+    }
     Hive::dial(&b, &a).await;
     (a, b)
 }
@@ -636,4 +719,118 @@ async fn a_malformed_entry_does_not_wedge_the_part_or_drop_the_good_entry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_malformed_entries_of_every_shape_do_not_wedge_the_part() {
     malformed_entries_do_not_wedge_the_part(4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_pulls_a_tree_of_one_commit_or_many() {
+    for chain in [&[0u8][..], &[0, 1, 2, 3, 4][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = two_hives(&dir).await;
+        a.commit_chain(1, chain).await;
+        b.pull(&a, 1).await.unwrap();
+        assert_eq!(b.heads(1).await, a.heads(1).await);
+        assert_eq!(b.heads(1).await.len(), chain.len());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_is_refused_as_a_refusal_and_lands_nothing() {
+    for chain in [&[0u8][..], &[0, 1, 2, 3, 4][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = two_hives(&dir).await;
+        // C trusts A (so its own policy lets the request out) but A's Keyline has never heard of C.
+        let c = Hive::open(dir.path().join("c.sqlite"), 3).await;
+        c.grant(1, 1, POWER).await;
+        Hive::dial(&c, &a).await;
+        a.commit_chain(1, chain).await;
+
+        let error = c.pull(&a, 1).await.unwrap_err();
+        assert!(
+            error.downcast_ref::<NotServed>().is_some(),
+            "a refusal is a refusal, not an empty success: {error:?}"
+        );
+        assert!(c.heads(1).await.is_empty());
+        assert_eq!(c.trees.latest_rev().await.unwrap(), 0, "nothing landed");
+
+        // The same tree, the same node, to a member.
+        b.pull(&a, 1).await.unwrap();
+        assert_eq!(b.heads(1).await, a.heads(1).await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_the_puller_does_not_trust_is_not_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
+    // C has the document in its Keyline with no grant to A: its own policy withholds the request.
+    let c = Hive::open(dir.path().join("c.sqlite"), 3).await;
+    Hive::dial(&c, &a).await;
+    a.grant(1, 3, POWER).await;
+    a.commit_chain(1, &[0, 1]).await;
+    let error = c.pull(&a, 1).await.unwrap_err();
+    assert!(error.downcast_ref::<NotServed>().is_some());
+    assert!(c.heads(1).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_a_revoke_the_revoked_peer_gets_nothing_new() {
+    for fresh in [&[3u8][..], &[3, 4, 5, 6][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = two_hives(&dir).await;
+        a.commit_chain(1, &[0, 1]).await;
+        b.pull(&a, 1).await.unwrap();
+        let before = b.heads(1).await;
+        assert_eq!(before, a.heads(1).await);
+
+        // New content, then A's Keyline learns that B's standing was revoked.
+        let mut chain = vec![0, 1];
+        chain.extend_from_slice(fresh);
+        a.commit_chain(1, &chain).await;
+        a.revoke(1, 2, POWER).await;
+
+        let error = b.pull(&a, 1).await.unwrap_err();
+        assert!(
+            error.downcast_ref::<NotServed>().is_some(),
+            "refused: {error:?}"
+        );
+        assert_eq!(b.heads(1).await, before, "nothing new landed");
+        assert_ne!(a.heads(1).await, before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_pulling_a_tree_the_peer_holds_nothing_of_is_an_empty_success() {
+    // Unlike a refusal: the peer answers, with nothing to send.
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = two_hives(&dir).await;
+    b.pull(&a, 1).await.unwrap();
+    assert!(b.heads(1).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_policy_filters_trees_to_those_the_peer_may_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
+    // B reads documents 1 and 2 (3 is known and ungranted, 9 is no document of this hive);
+    // C reads nothing.
+    for doc in [1, 2] {
+        a.grant(doc, 2, POWER).await;
+    }
+    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec()));
+    let b = PeerId::new(*id(2).as_bytes());
+    let c = PeerId::new(*id(3).as_bytes());
+    let every = |trees: &[u8]| trees.iter().map(|doc| tree(*doc)).collect::<Vec<_>>();
+    let filter = async |peer, docs: &[u8]| {
+        StoragePolicy::<Sendable>::filter_authorized_fetch(&policy, peer, every(docs)).await
+    };
+    for (docs, allowed) in [
+        (&[][..], &[][..]),
+        (&[1][..], &[1][..]),
+        (&[3][..], &[][..]),
+        (&[9][..], &[][..]),
+        (&[3, 1, 9, 2, 4][..], &[1, 2][..]),
+    ] {
+        assert_eq!(filter(b, docs).await, every(allowed), "B, {docs:?}");
+        assert_eq!(filter(c, docs).await, vec![], "C, {docs:?}");
+    }
 }
