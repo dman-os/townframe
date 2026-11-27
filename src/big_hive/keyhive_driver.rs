@@ -181,6 +181,12 @@ use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_sqlite::KekSource;
 use sqlite_rs::SqliteDb;
 
+pub use wire::KeyhiveChanged;
+pub use wire::KeyhiveNotifyClient;
+pub use wire::KeyhiveNotifyError;
+pub use wire::KeyhiveProtocol;
+pub use wire::forward;
+
 use crate::cipher::Cipher;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
@@ -201,6 +207,7 @@ use crate::keyhive_boundary::Step;
 
 mod codec;
 mod hive;
+mod wire;
 #[cfg(test)]
 pub(crate) mod tests;
 

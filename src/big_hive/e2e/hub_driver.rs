@@ -26,6 +26,10 @@ use crate::hub::driver::Peering;
 use crate::hub::driver::Registry;
 use crate::hub::driver::Rounds;
 use crate::hub::driver::Spawn;
+use crate::keyhive_driver::KeyhiveNotifyClient;
+use crate::keyhive_driver::KeyhiveNotifyError;
+use crate::keyhive_driver::Notice;
+use crate::keyhive_driver::forward;
 
 /// The node's peers and principals, as the Hub names them.
 type Peer = u8;
@@ -667,6 +671,48 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
         world.hub.keyhive_changed(1);
         world
             .until(async || world.rounds.started.load(Ordering::SeqCst) == 2)
+            .await;
+
+        world.hub.peering(Peering::Disconnected(1));
+        world.finish().await;
+    });
+}
+
+/// The sending half of a hint, wired straight to the receiving hive's Hub handle: session 9 of
+/// the sender is the receiver's peer 1.
+struct DirectClient<'a>(&'a HubHandle<Out, Peer, Principal>);
+
+impl KeyhiveNotifyClient for DirectClient<'_> {
+    async fn changed(&self, session: u64) -> Result<(), KeyhiveNotifyError> {
+        assert_eq!(session, 9);
+        self.0.keyhive_changed(1);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_notify_notice_forwarded_as_a_hint_starts_a_round_on_the_receiving_hub() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+        });
+        let client = DirectClient(&world.hub);
+
+        assert!(!forward(&client, &Notice::EpochMoved { docs: vec![] }).await);
+        assert!(
+            forward(
+                &client,
+                &Notice::Notify {
+                    session: 9,
+                    events: vec![1]
+                }
+            )
+            .await
+        );
+        world
+            .until(async || world.rounds.started.load(Ordering::SeqCst) == 1)
             .await;
 
         world.hub.peering(Peering::Disconnected(1));

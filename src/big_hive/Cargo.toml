@@ -38,10 +38,22 @@ subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "d5d
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
+method_core.workspace = true
+service_core_rs.workspace = true
+serde.workspace = true
+displaydoc.workspace = true
 futures.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 tokio = { workspace = true, features = ["sync"] }
 web-time.workspace = true
+
+# `declare_service_protocol!` expands to `irpc::` paths in the caller (see big_automata's manifest):
+# natively the protocol carries irpc's remote half, in the browser only the in-process half.
+[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
+irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans", "rpc"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans"] }
 
 # The browser backend of each getrandom major in the graph is a feature that only the final build
 # can turn on: 0.2 (keyhive's rand 0.8) `js`, 0.3 and 0.4 `wasm_js`. Without them the crate does
