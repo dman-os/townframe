@@ -848,15 +848,29 @@ impl<C: Cipher + 'static> World<C> {
     }
 
     /// Stop the document's loop the way the Hub does, once nothing holds it, and wait for it to
-    /// end. Panics if the machine refuses.
+    /// end. A machine that is not evictable yet (a frontier is being published, content is being
+    /// caught up) refuses, and is asked again, as the Hub asks again on the refusal's status.
     pub(crate) async fn stop(&mut self, doc: u8, handle: DocumentHandle<Out>) {
-        handle.send(Input::Stop);
-        drop(handle);
-        let ended = self
+        let mut ended = self
             .docs
             .remove(&DocId::from(doc))
             .expect("the document runs");
-        ended.await.expect("the document loop ended cleanly");
+        loop {
+            if ended.is_finished() {
+                ended.await.expect("the document loop ended cleanly");
+                break;
+            }
+            handle.send(Input::Stop);
+            tokio::select! {
+                biased;
+                ended = &mut ended => {
+                    ended.expect("the document loop ended cleanly");
+                    break;
+                }
+                () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+            }
+        }
+        drop(handle);
     }
 
     /// Wait until the document has taken in `consumed` notices and has nothing left to catch up

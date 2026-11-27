@@ -116,7 +116,7 @@ fn keyhive_events_that_deliver_a_parked_documents_key_requeue_it_and_it_catches_
         // The founder writes, which leaves keyhive events we have not been sent, and its commit
         // reaches our tree. The Hub starts the document (it is readable and behind), whose
         // decryption finds no key: it parks.
-        let rev = remote_commit(&world.backend, &scene, "remote", "1").await;
+        let rev = remote_commit(&world.backend, DOC, &scene, &made_change("remote", "1")).await;
         world
             .until(async || spy.no_key.load(Ordering::SeqCst) > 0)
             .await;
