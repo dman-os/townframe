@@ -268,6 +268,8 @@ struct Made {
     prepared: Prepared,
     /// `Some(landed)` once committed: whether the commit landed or was stale.
     committed: Option<bool>,
+    /// How many membership changes the script had made when it committed.
+    memberships: usize,
     settled: bool,
 }
 
@@ -278,6 +280,10 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
     let mut pool = Pool::new();
     let mut made: Vec<Made> = Vec::new();
     let mut seen = Vec::new();
+    let mut memberships = 0;
+    // a membership change ran past a landed commit that was then applied: keyhive refused the
+    // apply and reloads the document, which waits for every preparation of it to be settled
+    let mut reloading = false;
     for op in ops {
         let step = match op {
             Op::Make { author, size } => {
@@ -287,6 +293,14 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
             Op::Merge { into, from } => {
                 pool.merge(*into, *from);
                 Seen::Made
+            }
+            // The boundary holds a document's next preparation and decryption until that reload
+            // has happened, and the reload waits for the preparations outstanding. The Document
+            // machine keeps one batch between its preparation and settle (cipher contract, rule
+            // 3), so it is not waiting on a call of its own there; a script that did would hang,
+            // not disagree.
+            Op::Prepare { .. } | Op::Decrypt { .. } if reloading && made.iter().any(|made| !made.settled) => {
+                Seen::Skipped
             }
             Op::Prepare { change } if !pool.changes.is_empty() => {
                 let change = change % pool.changes.len();
@@ -304,6 +318,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                             change,
                             prepared,
                             committed: None,
+                            memberships: 0,
                             settled: false,
                         });
                         step
@@ -320,6 +335,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                     let landed =
                         matches!(subject.commit(&made.prepared).await, Verdict::Committed(_));
                     made.committed = Some(landed);
+                    made.memberships = memberships;
                     if landed { Seen::Committed } else { Seen::Stale }
                 }
             }
@@ -330,6 +346,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                     Seen::Skipped
                 } else {
                     let applied = *applied && made.committed == Some(true);
+                    reloading |= applied && made.memberships != memberships;
                     subject.cipher().settle(made.prepared.token, applied);
                     made.settled = true;
                     Seen::Settled
@@ -378,10 +395,14 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
             }
             Op::Membership => {
                 subject.membership().await;
+                memberships += 1;
                 Seen::Membership
             }
             _ => Seen::Skipped,
         };
+        if reloading && made.iter().all(|made| made.settled) {
+            reloading = false;
+        }
         seen.push((step, subject.epoch().await - base));
     }
     // every preparation is settled exactly once: what landed is applied, the rest dropped
@@ -751,4 +772,141 @@ async fn a_landed_write_whose_preparation_was_dropped_is_never_openable_by_keyhi
     ];
     let real = on_real(async |real| run(&real, &ops).await).await;
     assert_eq!(real[4].0, Seen::Opened(vec![None]));
+}
+
+
+/// A membership change between a write's commit and its apply loses the write (contract 9a): the
+/// apply is refused, the reload replays the rotation as concurrent with the change, and the
+/// content never opens, even after a later write. Found by a saved proptest seed; the real
+/// behaviour is a production hazard, the fake now models it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_membership_change_between_commit_and_apply_loses_the_write() {
+    let make = Op::Make { author: 0, size: 1 };
+    let ops = [
+        make.clone(),
+        make,
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Membership,
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+        Op::Prepare { change: 1 },
+        Op::Commit { prep: 1 },
+        Op::Settle {
+            prep: 1,
+            applied: true,
+        },
+        Op::Decrypt {
+            changes: vec![0, 1],
+        },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Opened(vec![None]));
+    assert_eq!(seen[10].0, Seen::Opened(vec![None, Some(true)]));
+}
+
+/// Other preparations of the same content, still held, do not hide a write whose own preparation
+/// was applied: its rotation is in memory. (A stress run of the property found this.)
+#[tokio::test(flavor = "current_thread")]
+async fn an_applied_write_opens_though_another_preparation_of_it_is_held() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Prepare { change: 0 },
+        Op::Prepare { change: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Opened(vec![Some(true)]));
+}
+
+/// Dropping another preparation of a write that was applied leaves it openable: the rotation is
+/// in memory. (A stress run of the property found this.)
+#[tokio::test(flavor = "current_thread")]
+async fn dropping_a_second_preparation_of_an_applied_write_leaves_it_open() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Prepare { change: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Settle {
+            prep: 1,
+            applied: false,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Opened(vec![Some(true)]));
+}
+
+/// A ciphertext opens with the rotation it was made under: a second preparation of the same
+/// change, applied, does not open the first one's ciphertext, whose rotation this instance never
+/// took in. (A stress run of the property found this.)
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_preparation_applied_does_not_open_the_first_ones_ciphertext() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 1 },
+        Op::Settle {
+            prep: 1,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Opened(vec![None]));
+}
+
+/// A script that prepares or decrypts again while a refused apply's reload waits on an outstanding preparation
+/// would hang the real boundary; the runner does not issue that call.
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_that_would_wait_on_its_own_reload_is_not_issued() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Membership,
+        Op::Prepare { change: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Prepare { change: 0 },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Skipped);
+}
+
+/// The same for a decryption (a stress run hung on it).
+#[tokio::test(flavor = "current_thread")]
+async fn a_decryption_that_would_wait_on_a_reload_is_not_issued() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Prepare { change: 0 },
+        Op::Membership,
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Skipped);
 }
