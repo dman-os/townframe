@@ -1,0 +1,619 @@
+// -*- mode: Bluespec; -*-
+//
+// The Keyhive boundary machine of `src/big_hive/keyhive_boundary.rs` (and `keyhive_boundary/`)
+// together with the environment that drives it: the keyhive call driver, the commit executor
+// and the hub. Every input of the Rust machine is a free event of the model; every input is
+// followed by `flush`, which the model folds into the same step (`advance`). `README.md`
+// has the run instructions, the abstractions and the results.
+//
+// One edge of the model is `(node, event) -> (commands, node')`: the Rust machine given that
+// input and then flushed emits exactly those commands and lands in a state that projects to
+// node'. `keyhive_boundary/conformance.rs` replays the whole exported graph against the real
+// machine (the same arrangement as `big_automata/replay/spec/server.qnt`).
+//
+// The machine part of a state (what the Rust machine holds):
+//   trapped, docs (none/loading/loaded), evictWanted, enc (one request slot per concurrent
+//   encryption: free, held, encrypting, prepared, applyWanted, applying; lost), dec (one
+//   decryption slot), queued (locked operations waiting) and act (the locked operation in
+//   flight and its phase).
+// The environment part (what the driver, the store and the hub hold, which decides which
+// answers are possible): epoch (the store's per-document key epoch), ep (the epoch a
+// prepared encryption carries), landed (its plan's commit landed), stale (a locked operation
+// committed since it was prepared, so keyhive refuses to apply it), left (the locked
+// operations the environment may still ask for), pendBump (the documents the operation in
+// flight moves the epoch of, when it commits).
+//
+// Left out (see README.md): peers, Eligible/Notify (laws 4), the prekey floor and refill
+// (laws 6, 8), the clock. Contention never reaches the machine.
+module boundary {
+  // Documents, concurrent encryption request slots (a slot is reused after its token ends),
+  // and how many locked operations the environment may ask for in all. The epoch of a document
+  // moves only when a locked operation commits, so it never passes MAX_LOCKED.
+  const DOCS: Set[int]
+  const SLOTS: Set[int]
+  const MAX_LOCKED: int
+  // Whether there is a decryption slot.
+  const DECRYPT: bool
+  // Whether the commit executor refuses a plan whose epoch has moved. false is a mutant that
+  // shows `s2NoStaleLand` is sensitive to it.
+  const EXECUTOR_CHECKS_EPOCH: bool
+  // Whether keyhive refuses to apply a preparation after a locked operation committed since.
+  // false is a mutant that shows `s2NoStaleApply` is sensitive to it.
+  const APPLY_REFUSES_STALE: bool
+  // Whether the ghost variables (`dirty`, `s2Land`, `s2Apply`) are tracked. The conformance
+  // graph leaves them out: they are not state of the Rust machine.
+  const GHOSTS: bool
+  // Whether a queued locked operation stops new shared work from starting, as `advance` does
+  // (`exclusive_pending`). false is a mutant that shows `liveLockedStarts` (L2) is sensitive to
+  // it: a stream of encryptions then starves the locked operation.
+  const QUEUED_BLOCKS_SHARED: bool
+
+  type Tok = { phase: str, doc: int, lost: bool }
+  type Dec = { phase: str, doc: int }
+  type Event = {
+    kind: str,
+    slot: int,
+    doc: int,
+    res: str,
+    ok: bool,
+    hyd: Set[int],
+    bump: Set[int],
+  }
+  type Cmd = { kind: str, slot: int, doc: int, epoch: int, arg: str }
+
+  type M = {
+    trapped: bool,
+    docs: int -> str,
+    evictWanted: Set[int],
+    enc: int -> Tok,
+    dec: Dec,
+    queued: int,
+    act: str,
+  }
+  type Env = {
+    epoch: int -> int,
+    ep: int -> int,
+    landed: int -> bool,
+    stale: int -> bool,
+    left: int,
+    pendBump: Set[int],
+    dirty: Set[int],
+    s2Land: bool,
+    s2Apply: bool,
+  }
+  type R = { m: M, env: Env, cmds: Set[Cmd] }
+
+  pure val FREE_TOK: Tok = { phase: "free", doc: 0, lost: false }
+  pure val FREE_DEC: Dec = { phase: "free", doc: 0 }
+  pure val NO_CMD: Cmd = { kind: "", slot: 0, doc: 0, epoch: 0, arg: "" }
+  pure val NO_EVENT: Event =
+    { kind: "init", slot: 0, doc: 0, res: "", ok: false, hyd: Set(), bump: Set() }
+
+  pure def cmd(kind: str): Cmd = { ...NO_CMD, kind: kind }
+  pure def cmdSlot(kind: str, slot: int): Cmd = { ...NO_CMD, kind: kind, slot: slot }
+  pure def cmdDoc(kind: str, doc: int): Cmd = { ...NO_CMD, kind: kind, doc: doc }
+
+  pure def initM: M = {
+    trapped: false,
+    docs: DOCS.mapBy(_ => "none"),
+    evictWanted: Set(),
+    enc: SLOTS.mapBy(_ => FREE_TOK),
+    dec: FREE_DEC,
+    queued: 0,
+    act: "none",
+  }
+  pure def initEnv: Env = {
+    epoch: DOCS.mapBy(_ => 0),
+    ep: SLOTS.mapBy(_ => 0),
+    landed: SLOTS.mapBy(_ => false),
+    stale: SLOTS.mapBy(_ => false),
+    left: MAX_LOCKED,
+    pendBump: Set(),
+    dirty: Set(),
+    s2Land: false,
+    s2Apply: false,
+  }
+
+  // ---- the machine's policy: `policy.rs` ----
+
+  // How many calls hold the shared lock: encryptions and applies out, a decryption out, a
+  // hydration out. A prepared encryption waiting for its commit is not one.
+  pure def shared(m: M): int =
+    SLOTS.filter(r => m.enc.get(r).phase == "encrypting" or m.enc.get(r).phase == "applying").size()
+      + (if (m.dec.phase == "out") 1 else 0)
+      + DOCS.filter(d => m.docs.get(d) == "loading").size()
+
+  // Something that is not lost and refers to the document: a token of it, or a decryption out.
+  pure def busy(m: M, d: int): bool =
+    SLOTS.exists(r => {
+      val t = m.enc.get(r)
+      t.doc == d and not(t.lost)
+        and (t.phase == "encrypting" or t.phase == "prepared"
+          or t.phase == "applyWanted" or t.phase == "applying")
+    }) or (m.dec.phase == "out" and m.dec.doc == d)
+
+  // `evict_idle`: evict the documents the hub said moved when nothing refers to them; a loading
+  // one is evicted when its hydration ends.
+  pure def evictIdle(m: M): (M, Set[Cmd]) = {
+    val evicted = m.evictWanted.filter(d => m.docs.get(d) == "loaded" and not(busy(m, d)))
+    val kept = m.evictWanted.filter(d =>
+      m.docs.get(d) == "loading" or (m.docs.get(d) == "loaded" and busy(m, d)))
+    ({ ...m, evictWanted: kept,
+        docs: DOCS.mapBy(d => if (evicted.contains(d)) "none" else m.docs.get(d)) },
+     evicted.map(d => cmdDoc("Evict", d)))
+  }
+
+  // The document is loaded and not about to be evicted.
+  pure def ready(m: M, d: int): bool =
+    m.docs.get(d) == "loaded" and not(m.evictWanted.contains(d))
+
+  // `issue_shared`: apply what is settled as applied, then hydrate what the held requests
+  // need and issue those whose document is loaded and not about to be evicted.
+  pure def issueShared(m: M): (M, Set[Cmd]) = {
+    val applies = SLOTS.filter(r => m.enc.get(r).phase == "applyWanted")
+    val encIssued = SLOTS.filter(r => m.enc.get(r).phase == "held" and ready(m, m.enc.get(r).doc))
+    val decIssued = m.dec.phase == "held" and ready(m, m.dec.doc)
+    val heldDocs = SLOTS.filter(r => m.enc.get(r).phase == "held").map(r => m.enc.get(r).doc)
+      .union(if (m.dec.phase == "held") Set(m.dec.doc) else Set())
+    val hydrating = heldDocs.filter(d => m.docs.get(d) == "none")
+    val enc2 = SLOTS.mapBy(r => {
+      val t = m.enc.get(r)
+      if (applies.contains(r)) { ...t, phase: "applying" }
+      else if (encIssued.contains(r)) { ...t, phase: "encrypting" }
+      else t
+    })
+    ({ ...m,
+       enc: enc2,
+       dec: if (decIssued) { ...m.dec, phase: "out" } else m.dec,
+       docs: DOCS.mapBy(d => if (hydrating.contains(d)) "loading" else m.docs.get(d)) },
+     applies.map(r => cmdSlot("ApplyEncrypt", r))
+       .union(encIssued.map(r => { ...cmdSlot("Encrypt", r), doc: m.enc.get(r).doc }))
+       .union(if (decIssued) Set(cmdDoc("Decrypt", m.dec.doc)) else Set())
+       .union(hydrating.map(d => cmdDoc("Hydrate", d))))
+  }
+
+  // `advance`, run by every `flush`.
+  pure def advance(m0: M): (M, Set[Cmd]) = {
+    val e = if (m0.act == "none") evictIdle(m0) else (m0, Set())
+    val m1 = e._1
+    val exclusivePending = m1.act != "none" or (QUEUED_BLOCKS_SHARED and m1.queued > 0)
+    val i = if (not(exclusivePending)) issueShared(m1) else (m1, Set())
+    val m2 = i._1
+    val startsLocked = m2.act == "none" and m2.queued > 0 and shared(m2) == 0
+    val m3 = if (startsLocked) { ...m2, act: "locking", queued: m2.queued - 1 } else m2
+    (m3, e._2.union(i._2).union(if (startsLocked) Set(cmd("AcquireLock")) else Set()))
+  }
+
+  // A trap clears what was pending, leaves a machine that emits nothing and ignores every
+  // input, and resets everything else: a trapped state is one node.
+  pure def trapped(step: str): R =
+    { m: { ...initM, trapped: true }, env: initEnv,
+      cmds: Set({ ...cmd("Trap"), arg: step }) }
+
+  pure def freeSlot(m: M, env: Env, r: int): (M, Env) =
+    ({ ...m, enc: m.enc.set(r, FREE_TOK) },
+     { ...env, ep: env.ep.set(r, 0), landed: env.landed.set(r, false),
+       stale: env.stale.set(r, false) })
+
+  // `roll_back`: a failure after keyhive may have changed its memory.
+  pure def rollBack(m: M, env: Env): R =
+    { m: { ...m, act: "rollingBack" }, env: { ...env, pendBump: Set() },
+      cmds: Set(cmd("Rollback")) }
+
+  // ---- the environment's choices ----
+
+  pure val ANSWERS = Set("done", "refused", "fail")
+
+  pure def event(kind: str): Event = { ...NO_EVENT, kind: kind }
+
+  pure val EVENTS: Set[Event] =
+    SLOTS.map(r => DOCS.map(d => { ...event("req_enc"), slot: r, doc: d })).flatten()
+      .union(if (DECRYPT) DOCS.map(d => { ...event("req_dec"), doc: d }) else Set())
+      .union(Set(event("req_locked")))
+      .union(DOCS.map(d => Set("done", "fail").map(x => { ...event("hydrate"), doc: d, res: x })).flatten())
+      .union(SLOTS.map(r => ANSWERS.map(x => { ...event("encrypt"), slot: r, res: x })).flatten())
+      .union(if (DECRYPT) ANSWERS.map(x => { ...event("decrypt"), res: x }) else Set())
+      .union(SLOTS.map(r => ANSWERS.map(x => { ...event("apply"), slot: r, res: x })).flatten())
+      .union(Set(event("lock")))
+      .union(Set("done", "fail").map(x => { ...event("begin"), res: x }))
+      .union(DOCS.powerset().map(h => DOCS.powerset().map(b =>
+        { ...event("run"), res: "done", hyd: h, bump: b })).flatten())
+      .union(Set("refused", "fail").map(x => { ...event("run"), res: x }))
+      .union(ANSWERS.map(x => { ...event("commit"), res: x }))
+      .union(Set("done", "fail").map(x => { ...event("rollback"), res: x }))
+      .union(Set("done", "fail").map(x => { ...event("reopen"), res: x }))
+      .union(SLOTS.map(r => { ...event("land"), slot: r }))
+      .union(SLOTS.map(r => Set(true, false).map(x => { ...event("settle"), slot: r, ok: x })).flatten())
+      .union(DOCS.map(d => { ...event("evict"), doc: d }))
+
+  // Whether the machine does not run an operation at the moment: an answer to a call that is
+  // not out is not an event (the Rust machine panics on one), and a trapped machine takes no
+  // answers and only ignores requests.
+  pure def isEnabled(m: M, env: Env, e: Event): bool =
+    if (m.trapped) {
+      e.kind == "req_enc" or e.kind == "req_dec" or e.kind == "req_locked"
+    } else if (e.kind == "req_enc") { m.enc.get(e.slot).phase == "free" }
+    else if (e.kind == "req_dec") { m.dec.phase == "free" }
+    else if (e.kind == "req_locked") { env.left > 0 and m.queued == 0 }
+    else if (e.kind == "hydrate") { m.docs.get(e.doc) == "loading" }
+    else if (e.kind == "encrypt") { m.enc.get(e.slot).phase == "encrypting" }
+    else if (e.kind == "decrypt") { m.dec.phase == "out" }
+    else if (e.kind == "apply") {
+      m.enc.get(e.slot).phase == "applying"
+        and (e.res != "done" or not(APPLY_REFUSES_STALE) or not(env.stale.get(e.slot)))
+    }
+    else if (e.kind == "lock") { m.act == "locking" }
+    else if (e.kind == "begin") { m.act == "beginning" }
+    else if (e.kind == "run") { m.act == "running" }
+    else if (e.kind == "commit") { m.act == "committing" }
+    else if (e.kind == "rollback") { m.act == "rollingBack" }
+    else if (e.kind == "reopen") { m.act == "reopening" }
+    else if (e.kind == "land") {
+      // The commit executor: refused when the epoch moved, and no plan lands while a locked
+      // operation holds the write transaction (a commit waits for it).
+      val t = m.enc.get(e.slot)
+      t.phase == "prepared" and not(env.landed.get(e.slot))
+        and (not(EXECUTOR_CHECKS_EPOCH) or env.epoch.get(t.doc) == env.ep.get(e.slot))
+        and m.act != "running" and m.act != "committing" and m.act != "rollingBack"
+    }
+    else if (e.kind == "settle") {
+      // Reported as applied exactly when the commit landed.
+      m.enc.get(e.slot).phase == "prepared" and e.ok == env.landed.get(e.slot)
+    }
+    else if (e.kind == "evict") {
+      // The hub tells the machine of every document it moved; the machine ignores an unloaded
+      // one, and a repeat changes nothing.
+      m.docs.get(e.doc) != "none" and not(m.evictWanted.contains(e.doc))
+    }
+    else false
+
+  // One input of the Rust machine and its flush. The results are the machine, the environment
+  // and the commands emitted.
+  pure def step(m: M, env: Env, e: Event): R = {
+    val k = e.kind
+    if (m.trapped) {
+      { m: m, env: env, cmds: Set() }
+    } else if (k == "req_enc") {
+      val m1 = { ...m, enc: m.enc.set(e.slot, { phase: "held", doc: e.doc, lost: false }) }
+      val a = advance(m1)
+      { m: a._1, env: env, cmds: a._2 }
+    } else if (k == "req_dec") {
+      val a = advance({ ...m, dec: { phase: "held", doc: e.doc } })
+      { m: a._1, env: env, cmds: a._2 }
+    } else if (k == "req_locked") {
+      val a = advance({ ...m, queued: m.queued + 1 })
+      { m: a._1, env: { ...env, left: env.left - 1 }, cmds: a._2 }
+    } else if (k == "hydrate") {
+      if (e.res == "fail") trapped("Hydrate")
+      else {
+        val moved = m.evictWanted.contains(e.doc)
+        // It read rows another process has moved since: start over.
+        val m1 = { ...m, docs: m.docs.set(e.doc, if (moved) "none" else "loaded"),
+                   evictWanted: m.evictWanted.exclude(Set(e.doc)) }
+        val a = advance(m1)
+        { m: a._1, env: env, cmds: a._2.union(if (moved) Set(cmdDoc("Evict", e.doc)) else Set()) }
+      }
+    } else if (k == "encrypt") {
+      val t = m.enc.get(e.slot)
+      if (e.res == "fail") trapped("Encrypt")
+      else if (e.res == "refused") {
+        val f = freeSlot(m, env, e.slot)
+        val a = advance(f._1)
+        { m: a._1, env: f._2,
+          cmds: a._2.union(Set({ ...cmdSlot("Encrypted", e.slot), arg: "failed" })) }
+      } else {
+        val m1 = { ...m, enc: m.enc.set(e.slot, { ...t, phase: "prepared" }) }
+        val a = advance(m1)
+        val ep = env.epoch.get(t.doc)
+        { m: a._1, env: { ...env, ep: env.ep.set(e.slot, ep) },
+          cmds: a._2.union(Set({ ...cmdSlot("Encrypted", e.slot), epoch: ep, arg: "done" })) }
+      }
+    } else if (k == "decrypt") {
+      if (e.res == "fail") trapped("Decrypt")
+      else {
+        val a = advance({ ...m, dec: FREE_DEC })
+        { m: a._1, env: env,
+          cmds: a._2.union(Set({ ...cmd("Decrypted"), arg: if (e.res == "done") "done" else "failed" })) }
+      }
+    } else if (k == "apply") {
+      if (e.res == "fail") trapped("Apply")
+      else {
+        val t = m.enc.get(e.slot)
+        val f = freeSlot(m, env, e.slot)
+        val refusedLoaded = e.res == "refused" and m.docs.get(t.doc) != "none"
+        // The preparation is stale: keyhive's memory of the document is, so reload it.
+        val m1 = { ...f._1,
+                   evictWanted: if (refusedLoaded) f._1.evictWanted.union(Set(t.doc))
+                                else f._1.evictWanted }
+        val a = advance(m1)
+        { m: a._1,
+          env: { ...f._2,
+                 dirty: if (GHOSTS and refusedLoaded) f._2.dirty.union(Set(t.doc)) else f._2.dirty,
+                 s2Apply: env.s2Apply or (GHOSTS and e.res == "done" and env.stale.get(e.slot)) },
+          cmds: a._2 }
+      }
+    } else if (k == "lock") {
+      { m: { ...m, act: "beginning" }, env: env, cmds: Set(cmd("Begin")) }
+    } else if (k == "begin") {
+      if (e.res == "fail") trapped("Begin")
+      else { m: { ...m, act: "running" }, env: env, cmds: Set(cmd("Run")) }
+    } else if (k == "run") {
+      if (e.res == "fail") trapped("Run")
+      else if (e.res == "refused") rollBack(m, env)
+      else {
+        { m: { ...m, act: "committing",
+               docs: DOCS.mapBy(d => if (e.hyd.contains(d)) "loaded" else m.docs.get(d)) },
+          env: { ...env, pendBump: e.bump }, cmds: Set(cmd("Commit")) }
+      }
+    } else if (k == "commit") {
+      if (e.res == "fail") trapped("Commit")
+      else if (e.res == "refused") rollBack(m, env)
+      else {
+        val a = advance({ ...m, act: "none" })
+        { m: a._1,
+          env: { ...env,
+                 epoch: DOCS.mapBy(d => env.epoch.get(d) + (if (env.pendBump.contains(d)) 1 else 0)),
+                 pendBump: Set(),
+                 // keyhive ran a locked operation since each preparation not yet applied.
+                 stale: SLOTS.mapBy(r =>
+                   env.stale.get(r)
+                     or m.enc.get(r).phase == "prepared" or m.enc.get(r).phase == "applyWanted") },
+          cmds: a._2.union(Set(cmd("ReleaseLock"), { ...cmd("Reply"), arg: "ok" })) }
+      }
+    } else if (k == "rollback") {
+      if (e.res == "fail") trapped("Rollback")
+      else { m: { ...m, act: "reopening" }, env: env, cmds: Set(cmd("Reopen")) }
+    } else if (k == "reopen") {
+      if (e.res == "fail") trapped("Reopen")
+      else {
+        // The new instance holds nothing: preparations made on the old one are lost, and
+        // settled ones waiting to be applied are dropped (their events are durable).
+        val applyWanted = SLOTS.filter(r => m.enc.get(r).phase == "applyWanted")
+        val enc1 = SLOTS.mapBy(r => {
+          val t = m.enc.get(r)
+          if (t.phase == "prepared") { ...t, lost: true }
+          else if (t.phase == "applyWanted") FREE_TOK
+          else t
+        })
+        val a = advance({ ...m, act: "none", enc: enc1, docs: DOCS.mapBy(_ => "none"),
+                          evictWanted: Set() })
+        { m: a._1,
+          env: { ...env,
+                 ep: SLOTS.mapBy(r => if (applyWanted.contains(r)) 0 else env.ep.get(r)),
+                 landed: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.landed.get(r)),
+                 stale: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.stale.get(r)) },
+          cmds: a._2.union(Set(cmd("ReleaseLock"), { ...cmd("Reply"), arg: "refused" })) }
+      }
+    } else if (k == "land") {
+      val t = m.enc.get(e.slot)
+      { m: m,
+        env: { ...env, landed: env.landed.set(e.slot, true),
+               s2Land: env.s2Land or (GHOSTS and env.epoch.get(t.doc) != env.ep.get(e.slot)) },
+        cmds: Set() }
+    } else if (k == "settle") {
+      val t = m.enc.get(e.slot)
+      if (t.lost) {
+        // The instance it was prepared on is gone: nothing to apply, or to drop.
+        val f = freeSlot(m, env, e.slot)
+        val a = advance(f._1)
+        { m: a._1, env: f._2, cmds: a._2 }
+      } else if (e.ok) {
+        val a = advance({ ...m, enc: m.enc.set(e.slot, { ...t, phase: "applyWanted" }) })
+        { m: a._1, env: env, cmds: a._2 }
+      } else {
+        val f = freeSlot(m, env, e.slot)
+        val a = advance(f._1)
+        { m: a._1, env: f._2, cmds: a._2.union(Set(cmdSlot("DropEncrypt", e.slot))) }
+      }
+    } else {
+      // evict
+      val a = advance({ ...m, evictWanted: m.evictWanted.union(Set(e.doc)) })
+      { m: a._1, env: env, cmds: a._2 }
+    }
+  }
+
+  // ---- the transition system ----
+
+  var mach: M
+  var envr: Env
+  var lastEvent: Event
+  var lastCmds: Set[Cmd]
+
+  val vars = (mach, envr, lastEvent, lastCmds)
+
+  action init = all {
+    mach' = initM,
+    envr' = initEnv,
+    lastEvent' = NO_EVENT,
+    lastCmds' = Set(),
+  }
+
+  // The result of firing `e`, with the dirty ghost cleared for every document that left the
+  // instance (evicted, or the instance reopened or trapped).
+  action fire(e: Event): bool = {
+    val r = step(mach, envr, e)
+    all {
+      isEnabled(mach, envr, e),
+      mach' = r.m,
+      envr' = { ...r.env, dirty: r.env.dirty.filter(d =>
+        e.kind != "reopen" and r.m.docs.get(d) != "none" and not(r.cmds.exists(c => c.kind == "Evict" and c.doc == d))) },
+      lastEvent' = e,
+      lastCmds' = r.cmds,
+    }
+  }
+
+  action fireFrom(es: Set[Event]): bool = {
+    nondet e = es.oneOf()
+    fire(e)
+  }
+
+  action anyStep = fireFrom(EVENTS)
+
+  // ---- laws ----
+
+  // S1: nothing is applied unless its commit landed. A token waits to apply or applies only
+  // when its plan's commit landed and it is not lost to a reopen, and a dropped one is only
+  // dropped.
+  val s1AppliedOnlyLanded = SLOTS.forall(r => {
+    val t = mach.enc.get(r)
+    (t.phase == "applyWanted" or t.phase == "applying") implies (envr.landed.get(r) and not(t.lost))
+  })
+  val s1ApplyCommands = lastCmds.forall(c =>
+    c.kind == "ApplyEncrypt" implies (envr.landed.get(c.slot) and not(mach.enc.get(c.slot).lost)))
+  val s1DropOnlyUnlanded = lastCmds.forall(c =>
+    c.kind == "DropEncrypt" implies not(envr.landed.get(c.slot)))
+  val s1 = and { s1AppliedOnlyLanded, s1ApplyCommands, s1DropOnlyUnlanded }
+
+  // S2: a key prepared before a locked operation that moves the epoch never lands after it
+  // (the commit executor refuses it), an apply after an intervening locked operation never
+  // succeeds (keyhive refuses it), and the machine answers a refused apply by evicting the
+  // document.
+  val s2NoStaleLand = not(envr.s2Land)
+  val s2NoStaleApply = not(envr.s2Apply)
+  val s2RefusedApplyEvicts = envr.dirty.forall(d => mach.docs.get(d) == "none" or mach.evictWanted.contains(d))
+  // The epoch an encryption reports is the epoch it was made under, and no token carries one
+  // from the future.
+  val s2EpochNotAhead = SLOTS.forall(r =>
+    mach.enc.get(r).phase == "prepared" implies envr.ep.get(r) <= envr.epoch.get(mach.enc.get(r).doc))
+  val s2 = and { s2NoStaleLand, s2NoStaleApply, s2RefusedApplyEvicts, s2EpochNotAhead }
+
+  // S3: no keyhive call runs while a locked operation is in flight (from the moment it
+  // starts), a locked operation starts only with no call in flight, and the machine issues
+  // no call while one waits.
+  val s3NoCallDuringLocked = mach.act != "none" implies shared(mach) == 0
+  val s3LockStartsIdle = lastCmds.forall(c => c.kind == "AcquireLock" implies shared(mach) == 0)
+  val s3NoCallWhileQueued = lastCmds.forall(c =>
+    (c.kind == "Hydrate" or c.kind == "Encrypt" or c.kind == "Decrypt" or c.kind == "ApplyEncrypt")
+      implies (mach.act == "none" and mach.queued == 0))
+  // Locked operations run one at a time, in a phase their commands name.
+  val s3 = and { s3NoCallDuringLocked, s3LockStartsIdle, s3NoCallWhileQueued }
+
+  // S4 (state part): a token is exactly one of the phases, only a prepared one is ever lost,
+  // and a token is settled once: it is `prepared` until it is settled and never again after
+  // (a settled one is `applyWanted`, `applying` or gone).
+  val s4TokensWellFormed = SLOTS.forall(r => {
+    val t = mach.enc.get(r)
+    and {
+      t.lost implies t.phase == "prepared",
+      (t.phase == "free") implies (t == FREE_TOK and not(envr.landed.get(r)) and envr.ep.get(r) == 0
+                                   and not(envr.stale.get(r))),
+      // an encryption carries an epoch only once it is answered
+      (t.phase == "held" or t.phase == "encrypting") implies not(envr.landed.get(r)),
+    }
+  })
+  val s4 = s4TokensWellFormed
+
+  // S5: after a trap nothing further runs: the machine only ever emits the trap itself, and
+  // the machine is as the trap left it.
+  val s5AfterTrap = mach.trapped implies
+    and {
+      lastCmds.forall(c => c.kind == "Trap"),
+      mach == { ...initM, trapped: true },
+    }
+  val s5 = s5AfterTrap
+  temporal s5Forever = always(mach.trapped implies always(mach.trapped))
+
+  // Safety, all of the above.
+  val safety = and { s1, s2, s3, s4, s5 }
+
+  // ---- fairness and liveness ----
+
+  // Each environment step that answers something in flight or moves a preparation on is
+  // weakly fair, family by family. Requests, hub evictions and the locked operation requests
+  // are the environment's free choices and carry no fairness.
+  pure def ofKinds(ks: Set[str]): Set[Event] = EVENTS.filter(e => ks.contains(e.kind))
+
+  def families: Set[Set[Event]] = {
+    SLOTS.map(r => EVENTS.filter(e =>
+      e.slot == r and (e.kind == "encrypt" or e.kind == "apply" or e.kind == "land"
+                       or e.kind == "settle")))
+      .union(DOCS.map(d => EVENTS.filter(e => e.kind == "hydrate" and e.doc == d)))
+      .union(Set(ofKinds(Set("decrypt"))))
+      .union(Set(ofKinds(Set("lock", "begin", "run", "commit", "rollback", "reopen"))))
+  }
+  // The hub eventually stops evicting. Without this the hub can evict a document each time it
+  // finishes loading and no request for it is ever answered (`liveEncrypt` and `liveDecrypt`
+  // fail with that lasso: README.md). A hub evicts only when another process moved the
+  // document, so a finite number of times, which the replay model's budgets also assume.
+  temporal hubSettles = eventually(always(lastEvent.kind != "evict"))
+
+  temporal fairness = and {
+    families.forall(es => weakFair(fireFrom(es), vars)),
+    hubSettles,
+  }
+
+  // L1: every request is eventually answered, or the boundary is trapped. An encryption is
+  // answered by `Encrypted`, a decryption by `Decrypted`, a locked operation by `Reply`.
+  temporal liveEncryptHolds = SLOTS.forall(r =>
+    always((mach.enc.get(r).phase == "held" or mach.enc.get(r).phase == "encrypting") implies
+      eventually(mach.trapped or (mach.enc.get(r).phase != "held" and mach.enc.get(r).phase != "encrypting"))))
+  temporal liveDecryptHolds =
+    always((mach.dec.phase == "held" or mach.dec.phase == "out") implies
+      eventually(mach.trapped or mach.dec.phase == "free"))
+  temporal liveLockedRepliedHolds =
+    always((mach.queued > 0 or mach.act != "none") implies
+      eventually(mach.trapped or (mach.queued == 0 and mach.act == "none")))
+  // L2: a locked operation requested starts, however many encryptions are asked for.
+  temporal liveLockedStartsHolds =
+    always(mach.queued > 0 implies eventually(mach.trapped or mach.queued == 0))
+  // S4 (liveness part): every prepared token ends: applied or dropped (or lost, which is
+  // dropped by the reopen), its slot free again.
+  temporal liveTokensEndHolds = SLOTS.forall(r =>
+    always((mach.enc.get(r).phase == "prepared" or mach.enc.get(r).phase == "applyWanted"
+            or mach.enc.get(r).phase == "applying") implies
+      eventually(mach.trapped or mach.enc.get(r).phase == "free")))
+  // An evicted document is eventually evicted: the hub's request is honoured.
+  temporal liveEvictsHonouredHolds = DOCS.forall(d =>
+    always(mach.evictWanted.contains(d) implies eventually(mach.trapped or not(mach.evictWanted.contains(d)))))
+
+  // Each property under the fairness assumption: what a TLC run is asked to check.
+  temporal liveEncrypt = fairness implies liveEncryptHolds
+  temporal liveDecrypt = fairness implies liveDecryptHolds
+  temporal liveLockedReplied = fairness implies liveLockedRepliedHolds
+  temporal liveLockedStarts = fairness implies liveLockedStartsHolds
+  temporal liveTokensEnd = fairness implies liveTokensEndHolds
+  temporal liveEvictsHonoured = fairness implies liveEvictsHonouredHolds
+}
+
+// The configurations. `check` is the one TLC verifies; `live` is smaller, for the liveness
+// runs; `graph` is the conformance graph's, without ghosts.
+module check {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = true,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+}
+
+// The liveness configuration: one locked operation and one encryption slot more than it needs
+// to show an encryption racing it, so the liveness runs finish.
+module live {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = true,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+}
+
+// The conformance graphs' configurations, exported by `boundary.py`: two encryptions at once
+// (no decryption), and one encryption beside a decryption.
+module graph {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+}
+
+// Mutants: each turns off one thing the model assumes of its environment, to show the
+// property that depends on it fails without it.
+module mutantNoEpochCheck {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+}
+module mutantApplyAfterRevoke {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+}
+
+module graphDecrypt {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = true,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+}
+
+module mutantQueuedDoesNotBlock {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = false).*
+}
