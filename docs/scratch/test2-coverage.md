@@ -1,5 +1,10 @@
 # test2 coverage ledger
 
+Status: Living ledger of which test2 behaviours big_hive tests cover; first batch (revocation, keyhive_rpc) written.
+Owner: operator + test2 port lane
+Updated: 2026-11-27
+Scope: `src/big_repo/test2` against `src/big_hive`.
+
 One row per catalogue row of `test2-port-catalog.md` (a row is one behaviour, covering the `n`
 test2 tests it names). Columns: id, test2 test(s), the behaviour checked, catalogue destination
 (A acceptance, L law, G generator, P pinned, D drop), and what covers it in big_hive now.
@@ -141,3 +146,14 @@ Counted per catalogue row (108 rows standing for 222 test2 tests). New native te
 - Revocation content heads (RV1's first half) and the CGKA frontier / delegation heads / members snapshot (`harness/keyhive.rs::document_snapshot`): no public observable. Convergence is asserted through `keyhive_events_for` and `agent_access_on`; a snapshot accessor is needed if the simulation wants to compare CGKA state.
 - Wire-level refusal kind (`Unauthorized` vs `NotFound`): invisible through the facade.
 - `BigHive::until_evicted` named in the brief does not exist; nothing here needed it.
+
+## Behaviour differences found (operator to confirm)
+
+- **A revoked reader loses reads of what it already held.** test2 (RV1, RV2) asserted the reader
+  keeps the plaintext it had read before the revocation. In big_hive the hive refuses every read
+  and write of a document the node may no longer read (`Rejected::Unreadable`, Document law 8), so
+  the native tests pin the refusal, and pin "nothing past the revocation reaches the reader's
+  tree" through `doc_head_state().tree_rev` instead. If retaining held plaintext is wanted, it is
+  a design change in the Document, not a test change.
+- A refused write by a revoked editor surfaces as `PlanError::Refused { why: Unreadable }`, not
+  `Denied`: the Document refuses before keyhive is asked to encrypt.

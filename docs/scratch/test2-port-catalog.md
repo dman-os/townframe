@@ -1,5 +1,10 @@
 # test2 port catalogue (big_repo -> big_hive)
 
+Status: Survey; the input to test2-coverage.md.
+Owner: operator + test2 port lane
+Updated: 2026-11-27
+Scope: `src/big_repo/test2` against `src/big_hive`.
+
 Survey of `~/scratch/wt-hub-driver` (read-only). Sources: `docs/scratch/big-hive-runtime.md` (10, 11-13), `big-hive-runtime-inventory.md`, `big-hive-design.md`, `big-repo-test-trim.md`, big_hive module docs, `src/big_node/e2e`.
 
 ## Reading guide
