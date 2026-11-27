@@ -66,7 +66,7 @@ fn encryptions_of_different_documents_run_at_once() {
     let mut sim = Sim::new(1, None);
     sim.encrypt(0);
     sim.encrypt(1);
-    sim.encrypt(3);
+    sim.encrypt(0);
     assert_eq!(sim.kinds(), ["hydrate", "hydrate"], "documents 0 and 1");
     sim.complete_all("hydrate");
     assert_eq!(sim.kinds(), ["encrypt", "encrypt", "encrypt"]);
@@ -451,7 +451,7 @@ fn law_8_an_operation_before_the_deadline_carries_the_refill_and_resets_the_back
 }
 
 #[test]
-fn decryption_hydrates_first_and_answers_the_asker() {
+fn decryption_hydrates_first_and_answers_the_caller() {
     let mut sim = Sim::new(1, None);
     sim.decrypt(1);
     assert_eq!(sim.kinds(), ["hydrate"]);
