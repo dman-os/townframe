@@ -146,6 +146,7 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
+use crate::translate::Directory;
 use crate::translate::Translator;
 
 mod content;
@@ -426,7 +427,18 @@ impl<D: SqliteDb> BigHive<D> {
         // history its bundle does not hold. The machine's configurable depth exists only for its
         // store-less simulation, so a hive overrides it here rather than trusting the config.
         config.hub.document.machine.depth = |id| CountLeadingZeroBytes.to_depth(id);
-        let trees = crate::sedimentree::SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        // A fragment covers only if its author writes the tree's document in the Keyline (the
+        // store's law 1); a tree is told to its keyhive document by the registry.
+        let writers = directory.clone();
+        let trees = crate::sedimentree::SedimentreeStore::new(
+            db.clone(),
+            CountLeadingZeroBytes,
+            move |tree| {
+                writers
+                    .doc_of(tree)
+                    .map(|doc| writers.names(doc).keyhive.into())
+            },
+        );
         let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks);
         let executor = Executor::new(
             trees.clone(),
