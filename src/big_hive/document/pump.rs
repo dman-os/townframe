@@ -2,6 +2,8 @@
 //! commands leave.
 
 use automerge::ReadDoc;
+#[cfg(test)]
+use automerge::transaction::CommitOptions;
 
 use super::*;
 

@@ -865,7 +865,9 @@ where
             Input::Availability { doc, reply } => {
                 let held = self.held(doc).await;
                 // a caller that gave up needs no answer
-                reply.send(self.hub.availability(doc, held)).ok();
+                if reply.send(self.hub.availability(doc, held)).is_err() {
+                    tracing::debug!(doc, "the caller stopped waiting for an availability");
+                }
             }
             Input::Ready { doc, reply } => {
                 self.touched.insert(doc);
@@ -945,14 +947,18 @@ where
                 continue;
             }
             if self.draining {
-                reply.send(Err(Draining)).ok();
+                if reply.send(Err(Draining)).is_err() {
+                    tracing::debug!(doc, "the caller stopped waiting for a draining hub");
+                }
                 continue;
             }
             let ready = touched.contains(&doc)
                 && self.hub.availability(doc, true) == Availability::Ready
                 && self.held(doc).await;
             if ready {
-                reply.send(Ok(())).ok();
+                if reply.send(Ok(())).is_err() {
+                    tracing::debug!(doc, "the caller stopped waiting for a ready document");
+                }
             } else {
                 self.ready.push((doc, reply));
             }
