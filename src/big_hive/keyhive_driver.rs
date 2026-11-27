@@ -438,10 +438,10 @@ impl Handle {
     /// is ending drops, which is how they end when no handle can ask them for anything.
     async fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Input) -> T {
         let (reply, answer) = oneshot::channel();
-        if self.request(make(reply)) {
-            if let Ok(answer) = answer.await {
-                return answer;
-            }
+        if self.request(make(reply))
+            && let Ok(answer) = answer.await
+        {
+            return answer;
         }
         std::future::pending().await
     }
