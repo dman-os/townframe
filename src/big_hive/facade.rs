@@ -58,18 +58,25 @@
 //! - The document is *not* held across the persist for writers' benefit: reads are held while the
 //!   local change is not yet durable, but **remote changes may be applied while a local write is in
 //!   flight** (automerge merges in any order). Code that read the document, awaited, and then wrote
-//!   on the assumption that nothing changed in between must say so in the write (compare the
-//!   heads inside the closure); the write-at-heads and compare-heads checks belong to the write
-//!   API, not here.
+//!   on the assumption that nothing changed in between must say so in the write: write at the
+//!   heads that were read ([`DocEdit::at`]), which is refused if the document does not hold them,
+//!   or compare the heads inside the closure.
 //! - If the persist fails the document is hydrated again from storage, and the write is
 //!   reported failed.
-//! - The closure gets a transaction at the document's *current* heads, not the `&mut Automerge`
+//! - The closure gets a transaction, not the `&mut Automerge` of `big_repo`. It is at the
+//!   document's *current* heads unless the write names others ([`DocEdit::at`]), and the commit
+//!   takes the options the write names ([`DocEdit::commit_with`]: the message and time that
+//!   are part of the change).
+//! - A failure of the caller's own is typed: a closure returns it as
+//!   [`OpError::Typed`](crate::document::OpError::Typed) and [`BigDocHandle::edit`] hands it back,
+//!   as the caller's `E`, in the error ([`Rejected::Aborted`]).
 //!   of `big_repo`, so it cannot pin a transaction to older heads.
 //! - Writes of several documents at once are held by a handle-level lock over N documents in a
 //!   consistent order, over the same path (`HubHandle::submit`) that every single-document write
 //!   takes with N = 1.
 
 use std::any::Any;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::task::Context;
@@ -115,7 +122,6 @@ use crate::coordinator;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
-use crate::document::Edit;
 use crate::document::Rejected;
 use crate::document::Work;
 use crate::document::driver::DocumentHandle;
@@ -148,6 +154,9 @@ use net::Peers;
 pub use content::Backoff;
 pub use content::PeerRpc;
 pub use net::NetError;
+mod edit;
+
+pub use edit::DocEdit;
 
 pub use crate::document::driver::Notified;
 
@@ -185,6 +194,33 @@ pub struct Config {
     pub keyhive: crate::keyhive_driver::Config,
     /// How fast the content path retries a part pull or a tree pull that failed.
     pub backoff: Backoff,
+    /// The automerge actor each document is written under, which the embedder chooses: big_cabinet
+    /// uses its node key and a tag of the document id, so that its attribution gate can read the
+    /// node back out of a change. It must be the same every time it is asked for one document
+    /// and at least [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes long, and no two nodes may give the
+    /// same actor to writers of one document, which naming the node in it ensures. The hive uses
+    /// it for every machine of the document, so a document's actors do not pile up as it is
+    /// evicted and loaded; after a commit whose outcome is unknown it derives another from it
+    /// that keeps all but the last [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes (hub law 12). `None` is an
+    /// actor unique to this process.
+    pub actor_base: Option<ActorBase>,
+}
+
+/// The embedder's choice of base actor for a document, by the document's keyhive id
+/// ([`Config::actor_base`]).
+#[derive(Clone)]
+pub struct ActorBase(Arc<dyn Fn(DocumentId) -> automerge::ActorId + Send + Sync>);
+
+impl ActorBase {
+    pub fn new(base: impl Fn(DocumentId) -> automerge::ActorId + Send + Sync + 'static) -> Self {
+        Self(Arc::new(base))
+    }
+}
+
+impl std::fmt::Debug for ActorBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActorBase(..)")
+    }
 }
 
 impl Config {
@@ -195,6 +231,7 @@ impl Config {
             coordinator: Default::default(),
             keyhive: Default::default(),
             backoff: Backoff::default(),
+            actor_base: None,
         }
     }
 }
@@ -293,6 +330,10 @@ pub struct BigHive<D: SqliteDb> {
     peers: Peers<D>,
     directory: DocDirectory<D>,
     us: Identifier,
+    /// The running Document loops, which [`BigHive::until_evicted`] watches.
+    registry: Arc<Registry<Output>>,
+    #[cfg(test)]
+    db: D,
     loops: Loops,
     backend: Arc<Backend<D>>,
 }
@@ -415,8 +456,23 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive.clone(),
             us,
         ));
+        let mut hub_config = config.hub;
+        if let Some(ActorBase(base)) = config.actor_base {
+            assert!(
+                hub_config.hub.actor_base.is_none(),
+                "the hive's actor base is the facade's: the Hub's is set from it"
+            );
+            let directory = directory.clone();
+            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
+                base(
+                    directory
+                        .keyhive_of(doc)
+                        .expect("a document the Hub starts is registered"),
+                )
+            }));
+        }
         let (hub, hub_loop) = HubHandle::start(
-            config.hub,
+            hub_config,
             clock,
             Arc::clone(&backend),
             cipher,
@@ -426,7 +482,7 @@ impl<D: SqliteDb> BigHive<D> {
             documents.clone(),
             DocumentHandle::start,
             plans,
-            registry,
+            Arc::clone(&registry),
         )
         .await;
 
@@ -446,6 +502,9 @@ impl<D: SqliteDb> BigHive<D> {
             peers,
             directory,
             us,
+            registry,
+            #[cfg(test)]
+            db,
             loops: Loops {
                 stop_pump,
                 pump,
@@ -457,6 +516,17 @@ impl<D: SqliteDb> BigHive<D> {
             },
             backend,
         })
+    }
+
+    /// Wait until no document is loaded: every handle is dropped and every machine has gone idle
+    /// for its idle TTL (and the Hub's `interest_grace` has passed) and
+    /// been stopped. This is how a caller tells that the next read or write of a document
+    /// hydrates it again from storage, as a test of eviction needs to, and what quiescence
+    /// means for the hive. The Hub does not announce a stop, so this polls the running set.
+    pub async fn until_evicted(&self) {
+        while self.registry.running() > 0 {
+            n0_future::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
     }
 
     /// Stop the hive in the reverse of the order it was started, and wait for every loop to end.
@@ -824,16 +894,16 @@ impl<D: SqliteDb> BigDocHandle<D> {
     }
 
     /// Run `operation` in a transaction on the live document and commit it, answered once the
-    /// change is durable. This goes through the hive's one write path
-    /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
+    /// change is durable: [`BigDocHandle::edit`] of a [`DocEdit::plain`] write, at the document's
+    /// current heads and with the default commit options.
     ///
     /// **Not `big_repo`'s `with_document`.** That ran under a synchronous lock the caller held for
     /// the whole call. This does not: the closure runs on the document's loop and sees one
     /// consistent document while it runs, but remote changes may be applied between it and
-    /// its persist (see the [module docs](self)), the transaction is at the document's current
-    /// heads, and a refused or failed write is an error value. A closure that needs the document
-    /// unchanged since an earlier read has to check the heads itself.
-    pub async fn with_document<R, F>(&self, operation: F) -> Result<R, PlanError<Output>>
+    /// its persist (see the [module docs](self)), and a refused or failed write is an error value.
+    /// A closure that needs the document unchanged since an earlier read has to check the heads
+    /// itself, or write at them ([`DocEdit::at`]).
+    pub async fn with_document<R, F>(&self, operation: F) -> Result<R, PlanError<Infallible>>
     where
         R: Send + 'static,
         F: FnOnce(
@@ -842,13 +912,36 @@ impl<D: SqliteDb> BigDocHandle<D> {
             + Send
             + 'static,
     {
-        let work = Work::Op(Edit::new(move |tx| Ok(Box::new(operation(tx)?) as Output)));
+        self.edit(DocEdit::plain(operation)).await
+    }
+
+    /// Make `edit` on the live document and commit it, answered once the change is durable.
+    /// This goes through the hive's one write path
+    /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
+    ///
+    /// A failure the closure gave as [`OpError::Typed`](crate::document::OpError::Typed) comes back as the caller's own `E`, in
+    /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
+    /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
+    /// [module docs](self) on what a write is now.
+    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E>>
+    where
+        R: Send + 'static,
+        E: Send + 'static,
+    {
+        let work = Work::Op(edit.erase());
         let mut answer = self
             .hive
             .hub
             .submit(vec![(self.doc, work)])
             .await
-            .expect("the hive cannot drain while a handle is held")?;
+            .expect("the hive cannot drain while a handle is held")
+            .map_err(|error| {
+                error.map_aborted(|typed| {
+                    *typed
+                        .downcast::<E>()
+                        .expect("a typed failure is the edit's own")
+                })
+            })?;
         let (doc, out) = answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, self.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
