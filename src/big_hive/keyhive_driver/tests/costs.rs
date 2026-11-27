@@ -8,6 +8,7 @@ use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
 
 use super::keys::joined;
+use super::world::DOC;
 use super::world::World;
 use super::world::driven;
 use super::world::introduction;
@@ -48,4 +49,40 @@ async fn a_locked_operation_writes_only_the_key_pairs_keyhive_made_during_it() {
     let added = world.hive.prekeys().await - before;
     assert!(added > 0, "the refills made keys");
     assert_eq!(world.hive.key_pairs_put.load(Ordering::SeqCst), added);
+}
+
+#[tokio::test]
+async fn a_membership_change_works_out_the_readers_of_the_document_it_touches_only() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        handle.ingest(8, &intro).await.unwrap();
+        // many documents are named, and none of them is the one the change is about
+        for named in 0..20 {
+            let other = scene
+                .founder
+                .generate_doc(vec![], nonempty::nonempty![[0; 32]])
+                .await
+                .expect("the founder founds a document");
+            handle.name_doc(DOC + 1 + named, other);
+        }
+        let before = world.hive.readers_computed.load(Ordering::SeqCst);
+        handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(scene.doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        // the one document it touches, once before and once after: not once per named document
+        assert_eq!(
+            world.hive.readers_computed.load(Ordering::SeqCst) - before,
+            2
+        );
+    })
+    .await;
 }
