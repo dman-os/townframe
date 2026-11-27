@@ -77,6 +77,8 @@ pub(super) use ops::Op;
 type Out = u64;
 type Session = (u8, u8);
 
+/// What the simulated embedder claims in every actor (law 12).
+pub(super) const ACTOR_PREFIX: [u8; 3] = [0xca, 0xb1, 0x7e];
 pub(super) const DOCS: usize = 3;
 pub(super) const PEERS: u8 = 2;
 pub(super) const PRINCIPALS: u8 = 3;
@@ -86,6 +88,7 @@ pub(super) fn config() -> Config {
         catch_up: 2,
         window: 2,
         interest_grace: Duration::from_secs(30),
+        actor_prefix: ACTOR_PREFIX.to_vec(),
         sessions: session::Config {
             grace: Duration::from_secs(20),
             per_peer: 2,
@@ -379,6 +382,7 @@ impl Sim {
     }
 
     fn start(&mut self, doc: usize, generation: u64, actor: ActorId) {
+        assert_actor_claims(&actor);
         assert!(!self.machines.contains_key(&doc), "doc {doc}: two machines");
         let last = self.last_generation.insert(doc, generation).unwrap_or(0);
         assert!(generation > last, "doc {doc}: a generation was reused");
@@ -833,4 +837,15 @@ fn boot(cursor: Rev, boots: u8) -> Boot {
     nonce[0] = boots;
     nonce[1] = 0x5a;
     Boot { cursor, nonce }
+}
+
+/// Law 12: every actor starts with the embedder's prefix, and what follows it is the Hub's
+/// suffix, so the claim is recoverable and the rest still keeps actors apart.
+fn assert_actor_claims(actor: &ActorId) {
+    let bytes = actor.to_bytes();
+    assert!(
+        bytes.starts_with(&ACTOR_PREFIX),
+        "an actor does not carry the embedder's prefix"
+    );
+    assert_eq!(bytes.len(), ACTOR_PREFIX.len() + ACTOR_SUFFIX);
 }

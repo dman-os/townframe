@@ -524,6 +524,80 @@ fn demand_keeps_a_document_running_until_it_is_idle_past_its_ttl_and_a_later_dem
     });
 }
 
+/// The hex of the actor of every change in the document, oldest first.
+fn actors() -> ReadOp<Out> {
+    Box::new(|doc| {
+        Some(
+            doc.get_changes(&[])
+                .iter()
+                .map(|change| {
+                    change
+                        .actor_id()
+                        .to_bytes()
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    })
+}
+
+#[test]
+fn every_actor_a_hive_writes_under_starts_with_the_embedders_prefix_and_no_two_machines_share_one()
+{
+    local(async {
+        let mut config = quick_ttl();
+        config.hub.actor_prefix = vec![0xca, 0xb1, 0x7e];
+        let world = HubWorld::new(config).await;
+        world.enroll(0).await;
+
+        // two machines of one document, each writing once
+        for key in ["a", "b"] {
+            let held = world.hub.open(0).await.unwrap();
+            let handle = held.document().open().await;
+            held.document()
+                .write(handle, put(key, "v"))
+                .await
+                .expect("the write commits");
+            held.document().close(handle);
+            drop(held);
+            world.stopped(0).await;
+        }
+
+        let held = world.hub.open(0).await.unwrap();
+        let handle = held.document().open().await;
+        let seen = held
+            .document()
+            .read(handle, actors())
+            .await
+            .unwrap()
+            .unwrap();
+        let actors: Vec<&str> = seen.split(',').collect();
+        assert_eq!(actors.len(), 2);
+        for actor in &actors {
+            assert!(
+                actor.starts_with("cab17e"),
+                "the actor carries the prefix: {actor}"
+            );
+            assert_eq!(
+                actor.len(),
+                2 * (3 + crate::hub::ACTOR_SUFFIX),
+                "and then only the Hub's suffix"
+            );
+        }
+        assert_ne!(
+            actors[0], actors[1],
+            "a new machine writes under a new actor"
+        );
+
+        held.document().close(handle);
+        drop(held);
+        world.finish().await;
+    });
+}
+
 #[test]
 fn a_plan_across_two_documents_lands_through_the_router() {
     local(async {

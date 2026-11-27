@@ -540,3 +540,38 @@ fn law_12_every_machine_and_every_request_gets_a_fresh_actor() {
     };
     assert!(!distinct.contains(actor.to_bytes()));
 }
+
+#[test]
+fn law_12_every_actor_starts_with_the_embedders_prefix_and_the_suffix_keeps_them_apart() {
+    let now = Instant::now();
+    let mut h = hub_with(Config {
+        actor_prefix: vec![0xca, 0xb1],
+        ..Config::default()
+    });
+    h.demand(1).unwrap();
+    h.demand(2).unwrap();
+    let g1 = h.doc(1).generation.unwrap();
+    h.reported(1, g1, Report::NeedsActor { call: 9 });
+    let mut actors = vec![];
+    for command in flush(&mut h, now) {
+        match command {
+            Command::StartDocument { actor, .. }
+            | Command::ToDocument {
+                input: ToDoc::ActorAssigned { actor, .. },
+                ..
+            } => actors.push(actor.to_bytes().to_vec()),
+            _ => {}
+        }
+    }
+    assert_eq!(actors.len(), 3);
+    for actor in &actors {
+        assert_eq!(&actor[..2], [0xca, 0xb1]);
+        assert_eq!(actor.len(), 2 + crate::hub::ACTOR_SUFFIX);
+    }
+    let distinct: std::collections::BTreeSet<_> = actors.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        3,
+        "the prefix is shared, the actors are not"
+    );
+}
