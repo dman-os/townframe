@@ -182,7 +182,7 @@ async fn a_revocation_stops_what_b_may_pull() {
     let part = big_automata::PartKey::new(&b.local_peer_id().to_bytes());
     use big_automata::part_store::PartStoreRead as _;
     assert_eq!(
-        a.serving().member_count(&part).await.unwrap(),
+        a.node().part_store().member_count(&part).await.unwrap(),
         0,
         "b's part holds nothing of the document after the revocation"
     );

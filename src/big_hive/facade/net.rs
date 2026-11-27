@@ -1,18 +1,37 @@
-//! The hive's peers: a subduction node over the hive's stores, the keyhive protocol running on it
+//! The hive's serving nodes: a subduction node over the hive's stores, the keyhive protocol running on it
 //! over the one keyhive instance the driver owns, and the Hub's keyhive rounds ([`NetRounds`])
 //! that drive the protocol.
 //!
+//! # Opening a hive is not serving it
+//!
+//! [`BigHive::open`] starts no node: a hive opened and never served reads, writes and queries its
+//! own documents with no network, no identity beyond its keyhive individual, no rounds and no peers
+//! (a checkout that is not the one that syncs, in the words of the multiprocessing entry of the
+//! dev log). A node is a separate start with its own shutdown, over the one store and Keyline
+//! graph, and each runs on an endpoint of its own: **never more than one node identity on one
+//! endpoint**.
+//!
+//! - [`BigHive::serve`] is the node of the hive's own identity, the keyhive individual it reads and
+//!   writes as ([`Config::identity_seed`](crate::Config::identity_seed)), whose key is also the
+//!   subduction principal its sessions sign as. It runs everything below: the keyhive rounds, the
+//!   content path and the Hub's peering and standing.
+//! - [`BigHive::serve_relay`] is a node of a serving-only identity: a signing key and Keyline
+//!   standing, no keyhive secrets, so no rounds, no pulls and no Hub peering (it pulls nothing).
+//!   It answers sedimentree fetches addressed to it from the shared stores, when the requestor and
+//!   it both hold [`serves`](crate::sync::serves)-level standing over the document. Any number run
+//!   at once.
+//!
 //! # What the embedder brings: a transport, at connect and accept only
 //!
-//! [`BigHive::connect`] and [`BigHive::accept`] take one byte transport (subduction's
+//! [`ServingNode::connect`] and [`ServingNode::accept`] (and [`RelayNode::accept`]) take one byte transport (subduction's
 //! `Transport`) already open to the peer, run subduction's signed handshake over it as the node's
 //! principal, and make the result a session. Nothing else of the hive names a transport: it is
 //! erased there ([`Link`]) so the hive, its handler stack and its handles stay one type whatever
 //! the embedder connects over (iroh, a websocket, an in-process channel in tests).
 //!
-//! # One node, one handler stack
+//! # One handler stack
 //!
-//! The node is `SubductionBuilder::build_composed` over the hive's sedimentree store, served by
+//! The hive's own node is `SubductionBuilder::build_composed` over the hive's sedimentree store, served by
 //! [`KeylinePolicy`], with a [`WireHandler`] of three families: sync, keyhive and ephemeral. The
 //! hive speaks the first two; the third is [`Ignore`], so a peer that sends an ephemeral frame
 //! gets no answer. The keyhive handler runs the fork's `KeyhiveProtocol` over [`Access`], the
@@ -64,6 +83,7 @@ use big_automata_sqlite::SqlitePartStore;
 use dupe::Dupe;
 use future_form::Sendable;
 use futures::FutureExt;
+use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use futures::stream::AbortHandle;
 use keyhive_core::contact_card::ContactCard;
@@ -95,6 +115,7 @@ use subduction_crypto::nonce::Nonce;
 use subduction_crypto::signer::memory::MemorySigner as SubductionSigner;
 use subduction_ephemeral::message::EphemeralMessage;
 use subduction_keyhive::KeyhiveAccess;
+use subduction_keyhive::KeyhiveMessage;
 use subduction_keyhive::KeyhivePeerId;
 use subduction_keyhive::MessageOutcome;
 use subduction_keyhive::NoStorage;
@@ -113,6 +134,8 @@ use crate::hub::driver::HubHandle;
 use crate::hub::driver::Network;
 use crate::hub::driver::Peering;
 use crate::hub::driver::Rounds;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
@@ -244,7 +267,7 @@ impl Handshake<Sendable> for Hand {
 
 /// Spawns what the node runs in the background (message dispatch, requests in flight).
 #[derive(Clone, Copy, Default)]
-pub(super) struct NodeSpawn;
+pub(crate) struct NodeSpawn;
 
 impl Spawn<Sendable> for NodeSpawn {
     fn spawn(&self, fut: BoxFuture<'static, ()>) -> AbortHandle {
@@ -274,6 +297,17 @@ type Composed<D> = WireHandler<
 type Stack<D> = Hooked<Composed<D>>;
 pub(super) type Node<D> =
     Subduction<'static, Sendable, Effects<D>, Conn, Stack<D>, CountLeadingZeroBytes>;
+
+/// What a serving-only identity's node runs: the same envelope as the hive's own, with the sync
+/// family answered and the keyhive and ephemeral families dropped (it holds no keyhive secrets to
+/// sign a round with, and publishes nothing).
+type RelayStack<D> = WireHandler<
+    Shared<SyncHandler<Sendable, Effects<D>, Conn, CountLeadingZeroBytes>>,
+    Ignore<KeyhiveMessage>,
+    Ignore<EphemeralMessage>,
+>;
+type RelayInner<D> =
+    Subduction<'static, Sendable, Effects<D>, Conn, RelayStack<D>, CountLeadingZeroBytes>;
 
 /// The handler stack with a report of each session subduction drops, to the notice pump.
 pub(super) struct Hooked<H> {
@@ -447,17 +481,97 @@ impl Rounds<PeerId> for NetRounds {
     }
 }
 
-/// The Hub's network over the node's connections. The embedder makes them ([`BigHive::connect`]), so
+/// What the hive's network-facing parts (the Hub's [`Network`] and [`Rounds`], and the notice
+/// pump's forwarding) reach the running node through. A hive opens with no node and the slot
+/// empty, which is a hive with no peers: nothing is connected, a dial is refused, a round fails,
+/// and what the keyhive driver would tell a node has no one to be told to. A node that serves
+/// the hive's own identity ([`BigHive::serve`](super::BigHive::serve)) fills it and empties it
+/// when it shuts down.
+pub(super) struct Slot<D: SqliteDb>(Mutex<Option<Active<D>>>);
+
+/// What the hive's parts reach of the node that is running.
+struct Active<D: SqliteDb> {
+    node: Arc<Node<D>>,
+    rounds: Arc<NetRounds>,
+    /// What the keyhive driver told the hive that the node follows: the node's own pump reads it.
+    events: async_channel::Sender<Event>,
+}
+
+/// What the keyhive driver tells the node of.
+pub(super) enum Event {
+    /// The documents whose key epoch or readers moved: who may serve them may have changed.
+    Standing(Vec<DocId>),
+    /// Events were committed that the peer of the session may be interested in.
+    Notified(SessionId),
+}
+
+impl<D: SqliteDb> Slot<D> {
+    pub(super) fn empty() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(None)))
+    }
+
+    fn fill(&self, active: Active<D>) {
+        let previous = self
+            .0
+            .lock()
+            .expect("never held across a panic")
+            .replace(active);
+        assert!(
+            previous.is_none(),
+            "the hive's own identity serves on one node at a time: shut the running one down first"
+        );
+    }
+
+    fn empty_out(&self) {
+        self.0
+            .lock()
+            .expect("never held across a panic")
+            .take()
+            .expect("the node that empties the slot filled it");
+    }
+
+    /// Tell the running node, if any. The channel is unbounded and the node's pump holds its
+    /// receiver until the node has emptied the slot, which is done under this lock, so the send
+    /// cannot find it closed.
+    pub(super) fn tell(&self, event: Event) {
+        if let Some(active) = self.0.lock().expect("never held across a panic").as_ref() {
+            active
+                .events
+                .try_send(event)
+                .expect("the node's pump holds the receiver while the slot is filled");
+        }
+    }
+
+    fn node(&self) -> Option<Arc<Node<D>>> {
+        self.0
+            .lock()
+            .expect("never held across a panic")
+            .as_ref()
+            .map(|active| Arc::clone(&active.node))
+    }
+
+    fn rounds(&self) -> Option<Arc<NetRounds>> {
+        self.0
+            .lock()
+            .expect("never held across a panic")
+            .as_ref()
+            .map(|active| Arc::clone(&active.rounds))
+    }
+}
+
+/// The Hub's network over the node's connections. The embedder makes them ([`ServingNode::connect`]), so
 /// a session the Hub dials is open when its connection is, and one the Hub closes is only the Hub
 /// letting go of it: the connection is the embedder's, carries the keyhive protocol, and ends when
-/// the peer is lost or the hive stops. Routes are subsumed by the part route the connection starts.
-pub(super) struct Connections<D: SqliteDb>(pub(super) Peers<D>);
+/// the peer is lost or the node stops. Routes are subsumed by the part route the connection starts.
+/// With no node running there is no session to dial.
+pub(super) struct Connections<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 
 impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
     async fn dial(&self, peer: PeerId, principal: PeerId) -> bool {
-        self.0
-            .node
-            .get_connection(&Session::new(peer, principal))
+        let Some(node) = self.0.node() else {
+            return false;
+        };
+        node.get_connection(&Session::new(peer, principal))
             .await
             .is_some()
     }
@@ -468,6 +582,18 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
     fn add_route(&self, _: DocId, _: PeerId, _: PeerId) {}
 
     fn remove_route(&self, _: DocId, _: PeerId, _: PeerId) {}
+}
+
+/// The Hub's rounds, run by whichever node is running; none is a failed round.
+pub(super) struct SlotRounds<D: SqliteDb>(pub(super) Arc<Slot<D>>);
+
+impl<D: SqliteDb> Rounds<PeerId> for SlotRounds<D> {
+    async fn round(&self, peer: PeerId) -> Outcome<u64> {
+        match self.0.rounds() {
+            Some(rounds) => rounds.round(peer).await,
+            None => Outcome::Failed,
+        }
+    }
 }
 
 /// What the hive keeps of its node: enough to make a connection a session, and to follow one
@@ -504,10 +630,23 @@ impl<D: SqliteDb> Clone for Peers<D> {
     }
 }
 
-/// The node's own tasks, which end when it is shut down.
-pub(super) struct NodeTasks {
-    listener: n0_future::task::JoinHandle<()>,
-    manager: n0_future::task::JoinHandle<()>,
+/// A node's own tasks, which end when it is shut down.
+pub(super) struct NodeTasks(Vec<n0_future::task::JoinHandle<()>>);
+
+impl NodeTasks {
+    /// Run a node's listener and its connection manager, which both end when it shuts down.
+    fn spawn(
+        &mut self,
+        listener: impl Future<Output = Result<(), impl fmt::Debug>> + Send + 'static,
+        manager: impl Future<Output = Result<(), impl fmt::Debug>> + Send + 'static,
+    ) {
+        self.0.push(n0_future::task::spawn(async move {
+            listener.await.expect("the node's listener ended cleanly");
+        }));
+        self.0.push(n0_future::task::spawn(async move {
+            manager.await.expect("the node's manager ended cleanly");
+        }));
+    }
 }
 
 impl<D: SqliteDb> Peers<D> {
@@ -563,14 +702,8 @@ impl<D: SqliteDb> Peers<D> {
                     keyhive_handler,
                 )
             });
-        let tasks = NodeTasks {
-            listener: n0_future::task::spawn(async move {
-                listener.await.expect("the node's listener ended cleanly");
-            }),
-            manager: n0_future::task::spawn(async move {
-                manager.await.expect("the node's manager ended cleanly");
-            }),
-        };
+        let mut tasks = NodeTasks(Vec::new());
+        tasks.spawn(listener, manager);
         let (content, release) = Content::start(
             db.clone(),
             parts.clone(),
@@ -606,17 +739,6 @@ impl<D: SqliteDb> Peers<D> {
             tasks,
             lost_rx,
         )
-    }
-
-    /// The part store a peer pulls from.
-    pub(super) fn serving(&self) -> SqlitePartStore<D> {
-        self.parts.clone()
-    }
-
-    /// Our own contact card, as a peer would take it.
-    pub(super) async fn contact_card(&self) -> ContactCard {
-        ContactCard::from_bytes(&self.access.contact_card().await)
-            .expect("our own contact card decodes")
     }
 
     /// Make `authenticated` a session: open the keyhive session before the node can deliver a
@@ -740,22 +862,43 @@ impl<D: SqliteDb> Peers<D> {
             tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
         }
         self.node.shutdown();
-        tasks
-            .listener
-            .await
-            .expect("the listener task ended cleanly");
-        tasks.manager.await.expect("the manager task ended cleanly");
+        for task in tasks.0 {
+            task.await.expect("a node task ended cleanly");
+        }
+    }
+}
+
+#[cfg(test)]
+impl<D: SqliteDb> BigHive<D> {
+    /// The sedimentree the hive keeps `doc` in.
+    pub(crate) fn tree_of(
+        &self,
+        doc: keyhive_core::principal::document::id::DocumentId,
+    ) -> SedimentreeId {
+        let doc = self
+            .directory
+            .lookup(doc)
+            .expect("the hive holds the document");
+        self.directory.names(doc).tree
     }
 }
 
 impl<D: SqliteDb> BigHive<D> {
     /// Our contact card, which a peer takes ([`receive_keyhive_contact_card`]) before it can
     /// give us access to anything or run a keyhive round with us. Handing it over is the
-    /// embedder's.
+    /// embedder's. It is the hive's own, and needs no node.
     ///
     /// [`receive_keyhive_contact_card`]: Self::receive_keyhive_contact_card
     pub async fn local_keyhive_contact_card(&self) -> ContactCard {
-        self.peers.contact_card().await
+        let Served::ContactCard(card) = self
+            .keyhive
+            .serve(ServeRequest::ContactCard)
+            .await
+            .expect("keyhive serves")
+        else {
+            panic!("ContactCard answers ContactCard");
+        };
+        ContactCard::from_bytes(&card).expect("our own contact card decodes")
     }
 
     /// Take a peer's contact card, durably, whether or not the peer is connected. Keyhive rounds
@@ -767,10 +910,193 @@ impl<D: SqliteDb> BigHive<D> {
         self.keyhive.receive_contact_card(OUT_OF_BAND, card).await
     }
 
+    /// The power `agent` effectively holds over `resource` (a document or group, by its
+    /// identifier) in this hive's keyhive, through every path (direct, group, document), with
+    /// revocations counted: `None` if it holds none. A public observable of what this hive has
+    /// learned, `big_repo`'s `agent_access_on`.
+    pub async fn agent_access_on(&self, agent: Identifier, resource: Identifier) -> Option<Power> {
+        self.keyline
+            .effective_powers(agent, &[resource])
+            .await
+            .expect("Keyline answers an effective power")
+            .remove(0)
+    }
+
+    /// Start a node that serves as the hive's own identity: the keyhive individual it reads and
+    /// writes as, whose key is also the subduction principal its sessions sign as. It runs the
+    /// subduction node, the keyhive rounds, the content path and the Hub's peering and standing,
+    /// over this hive's stores. At most one runs at a time.
+    ///
+    /// A hive opened and never served has no network at all: it reads, writes and queries its
+    /// own documents.
+    pub async fn serve(self: &Arc<Self>) -> ServingNode<D> {
+        let signer = SubductionSigner::from_bytes(&self.identity_seed);
+        let (peers, rounds, tasks, lost) = Peers::start(
+            signer,
+            self.db.clone(),
+            self.parts.clone(),
+            Arc::clone(&self.clock),
+            self.backoff,
+            self.trees.clone(),
+            self.directory.clone(),
+            self.keyhive.clone(),
+            Arc::clone(&self.members),
+        )
+        .await;
+        let (events_tx, events) = async_channel::unbounded();
+        self.slot.fill(Active {
+            node: Arc::clone(&peers.node),
+            rounds: Arc::new(rounds),
+            events: events_tx,
+        });
+        let (stop_pump, stopped) = oneshot::channel();
+        let pump = n0_future::task::spawn(node_pump(
+            self.hub.clone(),
+            peers.clone(),
+            events,
+            lost,
+            stopped,
+        ));
+        ServingNode {
+            hive: Arc::clone(self),
+            peers,
+            tasks,
+            stop_pump,
+            pump,
+        }
+    }
+
+    /// Start a node that serves as a **serving-only identity**: an identity of its own,
+    /// `identity_seed`, that holds a signing key and standing in Keyline and nothing else. It has no
+    /// keyhive secrets, so it decrypts nothing and hydrates no document; it only answers the
+    /// sedimentree fetches addressed to it, from the hive's shared stores, and it serves a
+    /// document only if both the requestor and this identity hold at least
+    /// [`Relay`](keyline::power::Power::Relay) over it ([`KeylinePolicy`](crate::sync::KeylinePolicy)).
+    ///
+    /// Other principals delegate to it by its contact card ([`RelayNode::contact_card`]). Any
+    /// number run at once, beside the hive's own node or without it, each on its own endpoint.
+    pub async fn serve_relay(&self, identity_seed: [u8; 32]) -> RelayNode<D> {
+        let signer = SubductionSigner::from_bytes(&identity_seed);
+        let local = Identifier::from_bytes(*PeerId::from(signer.verifying_key()).as_bytes())
+            .expect("a signing key is a valid identifier");
+        let mut tasks = NodeTasks(Vec::new());
+        let (node, listener, manager, ()) = SubductionBuilder::new()
+            .signer(signer.clone())
+            .storage(
+                self.trees.clone(),
+                Arc::new(
+                    KeylinePolicy::new(
+                        keyline_sqlite::SqliteKeyline::new(self.db.clone()),
+                        self.directory.clone(),
+                    )
+                    .serving_as(local),
+                ),
+            )
+            .minimized_tree_store(self.trees.clone())
+            .spawner(NodeSpawn)
+            .timer(Timer)
+            .build_composed::<Sendable, Conn, RelayStack<D>, _>(|sync| {
+                (
+                    Arc::new(WireHandler::new(Shared(sync), Ignore::new(), Ignore::new())),
+                    (),
+                )
+            });
+        tasks.spawn(listener, manager);
+        let card = serving_card(&identity_seed).await;
+        RelayNode {
+            signer,
+            card,
+            node,
+            tasks,
+        }
+    }
+}
+
+/// A contact card for a serving-only identity: the signed prekey operation that makes the identity
+/// a known agent to a hive that takes it, so that it can be delegated to. The prekey's secret is
+/// generated and dropped here, so the card carries a key nobody holds: the identity holds no
+/// keyhive secrets, and a delegation of `Read` to it would add a leaf to a CGKA group that
+/// nothing can decrypt for. Only delegate [`Relay`](keyline::power::Power::Relay) to it, which
+/// keyhive does not add to a CGKA group (it adds the readers, `Read` and above).
+pub(crate) async fn serving_card(seed: &[u8; 32]) -> ContactCard {
+    let signer =
+        keyhive_crypto::signer::memory::MemorySigner(ed25519_dalek::SigningKey::from_bytes(seed));
+    let share_key =
+        keyhive_crypto::share_key::ShareSecretKey::generate(&mut rand08::rngs::OsRng).share_key();
+    let op = keyhive_crypto::verified::Verified::sign::<Sendable, _>(
+        &keyhive_core::principal::individual::op::add_key::AddKeyOp { share_key },
+        &signer,
+    )
+    .await
+    .expect("a memory signer signs");
+    ContactCard::from(keyhive_core::principal::individual::op::KeyOp::Add(op))
+}
+
+/// What a node that serves as the hive's own identity reads: the keyhive driver's word of what
+/// moved, and the sessions subduction drops, until it is told to stop.
+async fn node_pump<D: SqliteDb>(
+    hub: HubHandle<super::Output, PeerId, PeerId>,
+    peers: Peers<D>,
+    events: async_channel::Receiver<Event>,
+    lost: async_channel::Receiver<Session>,
+    stopped: oneshot::Receiver<()>,
+) -> NodePumped {
+    let mut stopped = stopped.fuse();
+    loop {
+        futures::select! {
+            event = events.recv().fuse() => match event.expect("the slot holds the sender until the pump has stopped") {
+                Event::Standing(docs) => peers.standing(&hub, &docs).await,
+                Event::Notified(session) => peers.notified(&hub, session),
+            },
+            session = lost.recv().fuse() => {
+                peers.lost(&hub, session.expect("the node outlives the pump")).await
+            },
+            stopped = stopped => {
+                stopped.expect("the node outlives the pump");
+                return NodePumped { events, lost };
+            }
+        }
+    }
+}
+
+/// What the node's pump read from, handed back when it stops so that nothing is dropped before
+/// the node's connections have ended.
+struct NodePumped {
+    #[expect(
+        dead_code,
+        reason = "held so the slot's sender finds it open until the node stops"
+    )]
+    events: async_channel::Receiver<Event>,
+    #[expect(
+        dead_code,
+        reason = "held so the node's loss reports find it open until the node stops"
+    )]
+    lost: async_channel::Receiver<Session>,
+}
+
+/// A node serving as the hive's own identity ([`BigHive::serve`]): its endpoint. The embedder
+/// makes the transports ([`connect`](Self::connect), [`accept`](Self::accept)) and the node makes
+/// them sessions. Stop it with [`shutdown`](Self::shutdown) before the hive.
+pub struct ServingNode<D: SqliteDb> {
+    hive: Arc<BigHive<D>>,
+    peers: Peers<D>,
+    tasks: NodeTasks,
+    stop_pump: oneshot::Sender<()>,
+    pump: n0_future::task::JoinHandle<NodePumped>,
+}
+
+impl<D: SqliteDb> ServingNode<D> {
+    /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
+    /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
+    /// parts from.
+    pub fn part_store(&self) -> SqlitePartStore<D> {
+        self.peers.parts.clone()
+    }
+
     /// Dial `peer` over `transport`, an open byte transport to it: sign the handshake as this node
     /// and, if `peer` is who answers, make the connection a session. Returns the peer. The Hub
     /// then runs the keyhive round with it, which needs its contact card
-    /// ([`receive_keyhive_contact_card`](Self::receive_keyhive_contact_card)).
+    /// ([`receive_keyhive_contact_card`](BigHive::receive_keyhive_contact_card)).
     pub async fn connect<T>(
         &self,
         transport: T,
@@ -794,7 +1120,7 @@ impl<D: SqliteDb> BigHive<D> {
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
         let peer = self
             .peers
-            .established(&self.hub, authenticated, Arc::new(rpc))
+            .established(&self.hive.hub, authenticated, Arc::new(rpc))
             .await?;
         Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
     }
@@ -821,9 +1147,99 @@ impl<D: SqliteDb> BigHive<D> {
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
         let peer = self
             .peers
-            .established(&self.hub, authenticated, Arc::new(rpc))
+            .established(&self.hive.hub, authenticated, Arc::new(rpc))
             .await?;
         Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
+    }
+
+    /// Stop the node: its pump, then its connections and the content path and the node's tasks. The
+    /// hive stays open, and another node may serve it.
+    pub async fn shutdown(self) {
+        let Self {
+            hive,
+            peers,
+            tasks,
+            stop_pump,
+            pump,
+        } = self;
+        stop_pump.send(()).expect("the pump outlives the node");
+        let pumped = pump.await.expect("the node's pump ended cleanly");
+        // nothing tells the node of the keyhive driver's word from here on
+        hive.slot.empty_out();
+        // the node's connections go, which reports each session lost to the receiver the pump
+        // handed back, held until they have
+        peers.stop(tasks).await;
+        drop(pumped);
+    }
+
+    /// Whether a keyhive session with `peer` is open.
+    #[cfg(test)]
+    pub(crate) fn has_session(&self, peer: Identifier) -> bool {
+        self.peers.sessions.of(&peer.to_bytes()).is_some()
+    }
+}
+
+/// A node serving as a serving-only identity ([`BigHive::serve_relay`]): an endpoint that accepts
+/// the sessions addressed to the identity and answers sedimentree fetches from the hive's shared
+/// stores. It dials nothing, pulls nothing and runs no keyhive round: the identity holds no
+/// keyhive secrets to sign one with, and it hydrates no document.
+pub struct RelayNode<D: SqliteDb> {
+    signer: SubductionSigner,
+    card: ContactCard,
+    node: Arc<RelayInner<D>>,
+    tasks: NodeTasks,
+}
+
+impl<D: SqliteDb> RelayNode<D> {
+    /// The identity, as peers and Keyline name it.
+    pub fn identity(&self) -> Identifier {
+        self.card.id().into()
+    }
+
+    /// The card a principal takes ([`BigHive::receive_keyhive_contact_card`]) to know this identity
+    /// as an agent, which it must before it can delegate to it. Delegate it
+    /// [`Relay`](keyline::power::Power::Relay) only: see [`serving_card`].
+    pub fn contact_card(&self) -> &ContactCard {
+        &self.card
+    }
+
+    /// Accept a peer that dialed over `transport` addressing this identity: verify its signed
+    /// handshake and make the connection a session. Returns the peer, which is whoever signed.
+    pub async fn accept<T>(&self, transport: T) -> Result<Identifier, NetError>
+    where
+        T: Transport<Sendable> + Send + Sync + 'static,
+    {
+        let link = Link::new(transport);
+        let us = PeerId::from(self.signer.verifying_key());
+        let (authenticated, ()) = handshake::respond::<Sendable, _, _, _, _>(
+            Hand(link),
+            |hand, _| (MessageTransport::new(hand.0), ()),
+            &self.signer,
+            self.node.nonce_cache(),
+            us,
+            None,
+            now(),
+            MAX_DRIFT,
+        )
+        .await
+        .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
+        let peer = authenticated.peer_id();
+        self.node
+            .add_connection(authenticated)
+            .await
+            .map_err(|error| NetError::Refused(format!("{error:?}")))?;
+        Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
+    }
+
+    /// Disconnect every peer and stop the node, waiting for its tasks to end.
+    pub async fn shutdown(self) {
+        if let Err(error) = self.node.disconnect_all().await {
+            tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
+        }
+        self.node.shutdown();
+        for task in self.tasks.0 {
+            task.await.expect("a node task ended cleanly");
+        }
     }
 }
 
@@ -834,27 +1250,4 @@ fn now() -> TimestampSeconds {
             .expect("the clock is after the Unix epoch")
             .as_secs(),
     )
-}
-
-impl<D: SqliteDb> BigHive<D> {
-    /// The power `agent` effectively holds over `resource` (a document or group, by its
-    /// identifier) in this hive's keyhive, through every path (direct, group, document), with
-    /// revocations counted: `None` if it holds none. A public observable of what this hive has
-    /// learned, `big_repo`'s `agent_access_on`.
-    pub async fn agent_access_on(&self, agent: Identifier, resource: Identifier) -> Option<Power> {
-        self.peers
-            .keyline
-            .effective_powers(agent, &[resource])
-            .await
-            .expect("Keyline answers an effective power")
-            .remove(0)
-    }
-}
-
-#[cfg(test)]
-impl<D: SqliteDb> BigHive<D> {
-    /// Whether a keyhive session with `peer` is open.
-    pub(crate) fn has_session(&self, peer: Identifier) -> bool {
-        self.peers.sessions.of(&peer.to_bytes()).is_some()
-    }
 }

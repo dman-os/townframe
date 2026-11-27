@@ -149,12 +149,12 @@ async fn a_lost_connection_ends_its_session_and_the_peers_connect_again_and_keep
     pair.connect(ours.clone(), theirs.clone()).await;
     pair.a_grants_b_and_b_learns_it().await;
     let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
-    assert!(pair.a.has_session(b) && pair.b.has_session(a));
+    assert!(pair.a.node().has_session(b) && pair.b.node().has_session(a));
 
     ours.cut();
     theirs.cut();
     until("both hives end the session", async || {
-        !pair.a.has_session(b) && !pair.b.has_session(a)
+        !pair.a.node().has_session(b) && !pair.b.node().has_session(a)
     })
     .await;
 
