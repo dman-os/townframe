@@ -47,12 +47,12 @@ static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| 
 });
 
 /// A node's storage: one database that outlives the hives opened on it.
-struct TestEmbedder {
+pub(super) struct TestEmbedder {
     db: Database,
 }
 
 impl TestEmbedder {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
