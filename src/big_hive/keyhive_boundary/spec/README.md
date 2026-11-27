@@ -1,0 +1,247 @@
+# Keyhive boundary machine: Quint model
+
+`boundary.qnt` models the Keyhive boundary machine of
+[`keyhive_boundary.rs`](../../keyhive_boundary.rs) (its laws, its shared and exclusive lock, the
+prepare/settle protocol with optimistic epochs, reopen after a failure, the trap) together with the
+environment that drives it: the keyhive call driver, the commit executor and the store, and the hub.
+Every input of the Rust machine is a free event of the model, and the model folds the flush that
+follows an input into the same step, so an edge of the model is `(node, event) -> (commands,
+node')`. TLC explores each configuration's whole state graph. Two of the configurations are small
+enough to export, and `conformance.rs` replays every edge of the exported graphs against the real
+machine (the arrangement of
+[`big_automata/replay/spec`](../../../big_automata/replay/spec/README.md)).
+
+Files:
+
+* `boundary.qnt`: the model, its laws as invariants and temporal properties, and the configurations.
+* `boundary.py`: exports a configuration's reachable graph (`regen`, `regen --check`).
+* `boundary.graph.json`, `decrypt.graph.json`: the exported graphs (checked in).
+* `../conformance.rs`: the Rust test.
+
+## Running
+
+The dev shell (`nix develop`) provides `quint` (`src/nix/formal-tools.nix`). TLC comes with it:
+Apalache's jar bundles TLC and `quint verify --backend=tlc` runs it from there. The model's step
+action is `anyStep` (a pure helper is called `step`, which is `quint`'s default name), so every
+command takes `--step=anyStep`. Run from this directory:
+
+```sh
+# Safety: invariants are state predicates of the module, comma separated.
+quint verify --backend=tlc --main=check --step=anyStep --invariant=safety boundary.qnt
+
+# Liveness: one temporal property per run gives one counterexample per property.
+quint verify --backend=tlc --main=live --step=anyStep --temporal=liveLockedStarts boundary.qnt
+
+# A quick random search before a TLC run.
+quint run --main=check --step=anyStep --invariant=safety boundary.qnt
+
+# The conformance graphs (about 2 minutes) and the freshness check CI could run.
+python3 boundary.py regen
+python3 boundary.py regen --check
+```
+
+Every TLC run in the results below was `timeout 1800`. A violation prints the trace (breadth first,
+so it is a shortest one). `--invariant` takes a comma separated list, and `safety` is all of S1 to S5
+(`s1`, `s2`, `s3`, `s4`, `s5` run one law at a time).
+
+## Configurations
+
+| module                    | docs | encryption slots | decryption | locked ops | for                                     |
+|---------------------------|------|------------------|------------|------------|-----------------------------------------|
+| `check`                   | 2    | 2                | yes        | 2          | the safety run (with ghosts)            |
+| `live`                    | 2    | 2                | yes        | 1          | the liveness runs                       |
+| `graph`                   | 2    | 2                | no         | 1          | the conformance graph `boundary.graph.json` |
+| `graphDecrypt`            | 2    | 1                | yes        | 1          | the conformance graph `decrypt.graph.json` |
+| `mutantNoEpochCheck`      | 2    | 2                | no         | 1          | the commit executor does not check epochs |
+| `mutantApplyAfterRevoke`  | 2    | 2                | no         | 1          | keyhive applies a stale preparation     |
+| `mutantQueuedDoesNotBlock`| 2    | 2                | no         | 1          | a queued locked op does not stop shared work |
+
+"Locked ops" is the number the environment may ask for in all, which bounds a document's epoch (only
+a committed locked operation moves it). The graphs have no ghost variables; `check` has them.
+
+## What the model abstracts
+
+* **A request slot** stands for one concurrent encryption (two in `check`). It is reused once its
+  token ends (applied, dropped, refused, or lost to a reopen), so streams of encryptions are
+  possible and the graph is finite. There is one decryption slot, and at most one locked operation
+  waiting plus one in flight. The machine holds a queue and a map of decryptions, so these are
+  bounds, not the machine's.
+* **Held requests are a set.** The machine's `issue_shared` walks its queue in order, but a document
+  is hydrated once, and which request issues first changes no observable (the conformance test
+  names a request by the payload it carries, not by order).
+* **Call ids are abstract.** An answer names a slot, or a document for a hydration, and the Rust rig
+  looks up the machine's concrete call id from the command that opened it.
+* **The environment answers every call that is out** with `done`, `refused` (where the machine
+  accepts it) or `fail` (a store failure, which traps). Contention never reaches the machine.
+* **The store's epoch** moves only when a locked operation commits, for the documents the run
+  reported (`bump`, any subset, independent of the documents it hydrated). An encryption reads the
+  epoch when it is answered; no locked operation can run while the call is out, so this is the epoch
+  at issue. A plan's own rotation does not move the epoch in the model.
+* **The commit executor** (`land`): a plan lands when its epoch equals the store's and no locked
+  operation holds the write transaction (SQLite's one writer: a plan commit waits for it). A plan
+  that cannot land is reported not applied (`settle(false)`), which is also how a cancelled or
+  failed commit looks to the machine. Landing and the report are two steps, so a locked operation
+  can commit between them.
+* **Keyhive's apply**: once a locked operation has committed since a preparation, keyhive refuses
+  to apply it (`refused`) and the machine evicts the document. The environment may also refuse an
+  apply that is not stale. This is the contract of `ApplyEncrypt`; the mutant
+  `mutantApplyAfterRevoke` drops it to show `s2NoStaleApply` depends on it.
+* **The hub** tells the machine a document moved (`evict`) at any time while the document is in the
+  instance.
+* **A trap is one node.** After `Trap` the model resets to `trapped` and the machine is not looked
+  into: the model emits nothing and ignores every input; `a_trapped_machine_ignores_every_input`
+  checks that of the Rust machine on every method.
+* **No peers.** Laws 4 (`Eligible`, `Notify`, the debounce, `session_opened`/`closed`) and the
+  reports' events are left out, so `Report.events` is empty. They only add commands that are
+  not the lock protocol's.
+* **No prekey refill** (laws 6 and 8): the rig reports the prekeys at the floor, so no refill is
+  queued and `Run` never carries `refill`. The refill queues a locked operation of its own with the
+  same lifecycle, so the lock protocol is covered by the membership one.
+* **`Ended::Cancelled` is not an event.** The machine panics on it for every call but an
+  eligibility query (which has no peers here), and no input cancels a held request, so the
+  cancellations that remain are a plan's commit being abandoned (`settle(false)`) and a session
+  closing, which has no peers here.
+* **Time.** The only clock use is the debounce and the refill backoff, both left out.
+
+## Properties
+
+Safety, state predicates (the ones about commands read `lastCmds`, the commands of the edge just
+taken):
+
+* **S1** `s1`: nothing is applied unless its commit landed. A slot waits to apply or applies only
+  if its plan landed and it is not lost to a reopen (`s1AppliedOnlyLanded`); every `ApplyEncrypt`
+  names such a slot (`s1ApplyCommands`); a `DropEncrypt` names one that did not land
+  (`s1DropOnlyUnlanded`).
+* **S2** `s2`: a key prepared before a revocation (a locked operation that moves the epoch) never
+  lands after it. `s2NoStaleLand` (ghost): no plan lands under an epoch that has moved, which the
+  commit executor guarantees and the epoch the machine echoes makes possible (law 9);
+  `s2NoStaleApply` (ghost): no apply succeeds after a locked operation committed since the
+  preparation; `s2RefusedApplyEvicts` (ghost `dirty`): after a refused apply the document is
+  evicted or about to be (it is in `evictWanted`) until it leaves the instance; `s2EpochNotAhead`:
+  a prepared token's epoch is at most the store's. The two ghosts a mutant breaks are
+  `s2Land` and `s2Apply`.
+* **S3** `s3`: no keyhive call runs while the exclusive lock is held, and a locked operation starts
+  only with no call in flight. `s3NoCallDuringLocked`: with a locked operation in flight no
+  hydration, encryption, decryption or apply is out; `s3LockStartsIdle`: `AcquireLock` is emitted
+  only with none out; `s3NoCallWhileQueued`: no call command is emitted while a locked operation is
+  in flight or queued.
+* **S4** `s4`, state part: a token is in exactly one phase, only a prepared token is lost, a free
+  slot carries nothing, a token still being encrypted has not landed. The settle-once rule is
+  structural: `settle` is enabled only on a prepared token and moves it out of `prepared`, and the
+  Rust machine panics on a second settle, so a model that allowed one would be a different machine.
+  The liveness part is `liveTokensEnd`.
+* **S5** `s5`: after a trap the machine emits only the trap and holds nothing; `s5Forever` (temporal):
+  trapped stays trapped.
+
+Liveness, each `fairness implies ...` (`fairness`: every answer, commit decision and settle of the
+environment is weakly fair, family by family, and the hub eventually stops evicting; requests and
+locked-operation requests are the environment's free choice and carry no fairness):
+
+* **L1** `liveEncrypt`, `liveDecrypt`, `liveLockedReplied`: every request is eventually answered
+  (`Encrypted`, `Decrypted`, `Reply`) or the boundary is trapped.
+* **L2** `liveLockedStarts`: a locked operation requested eventually starts (leaves the queue),
+  with no starvation by a stream of encryptions: the model lets encryptions be requested for ever.
+* `liveTokensEnd` (S4): every token ends, applied, dropped or lost, its slot free again.
+* `liveEvictsHonoured`: a document the hub moved is eventually evicted.
+
+## Results
+
+TLC on mothership-alpha, 2026-11-27 (8 workers).
+
+**Safety (`check`).** `safety` holds, exhaustive: 13,907,313 states generated, 2,108,066 distinct,
+depth 29, 2m45s. This is the whole graph of the configuration, so every law above holds in every
+reachable state, with the ghosts.
+
+**Liveness (`live`, 1,271,663 generated, 182,896 distinct states each).**
+
+| property              | result | time  |
+|-----------------------|--------|-------|
+| `liveEncrypt`         | holds  | 2m29s |
+| `liveDecrypt`         | holds  | 2m06s |
+| `liveLockedReplied`   | holds  | 1m25s |
+| `liveLockedStarts`    | holds  | 1m20s |
+| `liveTokensEnd`       | holds  | 2m36s |
+| `liveEvictsHonoured`  | holds  | 3m02s |
+| `s5Forever`           | holds  | 24s   |
+
+**L2: the machine guarantees it.** `advance` starts no shared work while a locked operation is queued
+or in flight (`exclusive_pending`), so the shared calls out drain and the operation starts. The
+mutant `mutantQueuedDoesNotBlock` (shared work is issued with an operation queued) fails
+`liveLockedStarts` in 4s with a lasso: the operation is requested, then encryptions on the two slots keep
+cycling (request, hydrate or encrypt, land, settle, apply refused) so a call is always out and
+`shared` never reaches zero.
+The reverse starvation is by design and is not a model failure: a stream of locked operations
+starves encryptions (the budget in the model is what makes `liveEncrypt` hold). A locked
+operation's turn also delays the applies of settled tokens, which the reopen or refusal then covers.
+
+**A counterexample that is the environment's, and what bounds it.** Without the `hubSettles`
+assumption `liveEncrypt` fails (6 steps and a loop, 3s):
+
+```
+req_dec(0); req_enc(slot 0, doc 0); req_enc(slot 1, doc 0)   -- doc 0 is loading
+evict(0)                                                     -- the hub: another process moved it
+hydrate(0) done   -> Evict(0) then Hydrate(0)                -- it read stale rows: start over
+-- back to evict(0): the loop evict, hydrate done, Evict, Hydrate never ends
+```
+
+The machine is right to start over: a hydration that raced a move of the document read rows that
+are stale (see `hydrated`). The consequence is that a hub that moves a
+document after every hydration starves every request for it. A hub evicts when another process
+commits to the document, which is finitely many times in any one scenario, so the lasso is not a
+machine bug; but a document under a steady stream of writes from another process has no bound
+here. See "Design questions" below.
+
+**Mutants.** Each turns off one assumption the model makes of its environment, and the property that
+needs it fails with a shortest trace:
+
+* `mutantNoEpochCheck` (the commit executor lands a plan whose epoch moved): `s2NoStaleLand` fails in
+  9 steps: `req_enc(0,0)`, `hydrate`, `req_locked`, `encrypt` done (epoch 0), `lock`, `begin`,
+  `run` (bumps doc 0), `commit` done (epoch 1), `land`. The machine lets the locked operation start
+  because a prepared encryption is not a call; only the executor's epoch check keeps the plan from
+  landing.
+* `mutantApplyAfterRevoke` (keyhive applies after a locked operation committed since):
+  `s2NoStaleApply` fails in 11 steps: the same prefix with a bump-free run, then `land`, `settle`,
+  `apply` done.
+* `mutantQueuedDoesNotBlock`: `liveLockedStarts` fails, above.
+
+## Conformance
+
+`boundary.py regen` runs TLC with `VIEW <<mach, envr>>`, prints every `(state, event, commands,
+next state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `boundary.py`),
+`events`, `cmdsets` and a sparse `edges` row per node. It checks the graph is a function.
+
+| fixture                | module         | nodes  | edges   | size    |
+|------------------------|----------------|--------|---------|---------|
+| `boundary.graph.json`  | `graph`        | 9,994  | 55,278  | 1.67 MB |
+| `decrypt.graph.json`   | `graphDecrypt` | 3,462  | 19,780  | 0.54 MB |
+
+(That is more than the replay server's 1 MB: the state space of two concurrent encryptions beside
+a locked operation is larger than a server's sessions. Adding a decryption to `graph` makes it 15 MB,
+which is why the decryption has its own configuration with one encryption slot.) Regenerate with
+`python3 boundary.py regen`.
+
+`conformance.rs` has two tests that load a fixture each and, for every node: reach it by replaying a
+shortest path of the model's own edges against a fresh `KeyhiveBoundary` through a driver rig,
+check the machine's state projects to the node (the machine and the driver's facts: the epochs, which
+plans landed); check that the events the rig can apply (derived from the real machine's outstanding
+calls and the rig's environment) are exactly the model's edges' events; and apply each event and
+check the commands the machine emits and the node it lands in. A third test checks every method of a
+trapped machine. A node reached in Rust that the model does not have, or an edge the model has
+that the rig cannot take, fails.
+
+What it does not cover: the trapped state is one node, so what a machine holds after a trap is not
+compared (only that it emits nothing), peers and the prekey refill (above), and configurations
+beyond the two exported (more documents, or three slots, are not in the graph; TLC checked the
+larger `check` for the laws).
+
+## Design questions
+
+* **A hub that keeps moving a document starves its requests.** The counterexample above. If a
+  document that another process writes to continuously is real, the machine needs a rule, for
+  example that a hydration that raced a move may serve the requests that were already held and evict
+  after them. That is a policy change, not made here.
+* **Rotation epoch.** The model moves a document's epoch only with a locked operation. If a plan's
+  own rotation (a CGKA op in `Prepared.events`) moves the epoch when the plan commits, two
+  encryptions of one document prepared together make the second stale; the model does not
+  explore that (it is the executor's), but it is the reason a prepared plan needs the epoch to be
+  re-checked at commit, which `s2NoStaleLand` assumes.

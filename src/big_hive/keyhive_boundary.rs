@@ -173,6 +173,8 @@ mod answers;
 mod policy;
 
 #[cfg(test)]
+mod conformance;
+#[cfg(test)]
 mod sim;
 #[cfg(test)]
 mod tests;
