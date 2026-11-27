@@ -86,6 +86,7 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
+use big_automata::replay::server::MAX_HOLD;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -538,6 +539,13 @@ struct Cluster {
 const LOOK: Duration = Duration::from_millis(50);
 /// The most looks a wait takes before the run calls the cluster stalled.
 const MAX_LOOKS: usize = 5_000;
+/// The looks that let the echoes of the last writes die out: a node learns of a write through
+/// the replay poll of the peer that applied it, and a poll that began just before the write
+/// answers only when its hold ends, at the longest `MAX_HOLD` later. The echo that poll
+/// carries is a write to the node's log in its turn, so the settle waits out two holds. Measured on the 6-node plan: the last backend call of the echoes
+/// came 207 to 281 looks (10 to 14 s) after the state converged, past the 200 looks (10 s) this
+/// used to be.
+const SETTLE_LOOKS: usize = (2 * MAX_HOLD.as_millis() / LOOK.as_millis()) as usize;
 
 impl Cluster {
     async fn start(plan: Plan) -> Res<Self> {
@@ -900,7 +908,7 @@ impl Cluster {
             if last.iter().all(|held| *held == expected) {
                 // The state has to hold through the echoes of the last writes (rows replayed
                 // and found already applied), not just be seen once.
-                for _ in 0..200 {
+                for _ in 0..SETTLE_LOOKS {
                     self.look().await;
                 }
                 let mut settled = true;
@@ -956,7 +964,7 @@ impl Cluster {
     }
 
     /// The stores agree beyond their members: each part's member count and root bucket (live
-    /// count and fingerprint) are the same everywhere.
+    /// count and live fingerprint) are the same everywhere.
     async fn assert_aligned(&self) -> Res<()> {
         let mut per_node = vec![];
         for at in 0..self.plan.nodes {
@@ -969,7 +977,11 @@ impl Cluster {
                     .await?
                     .remove(0);
                 assert_eq!(counted, u64::from(root.live_count), "node {at} part {of}");
-                parts.push((counted, root.fp));
+                // the live fingerprint only: the dead one is over tombstones, which are a node's own (a
+                // removal leaves one only where the member was live, and a membership removed
+                // while still pending, or never seen, leaves none), so nodes that hold the same
+                // members still differ there
+                parts.push((counted, root.fp.0));
                 eprintln!(
                     "INSTR aligned node {at} part {of}: live {} dead {} fp {:?}",
                     root.live_count,
@@ -997,7 +1009,7 @@ impl Cluster {
     /// any hold or backoff lasts.
     async fn assert_quiet(&self) -> Res<()> {
         // echoes of the last writes (rows replayed and found already applied) settle first
-        for _ in 0..200 {
+        for _ in 0..SETTLE_LOOKS {
             self.look().await;
         }
         let (heads, calls) = (self.heads().await?, self.calls());
