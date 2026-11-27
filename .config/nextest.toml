@@ -20,6 +20,10 @@ filter = 'package(big_node) and test(/blob_discovery::/)'
 test-group = 'big-node-blob-discovery'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+[[profile.default.overrides]]
+filter = 'package(big_automata_sqlite) and test(/stress_heavy/)'
+slow-timeout = { period = "60s", terminate-after = 45 }
+
 [profile.ci]
 fail-fast = false
 retries = { backoff = "exponential", count = 3, delay = "2s", max-delay = "10s", jitter = true }

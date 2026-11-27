@@ -1151,16 +1151,17 @@ async fn stress_four_nodes_converge_and_go_quiet() -> Res<()> {
     Ok(())
 }
 
-/// The same run, larger and longer: six nodes, thousands of objects, many seeds.
+/// The same run, larger and longer: six nodes, thousands of objects, one seed (a seed takes
+/// tens of minutes, so a sweep is several processes over seed ranges, not one long test).
 ///
 /// Not part of the default run. Run it with
 /// `cargo nextest run -p big_automata_sqlite --run-ignored only stress_heavy`; set
 /// `AUTOMATA_SQLITE_STRESS_SEED` (and `AUTOMATA_SQLITE_STRESS_SEEDS`, the count) to replay
-/// or sweep seeds.
+/// or sweep seeds, a few at a time per process.
 #[tokio::test(start_paused = true)]
 #[ignore = "heavy: run with --run-ignored only stress_heavy"]
-async fn stress_heavy_six_nodes_many_seeds() -> Res<()> {
-    for seed in seeds(8) {
+async fn stress_heavy_six_nodes() -> Res<()> {
+    for seed in seeds(1) {
         run(Plan {
             nodes: 6,
             parts: 4,
