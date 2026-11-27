@@ -1,0 +1,346 @@
+//! The Write coordinator driver: one loop that owns the [`Coordinator`] machine and runs its
+//! commands, the same pattern as the [Document driver](crate::document::driver) and sharing its
+//! backend and its [`Cipher`]. It is how a write that spans documents becomes one transaction.
+//!
+//! The coordinator's commands go three ways:
+//!
+//! - **To Document loops**: `Prepare`, `Apply` and `Abort` are inputs to the named documents'
+//!   loops, reached through [`Documents`], which the embedder (the Hub's driver) implements as its
+//!   registry of running documents. A document answers `Prepare` with `Prepared`, which its loop
+//!   sends back here ([`CoordinatorHandle::prepared`]). Nobody awaits another loop: the
+//!   coordinator's loop only ever sends and is answered by an input.
+//! - **To the Keyhive boundary**: `PrepareEncrypt` and `SettleEncrypt`, as calls on the
+//!   [`Cipher`], through the same translation as the Document driver's
+//!   ([`translate::encrypt`]).
+//! - **To storage**: `Commit` carries every document's encrypted change, and the driver runs the
+//!   whole plan as one [`Backend::commit`], so its rows land together or not at all.
+//!
+//! The coordinator reads no clock and has no deadline, so the loop waits on inputs and call
+//! outcomes only.
+//!
+//! # Encryptions across a stale retry
+//!
+//! A plan whose commit finds one document's epoch moved encrypts only that document again, and
+//! commits the others' earlier encryptions a second time (coordinator law 8). The driver therefore
+//! keeps what each encryption left ([`Extras`]) by token until the machine settles it, and a
+//! commit *copies* it. (The Document driver, whose machine re-encrypts its own change, moves it.)
+//!
+//! # Laws
+//!
+//! The driver laws of the Document driver, for this machine: every command executes once, every
+//! call's outcome is reported once (a cancelled call reports `Cancelled`), every submitted plan is
+//! answered once, and every preparation is settled once (by the machine, or when the loop ends).
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use big_automata::kit::Clock;
+use big_automata::kit::calls::Aborts;
+use big_automata::kit::calls::Event;
+use big_automata::kit::calls::Pool;
+use futures::channel::oneshot;
+
+use super::Answer;
+use super::CallId;
+use super::Command;
+use super::Config;
+use super::Coordinator;
+use super::DocId;
+use super::DocRows;
+use crate::backend::Backend;
+use crate::cipher::Cipher;
+use crate::document::EncryptedChange;
+use crate::document::Landed;
+use crate::document::Outcome;
+use crate::document::PlanPrepared;
+use crate::document::Rejected;
+use crate::document::Ticket;
+use crate::document::Work;
+use crate::document::driver::Input as DocumentInput;
+use crate::translate;
+use crate::translate::Extras;
+use crate::translate::Write;
+
+/// The registry of running Document loops, as the coordinator reaches them. A document of a plan
+/// must have a running loop (the Hub starts them before a plan is submitted), so a document with
+/// none is a bug and the implementation panics.
+pub trait Documents<O> {
+    fn send(&self, doc: DocId, input: DocumentInput<O>);
+}
+
+/// What reaches the coordinator's loop.
+pub enum Input<O> {
+    Submit {
+        writes: Vec<(DocId, Work<O>)>,
+        reply: oneshot::Sender<Answer<O>>,
+    },
+    /// A Document's answer to its `Prepare`.
+    Prepared {
+        doc: DocId,
+        plan: crate::document::PlanId,
+        result: Result<PlanPrepared<O>, Rejected>,
+    },
+}
+
+/// The way into a running coordinator loop. Clones share it; the loop ends when the last drops.
+pub struct CoordinatorHandle<O> {
+    inputs: async_channel::Sender<Input<O>>,
+}
+
+impl<O> Clone for CoordinatorHandle<O> {
+    fn clone(&self) -> Self {
+        Self {
+            inputs: self.inputs.clone(),
+        }
+    }
+}
+
+impl<O> CoordinatorHandle<O> {
+    /// The handle and the loop, which the embedder spawns.
+    pub fn start<B: Backend, C: Cipher, R: Documents<O>>(
+        config: Config,
+        clock: Clock,
+        backend: Arc<B>,
+        cipher: Arc<C>,
+        documents: Arc<R>,
+    ) -> (Self, impl Future<Output = ()> + use<B, C, R, O>) {
+        let (inputs, receiver) = async_channel::unbounded();
+        let driver = Driver {
+            clock,
+            backend,
+            cipher,
+            documents,
+            machine: Coordinator::new(config),
+            aborts: Aborts::default(),
+            encryptions: BTreeMap::new(),
+            tickets: BTreeMap::new(),
+            next_ticket: 0,
+        };
+        (Self { inputs }, driver.run(receiver))
+    }
+
+    fn send(&self, input: Input<O>) {
+        self.inputs
+            .try_send(input)
+            .expect("the coordinator loop outlives its handles");
+    }
+
+    /// Run `writes` (each document once, with its work) as one plan. Answered with each
+    /// document's output once every change is committed, or with why nothing was.
+    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Answer<O> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Submit { writes, reply });
+        answer.await.expect("the loop answers every plan")
+    }
+
+    /// A Document's answer to its prepare: the Document driver's forwarding of `Prepared`.
+    pub fn prepared(
+        &self,
+        doc: DocId,
+        plan: crate::document::PlanId,
+        result: Result<PlanPrepared<O>, Rejected>,
+    ) {
+        self.send(Input::Prepared { doc, plan, result });
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Encrypt,
+    Commit,
+}
+
+enum Call {
+    Encrypt { doc: DocId, change: Vec<u8> },
+    Commit { writes: Vec<Write> },
+}
+
+enum Done {
+    Encrypted {
+        call: CallId,
+        outcome: Outcome<(EncryptedChange, Box<Extras>)>,
+    },
+    Committed {
+        call: CallId,
+        outcome: Outcome<Vec<(DocId, Landed)>>,
+    },
+    Cancelled {
+        call: CallId,
+        kind: Kind,
+    },
+}
+
+/// The one function every call is run by, so the pool holds one future type.
+async fn run_call<B: Backend, C: Cipher>(
+    backend: Arc<B>,
+    cipher: Arc<C>,
+    call: CallId,
+    what: Call,
+) -> Done {
+    match what {
+        Call::Encrypt { doc, change } => Done::Encrypted {
+            call,
+            outcome: translate::encrypt(&*backend, &*cipher, doc, change).await,
+        },
+        Call::Commit { writes } => Done::Committed {
+            call,
+            outcome: translate::landed(backend.commit(writes).await),
+        },
+    }
+}
+
+struct Driver<B, C, R, O> {
+    clock: Clock,
+    backend: Arc<B>,
+    cipher: Arc<C>,
+    documents: Arc<R>,
+    machine: Coordinator<O>,
+    aborts: Aborts<CallId>,
+    /// What encryptions left for their commits, by preparation token, until settled.
+    encryptions: BTreeMap<u64, Box<Extras>>,
+    tickets: BTreeMap<Ticket, oneshot::Sender<Answer<O>>>,
+    next_ticket: Ticket,
+}
+
+impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
+    async fn run(mut self, inputs: async_channel::Receiver<Input<O>>) {
+        let mut calls = Pool::default();
+        loop {
+            calls.extend(self.flush());
+            let now = (self.clock)();
+            match calls
+                .wait(&inputs, std::future::pending::<Infallible>(), now, None)
+                .await
+            {
+                Event::Done(done) => self.feed(done),
+                Event::Input(Some(input)) => self.input(input),
+                Event::Input(None) => break,
+                Event::Extra(never) => match never {},
+                Event::Timer => unreachable!("the coordinator has no deadline"),
+            }
+        }
+        for token in std::mem::take(&mut self.encryptions).into_keys() {
+            self.cipher.settle(token, false);
+        }
+    }
+
+    fn input(&mut self, input: Input<O>) {
+        match input {
+            Input::Submit { writes, reply } => {
+                self.next_ticket += 1;
+                self.tickets.insert(self.next_ticket, reply);
+                self.machine.submit(self.next_ticket, writes);
+            }
+            Input::Prepared { doc, plan, result } => self.machine.prepared(doc, plan, result),
+        }
+    }
+
+    fn feed(&mut self, done: Done) {
+        match done {
+            Done::Encrypted { call, outcome } => {
+                self.aborts.finish(&call);
+                let outcome = match outcome {
+                    Outcome::Done((encrypted, extras)) => {
+                        self.encryptions.insert(encrypted.token, extras);
+                        Outcome::Done(encrypted)
+                    }
+                    Outcome::Failed => Outcome::Failed,
+                    Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Stale { doc } => Outcome::Stale { doc },
+                };
+                self.machine.encrypted(call, outcome);
+            }
+            Done::Committed { call, outcome } => {
+                self.aborts.finish(&call);
+                self.machine.committed(call, outcome);
+            }
+            Done::Cancelled { call, kind } => {
+                self.aborts.finish(&call);
+                match kind {
+                    Kind::Encrypt => self.machine.encrypted(call, Outcome::Cancelled),
+                    Kind::Commit => self.machine.committed(call, Outcome::Cancelled),
+                }
+            }
+        }
+    }
+
+    fn issue(
+        &mut self,
+        call: CallId,
+        kind: Kind,
+        what: Call,
+    ) -> impl Future<Output = Done> + use<B, C, R, O> {
+        let run = run_call(
+            Arc::clone(&self.backend),
+            Arc::clone(&self.cipher),
+            call,
+            what,
+        );
+        self.aborts.track(call, run, Done::Cancelled { call, kind })
+    }
+
+    fn flush(&mut self) -> Vec<impl Future<Output = Done> + use<B, C, R, O>> {
+        let mut commands = Vec::new();
+        self.machine.flush(&mut commands);
+        let mut issued = Vec::new();
+        for command in commands {
+            match command {
+                Command::Prepare { doc, plan, work } => {
+                    self.documents
+                        .send(doc, DocumentInput::Prepare { plan, work });
+                }
+                Command::PrepareEncrypt {
+                    call, doc, change, ..
+                } => issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, change })),
+                Command::Commit { call, rows, .. } => {
+                    let writes = rows
+                        .into_iter()
+                        .map(
+                            |DocRows {
+                                 doc,
+                                 change,
+                                 frontier,
+                                 if_epoch,
+                             }| {
+                                let extras = self
+                                    .encryptions
+                                    .get(&change.token)
+                                    .expect("a commit names an encryption this driver holds")
+                                    .clone();
+                                Write {
+                                    doc,
+                                    change: Some((change.ciphertext, extras)),
+                                    frontier,
+                                    if_epoch,
+                                }
+                            },
+                        )
+                        .collect();
+                    issued.push(self.issue(call, Kind::Commit, Call::Commit { writes }));
+                }
+                Command::SettleEncrypt { token, applied } => {
+                    self.encryptions.remove(&token);
+                    self.cipher.settle(token, applied);
+                }
+                Command::Apply { doc, plan, landed } => {
+                    self.documents
+                        .send(doc, DocumentInput::Apply { plan, landed });
+                }
+                Command::Abort { doc, plan } => {
+                    self.documents.send(doc, DocumentInput::Abort { plan });
+                }
+                Command::Cancel { call } => self.aborts.cancel(&call),
+                Command::Reply { ticket, result } => {
+                    // a caller that stopped waiting needs no answer
+                    self.tickets
+                        .remove(&ticket)
+                        .expect("a plan's answer names a plan that is waiting")
+                        .send(result)
+                        .ok();
+                }
+            }
+        }
+        issued
+    }
+}

@@ -9,12 +9,18 @@
 //! than the revisions `big_repo` is pinned to; the two coexist in one workspace until `big_repo`
 //! is retired.
 
+pub mod backend;
+pub mod cipher;
 pub mod coordinator;
 pub mod document;
 pub mod executor;
 pub mod hub;
 pub mod keyhive_boundary;
 pub mod sedimentree;
+pub mod translate;
+
+#[cfg(test)]
+mod e2e;
 
 mod sqlite {
     pub mod queries {

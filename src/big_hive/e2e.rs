@@ -1,0 +1,598 @@
+//! End-to-end tests of the drivers: real Document and Write coordinator machines, driven by their
+//! real drivers, over real SQLite stores (the executor's four), with the Keyhive boundary faked.
+//! The machines' own laws are tested in their modules; what is tested here is what the drivers
+//! add: translation into signed commits and frontier rows, one transaction for a plan, the
+//! failure paths (a commit that fails, a stale epoch, a cancelled call) and the driver laws.
+//!
+//! # The harness
+//!
+//! [`World`] is one hive's database with:
+//!
+//! - the production [`Hive`](crate::backend::Hive) behind [`Faulty`], which can decline or
+//!   half-run a commit and hold a read until the test releases it;
+//! - [`FakeCipher`], a [`Cipher`](crate::cipher::Cipher) whose ciphertext is the change's bytes
+//!   masked, which reports the document's real key epoch, can withhold a document's keys, and can
+//!   let a membership change land between an encryption and its commit;
+//! - the Write coordinator's loop, a registry of running Document loops, and a stand-in for the
+//!   Hub that answers `NeedsActor` and records each document's last status.
+//!
+//! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
+//! test it belongs to, because every call a test waits on is then dropped unanswered.
+
+mod laws;
+mod plans;
+mod writes;
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use automerge::ActorId;
+use automerge::ROOT;
+use automerge::ReadDoc;
+use automerge::transaction::Transactable;
+use big_automata::kit::Clock;
+use big_automata::rev::Rev;
+use future_form::Sendable;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::loose_commit::LooseCommit;
+use sedimentree_core::loose_commit::id::CommitId;
+use sqlite_rs::Database;
+use subduction_core::storage::traits::Storage;
+use subduction_crypto::signer::memory::MemorySigner;
+use subduction_crypto::verified_meta::VerifiedMeta;
+use tokio::sync::Notify;
+use tokio::sync::mpsc;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::backend::Backend;
+use crate::backend::CommitFailed;
+use crate::backend::Hive;
+use crate::backend::Read;
+use crate::cipher::Cipher;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
+use crate::cipher::Prepared;
+use crate::cipher::Ref;
+use crate::cipher::Refused;
+use crate::cipher::Sealed;
+use crate::coordinator;
+use crate::coordinator::DocId;
+use crate::coordinator::driver::CoordinatorHandle;
+use crate::coordinator::driver::Documents;
+use crate::document::ReadOp;
+use crate::document::Start;
+use crate::document::WriteOp;
+use crate::document::driver::DocumentHandle;
+use crate::document::driver::Input;
+use crate::executor::Fault;
+use crate::executor::KeyhiveRows;
+use crate::executor::Trap;
+use crate::executor::Verdict;
+use crate::executor::suite::Rig;
+use crate::executor::suite::cgka_chain;
+use crate::executor::suite::committed;
+use crate::executor::suite::content_key;
+use crate::executor::suite::doc_key;
+use crate::executor::suite::fresh_db;
+use crate::executor::suite::frontier_obj;
+use crate::executor::suite::group;
+use crate::executor::suite::plan;
+use crate::executor::suite::tree;
+use crate::hub::Report;
+use crate::hub::Status;
+use crate::translate::Directory;
+use crate::translate::DocNames;
+use crate::translate::Translator;
+use crate::translate::Write;
+
+/// What a write or a read closure returns: the value it put or found.
+pub(crate) type Out = Option<String>;
+
+pub(crate) type TestHive = Hive<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory>;
+
+/// The seed of the node's signer, so a test can name its verifying key.
+const SIGNER_SEED: [u8; 32] = [42; 32];
+
+/// Run `future` on a single-threaded runtime, with the local task set the loops spawn onto.
+pub(crate) fn local<T>(future: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime builds");
+    tokio::task::LocalSet::new().block_on(&runtime, future)
+}
+
+pub(crate) fn put(key: &'static str, value: &'static str) -> WriteOp<Out> {
+    Box::new(move |tx| {
+        tx.put(ROOT, key, value)?;
+        Ok(Some(value.to_owned()))
+    })
+}
+
+pub(crate) fn get(key: &'static str) -> ReadOp<Out> {
+    Box::new(move |doc| {
+        doc.get(ROOT, key)
+            .expect("a read of a key")
+            .map(|(value, _)| value.as_str().expect("a string value").to_owned())
+    })
+}
+
+/// The hub's name for test document `doc` is `doc` itself.
+pub(crate) struct TestDirectory;
+
+impl Directory for TestDirectory {
+    fn names(&self, doc: DocId) -> DocNames {
+        let doc = u8::try_from(doc).expect("a test document is a byte");
+        DocNames {
+            tree: tree(doc),
+            keyhive: doc_key(doc),
+            frontier: frontier_obj(doc),
+        }
+    }
+
+    async fn frontier_parts(&self, _doc: DocId) -> Vec<big_automata::PartKey> {
+        vec![group()]
+    }
+}
+
+/// How the next commit goes wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fail {
+    /// The backend declines and writes nothing.
+    Before,
+    /// The plan lands and the backend then reports failure: a commit whose fate nobody learned.
+    After,
+}
+
+/// The real backend, made to fail on demand and to hold a read.
+pub(crate) struct Faulty {
+    inner: TestHive,
+    failures: Mutex<VecDeque<Fail>>,
+    gate: Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
+    pub reads: AtomicUsize,
+    pub commits: AtomicUsize,
+    /// A held read was dropped before it was released: it was cancelled.
+    pub cancelled: Arc<Notify>,
+}
+
+impl Faulty {
+    pub(crate) fn fail_next(&self, how: Fail) {
+        self.failures.lock().unwrap().push_back(how);
+    }
+
+    /// The next read waits for the returned sender; dropping the read first is a cancellation.
+    pub(crate) fn hold_next_read(&self) -> futures::channel::oneshot::Sender<()> {
+        let (release, gate) = futures::channel::oneshot::channel();
+        *self.gate.lock().unwrap() = Some(gate);
+        release
+    }
+}
+
+/// Wakes `cancelled` if dropped before it is disarmed.
+struct CancelGuard<'a> {
+    cancelled: &'a Notify,
+    armed: bool,
+}
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancelled.notify_one();
+        }
+    }
+}
+
+impl Backend for Faulty {
+    async fn read(&self, doc: DocId, seen: Arc<BTreeSet<CommitId>>) -> Read {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let mut guard = CancelGuard {
+                cancelled: &self.cancelled,
+                armed: true,
+            };
+            gate.await.expect("the test releases a held read");
+            guard.armed = false;
+        }
+        self.inner.read(doc, seen).await
+    }
+
+    async fn heads(&self, doc: DocId) -> BTreeSet<CommitId> {
+        self.inner.heads(doc).await
+    }
+
+    async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        let fail = self.failures.lock().unwrap().pop_front();
+        match fail {
+            None => self.inner.commit(writes).await,
+            Some(Fail::Before) => Err(CommitFailed),
+            Some(Fail::After) => {
+                self.inner.commit(writes).await?;
+                Err(CommitFailed)
+            }
+        }
+    }
+}
+
+/// A [`Cipher`] that masks the change's bytes. It reports the document's real key epoch, so the
+/// executor's validation is the real one.
+pub(crate) struct FakeCipher {
+    rig: Arc<Rig<Database>>,
+    next_token: AtomicUsize,
+    /// `(document, token)` of every preparation, in order.
+    pub prepared: Mutex<Vec<(DocId, u64)>>,
+    /// `(token, applied)` of every settlement, in order.
+    pub settled: Mutex<Vec<(u64, bool)>>,
+    /// How many commits each decryption was asked to open.
+    pub opened: Mutex<Vec<(DocId, usize)>>,
+    /// Documents whose content has no key.
+    pub withheld: Mutex<BTreeSet<DocId>>,
+    /// Documents whose next preparation is followed by a membership change before it is
+    /// returned, so the epoch it reports is stale by the time it commits.
+    bump: Mutex<VecDeque<DocId>>,
+}
+
+const MASK: u8 = 0x5a;
+const MAGIC: &[u8] = b"FAKE";
+
+impl FakeCipher {
+    pub(crate) fn bump_epoch_after_next_encryption(&self, doc: DocId) {
+        self.bump.lock().unwrap().push_back(doc);
+    }
+
+    pub(crate) fn encryptions_of(&self, doc: DocId) -> usize {
+        self.prepared
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(d, _)| *d == doc)
+            .count()
+    }
+
+    /// The change bytes a stored blob holds.
+    pub(crate) fn unmask(blob: &[u8]) -> Vec<u8> {
+        let body = blob.strip_prefix(MAGIC).expect("a blob this cipher made");
+        body.iter().map(|byte| byte ^ MASK).collect()
+    }
+
+    /// A membership change of `doc`: the next operation of its CGKA history, as a plan of its own.
+    async fn membership_change(&self, doc: u8) {
+        let mut change = plan(vec![]).await;
+        change.keyhive.cgka_ops =
+            vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
+        committed(self.rig.exec.execute(change).await.unwrap());
+    }
+}
+
+impl Cipher for FakeCipher {
+    async fn prepare_encrypt(&self, doc: DocId, plain: Plain) -> Result<Prepared, Refused> {
+        let byte = u8::try_from(doc).expect("a test document is a byte");
+        let epoch = self.rig.epoch(byte).await;
+        let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        self.prepared.lock().unwrap().push((doc, token));
+        let bump = {
+            let mut bump = self.bump.lock().unwrap();
+            if bump.front() == Some(&doc) {
+                bump.pop_front();
+                true
+            } else {
+                false
+            }
+        };
+        if bump {
+            self.membership_change(byte).await;
+        }
+        let mut ciphertext = MAGIC.to_vec();
+        ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
+        let mut rows = KeyhiveRows::default();
+        let content_ref: Ref = *plain.head.as_bytes();
+        rows.content_keys = vec![(doc_key(byte), content_ref, content_key(byte, 1))];
+        Ok(Prepared {
+            token,
+            ciphertext,
+            epoch,
+            pcs_update_hash: [token as u8; 32],
+            rows,
+        })
+    }
+
+    fn settle(&self, token: u64, applied: bool) {
+        self.settled.lock().unwrap().push((token, applied));
+    }
+
+    async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
+        self.opened.lock().unwrap().push((doc, sealed.len()));
+        let withheld = self.withheld.lock().unwrap().contains(&doc);
+        Ok(sealed
+            .into_iter()
+            .map(|sealed| {
+                if withheld {
+                    Opened::NoKey
+                } else {
+                    Opened::Plain(Self::unmask(&sealed.blob))
+                }
+            })
+            .collect())
+    }
+}
+
+/// The running Document loops, as the coordinator reaches them and the Hub stand-in answers them.
+#[derive(Default)]
+pub(crate) struct Registry {
+    docs: Mutex<BTreeMap<DocId, DocumentHandle<Out>>>,
+}
+
+impl Registry {
+    fn get(&self, doc: DocId) -> DocumentHandle<Out> {
+        self.docs
+            .lock()
+            .unwrap()
+            .get(&doc)
+            .expect("the document has a running loop")
+            .clone()
+    }
+}
+
+impl Documents<Out> for Registry {
+    fn send(&self, doc: DocId, input: Input<Out>) {
+        self.get(doc).send(input);
+    }
+}
+
+pub(crate) struct World {
+    pub db: Database,
+    /// For reading the stores and making membership changes; the hive has executor of its own.
+    pub rig: Arc<Rig<Database>>,
+    pub backend: Arc<Faulty>,
+    pub cipher: Arc<FakeCipher>,
+    pub coordinator: CoordinatorHandle<Out>,
+    registry: Arc<Registry>,
+    reports: async_channel::Sender<(DocId, u64, Report)>,
+    pub statuses: watch::Receiver<BTreeMap<DocId, Status>>,
+    faults: mpsc::Receiver<Fault>,
+    loops: Vec<JoinHandle<()>>,
+    docs: BTreeMap<DocId, JoinHandle<()>>,
+    generation: u64,
+}
+
+fn clock() -> Clock {
+    Arc::new(web_time::Instant::now)
+}
+
+impl World {
+    pub(crate) async fn new() -> Self {
+        let db = fresh_db().await;
+        let rig = Arc::new(Rig::on(db.clone()).await);
+        let hive_rig = Rig::on(db.clone()).await;
+        let (trap, faults) = Trap::new();
+        let backend = Arc::new(Faulty {
+            inner: Hive::new(
+                hive_rig.exec,
+                hive_rig.trees,
+                hive_rig.parts,
+                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), TestDirectory),
+                trap,
+            ),
+            failures: Mutex::default(),
+            gate: Mutex::default(),
+            reads: AtomicUsize::new(0),
+            commits: AtomicUsize::new(0),
+            cancelled: Arc::new(Notify::new()),
+        });
+        let cipher = Arc::new(FakeCipher {
+            rig: Arc::clone(&rig),
+            next_token: AtomicUsize::new(0),
+            prepared: Mutex::default(),
+            settled: Mutex::default(),
+            opened: Mutex::default(),
+            withheld: Mutex::default(),
+            bump: Mutex::default(),
+        });
+        let registry = Arc::new(Registry::default());
+        let (coordinator, coordinator_loop) = CoordinatorHandle::start(
+            coordinator::Config::default(),
+            clock(),
+            Arc::clone(&backend),
+            Arc::clone(&cipher),
+            Arc::clone(&registry),
+        );
+        let (reports, hub_inbox) = async_channel::unbounded();
+        let (status_tx, statuses) = watch::channel(BTreeMap::new());
+        let hub = {
+            let registry = Arc::clone(&registry);
+            async move {
+                while let Ok((doc, _generation, report)) = hub_inbox.recv().await {
+                    match report {
+                        Report::Status(status) => {
+                            status_tx.send_modify(|all| {
+                                all.insert(doc, status);
+                            });
+                        }
+                        Report::NeedsActor { call } => {
+                            registry.get(doc).send(Input::ActorAssigned {
+                                call,
+                                actor: ActorId::random(),
+                            })
+                        }
+                        Report::Stopped => {
+                            registry.docs.lock().unwrap().remove(&doc);
+                        }
+                        Report::Evictable | Report::StopRefused => {}
+                    }
+                }
+            }
+        };
+        Self {
+            db,
+            rig,
+            backend,
+            cipher,
+            coordinator,
+            registry,
+            reports,
+            statuses,
+            faults,
+            loops: vec![
+                tokio::task::spawn_local(coordinator_loop),
+                tokio::task::spawn_local(hub),
+            ],
+            docs: BTreeMap::new(),
+            generation: 0,
+        }
+    }
+
+    /// Start the loop of document `doc` (a byte, which is also its hub id) the way the Hub does
+    /// when it executes `StartDocument`: from what storage says now.
+    pub(crate) async fn start(&mut self, doc: u8) -> DocumentHandle<Out> {
+        let known_rev = self
+            .rig
+            .feed()
+            .await
+            .get(&tree(doc))
+            .copied()
+            .unwrap_or_default();
+        let frontier_rev = self
+            .rig
+            .frontier(doc)
+            .await
+            .map_or(0, |(frontier, _)| frontier.rev);
+        self.generation += 1;
+        let (handle, document_loop) = DocumentHandle::start(
+            crate::document::driver::Config::default(),
+            clock(),
+            DocId::from(doc),
+            Start {
+                generation: self.generation,
+                actor: ActorId::random(),
+                readable: true,
+                known_rev,
+                frontier_rev,
+            },
+            Arc::clone(&self.backend),
+            Arc::clone(&self.cipher),
+            self.coordinator.clone(),
+            self.reports.clone(),
+        );
+        self.registry
+            .docs
+            .lock()
+            .unwrap()
+            .insert(DocId::from(doc), handle.clone());
+        self.docs
+            .insert(DocId::from(doc), tokio::task::spawn_local(document_loop));
+        handle
+    }
+
+    /// Stop the document's loop the way the Hub does, once nothing holds it, and wait for it to
+    /// end. Panics if the machine refuses.
+    pub(crate) async fn stop(&mut self, doc: u8, handle: DocumentHandle<Out>) {
+        handle.send(Input::Stop);
+        drop(handle);
+        let ended = self
+            .docs
+            .remove(&DocId::from(doc))
+            .expect("the document runs");
+        ended.await.expect("the document loop ended cleanly");
+    }
+
+    /// Wait until the document has taken in `consumed` notices and has nothing left to catch up
+    /// on, as its status reports.
+    pub(crate) async fn caught_up(&self, doc: u8, consumed: u64) {
+        self.statuses
+            .clone()
+            .wait_for(|all| {
+                all.get(&DocId::from(doc))
+                    .is_some_and(|status| status.consumed >= consumed && !status.catching_up)
+            })
+            .await
+            .expect("the Hub stand-in outlives the test");
+    }
+
+    pub(crate) async fn tree_rev(&self, doc: u8) -> Rev {
+        self.rig
+            .feed()
+            .await
+            .get(&tree(doc))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The loose commits stored for document `doc`.
+    pub(crate) async fn commits(&self, doc: u8) -> Vec<VerifiedMeta<LooseCommit>> {
+        Storage::<Sendable>::load_loose_commits(&self.rig.trees, tree(doc))
+            .await
+            .expect("the tree's commits load")
+    }
+
+    /// The published frontier of `doc`: its heads, the revision it reflects and its parts.
+    pub(crate) async fn frontier(
+        &self,
+        doc: u8,
+    ) -> Option<(
+        Vec<automerge::ChangeHash>,
+        Rev,
+        BTreeSet<big_automata::PartKey>,
+    )> {
+        self.rig
+            .frontier(doc)
+            .await
+            .map(|(frontier, parts)| (frontier.heads, frontier.rev, parts))
+    }
+
+    /// The verifying key the node's commits are signed by.
+    pub(crate) fn signer_key() -> ed25519_dalek::VerifyingKey {
+        MemorySigner::from_bytes(&SIGNER_SEED).verifying_key()
+    }
+
+    /// Wind the hive down and check what every test owes: every loop ended without a panic, no
+    /// storage fault was trapped, and every encryption was settled exactly once. Every handle the
+    /// test made must be dropped first.
+    pub(crate) async fn finish(mut self) {
+        drop(self.reports);
+        self.registry.docs.lock().unwrap().clear();
+        drop(self.coordinator);
+        for (_, document_loop) in std::mem::take(&mut self.docs) {
+            document_loop.await.expect("a document loop ended cleanly");
+        }
+        for other in self.loops {
+            other.await.expect("a loop ended cleanly");
+        }
+        assert!(
+            self.faults.try_recv().is_err(),
+            "a storage fault was trapped"
+        );
+        let prepared: BTreeSet<_> = self
+            .cipher
+            .prepared
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, token)| *token)
+            .collect();
+        let settled: Vec<_> = self
+            .cipher
+            .settled
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(token, _)| *token)
+            .collect();
+        assert_eq!(
+            settled.iter().copied().collect::<BTreeSet<_>>(),
+            prepared,
+            "every encryption is settled"
+        );
+        assert_eq!(
+            settled.len(),
+            prepared.len(),
+            "and exactly once: {settled:?}"
+        );
+    }
+}

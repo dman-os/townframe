@@ -19,6 +19,8 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 beekem = { version = "0.9.0", default-features = false, features = ["std"] }
 keyhive_content = { version = "0.4.0", default-features = false, features = ["std"] }
 serde_json.workspace = true
+async-channel.workspace = true
+tracing.workspace = true
 
 # This crate runs on the newer keyhive and subduction forks (branch `townframe-changes`), not on
 # the workspace's `keyhive_*` / `subduction_*` pins, which stay on the older revisions for
@@ -49,6 +51,7 @@ getrandom03 = { workspace = true, features = ["wasm_js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["sync", "rt"] }
 big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 async-trait.workspace = true
 proptest.workspace = true

@@ -1,0 +1,320 @@
+//! A document's own writes through its driver: the commit, the frontier, a reader, and what a
+//! failed or stale commit leaves behind.
+
+use automerge::Automerge;
+use automerge::Change;
+
+use super::*;
+use crate::document::Origin;
+use crate::document::Outcome;
+use crate::document::Rejected;
+use crate::hub::Notice;
+use crate::translate;
+
+fn value(out: Result<Out, Rejected>) -> Option<String> {
+    out.expect("the read is answered")
+}
+
+/// A change another node made on a document of its own, encrypted and committed to this hive's
+/// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
+async fn remote_commit(world: &World, doc: u8, key: &'static str, val: &'static str) -> Rev {
+    let mut other = Automerge::new();
+    other
+        .transact::<_, _, automerge::AutomergeError>(|tx| {
+            tx.put(ROOT, key, val)?;
+            Ok(())
+        })
+        .expect("a remote author writes");
+    let change: Change = other.get_last_local_change().expect("it wrote").clone();
+    let doc = DocId::from(doc);
+    let Outcome::Done((encrypted, extras)) = translate::encrypt(
+        &*world.backend,
+        &*world.cipher,
+        doc,
+        change.raw_bytes().to_vec(),
+    )
+    .await
+    else {
+        panic!("the fake cipher encrypts");
+    };
+    let verdict = world
+        .backend
+        .commit(vec![Write {
+            doc,
+            change: Some((encrypted.ciphertext, extras)),
+            frontier: None,
+            if_epoch: Some(encrypted.epoch),
+        }])
+        .await
+        .expect("the backend runs it");
+    world.cipher.settle(encrypted.token, true);
+    committed(verdict)
+        .tree_rev
+        .expect("a new commit moved the tree")
+}
+
+#[test]
+fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+
+        let out = doc
+            .write(handle, put("k", "v"))
+            .await
+            .expect("the write commits");
+        assert_eq!(out.as_deref(), Some("v"));
+
+        // one commit, signed by the node, whose blob is the encryption of the change and whose id
+        // is the change's hash
+        let commits = world.commits(0).await;
+        assert_eq!(commits.len(), 1);
+        let commit = &commits[0];
+        commit
+            .signed()
+            .try_verify()
+            .expect("the signature verifies");
+        assert_eq!(commit.issuer(), World::signer_key());
+        assert!(
+            commit.payload().parents().is_empty(),
+            "the first commit has no parents"
+        );
+        let change = Change::from_bytes(FakeCipher::unmask(commit.blob().as_slice()))
+            .expect("the blob holds a change");
+        assert_eq!(commit.payload().head(), CommitId::new(change.hash().0));
+
+        // its frontier is published in the part scope, at the tree's revision, in the group
+        let (heads, rev, parts) = world.frontier(0).await.expect("the frontier is published");
+        assert_eq!(heads, vec![change.hash()]);
+        assert_eq!(rev, world.tree_rev(0).await);
+        assert_eq!(parts, BTreeSet::from([group()]));
+
+        // the encryption was settled as applied, and the writer reads its own write
+        let settled: Vec<_> = world
+            .cipher
+            .settled
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, applied)| *applied)
+            .collect();
+        assert_eq!(settled, [true]);
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v")
+        );
+
+        // a machine that starts afterwards hydrates the write from storage
+        doc.close(handle);
+        world.stop(0, doc).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v")
+        );
+        assert_eq!(
+            world.backend.reads.load(Ordering::SeqCst),
+            2,
+            "one hydration per machine"
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_second_write_names_the_first_as_its_parent() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("a", "1")).await.unwrap();
+        doc.write(handle, put("b", "2")).await.unwrap();
+
+        let commits = world.commits(0).await;
+        assert_eq!(commits.len(), 2);
+        let heads: BTreeSet<_> = commits
+            .iter()
+            .map(|commit| commit.payload().head())
+            .collect();
+        let child = commits
+            .iter()
+            .find(|commit| !commit.payload().parents().is_empty())
+            .expect("one commit has a parent");
+        let parent = commits
+            .iter()
+            .find(|commit| commit.payload().parents().is_empty())
+            .expect("one commit has none");
+        assert_eq!(
+            child.payload().parents(),
+            &BTreeSet::from([parent.payload().head()])
+        );
+        assert_eq!(heads.len(), 2);
+        assert_eq!(
+            world.backend.reads.load(Ordering::SeqCst),
+            1,
+            "writes do not re-read the tree"
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("local", "1")).await.unwrap();
+        let mut heard = doc.subscribe();
+
+        let rev = remote_commit(&world, 0, "remote", "2").await;
+        doc.send(Input::Notice(Notice {
+            tree: Some(rev),
+            ..Notice::default()
+        }));
+        assert_eq!(heard.recv().await.unwrap().origin, Origin::Remote);
+        world.caught_up(0, 1).await;
+
+        assert_eq!(
+            value(doc.read(handle, get("local")).await).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            value(doc.read(handle, get("remote")).await).as_deref(),
+            Some("2")
+        );
+        // the machine already held its own write: the decryption opened the one new commit
+        assert_eq!(*world.cipher.opened.lock().unwrap(), [(0, 1)]);
+        // and the frontier was published at the tree's revision, with both concurrent heads
+        let (heads, frontier_rev, _) = world.frontier(0).await.unwrap();
+        assert_eq!(frontier_rev, rev);
+        assert_eq!(heads.len(), 2);
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(value(doc.read(handle, get("k")).await), None);
+        assert_eq!(
+            world.backend.reads.load(Ordering::SeqCst),
+            1,
+            "hydrated once, empty"
+        );
+
+        world.backend.fail_next(Fail::Before);
+        let refused = doc.write(handle, put("k", "v")).await;
+        assert_eq!(refused, Err(Rejected::Failed));
+        assert!(world.commits(0).await.is_empty());
+        assert!(world.frontier(0).await.is_none());
+
+        // the live document held the change; it was thrown away and read again from storage
+        assert_eq!(value(doc.read(handle, get("k")).await), None);
+        assert_eq!(world.backend.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(world.cipher.settled.lock().unwrap().clone(), [(1, false)]);
+
+        // and the document works afterwards
+        doc.write(handle, put("k", "v2")).await.unwrap();
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v2")
+        );
+        assert_eq!(world.commits(0).await.len(), 1);
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+
+        world.backend.fail_next(Fail::After);
+        assert_eq!(
+            doc.write(handle, put("k", "v")).await,
+            Err(Rejected::Failed)
+        );
+        assert_eq!(world.commits(0).await.len(), 1, "it landed all the same");
+
+        // the machine learns what landed by reading the tree again
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v")
+        );
+        // under a fresh actor, so the next change cannot collide with the undecided one
+        doc.write(handle, put("k2", "w")).await.unwrap();
+        assert_eq!(world.commits(0).await.len(), 2);
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v")
+        );
+        assert_eq!(
+            value(doc.read(handle, get("k2")).await).as_deref(),
+            Some("w")
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_stale_epoch_encrypts_again_and_commits_once() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+
+        // a membership change lands between the encryption and its commit
+        world.cipher.bump_epoch_after_next_encryption(0);
+        doc.write(handle, put("k", "v"))
+            .await
+            .expect("the retry commits");
+
+        assert_eq!(
+            world.cipher.encryptions_of(0),
+            2,
+            "re-encrypted under the new epoch"
+        );
+        assert_eq!(
+            world.cipher.settled.lock().unwrap().clone(),
+            [(1, false), (2, true)]
+        );
+        assert_eq!(
+            world.backend.commits.load(Ordering::SeqCst),
+            2,
+            "the first wrote nothing"
+        );
+        assert_eq!(world.commits(0).await.len(), 1);
+        assert_eq!(world.rig.epoch(0).await, 1);
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v")
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
