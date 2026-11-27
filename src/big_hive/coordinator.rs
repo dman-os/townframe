@@ -15,13 +15,20 @@
 //! The Keyhive boundary, the storage and the Hub are other pieces; their interface here is the
 //! commands and inputs below, kept abstract.
 //!
-//! A single-document write does not come through here. The Document machine runs that itself,
-//! as the same protocol with n = 1. This machine is for n >= 1 when the caller wants one commit
-//! across documents, and it is the back end for every multi-document shape: a caller that locks
+//! Every write enters the hive through one API,
+//! [`HubHandle::submit`](crate::hub::driver::HubHandle::submit), which takes `(document, work)` for
+//! N documents. A plan of one document is delegated by `submit` to the Document machine, which runs
+//! the same protocol with n = 1 itself and batches a burst of writes to one document, so a
+//! single-document write never pays this machine's extra round trips (the prepare, the prepared
+//! answer, the apply and the reply), and it cannot join a deadlock cycle (one lock, and commits
+//! serialize in SQLite regardless: `docs/scratch/big-hive-runtime.md`, line 470). This machine runs
+//! the plans of two or more documents, and it
+//! is the back end for every multi-document shape: a caller that locks
 //! several documents on its own side (a `BigDocHandle`-level lock, not in any machine) and mutates
 //! their live docs submits a plan of closures; a client that holds its own automerge document
 //! and sends change bytes for several documents submits a plan of ingests. Both go down the same
-//! path with the same laws. A plan carries one change per document, never a chain: every
+//! path with the same laws, and the laws hold for n = 1 as well, which is how the machine is
+//! simulated. A plan carries one change per document, never a chain: every
 //! encryption of a plan is prepared before any of its commits lands, so a second change of one
 //! document could not name the first as a predecessor with a stored key (see the Document
 //! machine's notes on one change per write). A chain of an author's changes is the Document
