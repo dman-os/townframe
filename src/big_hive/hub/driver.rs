@@ -324,6 +324,12 @@ impl<O, P, L> Held<O, P, L> {
 
 impl<O, P, L> Drop for Held<O, P, L> {
     fn drop(&mut self) {
+        // A loop that died from a panic has closed its inbox, and this guard may be dropped by
+        // that very unwind: a second panic here would abort and lose the first message. Outside
+        // an unwind a closed inbox is still a broken shutdown order (drain, then drop guards).
+        if std::thread::panicking() {
+            return;
+        }
         self.inputs
             .try_send(Input::Undemand(self.doc))
             .expect("the Hub loop outlives its handles");
@@ -339,6 +345,10 @@ pub struct Lease<O, P, L> {
 
 impl<O, P, L> Drop for Lease<O, P, L> {
     fn drop(&mut self) {
+        // see `Held`: no second panic while unwinding from the loop's
+        if std::thread::panicking() {
+            return;
+        }
         self.inputs
             .try_send(Input::Release(self.doc))
             .expect("the Hub loop outlives its handles");
