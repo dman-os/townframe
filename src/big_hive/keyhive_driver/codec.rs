@@ -1,6 +1,6 @@
-//! The byte forms of the two locked operations. The [Keyhive boundary](crate::keyhive_boundary)
-//! machine carries a [`LockedOp`](crate::keyhive_boundary::LockedOp)'s payload as bytes it never
-//! looks inside; this module is how the [handle](super::Handle) writes them and the driver reads
+//! The byte forms the driver puts in the places where the [Keyhive boundary](crate::keyhive_boundary)
+//! machine carries bytes it never looks inside: the two locked operations' payloads, an
+//! encryption's request and a decryption's answer; this module is how the [handle](super::Handle) writes them and the driver reads
 //! them back. Both ends are this crate, so a payload that does not decode is a bug and panics.
 //!
 //! - **Ingest** is the keyhive events back to back, each in keyhive's own self-delimiting frame
@@ -9,6 +9,10 @@
 //!   `1 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ power(1)` for an add, and
 //!   `2 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ retain(1)` for a revocation, where `kind` is `G` for
 //!   a group and `D` for a document.
+//! - **An encryption's request** is the change's bytes, the parents, their count and the head
+//!   ([`encode_plain`]).
+//! - **A decryption's answer** is the plaintext and a tag, or the tag alone for a key that has not
+//!   arrived ([`encode_decrypted`]).
 
 use keyhive_codec::traits::Encode;
 use keyhive_codec::traits::StreamDecode;
@@ -20,6 +24,9 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::Ref;
+use super::hive::Decrypted;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
 
 /// A change of who holds what over a group or a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +123,73 @@ pub(crate) fn decode_events(mut bytes: &[u8]) -> Vec<StaticEvent<Ref>> {
     events
 }
 
+/// An encryption's request as the machine carries it: the change's bytes, then the parents, then
+/// their count (4 bytes, little endian), then the head. The tail is the fixed-size part, so both
+/// ends work in place on the one buffer the caller already owns.
+pub(crate) fn encode_plain(plain: Plain) -> Vec<u8> {
+    let Plain {
+        head,
+        parents,
+        mut bytes,
+    } = plain;
+    bytes.reserve(parents.len() * 32 + 4 + 32);
+    for parent in &parents {
+        bytes.extend_from_slice(parent.as_bytes());
+    }
+    bytes.extend_from_slice(
+        &u32::try_from(parents.len())
+            .expect("a commit has fewer than 2^32 parents")
+            .to_le_bytes(),
+    );
+    bytes.extend_from_slice(head.as_bytes());
+    bytes
+}
+
+/// The head, the parents and the bytes of [`encode_plain`]'s payload.
+pub(crate) fn decode_plain(mut payload: Vec<u8>) -> (Ref, Vec<Ref>, Vec<u8>) {
+    let tail = |payload: &mut Vec<u8>, len: usize| -> Vec<u8> {
+        let at = payload
+            .len()
+            .checked_sub(len)
+            .expect("an encryption payload holds what its tail says");
+        payload.split_off(at)
+    };
+    let head: Ref = tail(&mut payload, 32).try_into().expect("32 bytes");
+    let count = u32::from_le_bytes(tail(&mut payload, 4).try_into().expect("4 bytes"));
+    let parents = tail(&mut payload, count as usize * 32)
+        .as_chunks::<32>()
+        .0
+        .to_vec();
+    (head, parents, payload)
+}
+
+const NO_KEY: u8 = 0;
+const PLAIN: u8 = 1;
+
+/// A decryption's answer as the machine carries it, in the plaintext's place: the plaintext and
+/// a tag after it, or the tag alone when the key has not arrived. The machine answers `Failed`
+/// for anything keyhive refused, and cannot tell this apart from that.
+pub(crate) fn encode_decrypted(decrypted: Decrypted) -> Vec<u8> {
+    match decrypted {
+        Decrypted::Plain(mut plain) => {
+            plain.push(PLAIN);
+            plain
+        }
+        Decrypted::NoKey => vec![NO_KEY],
+    }
+}
+
+pub(crate) fn decode_decrypted(mut payload: Vec<u8>) -> Opened {
+    match payload.pop().expect("a decryption payload is tagged") {
+        PLAIN => Opened::Plain(payload),
+        NO_KEY => {
+            assert!(payload.is_empty(), "no key carries no plaintext");
+            Opened::NoKey
+        }
+        other => panic!("a decryption payload has a tag, not {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +215,43 @@ mod tests {
         ] {
             assert_eq!(Membership::decode(&change.encode()), change);
         }
+    }
+
+    #[test]
+    fn an_encryption_request_survives_the_byte_form() {
+        use sedimentree_core::loose_commit::id::CommitId;
+        for parents in [vec![], vec![[1; 32]], vec![[3; 32], [2; 32], [9; 32]]] {
+            let plain = Plain {
+                head: CommitId::new([7; 32]),
+                parents: parents
+                    .iter()
+                    .map(|parent| CommitId::new(*parent))
+                    .collect(),
+                bytes: vec![0xaa; 5],
+            };
+            let (head, decoded, bytes) = decode_plain(encode_plain(plain.clone()));
+            assert_eq!(head, [7; 32]);
+            // the parents are a set, so they come back in its order
+            let mut want = parents.clone();
+            want.sort();
+            assert_eq!(decoded, want);
+            assert_eq!(bytes, plain.bytes);
+        }
+    }
+
+    #[test]
+    fn a_decryption_answer_tells_a_missing_key_from_empty_plaintext() {
+        assert_eq!(
+            decode_decrypted(encode_decrypted(Decrypted::NoKey)),
+            Opened::NoKey
+        );
+        assert_eq!(
+            decode_decrypted(encode_decrypted(Decrypted::Plain(vec![]))),
+            Opened::Plain(vec![])
+        );
+        assert_eq!(
+            decode_decrypted(encode_decrypted(Decrypted::Plain(vec![1, 0, 1]))),
+            Opened::Plain(vec![1, 0, 1])
+        );
     }
 }

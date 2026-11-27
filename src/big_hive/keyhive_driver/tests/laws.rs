@@ -9,6 +9,7 @@ use std::time::Duration;
 use futures::future::join_all;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
+use sedimentree_core::loose_commit::id::CommitId;
 
 use super::world::Author;
 use super::world::DOC;
@@ -18,11 +19,12 @@ use super::world::driven;
 use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
-use crate::document::Outcome;
+use crate::cipher::Cipher;
+use crate::cipher::Kind;
+use crate::cipher::Refused;
+use crate::cipher::Sealed;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_boundary::Asker;
 use crate::keyhive_boundary::Config as BoundaryConfig;
-use crate::keyhive_driver::DocumentKeys;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Notice;
 
@@ -141,10 +143,20 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
         let mut encryptions = Vec::new();
         for n in 0..6 {
             let change = Author::new().change(&format!("k{n}"));
-            encryptions.push(handle.prepare_encrypt(Asker::Document(DOC), DOC, change));
+            encryptions.push(handle.prepare_encrypt(DOC, change));
         }
         let decryptions = (0..3)
-            .map(|_| handle.decrypt(Asker::Document(DOC), DOC, vec![0; 4]))
+            .map(|_| {
+                handle.decrypt(
+                    DOC,
+                    vec![Sealed {
+                        kind: Kind::Commit,
+                        head: CommitId::new([0; 32]),
+                        parents: Default::default(),
+                        blob: vec![0; 4],
+                    }],
+                )
+            })
             .collect::<Vec<_>>();
         let changes = [
             Membership::Add {
@@ -168,15 +180,15 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
         let (encrypted, decrypted, locked) =
             futures::join!(join_all(encryptions), join_all(decryptions), locked);
         for outcome in &encrypted {
-            if let Outcome::Done(change) = outcome {
-                handle.settle_encrypt(change.token, false);
+            if let Ok(change) = outcome {
+                handle.settle(change.token, false);
             }
         }
         (encrypted.len(), decrypted, locked)
     })
     .await;
     assert_eq!(answers.0, 6);
-    assert!(answers.1.iter().all(|outcome| *outcome == Outcome::Failed));
+    assert!(answers.1.iter().all(|outcome| *outcome == Err(Refused)));
     assert!(answers.2.iter().all(Result::is_ok));
     assert!(matches!(exit, crate::keyhive_driver::Exit::Closed));
     assert_eq!(world.hive.shared_calls.load(Ordering::SeqCst), 0);
