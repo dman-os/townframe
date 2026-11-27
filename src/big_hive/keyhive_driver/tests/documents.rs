@@ -54,9 +54,7 @@ pub(super) async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hi
         db.clone(),
         Arc::new(Rig::on(db.clone()).await),
         Arc::new(handle.clone()),
-        TestDirectory {
-            keyhive: Some(scene.doc),
-        },
+        TestDirectory::of([(DOC as u8, scene.doc)]),
     )
     .await
 }
@@ -244,14 +242,14 @@ fn a_burst_with_a_membership_change_landing_among_its_changes_reads_back() {
     local(burst_beside_a_membership_change(true));
 }
 
-/// `change`, which a founder made on a document of its own, encrypted on its keyhive and
-/// committed to our tree the way a remote commit arrives. Answers the tree's revision after it.
-pub(crate) async fn remote_commit(
-    backend: &Faulty,
+/// A change a founder made and encrypted on its own keyhive, as the write of document `doc` that
+/// commits it to our tree. The encryption is the founder's now: the keyhive events it leaves for
+/// us (a rotation, say) exist from here on, whenever the commit lands.
+pub(crate) async fn remote_write(
     doc: DocId,
     scene: &Scene,
     change: &automerge::Change,
-) -> Rev {
+) -> Write {
     let encrypted = scene
         .founder
         .try_encrypt_content(scene.doc, &change.hash().0, &[], &change.clone().bytes())
@@ -269,18 +267,34 @@ pub(crate) async fn remote_commit(
         // the keys of a remote commit are the founder's to give: we have none to store
         rows: KeyhiveRows::default(),
     };
+    Write {
+        doc,
+        change: Some((content.encode().into_bytes(), Box::new(extras))),
+        frontier: None,
+        if_epoch: None,
+    }
+}
+
+/// Commit a [`remote_write`] to our tree, the way a remote commit arrives. Answers the tree's
+/// revision after it.
+pub(crate) async fn commit_remote(backend: &Faulty, write: Write) -> Rev {
     let verdict = backend
-        .commit(vec![Write {
-            doc,
-            change: Some((content.encode().into_bytes(), Box::new(extras))),
-            frontier: None,
-            if_epoch: None,
-        }])
+        .commit(vec![write])
         .await
         .expect("the backend runs it");
     committed(verdict)
         .tree_rev
         .expect("a new commit moved the tree")
+}
+
+/// [`remote_write`] and [`commit_remote`] at once.
+pub(crate) async fn remote_commit(
+    backend: &Faulty,
+    doc: DocId,
+    scene: &Scene,
+    change: &automerge::Change,
+) -> Rev {
+    commit_remote(backend, remote_write(doc, scene, change).await).await
 }
 
 #[test]

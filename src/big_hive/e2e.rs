@@ -162,10 +162,19 @@ pub(crate) fn author_chain(keys: &[&'static str]) -> Vec<automerge::Change> {
 }
 
 /// The hub's name for test document `doc` is `doc` itself. Its keyhive document is the test's own
-/// stand-in, unless the test runs on a real keyhive, whose one document is `keyhive`.
-#[derive(Default)]
+/// stand-in, unless the test runs on a real keyhive and says which document of it `doc` is.
+#[derive(Default, Clone)]
 pub(crate) struct TestDirectory {
-    pub keyhive: Option<DocumentId>,
+    keyhive: BTreeMap<u8, DocumentId>,
+}
+
+impl TestDirectory {
+    /// A directory whose test documents are the given documents of a real keyhive.
+    pub(crate) fn of(docs: impl IntoIterator<Item = (u8, DocumentId)>) -> Self {
+        Self {
+            keyhive: docs.into_iter().collect(),
+        }
+    }
 }
 
 impl Directory for TestDirectory {
@@ -173,7 +182,11 @@ impl Directory for TestDirectory {
         let doc = u8::try_from(doc).expect("a test document is a byte");
         DocNames {
             tree: tree(doc),
-            keyhive: self.keyhive.unwrap_or_else(|| doc_key(doc)),
+            keyhive: self
+                .keyhive
+                .get(&doc)
+                .copied()
+                .unwrap_or_else(|| doc_key(doc)),
             frontier: frontier_obj(doc),
             object: doc_obj(doc),
         }
