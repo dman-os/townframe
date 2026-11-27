@@ -82,6 +82,16 @@
 //! operation like any other (its prekey operation commits with the transaction, durably) and
 //! remembers which sessions' cards committed; the Hub wiring is not here.
 //!
+//! # Founding
+//!
+//! [`LockedOp::Found`] creates a document or a group, with its coparents and initial members, and
+//! commits it in the same transaction as the rows the stores write for it. It names the document
+//! (`doc`) because what keyhive holds after it is a fact the machine must have: the founded
+//! document is loaded in the instance, so once the founding commits the machine holds it
+//! `Loaded` and the first encryption for it issues no [`Command::Hydrate`]. A refused founding
+//! rolls back and reopens like any locked operation, which forgets everything loaded, so nothing is
+//! claimed for it. The machine does not look inside the spec.
+//!
 //! # Hydration and eviction
 //!
 //! A document is `NotLoaded`, `Loading` or `Loaded` (`Load`). Before any operation on a
@@ -173,6 +183,10 @@
 //!     [`LockedOp::ContactCard`] from it committed while it was open: not when the run ends, and
 //!     never for a refused operation. A closed session holds none. The Hub's gate on the first round
 //!     reads it, so a card that did not land never lets a round start.
+//! 13. **A founded document is held loaded once its founding commits.** After a
+//!     [`LockedOp::Found`] of a document commits, the machine holds the document `Loaded` (until
+//!     the hub moves it or the instance reopens), whether or not the run's report lists it, so no
+//!     [`Command::Hydrate`] is issued for it.
 //!
 //! # Where its neighbours come in
 //!
@@ -298,6 +312,14 @@ pub enum LockedOp {
     ContactCard {
         from: SessionId,
         card: Vec<u8>,
+    },
+    /// Found a document (`doc` is the name the machines will know it by) or a group (`None`), with
+    /// its coparents and initial members, in this one transaction. The machine does not look at
+    /// `spec`. Once it commits the document is loaded in the keyhive instance, so the machine
+    /// holds it loaded (law 13).
+    Found {
+        doc: Option<DocId>,
+        spec: Vec<u8>,
     },
 }
 
@@ -445,6 +467,8 @@ pub(crate) enum Plant {
     ServeAnswersWrongCall,
     /// A refused contact card is recorded all the same (law 12).
     CardRecordedOnRefusal,
+    /// A founded document is not held loaded once its founding commits (law 13).
+    FoundedDocumentNotLoaded,
 }
 
 /// What the machine knows of a document in the keyhive instance. Absent means not loaded.
@@ -506,6 +530,8 @@ struct Active {
     refill: bool,
     /// The session whose contact card this operation takes, if it is one.
     card: Option<SessionId>,
+    /// The document this operation founds, if it is a founding of one.
+    founds: Option<DocId>,
     phase: Phase,
 }
 

@@ -21,6 +21,8 @@ keyhive_content = { version = "0.4.0", default-features = false, features = ["st
 serde_json.workspace = true
 ed25519-dalek.workspace = true
 async-channel.workspace = true
+# Founding hands keyhive a non-empty set of initial content heads.
+nonempty.workspace = true
 tracing.workspace = true
 
 # This crate runs on the newer keyhive and subduction forks (branch `townframe-changes`), not on
@@ -37,7 +39,6 @@ subduction_core = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97" }
 subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97", features = ["handler"] }
 subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "d5d4e2424fb176af2b9c053df22a19d75f0dfc97", features = ["std"] }
-nonempty.workspace = true
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true

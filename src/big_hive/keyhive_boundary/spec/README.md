@@ -65,6 +65,8 @@ so it is a shortest one). `--invariant` takes a comma separated list, and `safet
 | `checkCard`               | 2    | 2                | no         | 2          | the safety run with contact-card operations (with ghosts) |
 | `graphLocked`             | 2    | 1                | no         | 1          | the conformance graph `locked.graph.json` (the locked operations' kinds) |
 | `mutantCardBeforeCommit`  | 2    | 1                | no         | 1          | the card is recorded when the run ends, not at the commit (law 12) |
+| `checkFound`              | 2    | 2                | no         | 2          | the safety run with founding operations (with ghosts) |
+| `mutantFoundNotLoaded`    | 2    | 1                | no         | 1          | the founded document is not held loaded after the commit (law 13) |
 
 "Locked ops" is the number the environment may ask for in all, which bounds a document's epoch (only
 a committed locked operation moves it). The graphs have no ghost variables; `check` has them.
@@ -86,6 +88,11 @@ a committed locked operation moves it). The graphs have no ghost variables; `che
   forgets its card, which the model leaves out with the other session events (the sim covers it).
   The ghost `cardLanded` is the store's fact that a card commit landed; `CARD_ON_COMMIT` is the
   mutant knob.
+* **Founding** (`FOUND`): a locked operation may found a document, which it names (`qf`, `af`: the
+  document the queued and the running operation found, -1 for none). Once it commits the document
+  is loaded in keyhive, so the machine holds it loaded: the run's `done` loads `af` whatever `hyd`
+  says (`FOUND_LOADS` is the mutant knob). Groups have no machine-visible document and are an
+  ordinary locked operation here.
 * **Held requests are a set.** The machine's `issue_shared` walks its queue in order, but a document
   is hydrated once, and which request issues first changes no observable (the conformance test
   names a request by the payload it carries, not by order).
@@ -163,6 +170,10 @@ taken):
 * **S7** `s7` (law 12): the session's card is held only if a card operation committed
   (`s7CardOnlyCommitted`, ghost `cardLanded`). `mutantCardBeforeCommit` records it at the run and
   TLC finds a refused commit that leaves it.
+* **S8** `s8` (law 13): when a founding is answered (`Reply` with `arg` found, carrying the
+  document), the document is loaded, or the same flush evicts it for a hub move that was already
+  wanted (`s8FoundedLoaded`). `mutantFoundNotLoaded` fails it in 2 steps: `req_found`, then the
+  `Reply` finds the document not loaded.
 * **S6** `s6` (law 10): `Encrypt` is not issued for a document while a preparation of it
   waits to be applied (`applyWanted`) or its `ApplyEncrypt` is out (`awaitingApply`). The check
   reads the state after the edge, so an apply issued by the same flush counts. It is a command
@@ -199,6 +210,10 @@ distinct, 6m47s (a serve slot beside two encryption slots and two locked operati
 **Card safety (`checkCard`).** `safety` holds, exhaustive: 20,736,273 states generated, 3,701,885
 distinct, 10m14s (card operations beside two encryption slots and two locked operations, with the
 ghosts).
+
+**Founding safety (`checkFound`).** `safety` holds, exhaustive: 16,390,078 states generated, 2,859,013
+distinct, 3m17s (founding operations beside two encryption slots and two locked operations, with
+the ghosts).
 
 **Liveness (`live`, 1,976,203 generated, 280,144 distinct states each).**
 
@@ -265,6 +280,9 @@ needs it fails with a shortest trace:
 * `mutantCardBeforeCommit` (the card is recorded when the run ends): `s7CardOnlyCommitted` fails: a
   card operation runs, then its commit is refused, and the machine holds a card the store does not.
   (`quint verify --backend=tlc --main=mutantCardBeforeCommit --step=anyStep --invariant=s7`.)
+* `mutantFoundNotLoaded` (the machine does not hold the founded document loaded): `s8FoundedLoaded`
+  fails in 2 steps: `req_found`, then the founding's `Reply` finds the document not loaded.
+  (`quint verify --backend=tlc --main=mutantFoundNotLoaded --step=anyStep --invariant=s8`.)
 * `mutantRotationNeverClears` (a landed rotation leaves the key underivable, so every encryption
   rotates): `liveStalesStop` fails in 65s with a lasso in which two encryptions of one document
   keep making each other stale. Epochs wrap mod 4 in this mutant so the endless rotations stay a
@@ -281,7 +299,7 @@ next state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `b
 | `boundary.graph.json`  | `graph`        | 15,622 | 81,742  | 2.67 MB |
 | `decrypt.graph.json`   | `graphDecrypt` | 4,462  | 25,050  | 0.71 MB |
 | `serve.graph.json`     | `graphServe`   | 2,323  | 13,001  | 0.39 MB |
-| `locked.graph.json`    | `graphLocked`  | 2,215  | 9,768   | 0.36 MB |
+| `locked.graph.json`    | `graphLocked`  | 3,277  | 15,900  | 0.58 MB |
 
 (That is more than the replay server's 1 MB: the state space of two concurrent encryptions beside
 a locked operation is larger than a server's sessions. Adding a decryption to `graph` made it several times larger (15 MB before rotations were modelled),

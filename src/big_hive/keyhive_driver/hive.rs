@@ -6,6 +6,7 @@
 //! (`SQLITE_BUSY` that survived the busy timeout) panics where it is seen, because with one
 //! writer process it means a second writer exists.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
@@ -69,6 +70,7 @@ use subduction_keyhive::NativeKeyhiveError;
 
 use super::Ref;
 use super::codec;
+use super::codec::Founded;
 use super::codec::Membership;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
@@ -233,6 +235,19 @@ impl MembershipListener<Sendable, Ref> for Capture {
 /// A preparation that has not settled.
 struct Preparation {
     content: PreparedContent<Ref>,
+}
+
+/// What a locked run reports to the loop.
+pub(crate) struct Ran {
+    pub report: Report,
+    /// The documents whose epoch or readers the run moved (see [`Notice::EpochMoved`]).
+    ///
+    /// [`Notice::EpochMoved`]: super::Notice::EpochMoved
+    pub moved: Vec<DocId>,
+    /// What a founding made.
+    pub founded: Option<Founded>,
+    /// The name the founded document is known by, to keep once the commit lands.
+    pub naming: Option<(DocId, DocumentId)>,
 }
 
 /// What an encryption leaves for the commit that carries it, beside the machine's [`Prepared`]:
@@ -733,7 +748,7 @@ where
         op: Option<LockedOp>,
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
-    ) -> Result<(Report, Vec<DocId>), Fail> {
+    ) -> Result<Ran, Fail> {
         self.note("run");
         let keyhive = self.keyhive();
         let capture = self
@@ -757,6 +772,10 @@ where
             .await
             .map_err(fault)?;
         let op = Operation::decode(op);
+        let found_doc = match &op {
+            Operation::Found { doc, .. } => *doc,
+            _ => None,
+        };
 
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
@@ -776,16 +795,27 @@ where
                     subjects.extend(self.event_subject(event).await?);
                 }
             }
-            Operation::Card { .. } | Operation::None => {}
+            Operation::Card { .. } | Operation::Found { .. } | Operation::None => {}
         }
-        let affected = self.affected(named, subjects).await?;
+        let mut affected = self.affected(named, subjects).await?;
         let readers_before = self.readers(affected.iter().copied()).await?;
 
         let Applied {
             source,
             handed,
             handed_digests,
+            founded,
         } = ops::apply(&keyhive, op).await?;
+        // A founded document is named to the hive here, in the operation that makes it, so what the
+        // run reports of it (that it is loaded, that its epoch and readers moved, the part rows of
+        // its readers) is not missed. The name is kept once the commit lands.
+        let mut named = Cow::Borrowed(named);
+        let mut naming = None;
+        if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
+            named.to_mut().insert(doc, id);
+            affected.insert(id);
+            naming = Some((doc, id));
+        }
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
@@ -809,7 +839,7 @@ where
         };
         let hydrated: Vec<DocId> = {
             let mut loaded = Vec::new();
-            for (doc, keyhive_doc) in named {
+            for (doc, keyhive_doc) in named.iter() {
                 if keyhive.has_document(*keyhive_doc).await {
                     loaded.push(*doc);
                 }
@@ -863,18 +893,20 @@ where
             pending: pending_now,
         });
         let moved = ops::moved_docs(
-            named,
+            &named,
             [&epochs_before, &epochs_after],
             [&readers_before, &readers_after],
         );
-        Ok((
-            Report {
+        Ok(Ran {
+            report: Report {
                 hydrated,
                 events,
                 prekeys,
             },
             moved,
-        ))
+            founded,
+            naming,
+        })
     }
 
     /// The key epoch of each of `docs` as `session`'s transaction sees it.

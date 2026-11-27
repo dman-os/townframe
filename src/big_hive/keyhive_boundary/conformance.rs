@@ -46,6 +46,7 @@ struct Shape {
     decrypt: bool,
     serve: bool,
     card: bool,
+    found: bool,
 }
 
 struct Graph {
@@ -75,6 +76,9 @@ impl Graph {
             card: config
                 .get("card")
                 .is_some_and(|card| card.as_bool().unwrap()),
+            found: config
+                .get("found")
+                .is_some_and(|found| found.as_bool().unwrap()),
         };
         let list = |key: &str| json[key].as_array().unwrap().clone();
         let edges: Vec<Vec<(usize, usize, usize)>> = list("edges")
@@ -168,6 +172,8 @@ struct Rig {
     encrypting: BTreeMap<usize, CallId>,
     decrypting: Option<CallId>,
     serving: Option<CallId>,
+    /// The document the locked operation asked for founds, while it is out.
+    founding: Option<u64>,
     applying: BTreeMap<usize, CallId>,
     /// The locked operation's call out, and what it is: `lock`, `begin`, `run`, `commit`,
     /// `rollback` or `reopen`.
@@ -205,6 +211,7 @@ impl Rig {
             encrypting: BTreeMap::new(),
             decrypting: None,
             serving: None,
+            founding: None,
             applying: BTreeMap::new(),
             locked_call: None,
             epoch: vec![0; shape.docs],
@@ -316,6 +323,28 @@ impl Rig {
         } else {
             String::new()
         };
+        let kinds = if self.shape.found {
+            let doc = |op: Option<&LockedOp>| match op {
+                Some(LockedOp::Found { doc: Some(doc), .. }) => *doc as i64,
+                _ => -1,
+            };
+            format!(
+                "{kinds} qf={} af={}",
+                self.m
+                    .queue
+                    .iter()
+                    .map(|q| doc(q.op.as_ref()))
+                    .max()
+                    .unwrap_or(-1),
+                self.m
+                    .active
+                    .as_ref()
+                    .and_then(|active| active.founds)
+                    .map_or(-1, |d| d as i64),
+            )
+        } else {
+            kinds
+        };
         let act = match self.m.active.as_ref().map(|active| &active.phase) {
             None => "none",
             Some(Phase::Locking(_)) => "locking",
@@ -363,6 +392,11 @@ impl Rig {
             push(json!({"kind": "req_locked"}));
             if self.shape.card {
                 push(json!({"kind": "req_card"}));
+            }
+            if self.shape.found {
+                for doc in 0..self.shape.docs {
+                    push(json!({"kind": "req_found", "doc": doc}));
+                }
             }
             return events;
         }
@@ -428,6 +462,11 @@ impl Rig {
             push(json!({"kind": "req_locked"}));
             if self.shape.card {
                 push(json!({"kind": "req_card"}));
+            }
+            if self.shape.found {
+                for doc in 0..self.shape.docs {
+                    push(json!({"kind": "req_found", "doc": doc}));
+                }
             }
         }
         for doc in self.hydrating.keys() {
@@ -509,6 +548,19 @@ impl Rig {
             "srv" => {
                 let call = self.serving.take().unwrap();
                 self.m.served(call, Self::ended(res, Served::TotalOps(0)));
+            }
+            "req_found" => {
+                if !self.m.is_trapped() {
+                    self.left -= 1;
+                }
+                self.founding = Some(doc);
+                self.m.locked(
+                    1,
+                    LockedOp::Found {
+                        doc: Some(doc),
+                        spec: vec![],
+                    },
+                );
             }
             "req_card" => {
                 if !self.m.is_trapped() {
@@ -690,7 +742,11 @@ impl Rig {
             Command::ReleaseLock => json!({"kind": "ReleaseLock"}),
             Command::Reply { ticket, result } => {
                 assert_eq!(ticket, 1);
-                json!({"kind": "Reply", "arg": if result.is_ok() { "ok" } else { "refused" }})
+                match (result, self.founding.take()) {
+                    (Ok(()), Some(doc)) => json!({"kind": "Reply", "arg": "found", "doc": doc}),
+                    (Ok(()), None) => json!({"kind": "Reply", "arg": "ok"}),
+                    (Err(Refused), _) => json!({"kind": "Reply", "arg": "refused"}),
+                }
             }
             Command::Encrypted { call, outcome } => {
                 let slot = self.slot_of_call[&call];
@@ -825,6 +881,7 @@ fn a_trapped_machine_ignores_every_input() {
         decrypt: false,
         serve: false,
         card: false,
+        found: false,
     };
     let mut rig = Rig::new(shape);
     rig.apply(&json!({"kind": "req_enc", "slot": 0, "doc": 0}));
