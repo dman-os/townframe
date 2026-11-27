@@ -130,10 +130,9 @@ async fn remote_commit(
         }])
         .await
         .expect("the backend runs it");
-    let rev = committed(verdict)
+    committed(verdict)
         .tree_rev
-        .expect("a new commit moved the tree");
-    rev
+        .expect("a new commit moved the tree")
 }
 
 #[test]

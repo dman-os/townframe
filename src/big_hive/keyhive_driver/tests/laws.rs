@@ -179,10 +179,8 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
         let locked = join_all(changes.map(|change| handle.membership(change)));
         let (encrypted, decrypted, locked) =
             futures::join!(join_all(encryptions), join_all(decryptions), locked);
-        for outcome in &encrypted {
-            if let Ok(change) = outcome {
-                handle.settle(change.token, false);
-            }
+        for change in encrypted.iter().flatten() {
+            handle.settle(change.token, false);
         }
         (encrypted.len(), decrypted, locked)
     })
