@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use automerge::transaction::Transactable;
 use big_automata::rev::Rev;
 use keyhive_codec::traits::Encode;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -197,3 +198,71 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
     });
 }
 
+#[test]
+fn a_compressible_change_is_stored_compressed_and_reads_back_on_a_fresh_machine() {
+    const KEY: &str = "text";
+    let text = "the quick brown fox jumps over the lazy dog. ".repeat(60);
+    // the change as automerge's uncompressed form, for the size to beat
+    let raw = {
+        let mut other = automerge::Automerge::new();
+        other
+            .transact::<_, _, automerge::AutomergeError>(|tx| {
+                tx.put(automerge::ROOT, KEY, text.as_str())?;
+                Ok(())
+            })
+            .expect("an author writes");
+        other
+            .get_last_local_change()
+            .expect("it wrote")
+            .raw_bytes()
+            .len()
+    };
+    assert!(
+        raw > 2000,
+        "the change is well over the compression threshold"
+    );
+    local(async {
+        let world = World::on(fresh_db().await).await;
+        let scene = world.founded().await;
+        let db = world.db.clone();
+        let (_, exit) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            let mut hive = hive_on(&db, &handle, &scene).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            let value = text.clone();
+            doc.write(
+                open,
+                Box::new(move |tx| {
+                    tx.put(automerge::ROOT, KEY, value.as_str())?;
+                    Ok(None)
+                }),
+            )
+            .await
+            .expect("the write commits");
+
+            // ciphertext cannot be compressed, so the blob is smaller than the raw change only
+            // if the change was compressed before it was encrypted
+            let commits = hive.commits(DOC as u8).await;
+            assert_eq!(commits.len(), 1);
+            let stored = commits[0].blob().as_slice().len();
+            assert!(
+                stored < raw / 2,
+                "stored {stored} bytes for a {raw}-byte change"
+            );
+
+            doc.close(open);
+            hive.stop(DOC as u8, doc).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            let read = doc.read(open, get(KEY)).await.expect("answered");
+            assert_eq!(read.as_deref(), Some(text.as_str()));
+            doc.close(open);
+            drop(doc);
+            drop(hive.finish_loops().await);
+            drop(handle);
+        })
+        .await;
+        assert!(matches!(exit, Exit::Closed));
+    });
+}
