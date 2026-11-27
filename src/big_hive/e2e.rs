@@ -21,6 +21,7 @@
 
 mod fragments;
 mod hub_driver;
+mod hub_keyhive;
 mod laws;
 mod plans;
 mod writes;
