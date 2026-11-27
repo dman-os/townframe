@@ -193,9 +193,52 @@ pub(crate) struct Faulty {
     pub commits: AtomicUsize,
     /// A held read was dropped before it was released: it was cancelled.
     pub cancelled: Arc<Notify>,
+    /// The Hub driver's saved feed cursor, as the last save left it.
+    pub cursor: watch::Sender<Rev>,
+    /// Reads in progress now and the most that ever were at once, which a read stretched by
+    /// [`Faulty::dawdle`] makes visible.
+    reading: AtomicUsize,
+    pub most_reading: AtomicUsize,
+    dawdle: Mutex<Option<std::time::Duration>>,
 }
 
 impl Faulty {
+    /// The production backend over `rig`'s stores, which it shares (so a change another rig of the
+    /// database commits moves this backend's change feed), and the faults it traps.
+    pub(crate) fn over(
+        db: &Database,
+        rig: &Rig<Database>,
+        directory: TestDirectory,
+    ) -> (Arc<Self>, mpsc::Receiver<Fault>) {
+        let hive_rig = rig.sharing();
+        let (trap, faults) = Trap::new();
+        let backend = Arc::new(Self {
+            inner: Hive::new(
+                db.clone(),
+                hive_rig.exec,
+                hive_rig.trees,
+                hive_rig.parts,
+                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), directory),
+                trap,
+            ),
+            failures: Mutex::default(),
+            gate: Mutex::default(),
+            reads: AtomicUsize::new(0),
+            commits: AtomicUsize::new(0),
+            cancelled: Arc::new(Notify::new()),
+            cursor: watch::Sender::new(0),
+            reading: AtomicUsize::new(0),
+            most_reading: AtomicUsize::new(0),
+            dawdle: Mutex::default(),
+        });
+        (backend, faults)
+    }
+
+    /// Every read from now on takes `how_long` longer, so reads of different documents overlap.
+    pub(crate) fn dawdle(&self, how_long: std::time::Duration) {
+        *self.dawdle.lock().unwrap() = Some(how_long);
+    }
+
     pub(crate) fn fail_next(&self, how: Fail) {
         self.failures.lock().unwrap().push_back(how);
     }
@@ -223,6 +266,29 @@ impl Drop for CancelGuard<'_> {
 }
 
 impl Backend for Faulty {
+    type Trees = <TestHive as Backend>::Trees;
+
+    fn trees(&self) -> Self::Trees {
+        self.inner.trees()
+    }
+
+    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+        self.inner.frontier_revs(docs).await
+    }
+
+    async fn tree_rev(&self, doc: DocId) -> Rev {
+        self.inner.tree_rev(doc).await
+    }
+
+    async fn load_cursor(&self) -> Rev {
+        self.inner.load_cursor().await
+    }
+
+    async fn save_cursor(&self, rev: Rev) {
+        self.inner.save_cursor(rev).await;
+        self.cursor.send_modify(|saved| *saved = (*saved).max(rev));
+    }
+
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.lock().unwrap().take();
@@ -234,7 +300,15 @@ impl Backend for Faulty {
             gate.await.expect("the test releases a held read");
             guard.armed = false;
         }
-        self.inner.read(doc, seen).await
+        let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_reading.fetch_max(now, Ordering::SeqCst);
+        let dawdle = *self.dawdle.lock().unwrap();
+        if let Some(how_long) = dawdle {
+            tokio::time::sleep(how_long).await;
+        }
+        let read = self.inner.read(doc, seen).await;
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        read
     }
 
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
@@ -278,8 +352,50 @@ pub(crate) const MASK: u8 = 0x5a;
 pub(crate) const MAGIC: &[u8] = b"FAKE";
 
 impl FakeCipher {
+    pub(crate) fn new(rig: Arc<Rig<Database>>) -> Self {
+        Self {
+            rig,
+            next_token: AtomicUsize::new(0),
+            prepared: Mutex::default(),
+            settled: Mutex::default(),
+            opened: Mutex::default(),
+            withheld: Mutex::default(),
+            withheld_commits: Mutex::default(),
+            plains: Mutex::default(),
+            bump: Mutex::default(),
+        }
+    }
+
     pub(crate) fn bump_epoch_after_next_encryption(&self, doc: DocId) {
         self.bump.lock().unwrap().push_back(doc);
+    }
+
+    /// Every encryption was settled, exactly once.
+    pub(crate) fn assert_settled(&self) {
+        let prepared: BTreeSet<_> = self
+            .prepared
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, token)| *token)
+            .collect();
+        let settled: Vec<_> = self
+            .settled
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(token, _)| *token)
+            .collect();
+        assert_eq!(
+            settled.iter().copied().collect::<BTreeSet<_>>(),
+            prepared,
+            "every encryption is settled"
+        );
+        assert_eq!(
+            settled.len(),
+            prepared.len(),
+            "and exactly once: {settled:?}"
+        );
     }
 
     pub(crate) fn encryptions_of(&self, doc: DocId) -> usize {
@@ -409,17 +525,7 @@ impl World {
     pub(crate) async fn new() -> Self {
         let db = fresh_db().await;
         let rig = Arc::new(Rig::on(db.clone()).await);
-        let cipher = Arc::new(FakeCipher {
-            rig: Arc::clone(&rig),
-            next_token: AtomicUsize::new(0),
-            prepared: Mutex::default(),
-            settled: Mutex::default(),
-            opened: Mutex::default(),
-            withheld: Mutex::default(),
-            withheld_commits: Mutex::default(),
-            plains: Mutex::default(),
-            bump: Mutex::default(),
-        });
+        let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
         Self::with(db, rig, cipher, TestDirectory::default()).await
     }
 
@@ -432,31 +538,7 @@ impl World {
     /// storage fault was trapped, and every encryption was settled exactly once. Every handle the
     /// test made must be dropped first.
     pub(crate) async fn finish(self) {
-        let cipher = self.finish_loops().await;
-        let prepared: BTreeSet<_> = cipher
-            .prepared
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, token)| *token)
-            .collect();
-        let settled: Vec<_> = cipher
-            .settled
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(token, _)| *token)
-            .collect();
-        assert_eq!(
-            settled.iter().copied().collect::<BTreeSet<_>>(),
-            prepared,
-            "every encryption is settled"
-        );
-        assert_eq!(
-            settled.len(),
-            prepared.len(),
-            "and exactly once: {settled:?}"
-        );
+        self.finish_loops().await.assert_settled();
     }
 }
 
@@ -469,22 +551,7 @@ impl<C: Cipher + 'static> World<C> {
         cipher: Arc<C>,
         directory: TestDirectory,
     ) -> Self {
-        let hive_rig = Rig::on(db.clone()).await;
-        let (trap, faults) = Trap::new();
-        let backend = Arc::new(Faulty {
-            inner: Hive::new(
-                hive_rig.exec,
-                hive_rig.trees,
-                hive_rig.parts,
-                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), directory),
-                trap,
-            ),
-            failures: Mutex::default(),
-            gate: Mutex::default(),
-            reads: AtomicUsize::new(0),
-            commits: AtomicUsize::new(0),
-            cancelled: Arc::new(Notify::new()),
-        });
+        let (backend, faults) = Faulty::over(&db, &rig, directory);
         let registry = Arc::new(Registry::default());
         let (coordinator, coordinator_loop) = CoordinatorHandle::start(
             coordinator::Config::default(),
