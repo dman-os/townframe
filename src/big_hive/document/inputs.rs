@@ -138,6 +138,14 @@ impl<O> Document<O> {
             return;
         }
         self.retry = Retry::default();
+        // A read in flight began under the keys from before this move, and may answer
+        // `blocked` for content whose key has just arrived. Nothing would wake the document
+        // from that answer (a park or a block waits for an epoch move, and this was it), so the
+        // read is cancelled and asked again under the new keys, as for lost access. That
+        // costs one read that would often have been fine, but needs no state of its own:
+        // marking the answer stale instead would add a flag to both `Hydrating` and `Applying`
+        // and end in the same second read.
+        self.cancel_reading();
         match &mut self.phase {
             Phase::Parked { .. } => self.phase = Phase::Cold,
             Phase::Live(live) => {
@@ -276,10 +284,17 @@ impl<O> Document<O> {
                     remote: Remote::UpToDate,
                 };
                 settle(&mut live, self.known_rev);
-                if std::mem::take(&mut self.renotify) {
+                // A hydration is a document appearing, or reappearing after a park, a failed
+                // write or an eviction. Its heads are news to whoever holds a handle unless
+                // they are what was last announced (law 9). The origin is `Remote`: the
+                // content came from the tree, not from a write of a handle that is waiting
+                // for its own answer.
+                let heads = live.doc.get_heads();
+                if !self.handles.is_empty() && heads != self.told {
+                    self.told.clone_from(&heads);
                     self.pending.push(Command::Notify {
                         origin: Origin::Remote,
-                        heads: live.doc.get_heads(),
+                        heads,
                     });
                 }
                 self.phase = Phase::Live(Box::new(live));
@@ -338,6 +353,7 @@ impl<O> Document<O> {
                 #[cfg(not(test))]
                 let quiet = !matches!(self.writes, Writes::Idle);
                 if heads != before && !quiet {
+                    self.told.clone_from(&heads);
                     self.pending.push(Command::Notify {
                         origin: Origin::Remote,
                         heads,
@@ -545,9 +561,11 @@ impl<O> Document<O> {
         } else if matches!(self.frontier, Frontier::Current) {
             self.frontier = Frontier::Stale;
         }
+        let heads = live.doc.get_heads();
+        self.told.clone_from(&heads);
         self.pending.push(Command::Notify {
             origin: Origin::Local,
-            heads: live.doc.get_heads(),
+            heads,
         });
     }
 

@@ -70,6 +70,15 @@ impl DocModel {
         )
     }
 
+    /// The changes that have no key now.
+    pub fn keyless_hashes(&self) -> std::collections::BTreeSet<ChangeHash> {
+        self.changes
+            .iter()
+            .filter(|stored| !stored.keyed)
+            .map(|stored| stored.change.hash())
+            .collect()
+    }
+
     pub fn keyless(&self) -> Vec<ContentRef> {
         self.changes
             .iter()
@@ -276,19 +285,34 @@ impl World {
 
     /// What reading the document finds: the changes with keys, the revision, and what has none.
     pub fn materialize(&self, doc: usize) -> Materialized {
+        self.materialize_withholding(doc, &BTreeSet::new())
+    }
+
+    /// As [`World::materialize`], for a read that began before some keys arrived (`withheld`):
+    /// it finds those changes keyless.
+    pub fn materialize_withholding(
+        &self,
+        doc: usize,
+        withheld: &BTreeSet<ChangeHash>,
+    ) -> Materialized {
         let model = &self.docs[doc];
         assert!(model.readable, "an unreadable document is never read");
         Materialized {
             changes: model
                 .changes
                 .iter()
-                .filter(|stored| stored.keyed)
+                .filter(|stored| stored.keyed && !withheld.contains(&stored.change.hash()))
                 .map(|stored| stored.change.clone())
                 .collect(),
             bundles: Vec::new(),
             rev: model.tree_rev,
             frontier_rev: self.frontier_rev(doc),
-            blocked: model.keyless(),
+            blocked: model
+                .changes
+                .iter()
+                .filter(|stored| !stored.keyed || withheld.contains(&stored.change.hash()))
+                .map(|stored| ContentRef(stored.change.hash().0))
+                .collect(),
         }
     }
 }
