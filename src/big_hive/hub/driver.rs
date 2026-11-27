@@ -133,11 +133,13 @@ use super::Waiter;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
 use crate::coordinator::Answer;
+use crate::coordinator::PlanError;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
 use crate::document::CallId;
 use crate::document::Outcome;
+use crate::document::Rejected;
 use crate::document::Start;
 use crate::document::Work;
 use crate::document::driver::DocumentHandle;
@@ -504,9 +506,39 @@ impl<O, P, L> HubHandle<O, P, L> {
         })
     }
 
-    /// Run `writes` as one plan. Every document of it is demanded first and served before the
-    /// coordinator hears of the plan, and stays demanded until it answers (Hub law 13).
-    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+    /// The one way a write enters the hive: run `writes` as one plan. Every document of it is
+    /// demanded first and served, and stays demanded until the plan answers (Hub law 13).
+    ///
+    /// A plan of several documents goes to the Write coordinator, which commits them together or
+    /// not at all. A plan of one document is delegated to the Document machine, which runs the
+    /// same protocol with n = 1 itself: through the coordinator it would cost a prepare, a
+    /// prepared answer, an apply and a reply more (four channel hops, and a plan per write where
+    /// the Document batches a burst) for the same commit. It is also safe: a single-document write
+    /// is a one-lock transaction that waits on nothing but its own commit, so it cannot be part of
+    /// a deadlock cycle, and the coordinator exists only to avoid cycles among several documents
+    /// (`docs/scratch/big-hive-runtime.md`, the locking table at line 470; commits serialize in
+    /// SQLite regardless). The answer is the same either way
+    /// ([`PlanError`] names what the Document's [`Rejected`] meant).
+    pub async fn submit(&self, mut writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+        if writes.len() == 1 {
+            let (doc, work) = writes.pop().expect("one write");
+            let held = self.open(doc).await?;
+            let document = held.document();
+            let handle = document.open().await;
+            let outcome = match work {
+                Work::Op(op) => document.write(handle, op).await.map(Some),
+                Work::Change(change) => document.ingest(vec![*change]).await.map(|()| None),
+            };
+            document.close(handle);
+            return Ok(outcome
+                .map(|out| vec![(doc, out)])
+                .map_err(|why| match why {
+                    Rejected::Stale => PlanError::Stale { doc },
+                    Rejected::Failed => PlanError::Failed,
+                    Rejected::Denied => PlanError::Denied { doc },
+                    why => PlanError::Refused { doc, why },
+                }));
+        }
         // (not iterating `&writes`: a work closure is `Send` but not `Sync`, and a borrow held
         // across the await would make this future `!Send`)
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
