@@ -838,3 +838,105 @@ fn law_9_a_leaf_request_never_names_more_than_the_responder_cap() {
         200
     );
 }
+
+/// Two replicas holding the same live members and different tombstones (a removal leaves a
+/// tombstone only where the member was live, so converged nodes disagree on them) are not
+/// clean: the roots differ in the dead fingerprint alone, so a walk leafs the bucket and
+/// applies nothing. This pins that cost, which is one leaf read per walk of each differing
+/// bucket and not a steady state: a walk starts only when the peer counts changes past the
+/// cursor (`decide_peer_strat`), and it ends by upgrading the cursor.
+///
+/// The dead fingerprint cannot simply be dropped from `summaries_agree`: see
+/// [`a_removal_of_a_pending_membership_shows_in_the_dead_fingerprint_alone`].
+#[test]
+fn walk_between_replicas_with_different_tombstones_reads_leaves_and_applies_nothing() -> Res<()> {
+    use harness::Driver;
+    use harness::Walk;
+
+    const LIVE: u16 = 40;
+    let spec = |member| ObjSpec {
+        payload: Some(harness::payload(1)),
+        parts: vec![member, Member::Absent, Member::Absent],
+    };
+    // objects 0..LIVE are live on both; the next ten were live and removed on `a` alone, the
+    // ten after on `b` alone
+    let side = |own_dead: std::ops::Range<u16>| {
+        (0..LIVE)
+            .map(|at| (at, spec(Member::Live)))
+            .chain(own_dead.map(|at| (at, spec(Member::Dead))))
+            .map(|(at, spec)| (harness::obj(at), spec))
+            .collect::<Vec<_>>()
+    };
+    futures::executor::block_on(async {
+        let readable = [harness::part(0)];
+        let (a, b) = (MemoryPartStore::default(), MemoryPartStore::default());
+        harness::build_keyed(&a, &side(LIVE..LIVE + 10), &readable).await?;
+        harness::build_keyed(&b, &side(LIVE + 10..LIVE + 20), &readable).await?;
+        for (requester, responder) in [(&a, &b), (&b, &a)] {
+            let mut driver = Driver::new(
+                requester.clone(),
+                harness::Responder::new(responder.clone(), 1024),
+            );
+            driver.run(&readable).await?;
+            let traffic = driver.responder.traffic[&harness::part(0)];
+            assert_eq!(
+                driver.walks[&harness::part(0)],
+                Walk::Walked { working_level: 0 }
+            );
+            assert_eq!(driver.applied.get(&harness::part(0)), None);
+            assert_eq!(traffic.leaf_requests, 1, "{traffic:?}");
+            assert_eq!(traffic.leaf_entries_out, 50, "{traffic:?}");
+            assert_eq!(traffic.fetches, 0, "{traffic:?}");
+        }
+        Ok(())
+    })
+}
+
+/// Why the dead fingerprint is compared: a membership still pending at the requester has no
+/// bucket entry, so the requester's live fingerprint and count agree with a responder that
+/// removed the member, and only the responder's tombstone says the removal happened. The walk
+/// must turn it into a removal of the pending membership.
+#[test]
+fn a_removal_of_a_pending_membership_shows_in_the_dead_fingerprint_alone() -> Res<()> {
+    use harness::Driver;
+    use harness::Walk;
+
+    let spec = |payload: Option<u8>, member| ObjSpec {
+        payload: payload.map(harness::payload),
+        parts: vec![member, Member::Absent, Member::Absent],
+    };
+    futures::executor::block_on(async {
+        let readable = [harness::part(0)];
+        let (requester, responder) = (MemoryPartStore::default(), MemoryPartStore::default());
+        let keyed = |at, spec| (harness::obj(at), spec);
+        harness::build_keyed(
+            &responder,
+            &[
+                keyed(0, spec(Some(1), Member::Live)),
+                keyed(1, spec(Some(1), Member::Dead)),
+            ],
+            &readable,
+        )
+        .await?;
+        harness::build_keyed(
+            &requester,
+            &[
+                keyed(0, spec(Some(1), Member::Live)),
+                keyed(1, spec(None, Member::Live)),
+            ],
+            &readable,
+        )
+        .await?;
+        let mut driver = Driver::new(
+            requester.clone(),
+            harness::Responder::new(responder.clone(), 1024),
+        );
+        driver.run(&readable).await?;
+        assert_eq!(
+            driver.walks[&harness::part(0)],
+            Walk::Walked { working_level: 0 }
+        );
+        assert_eq!(driver.applied[&harness::part(0)].removes, 1);
+        Ok(())
+    })
+}
