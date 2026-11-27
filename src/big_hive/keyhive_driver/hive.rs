@@ -805,24 +805,10 @@ where
         // writes through it.
         let tx = self.shared.close();
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
-        // The documents that gain a CGKA operation here, whose key epoch the inserts bump (a trigger,
-        // so an operation already held does not count). The transaction holds the epoch as it was
-        // at the last commit until `write_events` below inserts them: keyhive writes certificates
-        // into it, never CGKA operations.
-        let cgka_docs: BTreeSet<DocumentId> = reported
-            .iter()
-            .chain(&handed)
-            .filter_map(|event| match event {
-                Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id)),
-                _ => None,
-            })
-            .collect();
-        let (durable, mut moved) = {
+        let cgka_docs = Self::cgka_docs(reported.iter().chain(&handed));
+        let (durable, epochs_before, epochs_after) = {
             let session = self.store.session(tx.executor());
-            let mut epochs_before = BTreeMap::new();
-            for doc in &cgka_docs {
-                epochs_before.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
-            }
+            let epochs_before = self.epochs(&session, &cgka_docs).await?;
             // The secrets keyhive made during this run, as it announced them: the cost follows what
             // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
             // encryption path travel in that preparation's rows.)
@@ -841,22 +827,9 @@ where
                 .await?;
             self.write_pending(&session, &pending_now, pending_events)
                 .await?;
-            let mut moved: BTreeSet<DocumentId> = BTreeSet::new();
-            for (doc, before) in epochs_before {
-                if session.doc_epoch(doc).await.map_err(fault)? != before {
-                    moved.insert(doc);
-                }
-            }
-            (durable, moved)
+            let epochs_after = self.epochs(&session, &cgka_docs).await?;
+            (durable, epochs_before, epochs_after)
         };
-        // A change of who reads a document moves what this node may read of it whether or not an
-        // operation came with it; the diff is the one the group-part rows are written from.
-        moved.extend(
-            readers_after
-                .iter()
-                .filter(|(doc, now)| readers_before.get(doc) != Some(*now))
-                .map(|(doc, _)| *doc),
-        );
         let mut tx = tx;
         self.write_parts(&mut tx, &readers_before, &readers_after)
             .await?;
@@ -873,13 +846,11 @@ where
             tx,
             pending: pending_now,
         });
-        // Only the documents the machines name can be told of: a document keyhive learns of before
-        // it is named has no hub identity yet, and the hub reads where it stands when it starts it.
-        let moved = named
-            .iter()
-            .filter(|(_, keyhive_doc)| moved.contains(*keyhive_doc))
-            .map(|(doc, _)| *doc)
-            .collect();
+        let moved = Self::moved_docs(
+            named,
+            [&epochs_before, &epochs_after],
+            [&readers_before, &readers_after],
+        );
         Ok((
             Report {
                 hydrated,
@@ -888,6 +859,52 @@ where
             },
             moved,
         ))
+    }
+
+    /// The documents of the CGKA operations among `events`: the ones whose key epoch the inserts
+    /// bump (a trigger, so an operation already held does not count). The transaction holds the
+    /// epoch as it was at the last commit until `write_events` inserts them: keyhive writes
+    /// certificates into it, never CGKA operations.
+    fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTreeSet<DocumentId> {
+        events
+            .filter_map(|event| match event {
+                Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The key epoch of each of `docs` as `session`'s transaction sees it.
+    async fn epochs(
+        &self,
+        session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+        docs: &BTreeSet<DocumentId>,
+    ) -> Result<BTreeMap<DocumentId, u64>, Fail> {
+        let mut epochs = BTreeMap::new();
+        for doc in docs {
+            epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
+        }
+        Ok(epochs)
+    }
+
+    /// The named documents a run moved: the ones whose epoch differs after the operations were
+    /// inserted, and the ones whose readers changed (that moves what this node may read of a
+    /// document whether or not an operation came with it; the diff is the one the group-part rows
+    /// are written from). A document keyhive learns of before it is named has no hub identity
+    /// yet, is not listed, and the hub reads where it stands when it starts it.
+    fn moved_docs(
+        named: &BTreeMap<DocId, DocumentId>,
+        [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
+        [readers_before, readers_after]: [&BTreeMap<DocumentId, BTreeSet<Identifier>>; 2],
+    ) -> Vec<DocId> {
+        named
+            .iter()
+            .filter(|(_, doc)| {
+                epochs_before.get(*doc) != epochs_after.get(*doc)
+                    || readers_before.get(*doc) != readers_after.get(*doc)
+            })
+            .map(|(doc, _)| *doc)
+            .collect()
     }
 
     /// Write the prekey and CGKA operations among `events`, the ones keyhive reported and the ones
