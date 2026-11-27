@@ -118,6 +118,7 @@ where
                 }
             }
             Outcome::Failed | Outcome::Cancelled => self.finish_round(&peer, false),
+            Outcome::Denied => unreachable!("only an encryption is denied, not a round"),
             Outcome::Stale { .. } => unreachable!("only a commit is answered stale, not a round"),
         }
     }

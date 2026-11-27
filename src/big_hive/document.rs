@@ -232,6 +232,11 @@
 //!     [`Edit`]'s commit options are the change's own, so they are in its hash and in what is
 //!     stored. (A caller that must recognise its change after a crash, when it does not know
 //!     whether the commit landed, looks for the message it gave.)
+//! 12. **A write that fails leaves nothing, and says why.** A closure that fails (an automerge
+//!     error, or a failure of the caller's own type, [`OpError::Typed`]) has its transaction
+//!     rolled back and the write is answered with the failure itself: [`Rejected::Op`] for
+//!     automerge's, [`Rejected::Aborted`] with the caller's value intact. A keyhive refusal to
+//!     encrypt the change ([`Outcome::Denied`]) is [`Rejected::Denied`], not a failure to retry.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -305,8 +310,27 @@ pub type Ticket = u64;
 pub type PlanId = u64;
 
 /// A write's closure: builds a change in a transaction on the live document. Its output is
-/// delivered once the change is committed.
-pub type WriteOp<O> = Box<dyn FnOnce(&mut Transaction<'_>) -> Result<O, AutomergeError> + Send>;
+/// delivered once the change is committed. If it fails, the transaction is rolled back and the
+/// caller is answered with the failure ([`OpError`]).
+pub type WriteOp<O> = Box<dyn FnOnce(&mut Transaction<'_>) -> Result<O, OpError<O>> + Send>;
+
+/// Why a write's closure failed. The hive has one output type `O` per hive for every read and
+/// write, so a failure the caller defined itself travels as one: the closure returns it as
+/// [`OpError::Typed`] and the caller gets it back, intact, in [`Rejected::Aborted`]. (A second type
+/// parameter for errors would run through the machines, the coordinator and both drivers to
+/// carry a value that none of them looks at.) An automerge error from the transaction converts with
+/// `?`.
+#[derive(Debug)]
+pub enum OpError<O> {
+    Automerge(AutomergeError),
+    Typed(O),
+}
+
+impl<O> From<AutomergeError> for OpError<O> {
+    fn from(error: AutomergeError) -> Self {
+        Self::Automerge(error)
+    }
+}
 
 /// A write: the closure that builds the change, and how the change is made. A write is made at
 /// the document's current heads unless it names others ([`Edit::at`]).
@@ -324,7 +348,7 @@ pub struct Edit<O> {
 
 impl<O> Edit<O> {
     pub fn new(
-        op: impl FnOnce(&mut Transaction<'_>) -> Result<O, AutomergeError> + Send + 'static,
+        op: impl FnOnce(&mut Transaction<'_>) -> Result<O, OpError<O>> + Send + 'static,
     ) -> Self {
         Self {
             op: Box::new(op),
@@ -405,6 +429,9 @@ pub struct Handle {
 pub enum Outcome<T> {
     Done(T),
     Failed,
+    /// An encryption only: keyhive refused it, because the writer may not write the document
+    /// (see [`Rejected::Denied`]).
+    Denied,
     Cancelled,
     /// A commit only: the transaction found that the epoch of document `doc` is not the one the
     /// plan was encrypted under, and wrote nothing.
@@ -489,19 +516,25 @@ pub struct PlanPrepared<O> {
 
 /// Why a request was refused. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rejected {
+pub enum Rejected<O> {
     /// The handle is not open on this machine (it was dropped, or it is from an earlier one).
     StaleHandle,
     Unreadable,
     /// The document is parked on keys that have not arrived, which a plan cannot wait for while
     /// it holds other documents.
     Parked,
-    /// The caller's closure failed.
+    /// The caller's closure failed with an automerge error (the message of it).
     Op(String),
+    /// The caller's closure refused with a failure of its own ([`OpError::Typed`]), given back
+    /// as it was.
+    Aborted(O),
     /// A write at heads ([`Edit::at`]) named heads the live document does not hold. Nothing was
     /// changed. They may arrive later (remote content not yet applied), which is the caller's to
     /// retry on.
     UnknownHeads(Vec<ChangeHash>),
+    /// Keyhive refused to encrypt the change: the writer may not write this document. Not a
+    /// failure of the hive, and retrying does not help until membership changes.
+    Denied,
     /// Encrypting or committing failed.
     Failed,
     /// The document's key epoch kept moving between encryption and commit, past the retry limit.
@@ -543,16 +576,16 @@ pub enum Command<O> {
     },
     Prepared {
         plan: PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     },
     Reply {
         ticket: Ticket,
-        result: Result<O, Rejected>,
+        result: Result<O, Rejected<O>>,
     },
     /// The answer to [`Document::ingest`]: the changes are committed and applied, or were not.
     Ingested {
         ticket: Ticket,
-        result: Result<(), Rejected>,
+        result: Result<(), Rejected<O>>,
     },
     /// The live document's heads moved.
     Notify {
@@ -756,6 +789,9 @@ pub(crate) enum Plant {
     WriteAtUnheldHeads,
     /// A write's commit options are dropped: its change has the default message (law 11).
     DropCommitOptions,
+    /// A write whose closure failed commits what the closure had made before it failed, and
+    /// answers the failure (laws 1 and 12).
+    CommitFailedClosure,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.

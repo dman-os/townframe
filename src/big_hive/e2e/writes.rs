@@ -12,7 +12,7 @@ use crate::e2e::author_chain;
 use crate::hub::Notice;
 use crate::translate;
 
-fn value(out: Result<Out, Rejected>) -> Option<String> {
+fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
     out.expect("the read is answered")
 }
 

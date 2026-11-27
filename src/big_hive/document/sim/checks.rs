@@ -42,13 +42,25 @@ impl Sim {
     /// A reply: a write's change is applied and committed before the caller hears of it (laws
     /// 1 and 3), a failed write left nothing, and a read sees what was acknowledged before it
     /// was asked and nothing uncommitted.
-    pub(super) fn replied(&mut self, ticket: Ticket, result: Result<Out, Rejected>) {
+    pub(super) fn replied(&mut self, ticket: Ticket, result: Result<Out, Rejected<Out>>) {
         let waiting = self
             .waiting
             .remove(&ticket)
             .expect("a reply names a request");
         match (waiting, result) {
-            (Waiting::Write { doc, tag, unheld }, Ok(out)) => {
+            (
+                Waiting::Write {
+                    doc,
+                    tag,
+                    unheld,
+                    typed,
+                },
+                Ok(out),
+            ) => {
+                assert!(
+                    !typed,
+                    "doc {doc}: a write whose closure failed was committed (law 12)"
+                );
                 assert!(
                     !unheld,
                     "doc {doc}: a write at heads the document does not hold was made (law 10)"
@@ -75,7 +87,24 @@ impl Sim {
                 );
                 self.acked[doc].insert(key);
             }
-            (Waiting::Write { doc, tag, unheld }, Err(rejected)) => {
+            (
+                Waiting::Write {
+                    doc,
+                    tag,
+                    unheld,
+                    typed,
+                },
+                Err(rejected),
+            ) => {
+                if typed {
+                    // (the machine may refuse the write before the closure runs)
+                    let expected = vec![format!("t{}", tag.expect("a typed write has a tag"))];
+                    assert!(
+                        matches!(&rejected, Rejected::Aborted(out) if *out == expected)
+                            || matches!(rejected, Rejected::StaleHandle | Rejected::Unreadable),
+                        "doc {doc}: a typed failure came back as {rejected:?} (law 12)"
+                    );
+                }
                 if unheld {
                     assert!(
                         matches!(
@@ -130,7 +159,7 @@ impl Sim {
     }
 
     /// An ingest's answer: committed and applied before the author hears of it, or nothing left.
-    pub(super) fn ingested(&mut self, ticket: Ticket, result: Result<(), Rejected>) {
+    pub(super) fn ingested(&mut self, ticket: Ticket, result: Result<(), Rejected<Out>>) {
         let Some(Waiting::Ingest { doc, keys }) = self.waiting.remove(&ticket) else {
             panic!("an ingest is answered once");
         };
