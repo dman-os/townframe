@@ -49,6 +49,7 @@
 //! subduction dropped. The pump ends the keyhive session and tells the Hub the peer is gone,
 //! unless the session already connected again.
 
+use keyline::power::Power;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -833,6 +834,21 @@ fn now() -> TimestampSeconds {
             .expect("the clock is after the Unix epoch")
             .as_secs(),
     )
+}
+
+impl<D: SqliteDb> BigHive<D> {
+    /// The power `agent` effectively holds over `resource` (a document or group, by its
+    /// identifier) in this hive's keyhive, through every path (direct, group, document), with
+    /// revocations counted: `None` if it holds none. A public observable of what this hive has
+    /// learned, `big_repo`'s `agent_access_on`.
+    pub async fn agent_access_on(&self, agent: Identifier, resource: Identifier) -> Option<Power> {
+        self.peers
+            .keyline
+            .effective_powers(agent, &[resource])
+            .await
+            .expect("Keyline answers an effective power")
+            .remove(0)
+    }
 }
 
 #[cfg(test)]

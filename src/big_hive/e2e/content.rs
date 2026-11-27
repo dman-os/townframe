@@ -12,12 +12,11 @@ use automerge::transaction::Transactable;
 use keyline::power::Power;
 use subduction_core::connection::test_utils::ChannelTransport;
 
-use super::hub_keyhive::TestEmbedder;
 use super::rounds::Pair;
 
 /// Read the string at `key` of `hive`'s copy of `doc`, waiting for the document to arrive and
 /// for its content to decrypt.
-async fn read(
+pub(super) async fn read(
     hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>>,
     doc: &keyhive_core::principal::document::id::DocumentId,
     key: &'static str,
@@ -33,10 +32,12 @@ async fn read(
                             .expect("a read of a key")
                             .map(|(value, _)| value.into_string().expect("a string value"))
                     })
-                    .await
-                    .expect("a read");
-                if value.is_some() {
-                    return value;
+                    .await;
+                match value {
+                    Ok(Some(value)) => return Some(value),
+                    // not yet readable here: its access has not arrived
+                    Ok(None) | Err(crate::document::Rejected::Unreadable) => {}
+                    Err(other) => panic!("a read: {other:?}"),
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -48,8 +49,7 @@ async fn read(
 
 #[tokio::test]
 async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
-    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
-    let pair = Pair::open(&embedders).await;
+    let pair = Pair::open().await;
     let (a, b) = (&pair.a, &pair.b);
 
     let doc = a.create_doc().await.expect("a founds a document");
@@ -90,8 +90,7 @@ async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
 
 #[tokio::test]
 async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follows_live() {
-    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
-    let pair = Pair::open(&embedders).await;
+    let pair = Pair::open().await;
     let (a, b) = (&pair.a, &pair.b);
     let (ours, theirs) = ChannelTransport::pair();
     pair.connect(ours, theirs).await;
@@ -151,8 +150,7 @@ async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follow
 
 #[tokio::test]
 async fn a_revocation_stops_what_b_may_pull() {
-    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
-    let pair = Pair::open(&embedders).await;
+    let pair = Pair::open().await;
     let (a, b) = (&pair.a, &pair.b);
     let (ours, theirs) = ChannelTransport::pair();
     pair.connect(ours, theirs).await;
