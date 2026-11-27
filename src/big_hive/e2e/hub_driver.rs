@@ -158,12 +158,12 @@ async fn enroll(rig: &Rig<Database>, doc: u8) {
 
 /// One hive with its Hub driver, over a database that outlives a restart. The cipher is the fake
 /// one, unless a test brings its own ([`HubWorld::with`]).
-pub(super) struct HubWorld<C = FakeCipher> {
+pub(super) struct HubWorld<C = FakeCipher, K = TestCatalog> {
     pub(super) db: Database,
     pub(super) rig: Arc<Rig<Database>>,
     pub(super) backend: Arc<Faulty>,
     pub(super) cipher: Arc<C>,
-    pub(super) catalog: Arc<TestCatalog>,
+    pub(super) catalog: Arc<K>,
     routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
     documents: LocalSpawn,
     pub(super) hub: HubHandle<Out, Peer, Principal>,
@@ -182,7 +182,15 @@ impl HubWorld {
     /// A hive over `db`, as it is after a restart if `db` has run a hive before.
     async fn on(db: Database, rig: Arc<Rig<Database>>, config: Config) -> Self {
         let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
-        Self::with(db, rig, config, cipher, TestDirectory::default()).await
+        Self::with(
+            db,
+            rig,
+            config,
+            cipher,
+            Arc::new(TestCatalog::default()),
+            TestDirectory::default(),
+        )
+        .await
     }
 
     /// Drain the Hub and check what every test owes: every loop ended without a panic, no storage
@@ -200,17 +208,18 @@ impl HubWorld {
     }
 }
 
-impl<C: Cipher + 'static> HubWorld<C> {
-    /// A hive over `db` whose Documents, Write coordinator and Hub use `cipher`.
+impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
+    /// A hive over `db` whose Documents, Write coordinator and Hub use `cipher`, and whose Hub
+    /// asks `catalog` what is readable.
     pub(super) async fn with(
         db: Database,
         rig: Arc<Rig<Database>>,
         config: Config,
         cipher: Arc<C>,
+        catalog: Arc<K>,
         directory: TestDirectory,
     ) -> Self {
         let (backend, faults) = Faulty::over(&db, &rig, directory);
-        let catalog = Arc::new(TestCatalog::default());
         let (routes_tx, routes) = watch::channel(BTreeSet::new());
         let documents = LocalSpawn::default();
         let registry = Arc::new(Registry::default());
@@ -262,7 +271,7 @@ impl<C: Cipher + 'static> HubWorld<C> {
     }
 
     /// How many Document loops have been started.
-    fn started(&self) -> usize {
+    pub(super) fn started(&self) -> usize {
         self.documents.loops.lock().unwrap().len()
     }
 
@@ -296,7 +305,7 @@ impl<C: Cipher + 'static> HubWorld<C> {
     }
 
     /// Wait for the saved cursor to reach `rev`.
-    async fn cursor_at(&self, rev: Rev) {
+    pub(super) async fn cursor_at(&self, rev: Rev) {
         self.backend
             .cursor
             .subscribe()

@@ -70,7 +70,6 @@ use sqlite_rs::Database;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::TryRecvError;
 
-use super::documents::hive_on;
 use super::documents::remote_commit;
 use super::world::DOC;
 use super::world::Peer;
@@ -86,8 +85,10 @@ use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input;
 use crate::document::driver::Notified;
 use crate::e2e::Out;
+use crate::e2e::TestDirectory;
 use crate::e2e::World as Hive;
 use crate::e2e::local;
+use crate::executor::suite::Rig;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Handle;
@@ -783,7 +784,14 @@ async fn run(ops: Vec<Op>) {
             }
             // the peers the previous instance was told of are known to the database, but the
             // membership of each document is as the keyhive has it
-            let hive = hive_on(&db, &handle, scene).await;
+            // every one of the test documents is the scene's keyhive document
+            let hive = Hive::with(
+                db.clone(),
+                Arc::new(Rig::on(db.clone()).await),
+                Arc::new(handle.clone()),
+                TestDirectory::of((0..DOCS).map(|doc| (hive_id(doc), scene.doc))),
+            )
+            .await;
             let mut run = Run {
                 hive,
                 handle: &handle,
