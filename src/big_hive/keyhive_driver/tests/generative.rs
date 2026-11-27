@@ -39,8 +39,9 @@
 //! - **DAG equality.** The stored commits are the oracle's change graph, one commit per change,
 //!   named by the change's hash and parented by its dependencies.
 //! - **Fresh-node equality.** A document started afresh reads the oracle's state.
-//! - **Size.** What is stored for a change is no more than automerge's own chunk form of it (which
-//!   is compressed when the change is over 256 bytes) and the fixed cost of encrypting it.
+//! - **Size.** What is stored for a change is exactly `stored_len` of its automerge chunk form (which
+//!   is compressed when the change is over 256 bytes): the encoding of keyhive's encrypted block,
+//!   with nothing else and nothing twice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -57,6 +58,9 @@ use automerge::ScalarValue;
 use automerge::Value;
 use automerge::transaction::Transactable;
 use automerge::transaction::Transaction;
+use keyhive_content::encrypted::CHUNK_LEN;
+use keyhive_content::encrypted::CHUNK_OVERHEAD;
+use keyhive_content::padding::padded_len;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
@@ -690,25 +694,37 @@ impl Run<'_> {
                     .clone();
                 let chunk = change.bytes().len();
                 let stored = commit.blob().as_slice().len();
-                // the key's wrapping is a fixed cost and each parent is named once more
-                let allowed = MIN_STORED.max(chunk + chunk / 2 + ENVELOPE) + PARENT * change.deps().len();
-                assert!(
-                    stored <= allowed,
-                    "doc {doc}: {stored} bytes stored for a change of {} raw and {chunk} chunk bytes",
-                    change.raw_bytes().len()
+                let expected = stored_len(chunk, change.deps().len());
+                assert_eq!(
+                    stored, expected,
+                    "doc {doc}: {stored} bytes stored for a change of {} raw and {chunk} chunk bytes and {} parents, which should be {expected}",
+                    change.raw_bytes().len(),
+                    change.deps().len()
                 );
             }
         }
     }
 }
 
-/// What storing a change costs over its chunk form, as measured: an envelope of at least `MIN_STORED`
-/// bytes in all (small changes are padded up to it) and, beyond that, up to half as much again as the
-/// chunk and `ENVELOPE` bytes (the padding is not a constant: 453 chunk bytes were stored as 636,
-/// 677 as 1004), and `PARENT` bytes for each parent the content names.
-const MIN_STORED: usize = 428;
-const ENVELOPE: usize = 64;
-const PARENT: usize = 32;
+/// The bytes stored for a change of `chunk` bytes (automerge's chunk form, compressed over 256
+/// bytes) that names `parents` predecessors, which is keyhive's encoding of the encrypted block
+/// (`keyhive_content::encrypted`), exactly:
+///
+/// - 4 bytes of tag and version, then four 32-byte fields: the content ref, the digest of the
+///   predecessor refs, the group secret's hash and the hash of the CGKA operation it came from;
+/// - `CHUNK_OVERHEAD` (a 24-byte nonce and a 16-byte AEAD tag) for the one chunk a body under 64 KiB
+///   fills;
+/// - the body, which is the envelope padded by PADME to `padded_len` (256 at the least, marker
+///   included): a 1-byte count of ancestors, a 32-byte content ref and a 32-byte key for each
+///   parent, then the chunk.
+fn stored_len(chunk: usize, parents: usize) -> usize {
+    const HEADER: usize = 4 + 4 * 32;
+    const ANCESTOR: usize = 32 + 32;
+    assert!(parents < 128, "the ancestors' count is one byte");
+    let envelope = 1 + ANCESTOR * parents + chunk;
+    assert!(envelope < CHUNK_LEN, "a body of one chunk");
+    HEADER + CHUNK_OVERHEAD + padded_len(envelope)
+}
 
 /// Run `ops`: the hive restarts at each `Restart`, and a last run on a fresh instance reads
 /// everything back.
@@ -803,7 +819,7 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn generated_operations_over_the_real_stack_agree_with_a_plain_automerge_document(
+    fn generated_operations_over_the_real_stack_agree_with_a_plain_automerge_document_long_test(
         ops in proptest::collection::vec(op(), 1..24),
     ) {
         // A case runs on a thread of its own so that a blocked one fails the test: a deadlock on
