@@ -186,11 +186,16 @@ impl KeyhiveBoundary {
 
     pub(super) fn start_locked(&mut self) {
         let Queued { ticket, op } = self.queue.pop_front().expect("queued");
+        let card = match &op {
+            Some(LockedOp::ContactCard { from, .. }) => Some(*from),
+            _ => None,
+        };
         let call = self.fresh_call();
         self.active = Some(Active {
             ticket,
             op,
             refill: false,
+            card,
             phase: Phase::Locking(call),
         });
         self.pending.push(Command::AcquireLock { call });
@@ -211,6 +216,10 @@ impl KeyhiveBoundary {
 
     pub(super) fn finish_refused(&mut self) {
         let active = self.active.take().expect("active");
+        #[cfg(test)]
+        if let (Some(session), Some(Plant::CardRecordedOnRefusal)) = (active.card, self.plant) {
+            self.cards.insert(session);
+        }
         self.pending.push(Command::ReleaseLock);
         if let Some(ticket) = active.ticket {
             self.pending.push(Command::Reply {

@@ -15,7 +15,7 @@ Files:
 
 * `boundary.qnt`: the model, its laws as invariants and temporal properties, and the configurations.
 * `boundary.py`: exports a configuration's reachable graph (`regen`, `regen --check`).
-* `boundary.graph.json`, `decrypt.graph.json`, `serve.graph.json`: the exported graphs (checked in).
+* `boundary.graph.json`, `decrypt.graph.json`, `serve.graph.json`, `locked.graph.json`: the exported graphs (checked in).
 * `../conformance.rs`: the Rust test.
 
 ## Running
@@ -62,6 +62,9 @@ so it is a shortest one). `--invariant` takes a comma separated list, and `safet
 | `graphServe`              | 2    | 1                | no         | 1          | the conformance graph `serve.graph.json` (a serve slot) |
 | `liveServe`               | 2    | 2                | no         | 1          | the serve liveness run |
 | `mutantServeDuringLocked` | 2    | 1                | no         | 1          | a serve is issued while a locked operation is queued or running (law 3) |
+| `checkCard`               | 2    | 2                | no         | 2          | the safety run with contact-card operations (with ghosts) |
+| `graphLocked`             | 2    | 1                | no         | 1          | the conformance graph `locked.graph.json` (the locked operations' kinds) |
+| `mutantCardBeforeCommit`  | 2    | 1                | no         | 1          | the card is recorded when the run ends, not at the commit (law 12) |
 
 "Locked ops" is the number the environment may ask for in all, which bounds a document's epoch (only
 a committed locked operation moves it). The graphs have no ghost variables; `check` has them.
@@ -76,6 +79,12 @@ a committed locked operation moves it). The graphs have no ghost variables; `che
 * **A serve slot** (`SERVE`) is one peer-round read at a time: free, held, out. The reads (`TotalOps`,
   `EventsForAgent`, ...) are the driver's concern, so the model has one kind of serve. It names no
   document, so it is never hydrated for and `shared` counts it while out. `SERVE_WAITS_LOCK` is its
+  mutant knob.
+* **Contact cards** (`CARD`): a locked operation may be a peer's contact card. The model has one
+  session, open from the start, so `card` is whether the machine holds its card (`has_card`);
+  `qcard` and `acard` say that the queued and the running operation is a card. Closing a session
+  forgets its card, which the model leaves out with the other session events (the sim covers it).
+  The ghost `cardLanded` is the store's fact that a card commit landed; `CARD_ON_COMMIT` is the
   mutant knob.
 * **Held requests are a set.** The machine's `issue_shared` walks its queue in order, but a document
   is hydrated once, and which request issues first changes no observable (the conformance test
@@ -151,6 +160,9 @@ taken):
   The liveness part is `liveTokensEnd`.
 * **S5** `s5`: after a trap the machine emits only the trap and holds nothing; `s5Forever` (temporal):
   trapped stays trapped.
+* **S7** `s7` (law 12): the session's card is held only if a card operation committed
+  (`s7CardOnlyCommitted`, ghost `cardLanded`). `mutantCardBeforeCommit` records it at the run and
+  TLC finds a refused commit that leaves it.
 * **S6** `s6` (law 10): `Encrypt` is not issued for a document while a preparation of it
   waits to be applied (`applyWanted`) or its `ApplyEncrypt` is out (`awaitingApply`). The check
   reads the state after the edge, so an apply issued by the same flush counts. It is a command
@@ -183,6 +195,10 @@ reachable state, with the ghosts.
 
 **Serve safety (`checkServe`).** `safety` holds, exhaustive: 20,072,582 states generated, 3,081,948
 distinct, 6m47s (a serve slot beside two encryption slots and two locked operations, with the ghosts).
+
+**Card safety (`checkCard`).** `safety` holds, exhaustive: 20,736,273 states generated, 3,701,885
+distinct, 10m14s (card operations beside two encryption slots and two locked operations, with the
+ghosts).
 
 **Liveness (`live`, 1,976,203 generated, 280,144 distinct states each).**
 
@@ -246,6 +262,9 @@ needs it fails with a shortest trace:
   `s3NoCallWhileQueued` fails in 2 steps: `req_locked`, `req_srv` (`Serve` is emitted beside the
   queued operation, which then cannot start). (`quint verify --backend=tlc --main=mutantServeDuringLocked
   --step=anyStep --invariant=s3`; a safety property, no fairness.)
+* `mutantCardBeforeCommit` (the card is recorded when the run ends): `s7CardOnlyCommitted` fails: a
+  card operation runs, then its commit is refused, and the machine holds a card the store does not.
+  (`quint verify --backend=tlc --main=mutantCardBeforeCommit --step=anyStep --invariant=s7`.)
 * `mutantRotationNeverClears` (a landed rotation leaves the key underivable, so every encryption
   rotates): `liveStalesStop` fails in 65s with a lasso in which two encryptions of one document
   keep making each other stale. Epochs wrap mod 4 in this mutant so the endless rotations stay a
@@ -262,6 +281,7 @@ next state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `b
 | `boundary.graph.json`  | `graph`        | 15,622 | 81,742  | 2.67 MB |
 | `decrypt.graph.json`   | `graphDecrypt` | 4,462  | 25,050  | 0.71 MB |
 | `serve.graph.json`     | `graphServe`   | 2,323  | 13,001  | 0.39 MB |
+| `locked.graph.json`    | `graphLocked`  | 2,215  | 9,768   | 0.36 MB |
 
 (That is more than the replay server's 1 MB: the state space of two concurrent encryptions beside
 a locked operation is larger than a server's sessions. Adding a decryption to `graph` made it several times larger (15 MB before rotations were modelled),

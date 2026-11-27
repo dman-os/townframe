@@ -38,6 +38,8 @@ pub(in crate::keyhive_boundary) enum Op {
     Evict(u8),
     Decrypt(u8),
     Serve,
+    /// The contact card of the slot's session.
+    Card(u8),
     Advance(u8),
     Tick,
     /// A jump of the clock past every debounce.
@@ -79,6 +81,9 @@ impl Sim {
             Op::Serve => {
                 self.serve();
             }
+            Op::Card(s) => {
+                self.card(slot(s));
+            }
             Op::Advance(by) => self.advance(Duration::from_millis(40 * u64::from(by))),
             Op::Tick => self.tick(),
             Op::Jump => self.advance(Duration::from_secs(30)),
@@ -100,6 +105,7 @@ pub(in crate::keyhive_boundary) fn op() -> impl Strategy<Value = Op> {
         2 => any::<u8>().prop_map(Op::Evict),
         6 => any::<u8>().prop_map(Op::Decrypt),
         6 => Just(Op::Serve),
+        4 => any::<u8>().prop_map(Op::Card),
         4 => any::<u8>().prop_map(Op::Advance),
         3 => Just(Op::Tick),
         1 => Just(Op::Jump),
@@ -307,4 +313,9 @@ fn planted_lock_with_a_serve_in_flight_is_caught() {
 #[test]
 fn planted_serve_answered_to_the_wrong_call_is_caught() {
     caught(Plant::ServeAnswersWrongCall, "law 11");
+}
+
+#[test]
+fn planted_card_recorded_on_refusal_is_caught() {
+    caught(Plant::CardRecordedOnRefusal, "law 12");
 }
