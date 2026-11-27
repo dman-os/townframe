@@ -1,6 +1,9 @@
 //! Subduction's [`Storage`] over the tables. Each method is a thin wrapper: a mutation opens a
 //! transaction of its own around [`SedimentreeStore::apply_in`], a read opens a snapshot.
 
+use std::collections::BTreeSet;
+
+use big_automata::rev::Rev;
 use future_form::FutureForm;
 use future_form::Local;
 use future_form::Sendable;
@@ -21,7 +24,17 @@ use super::Error;
 use super::Mutation;
 use super::SedimentreeStore;
 use super::write::commit_id_of;
+use super::write::rev_from_sql;
 use crate::sqlite::queries;
+
+/// What [`SedimentreeStore::unseen_commits`] read.
+#[derive(Debug)]
+pub struct Unseen {
+    pub rev: Rev,
+    pub commits: Vec<VerifiedMeta<LooseCommit>>,
+    /// Whether the tree holds a fragment, whose blob is not read.
+    pub fragments: bool,
+}
 
 impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     /// The blobs of the commits and fragments of tree `id` encrypted under the PCS update
@@ -43,6 +56,41 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         .await;
         D::end_read(tx).await?;
         read
+    }
+
+    /// What one snapshot of tree `id` holds that the caller has not seen: the tree's `rev` (0 if
+    /// it was never written), the loose commits whose ids are not in `seen`, and whether the
+    /// tree holds any fragment. One id scan and one row read per unseen commit, so a reader
+    /// that follows a tree pays for what is new, not for its history.
+    pub async fn unseen_commits(
+        &self,
+        id: SedimentreeId,
+        seen: &BTreeSet<CommitId>,
+    ) -> Result<Unseen, Error> {
+        self.snapshot(async |tx| {
+            let tree_id = id.as_bytes().to_vec();
+            let rev = queries::tree_state(tx, tree_id.clone())
+                .await?
+                .map_or(0, |state| rev_from_sql(state.rev));
+            let mut commits = Vec::new();
+            for row in queries::commit_ids(tx, tree_id.clone()).await? {
+                let commit_id = commit_id_of(&row);
+                if seen.contains(&commit_id) {
+                    continue;
+                }
+                let row = queries::commit_row(tx, tree_id.clone(), row)
+                    .await?
+                    .expect("a commit listed in the snapshot is in it");
+                commits.push(commit_of(&row.signed, row.blob)?);
+            }
+            let fragments = !queries::fragment_heads(tx, tree_id).await?.is_empty();
+            Ok(Unseen {
+                rev,
+                commits,
+                fragments,
+            })
+        })
+        .await
     }
 
     /// Run `read` against a snapshot.

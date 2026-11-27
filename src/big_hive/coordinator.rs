@@ -121,6 +121,7 @@ use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
 
+pub mod driver;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]

@@ -146,7 +146,7 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sqlite::queries;
 
 #[cfg(test)]
-mod suite;
+pub(crate) mod suite;
 
 /// A document's frontier row: `heads` published into the frontier part-store scope as the payload
 /// of `obj`, which is made a member of `parts` (the document's group parts) in the same
@@ -183,6 +183,7 @@ pub struct PartRows {
 }
 
 /// The keyhive rows of a plan, written through `keyhive_sqlite`'s session.
+#[derive(Clone)]
 pub struct KeyhiveRows<T: ContentRef> {
     /// The leaf secrets of a rotation.
     pub key_pairs: Vec<(ShareKey, ShareSecretKey)>,
@@ -501,7 +502,9 @@ where
 
         // Validation first, over the plan's own documents only.
         for doc in &docs {
-            let Some(if_epoch) = doc.if_epoch else { continue };
+            let Some(if_epoch) = doc.if_epoch else {
+                continue;
+            };
             let now = session
                 .doc_epoch(doc.keyhive_doc)
                 .await

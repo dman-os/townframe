@@ -1791,6 +1791,7 @@ name = "big_hive"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "async-channel",
  "async-trait",
  "automerge 0.12.0",
  "beekem 0.9.0",
@@ -1819,6 +1820,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "utils_rs",
  "web-time",
 ]

@@ -224,6 +224,7 @@
 //! - Checkpoint coverage: not here; it can ride `epoch_moved` or a wake from the Hub.
 //! - A bound on the held-write queue (refuse writes when it is full): not built.
 
+pub mod driver;
 mod inputs;
 mod pump;
 #[cfg(test)]
