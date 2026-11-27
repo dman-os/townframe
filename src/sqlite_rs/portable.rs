@@ -19,7 +19,10 @@ pub enum MigrationState {
 /// Migration versions are the contiguous run 1, 2, 3, ...: a gap or a repeat is an authoring bug.
 #[cfg_attr(
     all(target_arch = "wasm32", target_os = "wasi"),
-    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+    expect(
+        dead_code,
+        reason = "the wasip3 host applies migrations, not the guest"
+    )
 )]
 pub(crate) fn validate_migrations(migrations: &[Migration<'_>]) -> SqlResult<()> {
     for (index, migration) in migrations.iter().enumerate() {
@@ -39,7 +42,10 @@ pub(crate) fn validate_migrations(migrations: &[Migration<'_>]) -> SqlResult<()>
 /// left of the list is pending.
 #[cfg_attr(
     all(target_arch = "wasm32", target_os = "wasi"),
-    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+    expect(
+        dead_code,
+        reason = "the wasip3 host applies migrations, not the guest"
+    )
 )]
 pub(crate) fn judge_history<'sql>(
     applied: &[(i64, String)],
@@ -81,7 +87,10 @@ pub(crate) fn judge_history<'sql>(
 
 #[cfg_attr(
     all(target_arch = "wasm32", target_os = "wasi"),
-    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+    expect(
+        dead_code,
+        reason = "the wasip3 host applies migrations, not the guest"
+    )
 )]
 pub(crate) fn checksum(sql: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
