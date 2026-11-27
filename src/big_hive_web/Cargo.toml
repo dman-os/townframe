@@ -3,10 +3,9 @@ name = "big_hive_web"
 version.workspace = true
 edition.workspace = true
 
-# The browser host of big_hive's storage: a wasm32 page that opens several in-memory SQLite
-# databases (`sqlite_rs::WebDb`, SQLite compiled from Rust), brings each to the schema of the
-# hive's four stores, and runs the stores' own reads and writes on them. Test-only:
-# `x/big-hive-web.ts` builds and serves it, and `e2e/smoke.spec.ts` drives it.
+# The browser host of big_hive: its dedicated worker runs a real `BigHive` on sqlite_rs's OPFS
+# databases (`embedder.rs`), and the page drives it by message. Test-only: `x/big-hive-web.ts`
+# builds and serves it, and `e2e/*.spec.ts` drives it.
 
 [lints]
 workspace = true
@@ -18,6 +17,10 @@ big_automata_sqlite = { path = "../big_automata_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }
 sqlite_rs.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5", default-features = false, features = ["std"] }
+automerge = "0.12.0"
+getrandom.workspace = true
 web-time.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

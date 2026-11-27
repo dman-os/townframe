@@ -1843,11 +1843,15 @@ name = "big_hive_web"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "automerge 0.12.0",
  "big_automata",
  "big_automata_sqlite",
  "big_hive",
  "console_error_panic_hook",
+ "getrandom 0.4.3",
  "js-sys",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
  "keyhive_sqlite",
  "keyline_sqlite",
  "serde",
