@@ -1835,6 +1835,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_hive_web"
+version = "0.1.0"
+dependencies = [
+ "big_automata",
+ "big_automata_sqlite",
+ "big_hive",
+ "console_error_panic_hook",
+ "keyhive_sqlite",
+ "keyline_sqlite",
+ "sqlite_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "big_ndk"
 version = "0.1.0"
 dependencies = [
