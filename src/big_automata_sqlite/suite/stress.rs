@@ -118,11 +118,6 @@ fn node_key(index: usize) -> PeerKey {
     PeerKey::new(&[10 + index as u8])
 }
 
-/// The principal every driver acts as at every responder: each node grants it every part.
-fn reader() -> PeerKey {
-    PeerKey::new(&[0])
-}
-
 // # The node's serving half
 
 /// What a node serves from: its store over its file, the peer cursors of its own drivers in
@@ -249,6 +244,13 @@ impl Link {
 
 /// A driver's connection to a node: the real responders, called in process, reaching whatever
 /// the node's link serves at the time of each call.
+///
+/// The reader is the node the driver runs on, and every node grants every node's key. A
+/// responder keeps at most `MAX_SESSIONS_PER_CLIENT` sessions per principal, and a session
+/// that a restarted node's aborted drivers abandoned lives on until `SESSION_TTL` (ten
+/// minutes). Drivers that all acted as one shared principal pooled those abandoned sessions of
+/// every node into one cap, and the pairs that reached it were refused with `Limit` until the
+/// TTL passed, which is long after the run's convergence and inside its quiet window.
 type Wire = InProcessClient<Store, Time>;
 
 // # The backend
@@ -564,7 +566,10 @@ impl Cluster {
                     &mut tx,
                     &parts
                         .iter()
-                        .map(|part| (part.clone(), reader(), AccessLevel::Read))
+                        .flat_map(|part| {
+                            (0..plan.nodes)
+                                .map(|node| (part.clone(), node_key(node), AccessLevel::Read))
+                        })
                         .collect::<Vec<_>>(),
                 )
                 .await?;
@@ -643,7 +648,7 @@ impl Cluster {
         let link = Arc::clone(&self.nodes[from].link);
         self.nodes[at].pulls[&from].driver.connect(Wire::through(
             move || link.gate().map(|serving| Arc::clone(&serving.server)),
-            reader(),
+            node_key(at),
             self.time.clock(),
         ));
     }
