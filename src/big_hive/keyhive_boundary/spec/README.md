@@ -41,8 +41,8 @@ python3 boundary.py regen --check
 ```
 
 Every TLC run in the results below was `timeout 1800`. A violation prints the trace (breadth first,
-so it is a shortest one). `--invariant` takes a comma separated list, and `safety` is all of S1 to S5
-(`s1`, `s2`, `s3`, `s4`, `s5` run one law at a time).
+so it is a shortest one). `--invariant` takes a comma separated list, and `safety` is all of S1 to S6
+(`s1`, `s2`, `s3`, `s4`, `s5`, `s6` run one law at a time).
 
 ## Configurations
 
@@ -57,6 +57,7 @@ so it is a shortest one). `--invariant` takes a comma separated list, and `safet
 | `mutantQueuedDoesNotBlock`| 2    | 2                | no         | 1          | a queued locked op does not stop shared work |
 | `liveStale`               | 2    | 2                | no         | 1          | the rotation retry liveness run (with ghosts) |
 | `mutantRotationNeverClears`| 2   | 2                | no         | 1          | a landed rotation leaves the key underivable (epochs wrap mod 4) |
+| `mutantEncryptBeforeApply` | 2    | 2                | no         | 1          | an encryption is issued while an apply of its document is pending or out (law 10) |
 
 "Locked ops" is the number the environment may ask for in all, which bounds a document's epoch (only
 a committed locked operation moves it). The graphs have no ghost variables; `check` has them.
@@ -142,6 +143,12 @@ taken):
   The liveness part is `liveTokensEnd`.
 * **S5** `s5`: after a trap the machine emits only the trap and holds nothing; `s5Forever` (temporal):
   trapped stays trapped.
+* **S6** `s6` (law 10): `Encrypt` is not issued for a document while a preparation of it
+  waits to be applied (`applyWanted`) or its `ApplyEncrypt` is out (`awaitingApply`). The check
+  reads the state after the edge, so an apply issued by the same flush counts. It is a command
+  property: two encryptions of one document that were issued together legitimately coexist with
+  a later apply, so no state predicate says it. `issueShared` holds a request back while
+  `awaitingApply` holds for its document, and issues it in the flush that answers the apply.
 
 Liveness, each `fairness implies ...` (`fairness`: every answer, commit decision and settle of the
 environment is weakly fair, family by family, and the hub eventually stops evicting; requests and
@@ -217,6 +224,12 @@ needs it fails with a shortest trace:
   `s2NoStaleApply` fails in 11 steps: the same prefix with a bump-free run, then `land`, `settle`,
   `apply` done.
 * `mutantQueuedDoesNotBlock`: `liveLockedStarts` fails, above.
+* `mutantEncryptBeforeApply` (an encryption does not wait for the applies of its document):
+  `s6EncryptAfterApply` fails in 7 steps: `req_enc(0,0)`, `hydrate`, `encrypt` done, `land`,
+  `settle` (applied; the apply is issued), `req_enc(1,0)`: `Encrypt` is emitted beside the
+  `ApplyEncrypt` that is out. (TLC, `quint verify --backend=tlc --main=mutantEncryptBeforeApply
+  --step=anyStep --invariant=s6EncryptAfterApply`; no fairness is involved, it is a safety
+  property.)
 * `mutantRotationNeverClears` (a landed rotation leaves the key underivable, so every encryption
   rotates): `liveStalesStop` fails in 65s with a lasso in which two encryptions of one document
   keep making each other stale. Epochs wrap mod 4 in this mutant so the endless rotations stay a
