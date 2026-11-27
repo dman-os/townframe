@@ -2,7 +2,6 @@
 //! failed or stale commit leaves behind.
 
 use automerge::Change;
-use automerge::transaction::CommitOptions;
 
 use super::*;
 use crate::document::Origin;
