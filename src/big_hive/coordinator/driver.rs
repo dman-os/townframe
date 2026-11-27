@@ -184,7 +184,7 @@ async fn run_call<B: Backend, C: Cipher>(
     match what {
         Call::Encrypt { doc, change } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*backend, &*cipher, doc, change).await,
+            outcome: translate::encrypt(&*cipher, doc, change).await,
         },
         Call::Commit { writes } => Done::Committed {
             call,

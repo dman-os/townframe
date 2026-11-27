@@ -215,10 +215,6 @@ impl Backend for Faulty {
         self.inner.read(doc, seen).await
     }
 
-    async fn heads(&self, doc: DocId) -> BTreeSet<CommitId> {
-        self.inner.heads(doc).await
-    }
-
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
         self.commits.fetch_add(1, Ordering::SeqCst);
         let fail = self.failures.lock().unwrap().pop_front();
@@ -246,6 +242,11 @@ pub(crate) struct FakeCipher {
     pub opened: Mutex<Vec<(DocId, usize)>>,
     /// Documents whose content has no key.
     pub withheld: Mutex<BTreeSet<DocId>>,
+    /// Single commits whose key has not arrived, whatever their document.
+    pub withheld_commits: Mutex<BTreeSet<CommitId>>,
+    /// Every [`Plain`] a preparation was handed, in order: what the cipher was told to name as
+    /// predecessors.
+    pub plains: Mutex<Vec<(DocId, Plain)>>,
     /// Documents whose next preparation is followed by a membership change before it is
     /// returned, so the epoch it reports is stale by the time it commits.
     bump: Mutex<VecDeque<DocId>>,
@@ -289,6 +290,7 @@ impl Cipher for FakeCipher {
         let epoch = self.rig.epoch(byte).await;
         let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         self.prepared.lock().unwrap().push((doc, token));
+        self.plains.lock().unwrap().push((doc, plain.clone()));
         let bump = {
             let mut bump = self.bump.lock().unwrap();
             if bump.front() == Some(&doc) {
@@ -322,10 +324,11 @@ impl Cipher for FakeCipher {
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
         self.opened.lock().unwrap().push((doc, sealed.len()));
         let withheld = self.withheld.lock().unwrap().contains(&doc);
+        let withheld_commits = self.withheld_commits.lock().unwrap().clone();
         Ok(sealed
             .into_iter()
             .map(|sealed| {
-                if withheld {
+                if withheld || withheld_commits.contains(&sealed.head) {
                     Opened::NoKey
                 } else {
                     Opened::Plain(Self::unmask(&sealed.blob))
@@ -405,6 +408,8 @@ impl World {
             settled: Mutex::default(),
             opened: Mutex::default(),
             withheld: Mutex::default(),
+            withheld_commits: Mutex::default(),
+            plains: Mutex::default(),
             bump: Mutex::default(),
         });
         let registry = Arc::new(Registry::default());

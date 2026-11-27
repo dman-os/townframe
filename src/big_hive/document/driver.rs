@@ -388,7 +388,7 @@ async fn run_call<B: Backend, C: Cipher>(
         Call::Decrypt => read(&*backend, &*cipher, doc, seen, call, false).await,
         Call::Encrypt { change } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*backend, &*cipher, doc, change).await,
+            outcome: translate::encrypt(&*cipher, doc, change).await,
         },
         Call::Commit { write } => {
             let head = write.change.as_ref().map(|(_, extras)| extras.head);

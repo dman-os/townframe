@@ -105,9 +105,6 @@ pub trait Backend {
     /// The commits and fragments of `doc`'s tree that are not in `seen`.
     fn read(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = Read>;
 
-    /// The heads of `doc`'s tree: empty for a tree that does not exist yet.
-    fn heads(&self, doc: DocId) -> impl Future<Output = BTreeSet<CommitId>>;
-
     /// Run the writes of one plan in one transaction.
     fn commit(&self, writes: Vec<Write>) -> impl Future<Output = Result<Verdict, CommitFailed>>;
 }
@@ -180,16 +177,6 @@ where
             frontier_rev,
             sealed: commits.chain(fragments).collect(),
         }
-    }
-
-    async fn heads(&self, doc: DocId) -> BTreeSet<CommitId> {
-        self.trees
-            .heads(self.translator.names(doc).tree)
-            .await
-            .expect("the sedimentree store failed a read")
-            .into_iter()
-            .flatten()
-            .collect()
     }
 
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
