@@ -631,3 +631,24 @@ async fn a_membership_change_between_prepare_and_commit_is_stale_on_both() {
     assert_eq!(seen[3].0, Seen::Stale);
     assert_eq!(seen[6].0, Seen::Committed);
 }
+
+/// Content a write made is not openable between its commit landing and its apply: the rotation
+/// it carries is a CGKA operation the instance has not taken in yet, so keyhive answers `NoKey`
+/// where the fake once opened it. Once applied, it opens. (A saved proptest seed found this.)
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_is_not_openable_until_its_rotation_is_applied() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Decrypt { changes: vec![0] },
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[3].0, Seen::Opened(vec![None]));
+    assert_eq!(seen[5].0, Seen::Opened(vec![Some(true)]));
+}
