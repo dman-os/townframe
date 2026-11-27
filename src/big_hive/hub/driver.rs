@@ -170,13 +170,35 @@ pub trait Rounds<P> {
     fn round(&self, peer: P) -> impl Future<Output = Outcome<u64>>;
 }
 
-/// How the embedder runs a loop: `tokio::spawn` or a `LocalSet` natively, `spawn_local` in the
-/// browser. The loop must surface its panic (a spawned task that panics must bring the process
-/// down, not wait for a join). No `Send` bound, as for the other drivers: whether the loop is
-/// `Send` is auto-trait leakage from the embedder's concrete types, which this method cannot
-/// carry; a native embedder that needs `Send` spawns onto a `LocalSet` or wraps its own bound.
-pub trait Spawn {
-    fn spawn(&self, future: impl Future<Output = ()> + 'static);
+/// How the embedder runs a loop: `tokio::spawn` natively, `spawn_local` in the browser. It is
+/// generic over the future, so whether the loop must be `Send` is the implementation's bound
+/// (`impl<F: Future<Output = ()> + Send + 'static> Spawn<F> for TokioSpawn`), checked at the use
+/// site against the concrete types. The Hub driver asks for `Spawn<DocumentLoop<B, C, O>>`. The
+/// spawned task must surface a panic (bring the process down rather than wait for a join).
+pub trait Spawn<F: Future<Output = ()> + 'static> {
+    fn spawn(&self, future: F);
+}
+
+/// The type of a Document loop, so the Hub driver can bound its [`Spawn`] on it.
+/// [`DocumentHandle::start`] returns its loop as an opaque type, and a `Spawn<F>` bound cannot
+/// name an opaque type; this alias is that type under a name (its one definition is
+/// `start_document`).
+pub type DocumentLoop<B: Backend, C: Cipher, O> = impl Future<Output = ()>;
+
+/// [`DocumentHandle::start`], returning the loop as [`DocumentLoop`].
+#[define_opaque(DocumentLoop)]
+#[expect(clippy::too_many_arguments, reason = "the loop's wiring, named once")]
+fn start_document<B: Backend + 'static, C: Cipher + 'static, O: 'static>(
+    config: crate::document::driver::Config,
+    clock: Clock,
+    doc: DocId,
+    start: Start,
+    backend: Arc<B>,
+    cipher: Arc<C>,
+    plans: CoordinatorHandle<O>,
+    reports: Reports,
+) -> (DocumentHandle<O>, DocumentLoop<B, C, O>) {
+    DocumentHandle::start(config, clock, doc, start, backend, cipher, plans, reports)
 }
 
 /// The running Document loops, as the Write coordinator and the Hub driver reach them. One is
@@ -384,7 +406,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         K: Catalog,
         N: Network<P, L>,
         R: Rounds<P>,
-        S: Spawn,
+        S: Spawn<DocumentLoop<B, C, O>>,
         O: 'static,
         P: Ord + Clone + std::fmt::Debug,
         L: Ord + Clone + std::fmt::Debug,
@@ -471,9 +493,12 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// Run `writes` as one plan. Every document of it is demanded first and served before the
     /// coordinator hears of the plan, and stays demanded until it answers (Hub law 13).
     pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
-        let mut held = Vec::with_capacity(writes.len());
-        for (doc, _) in &writes {
-            held.push(self.open(*doc).await?);
+        // (not iterating `&writes`: a work closure is `Send` but not `Sync`, and a borrow held
+        // across the await would make this future `!Send`)
+        let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
+        let mut held = Vec::with_capacity(docs.len());
+        for doc in docs {
+            held.push(self.open(doc).await?);
         }
         let answer = self.plans.submit(writes).await;
         drop(held);
@@ -729,7 +754,7 @@ where
     K: Catalog,
     N: Network<P, L>,
     R: Rounds<P>,
-    S: Spawn,
+    S: Spawn<DocumentLoop<B, C, O>>,
     O: 'static,
     P: Ord + Clone + std::fmt::Debug,
     L: Ord + Clone + std::fmt::Debug,
@@ -935,7 +960,7 @@ where
                     let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
                     let known_rev = self.backend.tree_rev(doc).await;
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
-                    let (handle, document_loop) = DocumentHandle::start(
+                    let (handle, document_loop) = start_document(
                         self.document.clone(),
                         Arc::clone(&self.clock),
                         doc,

@@ -94,13 +94,20 @@ struct LocalSpawn {
     loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl Spawn for LocalSpawn {
-    fn spawn(&self, future: impl Future<Output = ()> + 'static) {
+impl<F: Future<Output = ()> + 'static> Spawn<F> for LocalSpawn {
+    fn spawn(&self, future: F) {
         self.loops
             .lock()
             .unwrap()
             .push(tokio::task::spawn_local(future));
     }
+}
+
+/// The document's own object joins the group its frontier is published in.
+async fn enroll(rig: &Rig<Database>, doc: u8) {
+    let mut join = plan(vec![]).await;
+    join.parts.add = vec![(doc_obj(doc), group())];
+    committed(rig.exec.execute(join).await.unwrap());
 }
 
 /// One hive with its Hub driver, over a database that outlives a restart.
@@ -174,9 +181,7 @@ impl HubWorld {
     /// The document's own object joins the group its frontier is published in, as the hub's
     /// directory would have it before anything starts.
     async fn enroll(&self, doc: u8) {
-        let mut join = plan(vec![]).await;
-        join.parts.add = vec![(doc_obj(doc), group())];
-        committed(self.rig.exec.execute(join).await.unwrap());
+        enroll(&self.rig, doc).await;
     }
 
     /// How many Document loops have been started.
@@ -553,4 +558,90 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
         world.hub.peering(Peering::Disconnected(1));
         world.finish().await;
     });
+}
+
+/// Spawns each Document loop with `tokio::spawn`, which needs the loop to be `Send`.
+#[derive(Clone, Default)]
+struct TokioSpawn {
+    loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Spawn<F> for TokioSpawn {
+    fn spawn(&self, future: F) {
+        self.loops.lock().unwrap().push(tokio::spawn(future));
+    }
+}
+
+/// The Hub, the coordinator and every Document run as `tokio::spawn`ed tasks on a multi-thread
+/// runtime, so the loops are `Send` and documents really do run in parallel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
+    let db = fresh_db().await;
+    let rig = Arc::new(Rig::on(db.clone()).await);
+    let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
+    let (backend, mut faults) = Faulty::over(&db, &rig, TestDirectory::default());
+    let (routes, _) = watch::channel(BTreeSet::new());
+    let documents = TokioSpawn::default();
+    let registry = Arc::new(Registry::default());
+    let (plans, plans_loop) = CoordinatorHandle::start(
+        coordinator::Config::default(),
+        clock(),
+        Arc::clone(&backend),
+        Arc::clone(&cipher),
+        Arc::clone(&registry),
+    );
+    let (hub, hub_loop) = HubHandle::start(
+        Config::default(),
+        clock(),
+        Arc::clone(&backend),
+        Arc::clone(&cipher),
+        Arc::new(TestCatalog::default()),
+        Arc::new(FakeNetwork { routes }),
+        Arc::new(FakeRounds),
+        documents.clone(),
+        plans,
+        registry,
+    )
+    .await;
+    let loops = [tokio::spawn(plans_loop), tokio::spawn(hub_loop)];
+    for doc in 0..4 {
+        enroll(&rig, doc).await;
+    }
+
+    // two plans at once, over disjoint documents, each landing through the router
+    let plan_over = |a: u8, b: u8| {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            hub.submit(vec![
+                (DocId::from(a), Work::Op(put("k", "v"))),
+                (DocId::from(b), Work::Op(put("k", "w"))),
+            ])
+            .await
+            .expect("the Hub is open")
+            .expect("the plan commits")
+        })
+    };
+    let (first, second) = (plan_over(0, 1), plan_over(2, 3));
+    for answer in [first.await.unwrap(), second.await.unwrap()] {
+        assert_eq!(answer.len(), 2);
+    }
+    for doc in 0..4 {
+        assert!(
+            rig.frontier(doc).await.is_some(),
+            "document {doc} published"
+        );
+    }
+
+    hub.drain().await;
+    drop(hub);
+    for task in loops {
+        task.await.expect("a loop ended cleanly");
+    }
+    let documents = std::mem::take(&mut *documents.loops.lock().unwrap());
+    assert_eq!(documents.len(), 4);
+    for task in documents {
+        task.await.expect("a document loop ended cleanly");
+    }
+    assert!(faults.try_recv().is_err(), "a storage fault was trapped");
+    cipher.assert_settled();
 }
