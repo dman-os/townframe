@@ -41,6 +41,4 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 sqlite-wasm-rs.workspace = true
 send_wrapper.workspace = true
-web-time.workspace = true
 tokio = { workspace = true, features = ["sync"] }
-getrandom03 = { workspace = true, features = ["wasm_js"] }

@@ -361,13 +361,13 @@ wasmtime-wasi-http = { version = "48.0.7", default-features = false }
 wit-bindgen = { version = "=0.62.0", default-features = false }
 wstd = "0.6.8"
 # The browser guest engine (ADR 018). Upstream pins `wasm-bindgen = "=0.2.126"`
-# exactly; this fork moves only that pin to the 0.2.127 the Dioxus fork needs,
+# exactly; this fork moves only that pin to 0.2.128 (sqlite-wasm-rs and sqlite-wasm-vfs need it),
 # because one lockfile serves every target. It brings its own
 # `wasmtime-environ` 50 and `wasmparser` 0.261 next to wasmtime 48's.
-wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "da35a9b4e4cc71dacb57323b906093f9e18e78b6" }
-wcmp-wasm-core-wasmi = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "da35a9b4e4cc71dacb57323b906093f9e18e78b6" }
-wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "da35a9b4e4cc71dacb57323b906093f9e18e78b6" }
-wasm-bindgen = "=0.2.127"
+wcmp = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
+wcmp-wasm-core-wasmi = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
+wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "27b34b5a5569f925db8ce65027d8317e94015eae" }
+wasm-bindgen = "=0.2.128"
 wasm-bindgen-futures = "0.4.77"
 web-time = "1.1"
 json-canon = "0.1.3"
@@ -401,9 +401,8 @@ irpc-iroh = "0.17.0"
 # already depends on it.
 n0-future = "0.3.2"
 # The browser SQLite backend: the SQLite C amalgamation built for wasm32-unknown-unknown. Its
-# `wasm-bindgen` feature needs wasm-bindgen 0.2.128, ahead of our pinned CLI, so `sqlite_rs`
-# supplies the five host hooks itself.
-sqlite-wasm-rs = "0.6.3"
+# `wasm-bindgen` feature supplies the host hooks (clock, entropy, local time) from the page.
+sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen"] }
 # Wraps a browser handle so a shared future stays `Send` (ADR 039 decision 1).
 send_wrapper = "0.6"
 
