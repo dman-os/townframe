@@ -149,10 +149,6 @@ impl Capture {
 
     async fn clear(&self) {
         self.events.clear().await;
-        self.secrets
-            .lock()
-            .expect("never held across a panic")
-            .clear();
     }
 
     fn take_secrets(&self) -> Vec<(ShareKey, ShareSecretKey)> {
@@ -714,6 +710,15 @@ where
             .expect("never held across a panic")
             .capture
             .clone();
+        // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
+        // what it announced before it ends, so there is nothing left from before. A secret found
+        // here was announced outside one, or by a run that was cut off (the loop ending drops
+        // the call) on an instance that was kept: its prekey is not in the store, and starting
+        // over from it would publish a key whose secret is lost. That is a bug, not a state.
+        assert!(
+            capture.take_secrets().is_empty(),
+            "a prekey secret was announced outside a locked run and never persisted"
+        );
         capture.clear().await;
 
         let version_before = Keyline::<Sendable>::version(&self.routed_keyline)

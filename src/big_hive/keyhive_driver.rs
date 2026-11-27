@@ -661,7 +661,15 @@ where
                 .await
             {
                 Event::Input(Some(input)) => self.input(input),
-                Event::Input(None) => return Exit::Closed,
+                Event::Input(None) => {
+                    // A call still in flight is dropped where it stands: a locked run that had
+                    // already made keyhive generate a prekey leaves the transaction that would
+                    // have kept it open and uncommitted, so it is rolled back here, and what
+                    // keyhive holds in memory beyond the store goes with the hive.
+                    calls.clear();
+                    self.hive.abandon();
+                    return Exit::Closed;
+                }
                 Event::Done(done) => self.feed(done),
                 Event::Extra(()) | Event::Timer => {}
             }
