@@ -25,6 +25,7 @@ mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod plans;
+mod write_api;
 mod writes;
 
 use std::collections::BTreeMap;
