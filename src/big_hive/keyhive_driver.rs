@@ -186,7 +186,7 @@ use crate::keyhive_boundary::Step;
 mod codec;
 mod hive;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use hive::Decrypted;
 use hive::Fail;

@@ -3,10 +3,10 @@
 //! of the driver's promises, checked through the [`Handle`](super::Handle) a hub would use.
 
 mod costs;
-mod documents;
-mod keys;
+pub(crate) mod documents;
+pub(crate) mod keys;
 mod laws;
 mod locked;
 mod readers;
 mod remote_parents;
-mod world;
+pub(crate) mod world;
