@@ -23,10 +23,22 @@
 //! row and only then makes the name visible to the machines (persist-then-apply), and is
 //! idempotent, so two racing registrations of one document agree.
 //!
+//! A founding is registered differently, because it must not leave a name behind that no document
+//! stands behind. [`DocDirectory::reserve`] allocates the [`DocId`] in memory and makes the name
+//! visible to the machines at once, but writes no row: the keyhive driver writes the row, under the
+//! id it was told, inside the founding's own transaction. The reservation then ends in
+//! [`DocDirectory::settle`] if that transaction committed, or [`DocDirectory::release`] if it did
+//! not. The law is that a row in `hive_document` is one a founding committed or a peer sent, and
+//! [`DocDirectory::documents`] (so `doc_ids`) never lists a reserved name before its commit.
+//!
+//! Ids come from one in-memory counter, started above the largest stored id when the hive opens, so
+//! the two paths cannot hand out one id twice, and a released id is not handed out again.
+//!
 //! The [`Directory`] trait is synchronous, so the registry is held in memory beside the table: one
 //! `u64` and 32 bytes of keyhive id per document, loaded once when the hive opens.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::RwLock;
 
@@ -51,10 +63,26 @@ fn frontier_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat())
 }
 
-#[derive(Default)]
 struct Index {
     keyhive: BTreeMap<DocId, DocumentId>,
     docs: BTreeMap<DocumentId, DocId>,
+    /// The next id to hand out: above every stored id and every id handed out since.
+    next: DocId,
+    /// The names reserved for a founding that has not committed (see the module docs).
+    reserved: BTreeSet<DocId>,
+}
+
+impl Index {
+    fn allocate(&mut self) -> DocId {
+        let doc = self.next;
+        self.next += 1;
+        doc
+    }
+
+    fn insert(&mut self, doc: DocId, keyhive: DocumentId) {
+        self.keyhive.insert(doc, keyhive);
+        self.docs.insert(keyhive, doc);
+    }
 }
 
 /// The hive's registry of documents. Clones share it.
@@ -78,12 +106,16 @@ impl<D: SqliteDb> DocDirectory<D> {
         let tx = db.begin_read().await.expect("a read begins");
         let rows = queries::documents(&tx).await.expect("the documents read");
         D::end_read(tx).await.expect("a read ends");
-        let mut index = Index::default();
+        let mut index = Index {
+            keyhive: BTreeMap::new(),
+            docs: BTreeMap::new(),
+            next: 1,
+            reserved: BTreeSet::new(),
+        };
         for row in rows {
             let doc = DocId::try_from(row.doc_id).expect("a stored doc id is positive");
-            let keyhive = document_id(&row.keyhive_doc);
-            index.keyhive.insert(doc, keyhive);
-            index.docs.insert(keyhive, doc);
+            index.insert(doc, document_id(&row.keyhive_doc));
+            index.next = index.next.max(doc + 1);
         }
         Self {
             db,
@@ -93,21 +125,80 @@ impl<D: SqliteDb> DocDirectory<D> {
 
     /// The hive's name for `keyhive`, registering the document if it has none. The row is durable
     /// before the name is visible.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the registration of a peer's document, for when sync exists; only the test stand-in registers until then"
+        )
+    )]
     pub(crate) async fn register(&self, keyhive: DocumentId) -> DocId {
         if let Some(doc) = self.lookup(keyhive) {
             return doc;
         }
         let bytes = keyhive.to_bytes().to_vec();
+        let offered = self
+            .index
+            .write()
+            .expect("never held across a panic")
+            .allocate();
+        // a racing registration of the same document may have written its row first: the row
+        // answers with that id, and the one offered here goes unused
         let doc = self
             .db
-            .write(|tx| Box::pin(async move { queries::register_document(tx, bytes).await }))
+            .write(|tx| {
+                Box::pin(async move {
+                    queries::register_document(
+                        tx,
+                        i64::try_from(offered).expect("an id fits a rowid"),
+                        bytes,
+                    )
+                    .await
+                })
+            })
             .await
             .map(|doc| DocId::try_from(doc).expect("a rowid is positive"))
             .expect("the document registers");
-        let mut index = self.index.write().expect("never held across a panic");
-        index.keyhive.insert(doc, keyhive);
-        index.docs.insert(keyhive, doc);
+        self.index
+            .write()
+            .expect("never held across a panic")
+            .insert(doc, keyhive);
         doc
+    }
+
+    /// The name a founding of `keyhive` will have, visible to the machines from now on, with no row
+    /// written: the keyhive driver writes it in the founding's transaction. The caller must end the
+    /// reservation with [`settle`](Self::settle) or [`release`](Self::release).
+    pub(crate) fn reserve(&self, keyhive: DocumentId) -> DocId {
+        let mut index = self.index.write().expect("never held across a panic");
+        assert!(
+            !index.docs.contains_key(&keyhive),
+            "a founding's document is new"
+        );
+        let doc = index.allocate();
+        index.insert(doc, keyhive);
+        index.reserved.insert(doc);
+        doc
+    }
+
+    /// The founding that reserved `doc` committed: its name is the document's from now on.
+    pub(crate) fn settle(&self, doc: DocId) {
+        assert!(
+            self.index
+                .write()
+                .expect("never held across a panic")
+                .reserved
+                .remove(&doc),
+            "a settled name was reserved"
+        );
+    }
+
+    /// The founding that reserved `doc` did not commit, so no row stands behind the name.
+    pub(crate) fn release(&self, doc: DocId) {
+        let mut index = self.index.write().expect("never held across a panic");
+        assert!(index.reserved.remove(&doc), "a released name was reserved");
+        let keyhive = index.keyhive.remove(&doc).expect("a reserved name is held");
+        index.docs.remove(&keyhive);
     }
 
     /// The hive's name for `keyhive`, if it has registered it.
@@ -120,14 +211,14 @@ impl<D: SqliteDb> DocDirectory<D> {
             .copied()
     }
 
-    /// Every registered document.
+    /// Every registered document, except those whose founding has not committed.
     pub(crate) fn documents(&self) -> Vec<DocumentId> {
-        self.index
-            .read()
-            .expect("never held across a panic")
+        let index = self.index.read().expect("never held across a panic");
+        index
             .docs
-            .keys()
-            .copied()
+            .iter()
+            .filter(|(_, doc)| !index.reserved.contains(doc))
+            .map(|(keyhive, _)| *keyhive)
             .collect()
     }
 

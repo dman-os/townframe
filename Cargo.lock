@@ -1848,6 +1848,7 @@ dependencies = [
  "big_automata_sqlite",
  "big_hive",
  "console_error_panic_hook",
+ "futures",
  "getrandom 0.4.3",
  "js-sys",
  "keyhive_core 0.12.3",

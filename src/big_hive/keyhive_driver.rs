@@ -144,6 +144,11 @@
 //! is idempotent and atomic by itself. A restart forgets the names, and the same call restores
 //! the name without making anything.
 //!
+//! The hive's own name for the document is made in the same transaction. The caller picks the
+//! [`DocId`] (the facade reserves it in memory, see its directory) and the run writes the
+//! `hive_document` row under that id beside the keyhive rows, so a founding that does not commit
+//! leaves no registered name, and one that does leaves the row the restart loads.
+//!
 //! The founder's initial content heads are a placeholder (`[0; 32]`): no content exists yet, and
 //! they only seed the watermark revocations record, which the embedder moves as it sets the real
 //! heads.

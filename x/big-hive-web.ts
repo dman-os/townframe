@@ -71,6 +71,7 @@ await site.join("index.html").writeText(`<!doctype html>
       <h2 id="persistent">Hive (OPFS, in a worker)</h2>
       <p>worker: <span id="worker-status">starting</span></p>
       <button type="button" id="create" disabled>Create document</button>
+      <button type="button" id="race" disabled>Race</button>
       <ul id="documents" aria-label="Documents"></ul>
       <form id="kv">
         <label>Document <input id="doc"></label>
@@ -88,7 +89,7 @@ await site.join("index.html").writeText(`<!doctype html>
     <script type="module">
       const workerStatus = document.getElementById("worker-status");
       const result = document.getElementById("result");
-      const buttons = ["create", "write", "read"].map((id) => document.getElementById(id));
+      const buttons = ["create", "race", "write", "read"].map((id) => document.getElementById(id));
       const documents = document.getElementById("documents");
       const worker = new Worker("./worker.js", { type: "module" });
       worker.onerror = (event) => {
@@ -122,6 +123,11 @@ await site.join("index.html").writeText(`<!doctype html>
           item.textContent = doc;
           return item;
         }));
+      };
+      document.getElementById("race").onclick = async () => {
+        const reply = await ask({ op: "race" });
+        result.textContent = reply.value;
+        await refresh();
       };
       document.getElementById("create").onclick = async () => {
         const reply = await ask({ op: "create_doc" });
