@@ -1,12 +1,95 @@
 use std::sync::Arc;
 
-/// One embedded migration. Portable: generated query modules name it on every target, though
-/// only the native runtime applies it.
+/// One embedded migration. Portable: generated query modules name it on every target. The native
+/// runtime and the browser's `WebDb` both apply it and judge their history table by the same
+/// rules ([`validate_migrations`], [`judge_history`]), so the two cannot drift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Migration<'sql> {
     pub version: i64,
     pub name: &'sql str,
     pub sql: &'sql str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationState {
+    Applied,
+    Pending,
+}
+
+/// Migration versions are the contiguous run 1, 2, 3, ...: a gap or a repeat is an authoring bug.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "wasi"),
+    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+)]
+pub(crate) fn validate_migrations(migrations: &[Migration<'_>]) -> SqlResult<()> {
+    for (index, migration) in migrations.iter().enumerate() {
+        let expected = i64::try_from(index).expect("migration count fits i64") + 1;
+        if migration.version != expected {
+            return Err(SqlError::InvalidQuery(format!(
+                "migration versions must be contiguous starting at 1; expected {expected}, found {}",
+                migration.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Judge a database's recorded `(version, checksum)` history, ordered by version, against the
+/// migrations this build carries: it must be a prefix of them with unchanged checksums. What is
+/// left of the list is pending.
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "wasi"),
+    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+)]
+pub(crate) fn judge_history<'sql>(
+    applied: &[(i64, String)],
+    migrations: &[Migration<'sql>],
+) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
+    for (index, (version, stored)) in applied.iter().enumerate() {
+        let Some(migration) = migrations.get(index) else {
+            return Err(SqlError::Unexpected(format!(
+                "database has unknown migration version {version}"
+            )));
+        };
+        if *version != migration.version {
+            return Err(SqlError::Unexpected(format!(
+                "migration history is not a contiguous prefix at version {version}"
+            )));
+        }
+        if *stored != checksum(migration.sql) {
+            return Err(SqlError::Unexpected(format!(
+                "migration {} ({}) checksum changed after being applied",
+                migration.version, migration.name
+            )));
+        }
+    }
+    Ok(migrations
+        .iter()
+        .enumerate()
+        .map(|(index, migration)| {
+            (
+                *migration,
+                if index < applied.len() {
+                    MigrationState::Applied
+                } else {
+                    MigrationState::Pending
+                },
+            )
+        })
+        .collect())
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "wasi"),
+    expect(dead_code, reason = "the wasip3 host applies migrations, not the guest")
+)]
+pub(crate) fn checksum(sql: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in sql.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 #[derive(Clone, Debug, PartialEq)]

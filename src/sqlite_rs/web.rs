@@ -1,0 +1,744 @@
+//! The browser's [`SqliteDb`]: SQLite compiled from Rust (`sqlite-wasm-rs`) and linked into the
+//! page's own wasm module. It is to `wasm32-unknown-unknown` what rusqlite is to native, and
+//! there is no JS boundary per statement (ADR 039 section 5).
+//!
+//! # Shape
+//!
+//! A [`WebDb`] is one SQLite connection. A node holds several (N databases per node), each opened
+//! under its own name by [`WebDb::open_memory`]; they share nothing but the process.
+//!
+//! ```text
+//! WebDb ── Arc<Inner> ── SendWrapper<Connection>   (the raw `sqlite3*`)
+//!                    └── Semaphore                  (one writer XOR many snapshots)
+//! begin_write  = take every permit, BEGIN IMMEDIATE      -> WebWrite (Executor)
+//! begin_read   = take one permit, BEGIN if first reader  -> WebRead  (QueryExecutor)
+//! ```
+//!
+//! # Why `SendWrapper` and not an actor
+//!
+//! [`SqliteDb`] futures are `Send` (ADR 039 decision 1) and a `*mut sqlite3` is not. The browser
+//! runs this code on one thread, so the handle is wrapped once, here, in [`SendWrapper`], which
+//! panics if the value is ever touched from another thread (the signal to revisit the decision).
+//! An actor on `spawn_local` would reach the same place through a channel hop and a boxed request
+//! per statement, and a statement here is a synchronous call into the in-memory VFS that never
+//! awaits, so there is nothing for an actor to interleave. What does need ordering is access to
+//! the one connection by tasks that hold transactions across awaits, which the semaphore does.
+//!
+//! # Concurrency
+//!
+//! There is one connection, so a snapshot and the writer cannot be open together
+//! ([`SqliteDb::supports_concurrent_readers`] is false). The semaphore is FIFO and makes the
+//! writer wait for every open snapshot; snapshots share one open `BEGIN` while any is held (no
+//! commit can happen meanwhile, so each sees the state as of its own start). A task holding a
+//! snapshot must not wait for the writer.
+//!
+//! # Migrations
+//!
+//! [`WebDb::apply_migrations`] runs the same rules as the native runtime
+//! (`validate_migrations`, `judge_history`, the checksum), over this backend's transactions.
+//!
+//! # Next steps
+//!
+//! - Persistence. This cut uses the in-memory VFS (every `WebDb` opened under a name sees the
+//!   same data while the page lives). The OPFS sahpool VFS (`sqlite-wasm-vfs`) keeps a pool of
+//!   pre-allocated OPFS files, one per database file or journal, so several databases fit one
+//!   pool, but it needs synchronous access handles and so a dedicated worker, and its crate asks
+//!   for wasm-bindgen 0.2.128, ahead of the CLI the flake pins.
+//! - The host hooks below are minimal: no blocking sleep, no local time.
+
+use std::ffi::CStr;
+use std::ffi::CString;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_void;
+use std::future::Future;
+use std::ptr;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use send_wrapper::SendWrapper;
+use sqlite_wasm_rs as ffi;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
+
+use crate::ExecuteResult;
+use crate::Executor;
+use crate::IntoParams;
+use crate::Migration;
+use crate::MigrationState;
+use crate::QueryExecutor;
+use crate::ResultSet;
+use crate::Row;
+use crate::SqlError;
+use crate::SqlResult;
+use crate::SqlValue;
+use crate::SqliteDb;
+use crate::portable::judge_history;
+use crate::portable::validate_migrations;
+use crate::query::valid_identifier;
+
+/// The writer takes this many permits: more than any number of snapshots that can be open.
+const WRITER_PERMITS: u32 = 1 << 20;
+
+/// One SQLite connection. Never leaves the thread it was opened on.
+struct Connection {
+    raw: *mut ffi::sqlite3,
+}
+
+impl Connection {
+    fn open(name: &str) -> SqlResult<Self> {
+        let name = CString::new(name)
+            .map_err(|_| SqlError::InvalidParams("a database name has no NUL".into()))?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call, `raw` is a valid out
+        // pointer, and a null VFS name selects the default (in-memory) VFS.
+        let code = unsafe {
+            ffi::sqlite3_open_v2(
+                name.as_ptr(),
+                &mut raw,
+                ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE,
+                ptr::null(),
+            )
+        };
+        let connection = Self { raw };
+        if code != ffi::SQLITE_OK {
+            // A failed open still returns a handle that holds the message; `Drop` closes it.
+            return Err(connection.error(code));
+        }
+        connection.install_authorizer();
+        connection.control("PRAGMA foreign_keys = ON")?;
+        Ok(connection)
+    }
+
+    /// The error SQLite last reported on this connection, classified by the result code and
+    /// never by the message.
+    fn error(&self, code: c_int) -> SqlError {
+        // SAFETY: `raw` is a live handle; the message is copied before any other call.
+        let message = unsafe { CStr::from_ptr(ffi::sqlite3_errmsg(self.raw)) }
+            .to_string_lossy()
+            .into_owned();
+        match code & 0xff {
+            ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED => SqlError::Busy(message),
+            _ => SqlError::InvalidQuery(message),
+        }
+    }
+
+    /// Transaction and savepoint statements are the transaction handles' to issue, so user SQL
+    /// that tries them is denied, as on native.
+    fn install_authorizer(&self) {
+        unsafe extern "C" fn authorize(
+            _: *mut c_void,
+            action: c_int,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+        ) -> c_int {
+            match action {
+                ffi::SQLITE_TRANSACTION | ffi::SQLITE_SAVEPOINT => ffi::SQLITE_DENY,
+                _ => ffi::SQLITE_OK,
+            }
+        }
+        // SAFETY: `raw` is live and the callback is a plain function that touches no state.
+        let code =
+            unsafe { ffi::sqlite3_set_authorizer(self.raw, Some(authorize), ptr::null_mut()) };
+        assert_eq!(
+            code,
+            ffi::SQLITE_OK,
+            "installing the authorizer cannot fail"
+        );
+    }
+
+    /// Run `sql` (a batch) with the authorizer lifted: for the connection's own `BEGIN`,
+    /// `COMMIT` and `ROLLBACK`.
+    fn control(&self, sql: &str) -> SqlResult<()> {
+        // SAFETY: as `install_authorizer`; a null callback removes it.
+        unsafe { ffi::sqlite3_set_authorizer(self.raw, None, ptr::null_mut()) };
+        let result = self.batch(sql);
+        self.install_authorizer();
+        result
+    }
+
+    fn batch(&self, sql: &str) -> SqlResult<()> {
+        let sql = CString::new(sql)
+            .map_err(|_| SqlError::InvalidQuery("a statement has no NUL".into()))?;
+        // SAFETY: `sql` is NUL-terminated and outlives the call; no callback, no error buffer
+        // (the message is read from the connection).
+        let code = unsafe {
+            ffi::sqlite3_exec(
+                self.raw,
+                sql.as_ptr(),
+                None,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if code == ffi::SQLITE_OK {
+            Ok(())
+        } else {
+            Err(self.error(code))
+        }
+    }
+
+    fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        // SAFETY: `raw` is live.
+        let before = unsafe { ffi::sqlite3_total_changes(self.raw) };
+        self.batch(sql)?;
+        // SAFETY: as above.
+        let (after, last_insert_rowid) = unsafe {
+            (
+                ffi::sqlite3_total_changes(self.raw),
+                ffi::sqlite3_last_insert_rowid(self.raw),
+            )
+        };
+        Ok(ExecuteResult {
+            rows_affected: u64::try_from(after - before).expect("changes only grow"),
+            last_insert_rowid,
+            result_set: ResultSet::default(),
+        })
+    }
+
+    fn prepare(&self, sql: &str) -> SqlResult<Statement<'_>> {
+        let bytes = sql.as_bytes();
+        let length = c_int::try_from(bytes.len())
+            .map_err(|_| SqlError::InvalidQuery("statement too long".into()))?;
+        let mut raw = ptr::null_mut();
+        let mut tail = ptr::null();
+        // SAFETY: SQLite reads `length` bytes of `sql` (no NUL needed), which outlive the call.
+        let code = unsafe {
+            ffi::sqlite3_prepare_v2(self.raw, bytes.as_ptr().cast(), length, &mut raw, &mut tail)
+        };
+        if code != ffi::SQLITE_OK {
+            return Err(self.error(code));
+        }
+        let statement = Statement {
+            connection: self,
+            raw,
+        };
+        // SAFETY: `tail` points into `sql`, which is still alive.
+        let consumed = unsafe { tail.cast::<u8>().offset_from(bytes.as_ptr()) };
+        let rest = &bytes[usize::try_from(consumed).expect("tail is inside the statement")..];
+        if rest
+            .iter()
+            .any(|byte| !byte.is_ascii_whitespace() && *byte != b';')
+        {
+            return Err(SqlError::InvalidQuery(
+                "a query holds exactly one statement".into(),
+            ));
+        }
+        if raw.is_null() {
+            return Err(SqlError::InvalidQuery("the statement is empty".into()));
+        }
+        Ok(statement)
+    }
+
+    fn query(&self, sql: &str, params: &[SqlValue], readonly: bool) -> SqlResult<ResultSet> {
+        let statement = self.prepare(sql)?;
+        // SAFETY: `statement.raw` is a live statement.
+        if readonly && unsafe { ffi::sqlite3_stmt_readonly(statement.raw) } == 0 {
+            return Err(SqlError::InvalidQuery(
+                "write statement on read path".into(),
+            ));
+        }
+        statement.bind(params)?;
+        statement.rows()
+    }
+
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> SqlResult<ExecuteResult> {
+        // SAFETY: `raw` is live.
+        let before = unsafe { ffi::sqlite3_total_changes(self.raw) };
+        let result_set = self.query(sql, params, false)?;
+        // SAFETY: as above.
+        let (after, changes, last_insert_rowid) = unsafe {
+            (
+                ffi::sqlite3_total_changes(self.raw),
+                ffi::sqlite3_changes(self.raw),
+                ffi::sqlite3_last_insert_rowid(self.raw),
+            )
+        };
+        Ok(ExecuteResult {
+            rows_affected: if after == before {
+                0
+            } else {
+                u64::try_from(changes).expect("a count is not negative")
+            },
+            last_insert_rowid,
+            result_set,
+        })
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // SAFETY: `raw` is live and every statement borrowed it, so none outlives this call.
+        let code = unsafe { ffi::sqlite3_close(self.raw) };
+        assert_eq!(
+            code,
+            ffi::SQLITE_OK,
+            "closing a connection with no statements"
+        );
+    }
+}
+
+/// A prepared statement, finalized when dropped.
+struct Statement<'c> {
+    connection: &'c Connection,
+    raw: *mut ffi::sqlite3_stmt,
+}
+
+impl Statement<'_> {
+    fn bind(&self, params: &[SqlValue]) -> SqlResult<()> {
+        // SAFETY: `raw` is a live statement.
+        let expected = unsafe { ffi::sqlite3_bind_parameter_count(self.raw) };
+        if usize::try_from(expected).expect("a count is not negative") != params.len() {
+            return Err(SqlError::InvalidParams(format!(
+                "expected {expected} parameters, got {}",
+                params.len()
+            )));
+        }
+        for (index, value) in params.iter().enumerate() {
+            let slot = c_int::try_from(index + 1).expect("parameter count fits c_int");
+            let transient = ffi::SQLITE_TRANSIENT();
+            // SAFETY: `raw` is live; text and blob are copied (`SQLITE_TRANSIENT`) before the
+            // call returns, so the borrowed bytes need not outlive it.
+            let code = unsafe {
+                match value {
+                    SqlValue::Null => ffi::sqlite3_bind_null(self.raw, slot),
+                    SqlValue::Integer(value) => ffi::sqlite3_bind_int64(self.raw, slot, *value),
+                    SqlValue::Real(value) => ffi::sqlite3_bind_double(self.raw, slot, *value),
+                    SqlValue::Text(value) => ffi::sqlite3_bind_text(
+                        self.raw,
+                        slot,
+                        value.as_ptr().cast(),
+                        c_int::try_from(value.len()).map_err(|_| too_long())?,
+                        transient,
+                    ),
+                    SqlValue::Blob(value) => ffi::sqlite3_bind_blob(
+                        self.raw,
+                        slot,
+                        value.as_ptr().cast(),
+                        c_int::try_from(value.len()).map_err(|_| too_long())?,
+                        transient,
+                    ),
+                }
+            };
+            if code != ffi::SQLITE_OK {
+                return Err(SqlError::InvalidParams(
+                    self.connection.error(code).to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn rows(&self) -> SqlResult<ResultSet> {
+        // SAFETY: `raw` is a live statement.
+        let width = unsafe { ffi::sqlite3_column_count(self.raw) };
+        let columns: Arc<[String]> = (0..width)
+            .map(|index| {
+                // SAFETY: `index < width`; the name is copied out at once.
+                unsafe { CStr::from_ptr(ffi::sqlite3_column_name(self.raw, index)) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let mut rows = Vec::new();
+        loop {
+            // SAFETY: `raw` is live.
+            match unsafe { ffi::sqlite3_step(self.raw) } {
+                ffi::SQLITE_ROW => {
+                    let values = (0..width)
+                        .map(|index| self.value(index, &columns[index as usize]))
+                        .collect::<SqlResult<Vec<_>>>()?;
+                    rows.push(Row {
+                        columns: Arc::clone(&columns),
+                        values,
+                    });
+                }
+                ffi::SQLITE_DONE => return Ok(ResultSet { columns, rows }),
+                code => return Err(self.connection.error(code)),
+            }
+        }
+    }
+
+    /// Column `index` of the current row.
+    fn value(&self, index: c_int, column: &str) -> SqlResult<SqlValue> {
+        // SAFETY: the statement is live and positioned on a row, `index` is in range, and each
+        // buffer is copied before the next call into SQLite invalidates it.
+        unsafe {
+            Ok(match ffi::sqlite3_column_type(self.raw, index) {
+                ffi::SQLITE_INTEGER => {
+                    SqlValue::Integer(ffi::sqlite3_column_int64(self.raw, index))
+                }
+                ffi::SQLITE_FLOAT => SqlValue::Real(ffi::sqlite3_column_double(self.raw, index)),
+                ffi::SQLITE_TEXT => {
+                    let text = ffi::sqlite3_column_text(self.raw, index);
+                    let length = ffi::sqlite3_column_bytes(self.raw, index);
+                    let bytes = std::slice::from_raw_parts(
+                        text,
+                        usize::try_from(length).expect("a length is not negative"),
+                    );
+                    SqlValue::Text(
+                        std::str::from_utf8(bytes)
+                            .map_err(|error| SqlError::Decode {
+                                column: column.to_owned(),
+                                message: error.to_string(),
+                            })?
+                            .to_owned(),
+                    )
+                }
+                ffi::SQLITE_BLOB => {
+                    let blob = ffi::sqlite3_column_blob(self.raw, index);
+                    let length = usize::try_from(ffi::sqlite3_column_bytes(self.raw, index))
+                        .expect("a length is not negative");
+                    // A zero-length blob has a null pointer.
+                    SqlValue::Blob(if length == 0 {
+                        Vec::new()
+                    } else {
+                        std::slice::from_raw_parts(blob.cast::<u8>(), length).to_vec()
+                    })
+                }
+                _ => SqlValue::Null,
+            })
+        }
+    }
+}
+
+fn too_long() -> SqlError {
+    SqlError::InvalidParams("a value is longer than SQLite takes".into())
+}
+
+impl Drop for Statement<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `raw` is live and finalized exactly once. Its return code repeats the last
+        // step's error, which the step already reported.
+        unsafe { ffi::sqlite3_finalize(self.raw) };
+    }
+}
+
+struct Inner {
+    connection: SendWrapper<Connection>,
+    gate: Arc<Semaphore>,
+    /// Snapshots open now. The first begins the shared read transaction, the last ends it.
+    readers: Mutex<usize>,
+}
+
+/// One browser SQLite database. Clones share the connection.
+#[derive(Clone)]
+pub struct WebDb {
+    inner: Arc<Inner>,
+}
+
+impl WebDb {
+    /// Open the in-memory database called `name`. Opening a name again, from this or any other
+    /// handle, finds the same data while the page lives; different names are independent databases.
+    pub fn open_memory(name: &str) -> SqlResult<Self> {
+        Ok(Self {
+            inner: Arc::new(Inner {
+                connection: SendWrapper::new(Connection::open(name)?),
+                gate: Arc::new(Semaphore::new(WRITER_PERMITS as usize)),
+                readers: Mutex::new(0),
+            }),
+        })
+    }
+
+    /// Bring the database to `migrations`, recorded in the table `table`: each pending one runs
+    /// with its history row in one transaction. The rules are the native runtime's.
+    pub async fn apply_migrations(
+        &self,
+        table: &str,
+        migrations: &[Migration<'_>],
+    ) -> SqlResult<()> {
+        assert!(valid_identifier(table), "invalid migration table name");
+        validate_migrations(migrations)?;
+        for migration in migrations {
+            let tx = self.begin_write().await?;
+            let status = history(&tx, table, migrations).await?;
+            let index = usize::try_from(migration.version - 1).expect("validated version");
+            if status[index].1 == MigrationState::Applied {
+                continue;
+            }
+            tx.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS \"{table}\" (
+                     version INTEGER PRIMARY KEY
+                   , name TEXT NOT NULL
+                   , checksum TEXT NOT NULL
+                 )"
+            ))?;
+            tx.execute_batch(migration.sql)?;
+            tx.execute(
+                &format!("INSERT INTO \"{table}\" (version, name, checksum) VALUES (?1, ?2, ?3)"),
+                (
+                    migration.version,
+                    migration.name,
+                    crate::portable::checksum(migration.sql),
+                ),
+            )
+            .await?;
+            Self::commit(tx).await?;
+        }
+        Ok(())
+    }
+
+    /// Where each of `migrations` stands in the history table `table`.
+    pub async fn migration_status<'sql>(
+        &self,
+        table: &str,
+        migrations: &[Migration<'sql>],
+    ) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
+        assert!(valid_identifier(table), "invalid migration table name");
+        validate_migrations(migrations)?;
+        let tx = self.begin_read().await?;
+        let status = history(&tx, table, migrations).await;
+        Self::end_read(tx).await?;
+        status
+    }
+}
+
+/// Read the history table (if there is one) and judge it.
+async fn history<'sql, Q: QueryExecutor>(
+    queries: &Q,
+    table: &str,
+    migrations: &[Migration<'sql>],
+) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
+    let exists: bool = queries
+        .query(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            (table,),
+        )
+        .await?
+        .rows
+        .first()
+        .expect("EXISTS returns a row")
+        .get_at(0)?;
+    let mut applied = Vec::new();
+    if exists {
+        let rows = queries
+            .query(
+                &format!("SELECT version, checksum FROM \"{table}\" ORDER BY version"),
+                (),
+            )
+            .await?
+            .rows;
+        for row in rows {
+            applied.push((row.get_at::<i64>(0)?, row.get_at::<String>(1)?));
+        }
+    }
+    judge_history(&applied, migrations)
+}
+
+/// An open write transaction. Dropping it unfinished rolls it back.
+pub struct WebWrite {
+    db: Arc<Inner>,
+    finished: bool,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl WebWrite {
+    /// Run a batch of statements with no parameters (DDL, pragmas).
+    pub fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        self.db.connection.execute_batch(sql)
+    }
+}
+
+impl QueryExecutor for WebWrite {
+    fn query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
+        let params = params.into_params();
+        async move { self.db.connection.query(sql, &params, false) }
+    }
+}
+
+impl Executor for WebWrite {
+    fn execute(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
+        let params = params.into_params();
+        async move { self.db.connection.execute(sql, &params) }
+    }
+}
+
+impl Drop for WebWrite {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.db
+                .connection
+                .control("ROLLBACK")
+                .expect("rolling back an unfinished transaction");
+        }
+    }
+}
+
+/// An open read snapshot. Nothing can be written through it.
+pub struct WebRead {
+    db: Arc<Inner>,
+    finished: bool,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl WebRead {
+    /// Leave the snapshot; the last one out ends the shared read transaction.
+    fn release(&mut self) -> SqlResult<()> {
+        self.finished = true;
+        let mut readers = self.db.readers.lock().expect("no panic holds the lock");
+        *readers -= 1;
+        if *readers == 0 {
+            self.db.connection.control("ROLLBACK")?;
+        }
+        Ok(())
+    }
+}
+
+impl QueryExecutor for WebRead {
+    fn query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
+        let params = params.into_params();
+        async move { self.db.connection.query(sql, &params, true) }
+    }
+}
+
+impl Drop for WebRead {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.release().expect("ending an unfinished snapshot");
+        }
+    }
+}
+
+impl SqliteDb for WebDb {
+    type Write = WebWrite;
+    type Read = WebRead;
+
+    async fn begin_write(&self) -> SqlResult<WebWrite> {
+        let permit = Arc::clone(&self.inner.gate)
+            .acquire_many_owned(WRITER_PERMITS)
+            .await
+            .expect("the gate is never closed");
+        self.inner.connection.control("BEGIN IMMEDIATE")?;
+        Ok(WebWrite {
+            db: Arc::clone(&self.inner),
+            finished: false,
+            _permit: permit,
+        })
+    }
+
+    async fn begin_read(&self) -> SqlResult<WebRead> {
+        let permit = Arc::clone(&self.inner.gate)
+            .acquire_owned()
+            .await
+            .expect("the gate is never closed");
+        {
+            let mut readers = self.inner.readers.lock().expect("no panic holds the lock");
+            if *readers == 0 {
+                self.inner.connection.control("BEGIN")?;
+            }
+            *readers += 1;
+        }
+        Ok(WebRead {
+            db: Arc::clone(&self.inner),
+            finished: false,
+            _permit: permit,
+        })
+    }
+
+    async fn commit(mut tx: WebWrite) -> SqlResult<()> {
+        tx.finished = true;
+        match tx.db.connection.control("COMMIT") {
+            Ok(()) => Ok(()),
+            Err(commit_error) => {
+                // A failed COMMIT can leave the transaction open; the rollback frees the writer.
+                tx.db
+                    .connection
+                    .control("ROLLBACK")
+                    .map_err(|rollback_error| {
+                        SqlError::Unexpected(format!(
+                            "commit failed: {commit_error}; rollback failed: {rollback_error}"
+                        ))
+                    })?;
+                Err(commit_error)
+            }
+        }
+    }
+
+    async fn rollback(mut tx: WebWrite) -> SqlResult<()> {
+        tx.finished = true;
+        tx.db.connection.control("ROLLBACK")
+    }
+
+    async fn end_read(mut tx: WebRead) -> SqlResult<()> {
+        tx.release()
+    }
+
+    fn supports_concurrent_readers(&self) -> bool {
+        false
+    }
+}
+
+// The hooks `sqlite-wasm-rs` links against. Its own `wasm-bindgen` implementation needs a newer
+// wasm-bindgen than the one pinned, so these are the minimum SQLite and the in-memory VFS ask for.
+
+/// Sleeping would block the page, so it does nothing (the in-memory VFS never waits).
+#[unsafe(export_name = "rust_sqlite_wasm_host_sleep")]
+extern "C" fn host_sleep(_seconds: u64, _nanoseconds: u32) {}
+
+/// Randomness for the VFS and `randomblob()`; the page's CSPRNG through getrandom.
+///
+/// # Safety
+/// `buf` is writable for `len` bytes.
+#[unsafe(export_name = "rust_sqlite_wasm_host_random")]
+unsafe extern "C" fn host_random(buf: *mut u8, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    let buf = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+    match getrandom03::fill(buf) {
+        Ok(()) => len,
+        Err(_) => 0,
+    }
+}
+
+/// # Safety
+/// `out` is writable for one `i64`.
+#[unsafe(export_name = "rust_sqlite_wasm_host_epoch_timestamp_in_ms")]
+unsafe extern "C" fn host_epoch_timestamp_in_ms(out: *mut i64) -> i32 {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .expect("the clock is past 1970");
+    // SAFETY: the caller's contract.
+    unsafe { out.write(i64::try_from(now.as_millis()).expect("a timestamp fits i64")) };
+    ffi::host::OK
+}
+
+/// # Safety
+/// `buf` is writable for `len` bytes.
+#[unsafe(export_name = "rust_sqlite_wasm_host_fill_entropy")]
+unsafe extern "C" fn host_fill_entropy(buf: *mut u8, len: usize) -> i32 {
+    if len == 0 {
+        return ffi::host::OK;
+    }
+    // SAFETY: the caller's contract.
+    let buf = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+    match getrandom03::fill(buf) {
+        Ok(()) => ffi::host::OK,
+        Err(_) => ffi::host::Error::Unavailable as i32,
+    }
+}
+
+/// Local time is not offered: SQLite's `localtime` modifier reports the error.
+///
+/// # Safety
+/// `out` is writable for one `LocalTime`; it is not touched.
+#[unsafe(export_name = "rust_sqlite_wasm_host_localtime")]
+unsafe extern "C" fn host_localtime(_unix_seconds: i64, _out: *mut ffi::host::LocalTime) -> i32 {
+    ffi::host::Error::Unsupported as i32
+}
