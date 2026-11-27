@@ -159,8 +159,10 @@ where
         .boxed()
     }
 
-    /// A failed Keyline query denies that tree and is logged, as the `Keyhive` policy does: the
-    /// caller is forwarding a live update and has no error channel for one tree.
+    /// A peer without standing, or ids that name no principal or document, are denied: that is the
+    /// answer, not an error. A failed Keyline query is a storage failure of the hive's database,
+    /// which traps the hive like every other storage failure (a panic the embedder's supervisor
+    /// sees) rather than being logged as a denial: a broken store must not look like "no access".
     fn filter_authorized_fetch(
         &self,
         peer: PeerId,
@@ -175,9 +177,15 @@ where
                 match self.fetch_by(peer, tree).await {
                     Ok(()) => authorized.push(tree),
                     Err(FetchDisallowedError::Storage(error)) => {
-                        tracing::warn!(?tree, %error, "a keyline query failed; denying the fetch");
+                        panic!(
+                            "a keyline query failed while authorizing a fetch of {tree:?}: {error}"
+                        )
                     }
-                    Err(_) => {}
+                    Err(
+                        FetchDisallowedError::InvalidPeerId(_)
+                        | FetchDisallowedError::InvalidSedimentreeId(_)
+                        | FetchDisallowedError::InsufficientPower(_),
+                    ) => {}
                 }
             }
             authorized
