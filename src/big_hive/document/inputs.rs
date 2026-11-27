@@ -257,7 +257,8 @@ impl<O> Document<O> {
             Outcome::Done(found) => {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
-                apply_found(&mut doc, found.bundles, found.changes);
+                let mut stuck = Stuck::default();
+                apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
                 // (a publication still out settles itself when it reports)
@@ -270,6 +271,7 @@ impl<O> Document<O> {
                 }
                 let mut live = Live {
                     doc,
+                    stuck,
                     applied_rev: found.rev,
                     remote: Remote::UpToDate,
                 };
@@ -309,7 +311,7 @@ impl<O> Document<O> {
                 );
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
-                apply_found(&mut live.doc, found.bundles, found.changes);
+                apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
                 live.applied_rev = found.rev;
                 self.known_rev = self.known_rev.max(found.rev);
                 // (a tree that moved on while this was read is asked again, blocked or not)
@@ -566,29 +568,62 @@ fn settle(live: &mut Live, known_rev: Rev) {
     }
 }
 
-/// Apply what a read found to `doc`: the bundles first, then the changes, which may depend on
-/// them. `load_incremental` on an *empty* document replaces it, which would drop the changes a
-/// bundle with missing dependencies had queued, so while the document is still empty a bundle
-/// that left it empty waits for the others. (A bundle that can never start the document, because
-/// everything it depends on is absent, is dropped: its content is not here yet, and the document
-/// is not claimed to hold it.) Bundles were checked loadable by the driver, so a failure here
-/// is a bug.
-fn apply_found(doc: &mut Automerge, bundles: Vec<Vec<u8>>, changes: Vec<Change>) {
-    let mut waiting = bundles;
-    while !waiting.is_empty() {
+/// Apply what a read found to `doc`, and keep in `stuck` whatever cannot be applied yet.
+///
+/// automerge queues a change whose dependencies are missing and applies it when they arrive, so
+/// on a document that has content nothing needs keeping here. An *empty* document is the
+/// exception: `load_incremental` on it replaces the document, which drops everything an earlier
+/// change or bundle had queued in it. So while the document would still be empty after
+/// everything given so far, all of it stays in `stuck` (and the document is reset, to hold no
+/// half-applied queue), and every later call tries it all again together with what is new.
+/// Bundles that start the document go first, then the changes, which may depend on them, then
+/// the bundles that waited. Nothing is ever dropped: it leaves `stuck` once the document has
+/// content, because from then on the document's own queue holds it.
+///
+/// Bundles were checked loadable by the driver, so a failure to load one is a bug.
+fn apply_found(
+    doc: &mut Automerge,
+    stuck: &mut Stuck,
+    bundles: Vec<Vec<u8>>,
+    changes: Vec<Change>,
+) {
+    stuck.bundles.extend(bundles);
+    stuck.changes.extend(changes);
+    if stuck.bundles.is_empty() && stuck.changes.is_empty() {
+        return;
+    }
+    let actor = doc.get_actor().clone();
+    let mut waiting = std::mem::take(&mut stuck.bundles);
+    // bundles that can start an empty document, in as many passes as it takes
+    while doc.get_heads().is_empty() && !waiting.is_empty() {
         let before = waiting.len();
-        let mut deferred = Vec::new();
-        for bundle in waiting {
-            doc.load_incremental(&bundle)
-                .expect("a committed fragment loads");
-            if doc.get_heads().is_empty() {
-                deferred.push(bundle);
-            }
-        }
-        waiting = deferred;
+        waiting = load_bundles(doc, waiting);
         if waiting.len() == before {
             break;
         }
     }
-    doc.apply_changes(changes).expect("committed changes apply");
+    let changes = std::mem::take(&mut stuck.changes);
+    doc.apply_changes(changes.iter().cloned())
+        .expect("committed changes apply");
+    if doc.get_heads().is_empty() {
+        // still nothing to stand on: keep it all, and drop the half-applied queue
+        stuck.bundles = waiting;
+        stuck.changes = changes;
+        *doc = Automerge::new().with_actor(actor);
+    } else {
+        load_bundles(doc, waiting);
+    }
+}
+
+/// Load `bundles` into `doc`; those that left it empty are returned.
+fn load_bundles(doc: &mut Automerge, bundles: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let mut deferred = Vec::new();
+    for bundle in bundles {
+        doc.load_incremental(&bundle)
+            .expect("a committed fragment loads");
+        if doc.get_heads().is_empty() {
+            deferred.push(bundle);
+        }
+    }
+    deferred
 }

@@ -59,9 +59,13 @@
 //! commit that is not a change, a fragment that is not a loadable bundle) is external input from
 //! a member with a key. It is skipped, never retried and never crashed on. It is warned about
 //! once, and counted once per document however often the tree is read: [`DocumentHandle::skipped_items`]
-//! is that count. A bundle whose dependencies are all absent while the document is still empty
-//! cannot start it, and is dropped from that hydration (open question: the content is not here
-//! yet, and `seen` already has it).
+//! is that count.
+//!
+//! Content that cannot be applied yet (a bundle or a change whose dependencies have not arrived,
+//! given to a document that is still empty) is not lost and not re-read: it enters `seen` because
+//! the *machine* now holds it, keeps it pending, and retries it with the content of every later
+//! read (see `apply_found` in the Document machine). `seen` therefore means "in the machine's
+//! hands", never "dropped".
 //!
 //! # Encryptions waiting for their commit
 //!
