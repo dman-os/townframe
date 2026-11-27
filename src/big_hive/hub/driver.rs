@@ -225,6 +225,11 @@ impl<O> Registry<O> {
         );
     }
 
+    /// How many Document loops run now.
+    pub(crate) fn running(&self) -> usize {
+        self.docs.lock().unwrap().len()
+    }
+
     /// The handle of the loop of `generation`, if that is the one that runs.
     fn handle(&self, doc: DocId, generation: u64) -> Option<DocumentHandle<O>> {
         match self.docs.lock().unwrap().get(&doc) {

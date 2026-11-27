@@ -22,7 +22,7 @@
 mod content;
 mod ephemeral;
 mod fragments;
-mod hub_driver;
+pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod plans;

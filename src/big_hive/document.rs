@@ -424,12 +424,13 @@ impl Default for Config {
 pub struct Start {
     /// Distinguishes this machine from every earlier one of the document; handles carry it.
     pub generation: u64,
-    /// The automerge actor this machine's changes are made under. It must be fresh for every
-    /// machine: a restarted machine reusing an actor whose last change it has not seen would
-    /// repeat a sequence number. (The machine takes no randomness, so a simulation replays.)
-    /// After a commit that failed or was left undecided the machine asks for another
-    /// ([`Command::NewActor`]), for the same reason: the commit may have landed after all, and
-    /// the next change must not collide with it.
+    /// The automerge actor this machine's changes are made under: the document's base actor,
+    /// the same one every machine of the document starts under. Reusing it is safe because a
+    /// change is persisted before it is applied, so the machine that hydrates holds the last
+    /// change made under it and continues its sequence. After a commit that failed or was left
+    /// undecided the machine asks for another ([`Command::NewActor`]): the commit may have
+    /// landed after all, and the next change must not repeat its sequence number. (The machine
+    /// takes no randomness, so a simulation replays.)
     pub actor: ActorId,
     pub readable: bool,
     /// The tree's revision now.
@@ -566,6 +567,24 @@ pub enum Rejected<O> {
     Failed,
     /// The document's key epoch kept moving between encryption and commit, past the retry limit.
     Stale,
+}
+
+impl<O> Rejected<O> {
+    /// The same refusal with the caller's own failure ([`Rejected::Aborted`]) turned into
+    /// another type. Every other variant carries no output.
+    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> Rejected<P> {
+        match self {
+            Rejected::StaleHandle => Rejected::StaleHandle,
+            Rejected::Unreadable => Rejected::Unreadable,
+            Rejected::Parked => Rejected::Parked,
+            Rejected::Op(message) => Rejected::Op(message),
+            Rejected::Aborted(output) => Rejected::Aborted(convert(output)),
+            Rejected::UnknownHeads(heads) => Rejected::UnknownHeads(heads),
+            Rejected::Denied => Rejected::Denied,
+            Rejected::Failed => Rejected::Failed,
+            Rejected::Stale => Rejected::Stale,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -25,6 +25,7 @@ async-channel.workspace = true
 nonempty.workspace = true
 dupe = "0.9"
 tracing.workspace = true
+blake3.workspace = true
 
 # This crate runs on the newer keyhive and subduction forks (branch `townframe-changes`), not on
 # the workspace's `keyhive_*` / `subduction_*` pins, which stay on the older revisions for
