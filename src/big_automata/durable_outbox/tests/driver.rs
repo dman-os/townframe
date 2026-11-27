@@ -393,3 +393,160 @@ async fn law_15_a_store_error_in_a_landing_crashes_the_loop() {
     let err = within(&mut run.task).await.expect_err("the loop panics");
     assert!(err.is_panic());
 }
+
+/// A table that, like one on a SQLite file, has a single writer: a cursor report or a prune
+/// needs it, and so does a landing, which holds it between its two statements.
+#[derive(Clone)]
+struct OneWriter {
+    inner: super::table::Table,
+    writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl RevSource for OneWriter {
+    type Key = Vec<u8>;
+    type Value = Vec<u8>;
+    type Selector = crate::okv::Selector<Vec<u8>>;
+
+    fn latest_rev(&self) -> impl Future<Output = Res<u64>> + Send {
+        self.inner.latest_rev()
+    }
+
+    fn read(
+        &self,
+        selector: &Self::Selector,
+        after: u64,
+        until: u64,
+        limits: Limits,
+        page: &mut Page<Vec<u8>, Vec<u8>>,
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.inner.read(selector, after, until, limits, page)
+    }
+
+    fn watch(&self) -> crate::rev::RevWatch {
+        self.inner.watch()
+    }
+}
+
+impl OkvStore for OneWriter {
+    type Tx = <super::table::Table as OkvStore>::Tx;
+
+    fn apply(
+        &self,
+        tx: &mut Self::Tx,
+        mutations: Vec<crate::okv::Mutation<Vec<u8>, Vec<u8>>>,
+    ) -> impl Future<Output = Res<u64>> + Send {
+        self.inner.apply(tx, mutations)
+    }
+
+    fn get(
+        &self,
+        tx: &mut Self::Tx,
+        key: &Vec<u8>,
+    ) -> impl Future<Output = Res<Option<Vec<u8>>>> + Send {
+        self.inner.get(tx, key)
+    }
+
+    fn register_consumer(&self, consumer: &str) -> impl Future<Output = Res<u64>> + Send {
+        self.inner.register_consumer(consumer)
+    }
+
+    async fn report_cursor(&self, consumer: &str, cursor: u64) -> Res<()> {
+        let _writer = self.writer.lock().await;
+        self.inner.report_cursor(consumer, cursor).await
+    }
+
+    fn unregister_consumer(&self, consumer: &str) -> impl Future<Output = Res<()>> + Send {
+        self.inner.unregister_consumer(consumer)
+    }
+
+    fn consumers(&self) -> impl Future<Output = Res<BTreeMap<String, u64>>> + Send {
+        self.inner.consumers()
+    }
+
+    async fn prune(&self) -> Res<crate::okv::Pruned> {
+        let _writer = self.writer.lock().await;
+        self.inner.prune().await
+    }
+}
+
+/// A backend whose landing takes the writer and, before it lets go, awaits a reply that only the
+/// loop's polling can bring (here, a yield), as a landing awaiting its statements' replies does.
+struct LandsInATransaction {
+    world: World,
+    writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl OutboxBackend for LandsInATransaction {
+    async fn fetch(&self, _job: &Job) -> Res<Fetched> {
+        Ok(Fetched::Durable)
+    }
+
+    async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
+        let _writer = self.writer.lock().await;
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        let mut tx = self.world.db.begin();
+        let deleted = self.world.wants.land(&mut tx, obj, version).await?;
+        tx.commit().unwrap();
+        Ok(deleted)
+    }
+}
+
+/// The loop writes the cursor of the table's stream while landings are in flight, and a landing
+/// holds the one writer that write needs: the loop must keep polling its calls while it waits
+/// for the write, or neither can end.
+#[tokio::test(start_paused = true)]
+async fn a_cursor_write_waiting_for_the_writer_does_not_starve_the_landing_that_holds_it() {
+    let world = world(4, false, &[]);
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let store = OneWriter {
+        inner: world.wants.store().clone(),
+        writer: Arc::clone(&writer),
+    };
+    let (handle, run) = OutboxHandle::start(
+        config(4),
+        clock(),
+        store,
+        LandsInATransaction {
+            world: world.clone(),
+            writer,
+        },
+    );
+    let task = tokio::spawn(run);
+    handle.peer_connected(peer(1));
+    for n in 1..=6 {
+        world.record(n, 1, 0, 1, 0);
+    }
+    within(async {
+        while world.wants.store().latest_rev().await.unwrap() < 12 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // every want is fetched and landed: the table has only tombstones left
+    within(async {
+        loop {
+            let mut tx = world.db.begin();
+            let mut live = 0;
+            for n in 1..=6 {
+                live += usize::from(
+                    world
+                        .wants
+                        .store()
+                        .get(&mut tx, &obj(n).as_bytes().to_vec())
+                        .await
+                        .unwrap()
+                        .is_some(),
+                );
+            }
+            if live == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(!task.is_finished());
+    task.abort();
+}
