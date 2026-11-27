@@ -44,6 +44,9 @@
 //! 3. A member notification is recorded into the **wants table** (`WantsTable::record`, law 1: in
 //!    the same transaction as the admission), keyed by the frontier object, advertised by the
 //!    peer, with the identity [`identity_of`] the payload's heads. `Done`.
+//!    A payload whose heads are not an array of strings is the peer's malformed input: it is
+//!    rejected here (counted by `HiveSync::rejected_payloads`, logged with the peer, object and
+//!    parts) and settled `Done` like any other entry, so it never holds the part's cursor.
 //! 4. A notification of an object we are not a member of is **held** (`HeldTable::hold`, naming
 //!    its parts) and answered `Done`: the cursor passes it and the held want waits for the
 //!    membership. It never fails (a failure would stop the part's cursor), and a membership that
