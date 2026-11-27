@@ -506,6 +506,9 @@ impl NodeBackend {
 /// over SQLite). A peer that is down fails the fetch, which the machine retries on its backoff.
 /// A job whose object is not yet a member is parked in the node's held wants (the node's
 /// [`NodeBackend::member_added`] fetches it).
+static QUIET_STEP: AtomicU64 = AtomicU64::new(0);
+static QUIET_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct LwwBackend {
     node: Arc<NodeBackend>,
     peer: PeerKey,
@@ -517,6 +520,13 @@ struct LwwBackend {
 impl SyncBackend for LwwBackend {
     async fn record(&self, job: ObjJob) -> Res<Settle> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if QUIET_WINDOW.load(Ordering::SeqCst) {
+            eprintln!(
+                "INSTR late record step={} peer={:?} job={job:?}",
+                QUIET_STEP.load(Ordering::SeqCst),
+                self.peer
+            );
+        }
         // the job's parts are a notification: nothing here changes membership
         if job.add.is_empty() {
             // a removal moves no payload, and a job with no parts is content
@@ -548,6 +558,13 @@ impl SyncBackend for LwwBackend {
 
     async fn fetch(&self, job: ObjJob) -> Res<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if QUIET_WINDOW.load(Ordering::SeqCst) {
+            eprintln!(
+                "INSTR late fetch step={} peer={:?} job={job:?}",
+                QUIET_STEP.load(Ordering::SeqCst),
+                self.peer
+            );
+        }
         if job.add.is_empty() && !job.remove.is_empty() {
             return Ok(());
         }
@@ -1094,7 +1111,9 @@ impl Cluster {
             self.look().await;
         }
         let (heads, calls) = (self.heads().await?, self.calls());
-        for _ in 0..600 {
+        QUIET_WINDOW.store(true, Ordering::SeqCst);
+        for step in 0..600u64 {
+            QUIET_STEP.store(step, Ordering::SeqCst);
             self.time.advance(Duration::from_secs(1)).await;
             tokio::task::yield_now().await;
             assert_eq!(self.heads().await?, heads, "the nodes keep committing");
