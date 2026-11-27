@@ -39,7 +39,7 @@
 //!
 //! A document is named to callers by its keyhive [`DocumentId`], as in `big_repo`; the machines'
 //! `u64` is private to the hive (see [`directory`]). [`BigHive::get_doc`] answers a handle on a
-//! document the hive holds. Founding a document is not here yet.
+//! document the hive holds. [`BigHive::create_doc`] founds one.
 //!
 //! # What a write is now
 //!
@@ -94,6 +94,7 @@ use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use n0_future::task::JoinHandle;
 use n0_future::task::JoinSet;
+use rand08::RngCore as _;
 use rand08::rngs::OsRng;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::Migration;
@@ -122,6 +123,8 @@ use crate::hub::driver::Registry;
 use crate::hub::driver::Rounds;
 use crate::hub::driver::Spawn;
 use crate::keyhive_driver::Exit;
+use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
@@ -482,6 +485,41 @@ impl<D: SqliteDb> BigHive<D> {
     /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
     pub fn local_peer_id(&self) -> Identifier {
         self.us
+    }
+
+    /// Found a document: a fresh keyhive document with this node as its only admin and no other
+    /// member, empty, and registered under the hive's own name for it. Returns its identity, which
+    /// [`get_doc`](Self::get_doc) takes.
+    ///
+    /// The document's signing key is generated here and reserved, so its identity is known before
+    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The directory row
+    /// is written first because the founding names the document by the hive's number; a crash
+    /// between the two leaves a registered number that no document stands behind (a founding
+    /// retried under the same key would complete it; nothing retries one yet).
+    pub async fn create_doc(&self) -> Result<DocumentId, LockedError> {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let id = DocumentId::from(Identifier::from(&reserved));
+        let doc = self.directory.register(id).await;
+        match self
+            .keyhive
+            .found_document(doc, Some(reserved), &Founding::default())
+            .await?
+        {
+            Founded::Document { id: made, created } => {
+                assert!(created, "a fresh key's document is new");
+                assert_eq!(made, id, "the document's identity is its reserved key's");
+                Ok(made)
+            }
+            Founded::Group { .. } => panic!("a document founding makes a document"),
+        }
+    }
+
+    /// The documents this hive holds: every one registered, founded here or sent by a peer, in
+    /// no particular order.
+    pub fn doc_ids(&self) -> Vec<DocumentId> {
+        self.directory.documents()
     }
 
     /// A handle on the document `document_id`, running it (hydrating it from storage) while the

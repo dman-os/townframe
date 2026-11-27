@@ -93,13 +93,6 @@ impl<D: SqliteDb> DocDirectory<D> {
 
     /// The hive's name for `keyhive`, registering the document if it has none. The row is durable
     /// before the name is visible.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "founding and the sync-in path register documents, and neither exists yet; the tests register through the stand-in"
-        )
-    )]
     pub(crate) async fn register(&self, keyhive: DocumentId) -> DocId {
         if let Some(doc) = self.lookup(keyhive) {
             return doc;
@@ -125,6 +118,17 @@ impl<D: SqliteDb> DocDirectory<D> {
             .docs
             .get(&keyhive)
             .copied()
+    }
+
+    /// Every registered document.
+    pub(crate) fn documents(&self) -> Vec<DocumentId> {
+        self.index
+            .read()
+            .expect("never held across a panic")
+            .docs
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// The keyhive document `doc` is, if it is registered.
