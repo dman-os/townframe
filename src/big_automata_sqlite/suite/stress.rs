@@ -1123,6 +1123,7 @@ impl Cluster {
             calls,
             "the drivers keep calling their backends"
         );
+        QUIET_WINDOW.store(false, Ordering::SeqCst);
         Ok(())
     }
 
