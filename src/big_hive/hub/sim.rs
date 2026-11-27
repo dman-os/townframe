@@ -36,7 +36,8 @@
 //! cursor is monotone and has not passed a document's unsettled row (law 7); mailboxes are within
 //! the window (law 8); a waiter is resolved once, and never ahead of the admitted head (law 9);
 //! the Hub is drained exactly when nothing is in flight (law 10); every route is on an open
-//! session whose peer and principal stand (law 11); actors are fresh (law 12).
+//! session whose peer and principal stand (law 11); a machine starts under the document's base
+//! actor until an undecided commit gives the document another, which is new (law 12).
 //!
 //! After a quiet drain: every readable document whose content is keyed has its frontier at the
 //! tree, nothing is queued or running, no machine runs, every waiter is resolved. Every case
@@ -79,8 +80,8 @@ pub(super) use ops::Op;
 type Out = u64;
 type Session = (u8, u8);
 
-/// What the simulated embedder claims in every actor (law 12).
-pub(super) const ACTOR_PREFIX: [u8; 3] = [0xca, 0xb1, 0x7e];
+/// What the simulated embedder claims in every base actor (law 12).
+pub(super) const ACTOR_CLAIM: [u8; 3] = [0xca, 0xb1, 0x7e];
 pub(super) const DOCS: usize = 3;
 pub(super) const PEERS: u8 = 2;
 pub(super) const PRINCIPALS: u8 = 3;
@@ -90,7 +91,7 @@ pub(super) fn config() -> Config {
         catch_up: 2,
         window: 2,
         interest_grace: Duration::from_secs(30),
-        actor_prefix: ACTOR_PREFIX.to_vec(),
+        actor_base: Some(ActorBase::new(base_actor)),
         sessions: session::Config {
             grace: Duration::from_secs(20),
             per_peer: 2,
@@ -170,7 +171,10 @@ pub(super) struct Sim {
     /// startup query, and stay unsettled without passing the cursor.
     restart_cursor: Rev,
     last_generation: BTreeMap<usize, u64>,
-    actors: BTreeSet<Vec<u8>>,
+    /// Every actor a document was given, and the one it must start under now (law 12): the
+    /// latest it was given since the Hub started.
+    actors: BTreeMap<usize, BTreeSet<Vec<u8>>>,
+    start_actor: BTreeMap<usize, Vec<u8>>,
     // the network and Keyline
     peer_standing: BTreeSet<(u8, usize)>,
     local_standing: BTreeSet<(u8, usize)>,
@@ -223,7 +227,8 @@ impl Sim {
             saved_cursor: 0,
             restart_cursor: 0,
             last_generation: BTreeMap::new(),
-            actors: BTreeSet::new(),
+            actors: BTreeMap::new(),
+            start_actor: BTreeMap::new(),
             peer_standing: BTreeSet::new(),
             local_standing: BTreeSet::new(),
             connected: BTreeSet::new(),
@@ -289,6 +294,9 @@ impl Sim {
                     self.machines.contains_key(&(doc as usize)),
                     "a message for no machine"
                 );
+                if let ToDoc::ActorAssigned { actor, .. } = &input {
+                    self.derived(doc as usize, actor);
+                }
                 self.mailbox
                     .entry(doc as usize)
                     .or_default()
@@ -384,14 +392,21 @@ impl Sim {
     }
 
     fn start(&mut self, doc: usize, generation: u64, actor: ActorId) {
-        assert_actor_claims(&actor);
         assert!(!self.machines.contains_key(&doc), "doc {doc}: two machines");
         let last = self.last_generation.insert(doc, generation).unwrap_or(0);
         assert!(generation > last, "doc {doc}: a generation was reused");
-        assert!(
-            self.actors.insert(actor.to_bytes().to_vec()),
-            "an actor was reused"
+        // law 12: the base, until an undecided commit gave the document another
+        let expected = self
+            .start_actor
+            .get(&doc)
+            .cloned()
+            .unwrap_or_else(|| base_actor(doc as u64).to_bytes().to_vec());
+        assert_eq!(
+            actor.to_bytes(),
+            expected,
+            "doc {doc}: started under the wrong actor (law 12)"
         );
+        self.actors.entry(doc).or_default().insert(expected);
         assert!(
             self.wants(doc) || self.hub.doc(doc as u64).catch == Some(Catch::Running),
             "doc {doc}: started for nothing (law 5)"
@@ -773,6 +788,25 @@ impl Sim {
         }
     }
 
+    /// Law 12: an actor the Hub gave a document after an undecided commit is not one the document
+    /// had, and keeps the base's length and claim, so a reader of the claim still finds it.
+    fn derived(&mut self, doc: usize, actor: &ActorId) {
+        let base = base_actor(doc as u64);
+        let (derived, base) = (actor.to_bytes(), base.to_bytes());
+        assert_eq!(derived.len(), base.len(), "a derived actor changed length");
+        let claim = base.len() - ACTOR_TAG;
+        assert_eq!(
+            derived[..claim],
+            base[..claim],
+            "a derived actor lost the claim"
+        );
+        assert!(
+            self.actors.entry(doc).or_default().insert(derived.to_vec()),
+            "doc {doc}: an actor was reused (law 12)"
+        );
+        self.start_actor.insert(doc, derived.to_vec());
+    }
+
     // ── restart ─────────────────────────────────────────────────────────────────────────────
 
     /// The process dies: every machine, flight and message goes, the world and the saved cursor
@@ -787,6 +821,7 @@ impl Sim {
         self.coordinator = Coordinator::new(coordinator::Config::default());
         self.machines.clear();
         self.last_generation.clear();
+        self.start_actor.clear();
         self.flights.clear();
         self.mailbox.clear();
         self.stopping.clear();
@@ -849,13 +884,10 @@ fn boot(cursor: Rev, boots: u8) -> Boot {
     Boot { cursor, nonce }
 }
 
-/// Law 12: every actor starts with the embedder's prefix, and what follows it is the Hub's
-/// suffix, so the claim is recoverable and the rest still keeps actors apart.
-fn assert_actor_claims(actor: &ActorId) {
-    let bytes = actor.to_bytes();
-    assert!(
-        bytes.starts_with(&ACTOR_PREFIX),
-        "an actor does not carry the embedder's prefix"
-    );
-    assert_eq!(bytes.len(), ACTOR_PREFIX.len() + ACTOR_SUFFIX);
+/// The base actor the simulated embedder gives a document: a claim, the document, and a tag.
+fn base_actor(doc: u64) -> ActorId {
+    let mut bytes = ACTOR_CLAIM.to_vec();
+    bytes.push(doc as u8);
+    bytes.extend([doc as u8 ^ 0x77; ACTOR_TAG]);
+    ActorId::from(bytes)
 }
