@@ -55,6 +55,8 @@ so it is a shortest one). `--invariant` takes a comma separated list, and `safet
 | `mutantNoEpochCheck`      | 2    | 2                | no         | 1          | the commit executor does not check epochs |
 | `mutantApplyAfterRevoke`  | 2    | 2                | no         | 1          | keyhive applies a stale preparation     |
 | `mutantQueuedDoesNotBlock`| 2    | 2                | no         | 1          | a queued locked op does not stop shared work |
+| `liveStale`               | 2    | 2                | no         | 1          | the rotation retry liveness run (with ghosts) |
+| `mutantRotationNeverClears`| 2   | 2                | no         | 1          | a landed rotation leaves the key underivable (epochs wrap mod 4) |
 
 "Locked ops" is the number the environment may ask for in all, which bounds a document's epoch (only
 a committed locked operation moves it). The graphs have no ghost variables; `check` has them.
@@ -76,7 +78,15 @@ a committed locked operation moves it). The graphs have no ghost variables; `che
 * **The store's epoch** moves only when a locked operation commits, for the documents the run
   reported (`bump`, any subset, independent of the documents it hydrated). An encryption reads the
   epoch when it is answered; no locked operation can run while the call is out, so this is the epoch
-  at issue. A plan's own rotation does not move the epoch in the model.
+  at issue.
+* **Rotation.** A document is `underivable` after a membership operation moved its epoch (the
+  committed run's `bump`): BeeKEM rotates on write only when the member cannot derive the root
+  secret, typically the first write after a membership change. An encryption answered while its
+  document is underivable carries a rotation (a CGKA op in `Prepared.events`); a landed plan with a
+  rotation moves its document's epoch (keyhive_sqlite bumps the epoch on every CGKA op insert) and
+  makes the key derivable again. So two encryptions prepared together after a membership change
+  both rotate, the first to land makes the second stale, and the second is prepared again, now
+  without a rotation. The retries are bounded by the membership operations, which are finite.
 * **The commit executor** (`land`): a plan lands when its epoch equals the store's and no locked
   operation holds the write transaction (SQLite's one writer: a plan commit waits for it). A plan
   that cannot land is reported not applied (`settle(false)`), which is also how a cancelled or
@@ -143,26 +153,31 @@ locked-operation requests are the environment's free choice and carry no fairnes
   with no starvation by a stream of encryptions: the model lets encryptions be requested for ever.
 * `liveTokensEnd` (S4): every token ends, applied, dropped or lost, its slot free again.
 * `liveEvictsHonoured`: a document the hub moved is eventually evicted.
+* `liveStalesStop` (ghost `lastStale`): the plans reported not applied because their epoch moved
+  (a membership change or another plan's rotation) eventually stop. No assumption beyond the
+  membership operations being finitely many. A `clearStale` step, weakly fair, resets the ghost so a
+  run that ends quiet does not end with it set.
 
 ## Results
 
 TLC on mothership-alpha, 2026-11-27 (8 workers).
 
-**Safety (`check`).** `safety` holds, exhaustive: 13,907,313 states generated, 2,108,066 distinct,
-depth 29, 2m45s. This is the whole graph of the configuration, so every law above holds in every
+**Safety (`check`).** `safety` holds, exhaustive: 36,590,379 states generated, 5,497,916 distinct,
+9m08s. This is the whole graph of the configuration, so every law above holds in every
 reachable state, with the ghosts.
 
-**Liveness (`live`, 1,271,663 generated, 182,896 distinct states each).**
+**Liveness (`live`, 1,976,203 generated, 280,144 distinct states each).**
 
 | property              | result | time  |
 |-----------------------|--------|-------|
-| `liveEncrypt`         | holds  | 2m29s |
-| `liveDecrypt`         | holds  | 2m06s |
-| `liveLockedReplied`   | holds  | 1m25s |
-| `liveLockedStarts`    | holds  | 1m20s |
-| `liveTokensEnd`       | holds  | 2m36s |
-| `liveEvictsHonoured`  | holds  | 3m02s |
-| `s5Forever`           | holds  | 24s   |
+| `liveEncrypt`         | holds  | 4m34s |
+| `liveDecrypt`         | holds  | 4m03s |
+| `liveLockedReplied`   | holds  | 2m41s |
+| `liveLockedStarts`    | holds  | 2m38s |
+| `liveTokensEnd`       | holds  | 4m28s |
+| `liveEvictsHonoured`  | holds  | 5m14s |
+| `s5Forever`           | holds  | 1m02s |
+| `liveStalesStop` (`liveStale`, 420,554 generated, 78,517 distinct) | holds | 46s |
 
 **L2: the machine guarantees it.** `advance` starts no shared work while a locked operation is queued
 or in flight (`exclusive_pending`), so the shared calls out drain and the operation starts. The
@@ -188,8 +203,7 @@ The machine is right to start over: a hydration that raced a move of the documen
 are stale (see `hydrated`). The consequence is that a hub that moves a
 document after every hydration starves every request for it. A hub evicts when another process
 commits to the document, which is finitely many times in any one scenario, so the lasso is not a
-machine bug; but a document under a steady stream of writes from another process has no bound
-here. See "Design questions" below.
+machine bug; and `hubSettles` states the assumption (see "Decisions").
 
 **Mutants.** Each turns off one assumption the model makes of its environment, and the property that
 needs it fails with a shortest trace:
@@ -203,6 +217,10 @@ needs it fails with a shortest trace:
   `s2NoStaleApply` fails in 11 steps: the same prefix with a bump-free run, then `land`, `settle`,
   `apply` done.
 * `mutantQueuedDoesNotBlock`: `liveLockedStarts` fails, above.
+* `mutantRotationNeverClears` (a landed rotation leaves the key underivable, so every encryption
+  rotates): `liveStalesStop` fails in 65s with a lasso in which two encryptions of one document
+  keep making each other stale. Epochs wrap mod 4 in this mutant so the endless rotations stay a
+  finite graph.
 
 ## Conformance
 
@@ -212,11 +230,11 @@ next state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `b
 
 | fixture                | module         | nodes  | edges   | size    |
 |------------------------|----------------|--------|---------|---------|
-| `boundary.graph.json`  | `graph`        | 9,994  | 55,278  | 1.67 MB |
-| `decrypt.graph.json`   | `graphDecrypt` | 3,462  | 19,780  | 0.54 MB |
+| `boundary.graph.json`  | `graph`        | 15,470 | 81,122  | 2.65 MB |
+| `decrypt.graph.json`   | `graphDecrypt` | 4,462  | 25,050  | 0.71 MB |
 
 (That is more than the replay server's 1 MB: the state space of two concurrent encryptions beside
-a locked operation is larger than a server's sessions. Adding a decryption to `graph` makes it 15 MB,
+a locked operation is larger than a server's sessions. Adding a decryption to `graph` made it several times larger (15 MB before rotations were modelled),
 which is why the decryption has its own configuration with one encryption slot.) Regenerate with
 `python3 boundary.py regen`.
 
@@ -234,14 +252,9 @@ compared (only that it emits nothing), peers and the prekey refill (above), and 
 beyond the two exported (more documents, or three slots, are not in the graph; TLC checked the
 larger `check` for the laws).
 
-## Design questions
+## Decisions
 
-* **A hub that keeps moving a document starves its requests.** The counterexample above. If a
-  document that another process writes to continuously is real, the machine needs a rule, for
-  example that a hydration that raced a move may serve the requests that were already held and evict
-  after them. That is a policy change, not made here.
-* **Rotation epoch.** The model moves a document's epoch only with a locked operation. If a plan's
-  own rotation (a CGKA op in `Prepared.events`) moves the epoch when the plan commits, two
-  encryptions of one document prepared together make the second stale; the model does not
-  explore that (it is the executor's), but it is the reason a prepared plan needs the epoch to be
-  re-checked at commit, which `s2NoStaleLand` assumes.
+* **The hub restart stays.** the machine restarts a hydration that raced a hub move
+  (it read stale rows), and `hubSettles` (the hub eventually stops moving a document) is the
+  assumption liveness needs. In one hive only another process writing the same database moves the
+  hub.

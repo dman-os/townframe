@@ -165,18 +165,19 @@ def node(m, env) -> str:
         return "trapped"
     docs = "".join({"none": "n", "loading": "l", "loaded": "L"}[d] for d in m["docs"])
     slots = []
-    for t, ep, landed, stale in zip(m["enc"], env["ep"], env["landed"], env["stale"]):
+    for t, ep, landed, stale, rot in zip(m["enc"], env["ep"], env["landed"], env["stale"], env["rot"]):
         if t["phase"] == "free":
             slots.append("free")
         else:
             lost = "!" if t["lost"] else ""
-            flags = ("L" if landed else "") + ("S" if stale else "")
+            flags = ("L" if landed else "") + ("S" if stale else "") + ("R" if rot else "")
             slots.append(f"{t['phase']}@{t['doc']}{lost}[e{ep}{flags}]")
     dec = m["dec"]
     dec = "free" if dec["phase"] == "free" else f"{dec['phase']}@{dec['doc']}"
     digits = lambda xs: "".join(str(x) for x in xs)
     return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec} "
-            f"q={m['queued']} act={m['act']} epoch={digits(env['epoch'])} left={env['left']} "
+            f"q={m['queued']} act={m['act']} epoch={digits(env['epoch'])} und={digits(env['underiv'])} "
+            f"left={env['left']} "
             f"bump={digits(env['pendBump'])}")
 
 
