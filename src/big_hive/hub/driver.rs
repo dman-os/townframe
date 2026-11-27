@@ -18,7 +18,7 @@
 //!
 //! | Command | Execution |
 //! |---|---|
-//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`] |
+//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`], boxed in the backend's future form |
 //! | `StopDocument` | send the Document its `Stop` input; it answers `Stopped` or `StopRefused` itself, through its reports |
 //! | `ToDocument` | send the input to the Document the [`Registry`] holds, checking that its generation is the one the Hub means |
 //! | `SaveCursor` | [`Backend::save_cursor`] |
@@ -105,6 +105,8 @@ use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevStream;
 use big_automata::sessions::interest::Tier;
+use future_form::FromFuture;
+use future_form::FutureForm;
 use futures::channel::oneshot;
 use futures::future::Either;
 use sedimentree_core::id::SedimentreeId;
@@ -170,35 +172,12 @@ pub trait Rounds<P> {
     fn round(&self, peer: P) -> impl Future<Output = Outcome<u64>>;
 }
 
-/// How the embedder runs a loop: `tokio::spawn` natively, `spawn_local` in the browser. It is
-/// generic over the future, so whether the loop must be `Send` is the implementation's bound
-/// (`impl<F: Future<Output = ()> + Send + 'static> Spawn<F> for TokioSpawn`), checked at the use
-/// site against the concrete types. The Hub driver asks for `Spawn<DocumentLoop<B, C, O>>`. The
-/// spawned task must surface a panic (bring the process down rather than wait for a join).
-pub trait Spawn<F: Future<Output = ()> + 'static> {
-    fn spawn(&self, future: F);
-}
-
-/// The type of a Document loop, so the Hub driver can bound its [`Spawn`] on it.
-/// [`DocumentHandle::start`] returns its loop as an opaque type, and a `Spawn<F>` bound cannot
-/// name an opaque type; this alias is that type under a name (its one definition is
-/// `start_document`).
-pub type DocumentLoop<B: Backend, C: Cipher, O> = impl Future<Output = ()>;
-
-/// [`DocumentHandle::start`], returning the loop as [`DocumentLoop`].
-#[define_opaque(DocumentLoop)]
-#[expect(clippy::too_many_arguments, reason = "the loop's wiring, named once")]
-fn start_document<B: Backend + 'static, C: Cipher + 'static, O: 'static>(
-    config: crate::document::driver::Config,
-    clock: Clock,
-    doc: DocId,
-    start: Start,
-    backend: Arc<B>,
-    cipher: Arc<C>,
-    plans: CoordinatorHandle<O>,
-    reports: Reports,
-) -> (DocumentHandle<O>, DocumentLoop<B, C, O>) {
-    DocumentHandle::start(config, clock, doc, start, backend, cipher, plans, reports)
+/// How the embedder runs a loop: `tokio::spawn` natively (`Spawn<Sendable>`, which needs the loop
+/// to be `Send`), `spawn_local` in the browser (`Spawn<Local>`). The form is the backend's
+/// ([`Backend::Form`]), so a `Sendable` hive spawns `Send` loops and a `Local` one local loops.
+/// The spawned task must surface a panic (bring the process down rather than wait for a join).
+pub trait Spawn<K: FutureForm> {
+    fn spawn(&self, future: K::Future<'static, ()>);
 }
 
 /// The running Document loops, as the Write coordinator and the Hub driver reach them. One is
@@ -385,7 +364,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         clippy::too_many_arguments,
         reason = "the pieces of one hive, named once"
     )]
-    pub async fn start<B, C, K, N, R, S>(
+    pub async fn start<B, C, K, N, R, S, M, F>(
         config: Config,
         clock: Clock,
         backend: Arc<B>,
@@ -394,11 +373,12 @@ impl<O, P, L> HubHandle<O, P, L> {
         network: Arc<N>,
         rounds: Arc<R>,
         spawn: S,
+        launch: M,
         plans: CoordinatorHandle<O>,
         registry: Arc<Registry<O>>,
     ) -> (
         Self,
-        impl Future<Output = ()> + use<B, C, K, N, R, S, O, P, L>,
+        impl Future<Output = ()> + use<B, C, K, N, R, S, M, F, O, P, L>,
     )
     where
         B: Backend + 'static,
@@ -406,7 +386,19 @@ impl<O, P, L> HubHandle<O, P, L> {
         K: Catalog,
         N: Network<P, L>,
         R: Rounds<P>,
-        S: Spawn<DocumentLoop<B, C, O>>,
+        S: Spawn<B::Form>,
+        <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
+        M: Fn(
+            crate::document::driver::Config,
+            Clock,
+            DocId,
+            Start,
+            Arc<B>,
+            Arc<C>,
+            CoordinatorHandle<O>,
+            Reports,
+        ) -> (DocumentHandle<O>, F),
+        F: Future<Output = ()> + 'static,
         O: 'static,
         P: Ord + Clone + std::fmt::Debug,
         L: Ord + Clone + std::fmt::Debug,
@@ -447,7 +439,9 @@ impl<O, P, L> HubHandle<O, P, L> {
             network,
             rounds,
             spawn,
+            launch,
             plans: plans.clone(),
+            form: std::marker::PhantomData,
             registry,
             reports,
             aborts: Aborts::default(),
@@ -718,7 +712,7 @@ async fn rows_of<B: Backend, K: Catalog>(
         .collect()
 }
 
-struct Driver<B: Backend, C, K, N, R, S, O, P, L> {
+struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     hub: Hub<P, L>,
     document: crate::document::driver::Config,
     clock: Clock,
@@ -733,6 +727,9 @@ struct Driver<B: Backend, C, K, N, R, S, O, P, L> {
     network: Arc<N>,
     rounds: Arc<R>,
     spawn: S,
+    launch: M,
+    /// The loop type, which only `launch` names.
+    form: std::marker::PhantomData<fn() -> F>,
     plans: CoordinatorHandle<O>,
     registry: Arc<Registry<O>>,
     /// Where the Documents report; the loop holds the inbox, so a send never fails.
@@ -747,14 +744,26 @@ struct Driver<B: Backend, C, K, N, R, S, O, P, L> {
     draining: bool,
 }
 
-impl<B, C, K, N, R, S, O, P, L> Driver<B, C, K, N, R, S, O, P, L>
+impl<B, C, K, N, R, S, M, F, O, P, L> Driver<B, C, K, N, R, S, M, F, O, P, L>
 where
     B: Backend + 'static,
     C: Cipher + 'static,
     K: Catalog,
     N: Network<P, L>,
     R: Rounds<P>,
-    S: Spawn<DocumentLoop<B, C, O>>,
+    S: Spawn<B::Form>,
+    <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
+    M: Fn(
+        crate::document::driver::Config,
+        Clock,
+        DocId,
+        Start,
+        Arc<B>,
+        Arc<C>,
+        CoordinatorHandle<O>,
+        Reports,
+    ) -> (DocumentHandle<O>, F),
+    F: Future<Output = ()> + 'static,
     O: 'static,
     P: Ord + Clone + std::fmt::Debug,
     L: Ord + Clone + std::fmt::Debug,
@@ -917,7 +926,7 @@ where
     fn issue(
         &mut self,
         call: Call<B::Trees, P, L>,
-    ) -> impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, O, P, L> {
+    ) -> impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, M, F, O, P, L> {
         let round = match &call {
             Call::Round { call, .. } => Some(*call),
             _ => None,
@@ -945,7 +954,7 @@ where
     /// Execute what the Hub owes. The calls it started are returned for the pool.
     async fn flush(
         &mut self,
-    ) -> Vec<impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, O, P, L>> {
+    ) -> Vec<impl Future<Output = Done<B::Trees>> + use<B, C, K, N, R, S, M, F, O, P, L>> {
         let mut commands = Vec::new();
         self.hub.flush((self.clock)(), &mut commands);
         let mut issued = Vec::new();
@@ -960,7 +969,7 @@ where
                     let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
                     let known_rev = self.backend.tree_rev(doc).await;
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
-                    let (handle, document_loop) = start_document(
+                    let (handle, document_loop) = (self.launch)(
                         self.document.clone(),
                         Arc::clone(&self.clock),
                         doc,
@@ -977,7 +986,13 @@ where
                         self.reports.clone(),
                     );
                     self.registry.insert(doc, generation, handle);
-                    self.spawn.spawn(document_loop);
+                    // One allocation per Document start, to box the loop in the backend's future form
+                    // (`Box::pin` for `Sendable`, which needs the loop `Send`; the same for `Local`
+                    // without that bound). The driver law against `dyn` futures is about the calls a
+                    // loop polls in its pool, which stay one concrete type; a spawned task is
+                    // handed to an executor, which boxes it anyway.
+                    self.spawn
+                        .spawn(<B::Form as FutureForm>::from_future(document_loop));
                 }
                 Command::StopDocument { doc, generation } => {
                     self.registry.send_to(doc, generation, DocumentInput::Stop);

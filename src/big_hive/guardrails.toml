@@ -53,7 +53,7 @@ reference = "docs/scratch/big-hive-runtime.md"
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"
 path = "src/big_hive/hub/driver.rs"
-symbol = "module::Driver < B , C , K , N , R , S , O , P , L >::input"
+symbol = "module::Driver < B , C , K , N , R , S , M , F , O , P , L >::input"
 ceiling = 2
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "a demand refused while draining and a drain already complete are answered through a caller's one-shot; a closed receiver means the caller dropped its future before the answer, so there is nobody to tell (a demand that was granted to a caller that left is undemanded by `serve`, which checks the same one-shot)"
@@ -62,7 +62,7 @@ reference = "docs/scratch/big-hive-runtime.md"
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"
 path = "src/big_hive/hub/driver.rs"
-symbol = "module::Driver < B , C , K , N , R , S , O , P , L >::flush"
+symbol = "module::Driver < B , C , K , N , R , S , M , F , O , P , L >::flush"
 ceiling = 2
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "a reconcile's answer and a drain's answer go through a caller's one-shot; a closed receiver means the caller dropped its future before the Hub resolved it, so there is nobody to tell and the Hub's own state does not depend on it"
