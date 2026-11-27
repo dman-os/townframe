@@ -665,3 +665,63 @@ async fn a_write_is_not_openable_until_its_rotation_is_applied() {
     assert_eq!(seen[3].0, Seen::Opened(vec![None]));
     assert_eq!(seen[5].0, Seen::Opened(vec![Some(true)]));
 }
+
+/// Two changes of one author, the second depending on the first.
+fn chain() -> (Plain, Plain) {
+    let mut pool = Pool::new();
+    pool.make(0, 1);
+    pool.make(0, 1);
+    let (a, b) = (pool.changes[0].clone(), pool.changes[1].clone());
+    assert!(
+        b.parents.contains(&a.head),
+        "the second depends on the first"
+    );
+    (a, b)
+}
+
+/// What both ciphers promise of a batch: one preparation, a ciphertext and a PCS update hash per
+/// change, a content key per change, and a change may name an earlier one of its batch as a
+/// predecessor though nothing of it is stored.
+async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C) {
+    let (a, b) = chain();
+    let prepared = cipher
+        .prepare_encrypt(DOC, vec![a.clone(), b.clone()])
+        .await
+        .expect("the second names the first, which is in its batch");
+    assert_eq!(prepared.ciphertexts.len(), 2);
+    assert_eq!(prepared.pcs_update_hashes.len(), 2);
+    let keyed: Vec<_> = prepared
+        .rows
+        .content_keys
+        .iter()
+        .map(|(_, content_ref, _)| *content_ref)
+        .collect();
+    assert_eq!(keyed, [*a.head.as_bytes(), *b.head.as_bytes()]);
+    cipher.settle(prepared.token, false);
+}
+
+/// The same two changes in the other order name a parent that is neither stored nor earlier in the
+/// batch.
+async fn a_batch_names_only_earlier_items<C: Cipher>(cipher: &C) {
+    let (a, b) = chain();
+    assert!(
+        cipher.prepare_encrypt(DOC, vec![b, a]).await.is_err(),
+        "a parent that comes later in the batch is not held"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_chains_in_the_fake() {
+    let strict = Strict::new().await;
+    a_batch_chains_through_its_own_items(strict.cipher()).await;
+    a_batch_names_only_earlier_items(strict.cipher()).await;
+}
+
+#[tokio::test]
+async fn a_batch_chains_in_the_real_cipher() {
+    on_real(async |real| {
+        a_batch_chains_through_its_own_items(real.cipher()).await;
+        a_batch_names_only_earlier_items(real.cipher()).await;
+    })
+    .await;
+}

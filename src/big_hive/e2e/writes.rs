@@ -479,7 +479,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
 }
 
 #[test]
-fn several_changes_ingested_together_land_as_one_commit_each_one_after_another() {
+fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
     local(async {
         let mut world = World::new().await;
         let doc = world.start(0).await;
@@ -490,9 +490,10 @@ fn several_changes_ingested_together_land_as_one_commit_each_one_after_another()
 
         // the tree is the change DAG, less what a fragment of a boundary change covers
         world.assert_tree_is_the_minimized_dag(0, &chain).await;
-        // each change was its own transaction: the burst took three revisions of the tree
-        assert_eq!(world.tree_rev(0).await, 3);
-        // each encryption was its own preparation, and each was settled as applied
+        // the burst is one transaction: it took one revision of the tree
+        assert_eq!(world.tree_rev(0).await, 1);
+        // and one preparation of the whole batch, settled once as applied
+        assert_eq!(world.cipher.encryptions_of(0), 1);
         let settled: Vec<_> = world
             .cipher
             .settled
@@ -501,7 +502,7 @@ fn several_changes_ingested_together_land_as_one_commit_each_one_after_another()
             .iter()
             .map(|(_, applied)| *applied)
             .collect();
-        assert_eq!(settled, [true, true, true]);
+        assert_eq!(settled, [true]);
 
         // a machine that starts afterwards hydrates all of it
         world.stop(0, doc).await;

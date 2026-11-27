@@ -840,6 +840,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
         Ok(*out.downcast::<R>().expect("the write's own output"))
     }
 
+    /// Commit changes an external author built on a document of their own, as automerge changes
+    /// in causal order (as `Automerge::get_changes` gives them). They are one write: applied to
+    /// the live document, encrypted as one batch and committed in one transaction (one revision of
+    /// the document's tree, a sedimentree commit per change), and answered once that is durable.
+    /// A burst is all or nothing: after an error none of it landed. Changes the document already
+    /// holds are a no-op, so sending a burst again is safe.
+    pub async fn ingest(&self, changes: Vec<automerge::Change>) -> Result<(), PlanError<Output>> {
+        let answer = self
+            .hive
+            .hub
+            .submit(vec![(self.doc, Work::Changes(changes))])
+            .await
+            .expect("the hive cannot drain while a handle is held")?;
+        assert_eq!(answer.len(), 1, "a plan answers each of its documents");
+        Ok(())
+    }
+
     /// Be told when the live document's heads move.
     pub fn subscribe(&self) -> broadcast::Receiver<Notified> {
         self.held.document().subscribe()

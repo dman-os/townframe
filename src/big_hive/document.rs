@@ -103,11 +103,9 @@
 //!
 //! A burst is all or nothing. A failure at any step (the encryption, the commit) fails the whole
 //! batch: nothing was committed, the live document is thrown away with the changes in it, and
-//! the ticket is answered with the failure. (A burst used to be one commit per change, so a
-//! failure left a prefix landed; a caller that retries the burst now finds it either all there
-//! or all absent.) A plan carries a batch per document, for the same reason: the batch is
-//! prepared together, and a second batch of one document in the same plan is still not allowed,
-//! since a plan prepares all its documents before any commits.
+//! the ticket is answered with the failure. A plan carries one batch per document: a second batch
+//! of one document in the same plan is not possible, since a plan prepares all its documents
+//! before any commits.
 //!
 //! **Remote materialization** (`Remote`, inside `Live`): content other nodes committed. The
 //! Hub reports the newest tree revision it knows ([`Document::tree_changed`]); the machine asks
