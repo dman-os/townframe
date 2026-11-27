@@ -54,6 +54,17 @@
 //!    keyhive's CGKA catch-up that a write needs (replayed operations, a refreshed prekey) is
 //!    reported in the rows (`rows.cgka_ops`, `rows.key_pairs`) for the commit to carry.
 //!
+//! **4a.** *A fragment is a second encryption of the same content.* When [`Plain::fragment`] is set
+//!    the change heads a fragment, and the preparation also answers [`Prepared::fragment`]: the
+//!    bundle encrypted under the change's own application secret (same content reference, same
+//!    predecessors, hence the same key), with the change's predecessors' keys in its envelope.
+//!    Keyhive derives a block's key from its content reference and predecessors alone, so no new
+//!    key is made and no row is added; the blob is indexed by the change's PCS update hash.
+//!    Encrypting under the head's key (and not under a fresh key for the fragment's boundary) is
+//!    what lets a reader who only ever sees the fragment learn the head's key, which a later
+//!    write needs to name the head as a predecessor once the head's loose commit is minimized
+//!    away.
+//!
 //! **Epochs.** [`Prepared::epoch`] is the document's key epoch at the moment of preparation: how
 //! many CGKA operations the store holds for it, which only grows and moves with each operation
 //! the store takes in (a membership change's, an ingest's, and the rotation a preparation made
@@ -91,9 +102,9 @@
 //! 8. *Items are stored items.* [`Sealed::blob`] is what [`Prepared::ciphertext`] made (or what
 //!    another node's keyhive made for the same document), with `head` and `parents` of its
 //!    commit. A blob that is not keyhive's encoding is [`Refused`]; a store error is a trap.
-//!    **Known divergence:** fragments are not decryptable yet (the real implementation is
-//!    `unimplemented!`, an unfinished feature and not a contract); the fake opens them because the
-//!    remote-tree tests build them by hand, and the conformance suite never generates one.
+//!    A fragment's blob is opened exactly as a commit's: it is encrypted under its head's content
+//!    key (see rule 4a), so its header names the head as its content reference and the same key
+//!    opens it. The plaintext is the automerge bundle.
 //! 9. *A missing key is an answer.* Content whose key keyhive cannot derive (the encryption was
 //!    made under a CGKA update this instance has not received) is [`Opened::NoKey`], in position,
 //!    which is how a Document parks; it is neither an error nor a refusal. This includes a write's
@@ -137,6 +148,11 @@ pub struct Plain {
     pub parents: BTreeSet<CommitId>,
     /// The automerge change's bytes.
     pub bytes: Vec<u8>,
+    /// The automerge bundle of the fragment this change heads, when it is a fragment boundary
+    /// (`Automerge::bundle` of the fragment's members). It is encrypted in the same call as the
+    /// change, under the change's own content key and with the change's predecessors in its
+    /// envelope, so whoever can open the change can open the fragment and the other way round.
+    pub fragment: Option<Vec<u8>>,
 }
 
 /// What an encryption made, not yet applied in keyhive.
@@ -153,6 +169,10 @@ pub struct Prepared {
     pub pcs_update_hash: [u8; 32],
     /// The keyhive rows that go in the commit's transaction.
     pub rows: KeyhiveRows<Ref>,
+    /// The encoded blob of [`Plain::fragment`], present exactly when the request carried one.
+    /// It is stored as the fragment headed by the change's commit, indexed by the same
+    /// [`pcs_update_hash`](Self::pcs_update_hash), and adds no row: its key is the change's.
+    pub fragment: Option<Vec<u8>>,
 }
 
 /// What a stored item is. A fragment and the loose commit at its head may share an id, so the

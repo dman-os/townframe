@@ -113,6 +113,7 @@ use tokio::sync::broadcast;
 use super::CallId;
 use super::Command;
 use super::Document;
+use super::Draft;
 use super::Edit;
 use super::EncryptedChange;
 use super::Handle;
@@ -255,7 +256,7 @@ impl<O> DocumentHandle<O> {
             seen: Arc::default(),
             skipped: BTreeSet::new(),
             skipped_count: Arc::clone(&skipped),
-            plan_heads: BTreeMap::new(),
+            plan_items: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_ticket: 0,
             plans,
@@ -336,7 +337,7 @@ impl<O> DocumentHandle<O> {
 enum Call {
     Hydrate,
     Decrypt,
-    Encrypt { change: Vec<u8> },
+    Encrypt { change: Draft },
     Commit { write: Write },
     Publish { write: Write },
 }
@@ -366,7 +367,8 @@ enum Done {
     Committed {
         call: CallId,
         outcome: Outcome<Landed>,
-        head: Option<CommitId>,
+        /// What the commit stores, which the machine already holds.
+        items: Vec<SealedId>,
     },
     Published {
         call: CallId,
@@ -376,6 +378,22 @@ enum Done {
         call: CallId,
         kind: Kind,
     },
+}
+
+/// The items a commit of the change `head` stores: the loose commit and, if the change heads a
+/// fragment, the fragment (the two share an id, and are told apart by kind).
+fn stored_by(head: CommitId, fragment: bool) -> Vec<SealedId> {
+    let mut items = vec![SealedId {
+        kind: ItemKind::Commit,
+        head,
+    }];
+    if fragment {
+        items.push(SealedId {
+            kind: ItemKind::Fragment,
+            head,
+        });
+    }
+    items
 }
 
 /// The one function every call is run by, so the pool holds one future type.
@@ -395,7 +413,12 @@ async fn run_call<B: Backend, C: Cipher>(
             outcome: translate::encrypt(&*cipher, doc, change).await,
         },
         Call::Commit { write } => {
-            let head = write.change.as_ref().map(|(_, extras)| extras.head);
+            let items = write
+                .change
+                .as_ref()
+                .map_or_else(Vec::new, |(encrypted, extras)| {
+                    stored_by(extras.head, encrypted.fragment.is_some())
+                });
             Done::Committed {
                 call,
                 outcome: match translate::landed(backend.commit(vec![write]).await) {
@@ -410,7 +433,7 @@ async fn run_call<B: Backend, C: Cipher>(
                     Outcome::Denied => Outcome::Denied,
                     Outcome::Stale { doc } => Outcome::Stale { doc },
                 },
-                head,
+                items,
             }
         }
         Call::Publish { write } => Done::Published {
@@ -490,8 +513,8 @@ struct Driver<B, C, O> {
     /// Items that opened but were not what their kind says, each counted once.
     skipped: BTreeSet<SealedId>,
     skipped_count: Arc<AtomicUsize>,
-    /// The commit id of the change a plan prepared on this document, until it is decided.
-    plan_heads: BTreeMap<PlanId, CommitId>,
+    /// What the change a plan prepared on this document will store, until the plan is decided.
+    plan_items: BTreeMap<PlanId, Vec<SealedId>>,
     tickets: BTreeMap<Ticket, Answer<O>>,
     next_ticket: Ticket,
     plans: CoordinatorHandle<O>,
@@ -603,16 +626,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             }
             Input::Prepare { plan, work } => self.machine.prepare_work(plan, work),
             Input::Apply { plan, landed } => {
-                if let Some(head) = self.plan_heads.remove(&plan) {
-                    Arc::make_mut(&mut self.seen).insert(SealedId {
-                        kind: ItemKind::Commit,
-                        head,
-                    });
+                if let Some(items) = self.plan_items.remove(&plan) {
+                    Arc::make_mut(&mut self.seen).extend(items);
                 }
                 self.machine.apply(plan, landed);
             }
             Input::Abort { plan } => {
-                self.plan_heads.remove(&plan);
+                self.plan_items.remove(&plan);
                 self.machine.abort(plan);
             }
             Input::Stop => {
@@ -683,15 +703,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             Done::Committed {
                 call,
                 outcome,
-                head,
+                items,
             } => {
                 self.aborts.finish(&call);
                 self.cancelled.remove(&call);
-                if let (Outcome::Done(_), Some(head)) = (&outcome, head) {
-                    Arc::make_mut(&mut self.seen).insert(SealedId {
-                        kind: ItemKind::Commit,
-                        head,
-                    });
+                if matches!(outcome, Outcome::Done(_)) {
+                    Arc::make_mut(&mut self.seen).extend(items);
                 }
                 self.machine.committed(call, outcome);
             }
@@ -760,7 +777,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         .expect("a commit names an encryption this driver holds");
                     let write = Write {
                         doc: self.doc,
-                        change: Some((plan.change.ciphertext, extras)),
+                        change: Some((plan.change, extras)),
                         frontier: plan.frontier,
                         if_epoch: plan.if_epoch,
                     };
@@ -790,13 +807,16 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 }
                 Command::Prepared { plan, result } => {
                     if let Ok(PlanPrepared {
-                        change: Some(bytes),
+                        change: Some(draft),
                         ..
                     }) = &result
                     {
-                        let change = Change::from_bytes(bytes.clone())
+                        let change = Change::from_bytes(draft.bytes.clone())
                             .expect("a prepared change is one the machine made");
-                        self.plan_heads.insert(plan, CommitId::new(change.hash().0));
+                        self.plan_items.insert(
+                            plan,
+                            stored_by(CommitId::new(change.hash().0), draft.fragment.is_some()),
+                        );
                     }
                     self.plans.prepared(self.doc, plan, result);
                 }

@@ -103,8 +103,8 @@
 //! answer carries the plaintext, so the loop tags what it hands the machine
 //! ([`codec::encode_decrypted`]) to let that distinction through. Ciphertext keyhive rejects for
 //! any other reason is [`Refused`](crate::cipher::Refused), and a store error is a trap. A fragment
-//! is not decrypted yet (`unimplemented!`): nothing writes one, and its plaintext and nonce
-//! format are unsettled.
+//! is opened by the same call (it is encrypted under its head's key), and its plaintext is the
+//! automerge bundle.
 //!
 //! The machine hydrates the document first if it is not loaded. A key that keyhive had to derive
 //! (content from before we could read, which arrived inside a later commit's envelope) is kept in
@@ -625,14 +625,9 @@ impl Handle {
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
         let mut opened = Vec::with_capacity(sealed.len());
         for item in sealed {
-            let payload = match item.kind {
-                crate::cipher::Kind::Commit => item.blob,
-                // Nothing writes fragments yet, and what a fragment's plaintext holds and how its
-                // nonce is derived are unsettled (the Document driver's backend refuses them for
-                // the same reason), so this does not guess a format that stored data would then
-                // have to keep.
-                crate::cipher::Kind::Fragment => unimplemented!("fragment decryption"),
-            };
+            // a fragment is opened as a commit is: it is encrypted under its head's key (see
+            // [`Cipher`], rule 4a), so its header names the head and the same call opens it
+            let payload = item.blob;
             opened.push(
                 self.ask(|reply| Input::Decrypt {
                     doc,
@@ -766,8 +761,24 @@ where
         Call::Hydrate(doc) => Answer::Hydrate(hive.hydrate(doc).await),
         // a preparation is named by the call that made it
         Call::Encrypt { doc, payload } => {
-            let (head, parents, bytes) = codec::decode_plain(payload);
-            Answer::Encrypt(hive.encrypt(id, doc, head, &parents, &bytes).await)
+            let Plain {
+                head,
+                parents,
+                bytes,
+                fragment,
+            } = codec::decode_plain(payload);
+            let parents: Vec<Ref> = parents.iter().map(|parent| *parent.as_bytes()).collect();
+            Answer::Encrypt(
+                hive.encrypt(
+                    id,
+                    doc,
+                    *head.as_bytes(),
+                    &parents,
+                    &bytes,
+                    fragment.as_deref(),
+                )
+                .await,
+            )
         }
         Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
         Call::Serve(request) => Answer::Serve(hive.serve(request).await),
@@ -1052,6 +1063,7 @@ where
                             epoch: change.epoch,
                             pcs_update_hash: held.pcs_update_hash,
                             rows: held.rows,
+                            fragment: held.fragment,
                         })
                     }
                     Outcome::Failed => Err(crate::cipher::Refused),

@@ -45,13 +45,10 @@ async fn a_peers_events_ingest_through_its_session_and_what_it_is_sent_is_served
         sessions.open(&handle, &from);
 
         let before = KeyhiveAccess::<Sendable>::total_ops(&access).await.unwrap();
-        let not_ingested = KeyhiveAccess::<Sendable>::ingest_events(
-            &access,
-            Some(&from),
-            bytes(&events),
-        )
-        .await
-        .unwrap();
+        let not_ingested =
+            KeyhiveAccess::<Sendable>::ingest_events(&access, Some(&from), bytes(&events))
+                .await
+                .unwrap();
         assert!(not_ingested.pending.is_empty() && not_ingested.undecodable.is_empty());
         let after = KeyhiveAccess::<Sendable>::total_ops(&access).await.unwrap();
         assert!(after > before, "the events were ingested");
@@ -73,13 +70,10 @@ async fn a_peers_events_ingest_through_its_session_and_what_it_is_sent_is_served
         assert_eq!(hashes, sent.keys().copied().collect());
 
         // an event that does not decode is handed back, the others still ingest
-        let not_ingested = KeyhiveAccess::<Sendable>::ingest_events(
-            &access,
-            Some(&from),
-            vec![vec![0xff; 3]],
-        )
-        .await
-        .unwrap();
+        let not_ingested =
+            KeyhiveAccess::<Sendable>::ingest_events(&access, Some(&from), vec![vec![0xff; 3]])
+                .await
+                .unwrap();
         assert_eq!(not_ingested.undecodable, vec![vec![0xff; 3]]);
 
         // our signature verifies as us
@@ -102,7 +96,8 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
         let sessions = Sessions::default();
         let access = Access::new(handle.clone(), sessions.clone());
 
-        let events = KeyhiveAccess::<Sendable>::ingest_events(&access, Some(&from), bytes(&intro)).await;
+        let events =
+            KeyhiveAccess::<Sendable>::ingest_events(&access, Some(&from), bytes(&intro)).await;
         assert!(matches!(events, Err(AccessError::NoSession(_))));
         let received = KeyhiveAccess::<Sendable>::receive_contact_card(&access, &card).await;
         assert!(matches!(received, Err(AccessError::NoSession(_))));
@@ -120,7 +115,9 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
         );
 
         // closing the session refuses the peer again, and a reconnect is a new session
-        let first = sessions.close(&handle, &from).expect("the session was open");
+        let first = sessions
+            .close(&handle, &from)
+            .expect("the session was open");
         assert!(sessions.of(from.verifying_key()).is_none());
         assert_ne!(sessions.open(&handle, &from), first);
     })

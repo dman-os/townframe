@@ -45,7 +45,8 @@
 //!    other in a cycle. (A [`Config::max_plans`] window bounds how many are in flight, so the mailboxes
 //!    around it have a known size.)
 //! 2. **Prepare.** [`Command::Prepare`] goes to each Document, with the work. The Document runs
-//!    it on its live document, answers with the change's bytes and the frontier row the commit
+//!    it on its live document, answers with the change (its bytes and, for a boundary change, its
+//!    fragment's bundle) and the frontier row the commit
 //!    must carry, and holds itself until it is told the plan's fate. A Document that cannot
 //!    prepare (it is parked on keys that have not arrived, or the node may not read it) refuses.
 //! 3. **Encrypt.** [`Command::PrepareEncrypt`] goes to the Keyhive boundary for each document that
@@ -121,6 +122,7 @@ use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
 use crate::document::CallId;
+use crate::document::Draft;
 use crate::document::EncryptedChange;
 use crate::document::Epoch;
 use crate::document::FrontierRow;
@@ -200,7 +202,7 @@ pub enum Command<O> {
         call: CallId,
         plan: PlanId,
         doc: DocId,
-        change: Vec<u8>,
+        change: Draft,
     },
     /// Commit every row of the plan in one transaction.
     Commit {
@@ -234,7 +236,7 @@ struct Queued<O> {
 
 /// What a Document answered to its prepare.
 struct Prepared<O> {
-    change: Option<Vec<u8>>,
+    change: Option<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
 }
@@ -614,7 +616,7 @@ impl<O> Coordinator<O> {
             unreachable!("encrypting follows preparing");
         };
         let prepared = std::mem::take(prepared);
-        let changed: Vec<(DocId, Vec<u8>)> = running
+        let changed: Vec<(DocId, Draft)> = running
             .docs
             .iter()
             .filter_map(|doc| Some((*doc, prepared[doc].change.clone()?)))

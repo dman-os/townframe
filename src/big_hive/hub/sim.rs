@@ -44,6 +44,7 @@
 //!
 //! `SIM_TRACE=1` prints each op.
 
+use crate::document::Draft;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -122,7 +123,7 @@ enum Ask {
         rev: Rev,
     },
     Encrypt {
-        change: Vec<u8>,
+        change: Draft,
     },
     Commit {
         rows: Vec<coordinator::DocRows>,
@@ -721,8 +722,9 @@ impl Sim {
                 } else {
                     Outcome::Done(EncryptedChange {
                         token: self.next_token,
-                        ciphertext: change,
+                        ciphertext: change.bytes,
                         epoch: self.world.docs[doc].epoch,
+                        fragment: change.fragment.map(|bundle| bundle.bytes),
                     })
                 };
                 self.coordinator.encrypted(call, outcome);

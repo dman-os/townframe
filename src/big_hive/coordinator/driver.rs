@@ -53,6 +53,7 @@ use super::DocId;
 use super::DocRows;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
+use crate::document::Draft;
 use crate::document::EncryptedChange;
 use crate::document::Landed;
 use crate::document::Outcome;
@@ -155,7 +156,7 @@ enum Kind {
 }
 
 enum Call {
-    Encrypt { doc: DocId, change: Vec<u8> },
+    Encrypt { doc: DocId, change: Draft },
     Commit { writes: Vec<Write> },
 }
 
@@ -314,7 +315,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                                     .clone();
                                 Write {
                                     doc,
-                                    change: Some((change.ciphertext, extras)),
+                                    change: Some((change, extras)),
                                     frontier,
                                     if_epoch,
                                 }

@@ -377,17 +377,17 @@ impl<O> Document<O> {
                         true
                     }
                     Ok(Drafted {
-                        bytes: None, out, ..
+                        draft: None, out, ..
                     }) => {
                         self.answer(ticket, ingest, Ok(out));
                         true
                     }
                     Ok(Drafted {
-                        bytes: Some(bytes),
+                        draft: Some(draft),
                         frontier,
                         out,
                     }) => {
-                        self.start_encrypt(ticket, bytes, frontier, out, VecDeque::new());
+                        self.start_encrypt(ticket, draft, frontier, out, VecDeque::new());
                         false
                     }
                 }
@@ -400,14 +400,14 @@ impl<O> Document<O> {
                 // of the burst going along with it (a change sent again is a no-op).
                 while let Some(change) = changes.pop_front() {
                     let Ok(Drafted {
-                        bytes: Some(bytes),
+                        draft: Some(draft),
                         frontier,
                         ..
                     }) = self.build(Work::Change(Box::new(change)))
                     else {
                         continue;
                     };
-                    self.start_encrypt(ticket, bytes, frontier, None, changes);
+                    self.start_encrypt(ticket, draft, frontier, None, changes);
                     return false;
                 }
                 self.answer(ticket, true, Ok(None));
@@ -422,15 +422,15 @@ impl<O> Document<O> {
                     true
                 }
                 Ok(Drafted {
-                    bytes,
+                    draft,
                     frontier,
                     out,
                 }) => {
-                    let changed = bytes.is_some();
+                    let changed = draft.is_some();
                     self.pending.push(Command::Prepared {
                         plan,
                         result: Ok(PlanPrepared {
-                            change: bytes,
+                            change: draft,
                             frontier: frontier.clone(),
                             out,
                         }),
@@ -446,11 +446,11 @@ impl<O> Document<O> {
         }
     }
 
-    /// The change `bytes` is made: send it for encryption, and wait for it.
+    /// The change in `draft` is made: send it for encryption, and wait for it.
     fn start_encrypt(
         &mut self,
         ticket: Ticket,
-        bytes: Vec<u8>,
+        draft: Draft,
         frontier: Option<FrontierRow>,
         out: Option<O>,
         burst: VecDeque<Change>,
@@ -458,13 +458,13 @@ impl<O> Document<O> {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
-            change: bytes.clone(),
+            change: draft.clone(),
         });
         self.writes = Writes::Encrypting {
             call,
             ticket,
             built: Built {
-                bytes,
+                draft,
                 frontier,
                 out,
                 burst,
@@ -480,7 +480,7 @@ impl<O> Document<O> {
         let Phase::Live(live) = &mut self.phase else {
             unreachable!("a write is made on a live document");
         };
-        let (bytes, out) = match work {
+        let (hash, bytes, out) = match work {
             Work::Op(Edit { op, at, commit }) => {
                 let mut tx = match at {
                     None => live.doc.transaction(),
@@ -536,7 +536,7 @@ impl<O> Document<O> {
                 let (hash, _) = tx.commit_with(commit);
                 let Some(hash) = hash else {
                     return Ok(Drafted {
-                        bytes: None,
+                        draft: None,
                         frontier: None,
                         out: Some(out),
                     });
@@ -549,33 +549,100 @@ impl<O> Document<O> {
                     .doc
                     .get_change_by_hash(&hash)
                     .expect("the change just made");
-                (change.bytes().into_owned(), Some(out))
+                (hash, change.bytes().into_owned(), Some(out))
             }
             Work::Change(mut change) => {
                 if live.doc.get_change_meta_by_hash(&change.hash()).is_some() {
                     return Ok(Drafted {
-                        bytes: None,
+                        draft: None,
                         frontier: None,
                         out: None,
                     });
                 }
                 // the chunk form, as for a closure's change
                 let bytes = change.bytes().into_owned();
+                let hash = change.hash();
                 live.doc
                     .apply_changes([*change])
                     .expect("an author's change applies");
-                (bytes, None)
+                (hash, bytes, None)
             }
         };
+        // The change is applied, so a boundary change's fragment is in the live document now,
+        // and it is taken here, before the commit: the bundle goes through encryption with the
+        // change and lands in the same transaction.
+        #[cfg(test)]
+        let (skip, short) = (
+            self.plant == Some(Plant::DropFragment),
+            self.plant == Some(Plant::ShortFragment),
+        );
+        #[cfg(not(test))]
+        let (skip, short) = (false, false);
+        let fragment = if skip {
+            None
+        } else {
+            bundle(&live.doc, self.config.depth, hash, short)
+        };
+        let draft = Draft { bytes, fragment };
         // A document that is behind or blocked has heads that are not the heads at a revision.
         let frontier = matches!(live.remote, Remote::UpToDate).then(|| FrontierRow {
             heads: live.doc.get_heads(),
             if_prior_rev: live.applied_rev,
         });
         Ok(Drafted {
-            bytes: Some(bytes),
+            draft: Some(draft),
             frontier,
             out,
         })
     }
+}
+
+/// The fragment `head` heads in `doc`, if its hash is of a boundary depth under `depth`: the
+/// members of the fragment (everything between `head` and the changes just outside it) as one
+/// automerge bundle.
+///
+/// The fragment is `get_fragment`'s and its bundle is `bundle`'s, which is how `big_repo` built
+/// the fragments it stored; the members are in `doc` because `head` is, and automerge caches a
+/// fragment when its head is applied. The cost is the size of the fragment, paid once per
+/// boundary change (about one change in 256 at depth one, with deeper fragments rarer and larger).
+fn bundle(
+    doc: &Automerge,
+    depth: fn(CommitId) -> Depth,
+    head: ChangeHash,
+    short: bool,
+) -> Option<Bundle> {
+    if !depth(CommitId::new(head.0)).is_boundary() {
+        return None;
+    }
+    let fragment = doc
+        .get_fragment(head)
+        .expect("a change of the live document has its fragment");
+    let members: BTreeSet<ChangeHash> = fragment.members.iter().copied().collect();
+    // a planted bug bundles one member too few
+    let bundled = fragment.members.into_iter().skip(usize::from(short));
+    let bundle = doc
+        .bundle(bundled)
+        .expect("a fragment's members are in the document");
+    // Verified before it is committed: a fragment that covers the wrong set of changes would let
+    // minimization delete loose commits whose content no stored item holds anymore.
+    let held: BTreeSet<ChangeHash> = bundle
+        .to_changes()
+        .expect("a bundle just made decodes")
+        .iter()
+        .map(Change::hash)
+        .collect();
+    assert_eq!(
+        held, members,
+        "a fragment's bundle holds exactly the fragment's members"
+    );
+    let bytes = bundle.bytes().to_vec();
+    assert!(
+        Automerge::new().load_incremental(&bytes).is_ok(),
+        "a bundle just made loads"
+    );
+    Some(Bundle {
+        boundary: fragment.boundary,
+        checkpoints: fragment.checkpoints,
+        bytes,
+    })
 }

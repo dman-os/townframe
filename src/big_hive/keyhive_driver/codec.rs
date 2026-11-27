@@ -13,7 +13,7 @@
 //!   of the signing key its identity is reserved with, then the coparents and the initial members:
 //!   a count (4 bytes, little endian) and that many `who(32)` for the coparents, and a count and
 //!   that many `who(32) ‖ power(1)` for the members ([`Found::encode`]).
-//! - **An encryption's request** is the change's bytes, the parents, their count and the head
+//! - **An encryption's request** is the change's bytes, the fragment's bundle if it heads one, the parents, their count and the head
 //!   ([`encode_plain`]).
 //! - **A decryption's answer** is the plaintext and a tag, or the tag alone for a key that has not
 //!   arrived ([`encode_decrypted`]).
@@ -31,6 +31,7 @@ use super::Ref;
 use super::hive::Decrypted;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
+use sedimentree_core::loose_commit::id::CommitId;
 
 /// A change of who holds what over a group or a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,16 +229,25 @@ pub(crate) fn decode_events(mut bytes: &[u8]) -> Vec<StaticEvent<Ref>> {
     events
 }
 
-/// An encryption's request as the machine carries it: the change's bytes, then the parents, then
-/// their count (4 bytes, little endian), then the head. The tail is the fixed-size part, so both
-/// ends work in place on the one buffer the caller already owns.
+/// An encryption's request as the machine carries it: the change's bytes, then the fragment's
+/// bundle and its length (8 bytes, little endian) if the change heads one, then the parents, then
+/// their count (4 bytes, little endian), then the head, then whether there is a fragment (1
+/// byte). The tail is the fixed-size part, so both ends work in place on the one buffer the
+/// caller already owns.
 pub(crate) fn encode_plain(plain: Plain) -> Vec<u8> {
     let Plain {
         head,
         parents,
         mut bytes,
+        fragment,
     } = plain;
-    bytes.reserve(parents.len() * 32 + 4 + 32);
+    let fragment_len = fragment.as_ref().map_or(0, |fragment| fragment.len() + 8);
+    bytes.reserve(fragment_len + parents.len() * 32 + 4 + 32 + 1);
+    let has_fragment = fragment.is_some();
+    if let Some(fragment) = fragment {
+        bytes.extend_from_slice(&fragment);
+        bytes.extend_from_slice(&(fragment.len() as u64).to_le_bytes());
+    }
     for parent in &parents {
         bytes.extend_from_slice(parent.as_bytes());
     }
@@ -247,11 +257,12 @@ pub(crate) fn encode_plain(plain: Plain) -> Vec<u8> {
             .to_le_bytes(),
     );
     bytes.extend_from_slice(head.as_bytes());
+    bytes.push(u8::from(has_fragment));
     bytes
 }
 
-/// The head, the parents and the bytes of [`encode_plain`]'s payload.
-pub(crate) fn decode_plain(mut payload: Vec<u8>) -> (Ref, Vec<Ref>, Vec<u8>) {
+/// The request [`encode_plain`] made.
+pub(crate) fn decode_plain(mut payload: Vec<u8>) -> Plain {
     let tail = |payload: &mut Vec<u8>, len: usize| -> Vec<u8> {
         let at = payload
             .len()
@@ -259,13 +270,25 @@ pub(crate) fn decode_plain(mut payload: Vec<u8>) -> (Ref, Vec<Ref>, Vec<u8>) {
             .expect("an encryption payload holds what its tail says");
         payload.split_off(at)
     };
+    let has_fragment = tail(&mut payload, 1)[0] == 1;
     let head: Ref = tail(&mut payload, 32).try_into().expect("32 bytes");
     let count = u32::from_le_bytes(tail(&mut payload, 4).try_into().expect("4 bytes"));
     let parents = tail(&mut payload, count as usize * 32)
         .as_chunks::<32>()
         .0
-        .to_vec();
-    (head, parents, payload)
+        .iter()
+        .map(|parent| CommitId::new(*parent))
+        .collect();
+    let fragment = has_fragment.then(|| {
+        let len = u64::from_le_bytes(tail(&mut payload, 8).try_into().expect("8 bytes"));
+        tail(&mut payload, len as usize)
+    });
+    Plain {
+        head: CommitId::new(head),
+        parents,
+        bytes: payload,
+        fragment,
+    }
 }
 
 const NO_KEY: u8 = 0;
@@ -350,7 +373,11 @@ mod tests {
     #[test]
     fn an_encryption_request_survives_the_byte_form() {
         use sedimentree_core::loose_commit::id::CommitId;
-        for parents in [vec![], vec![[1; 32]], vec![[3; 32], [2; 32], [9; 32]]] {
+        for (parents, fragment) in [
+            (vec![], None),
+            (vec![[1; 32]], Some(vec![0xbb; 7])),
+            (vec![[3; 32], [2; 32], [9; 32]], Some(vec![])),
+        ] {
             let plain = Plain {
                 head: CommitId::new([7; 32]),
                 parents: parents
@@ -358,14 +385,10 @@ mod tests {
                     .map(|parent| CommitId::new(*parent))
                     .collect(),
                 bytes: vec![0xaa; 5],
+                fragment,
             };
-            let (head, decoded, bytes) = decode_plain(encode_plain(plain.clone()));
-            assert_eq!(head, [7; 32]);
-            // the parents are a set, so they come back in its order
-            let mut want = parents.clone();
-            want.sort();
-            assert_eq!(decoded, want);
-            assert_eq!(bytes, plain.bytes);
+            // the parents are a set, so they come back as one
+            assert_eq!(decode_plain(encode_plain(plain.clone())), plain);
         }
     }
 

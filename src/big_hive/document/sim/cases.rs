@@ -235,3 +235,13 @@ fn planted_dropped_commit_options_are_caught() {
 fn planted_commit_of_a_failed_closure_is_caught() {
     caught(Plant::CommitFailedClosure, "law 1");
 }
+
+#[test]
+fn planted_boundary_change_without_its_fragment_is_caught() {
+    caught(Plant::DropFragment, "law 13");
+}
+
+#[test]
+fn planted_fragment_bundled_one_member_short_is_caught() {
+    caught(Plant::ShortFragment, "exactly the fragment's members");
+}

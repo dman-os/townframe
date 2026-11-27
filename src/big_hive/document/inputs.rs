@@ -503,7 +503,7 @@ impl<O> Document<O> {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
-            change: built.bytes.clone(),
+            change: built.draft.clone(),
         });
         self.writes = Writes::Encrypting {
             call,

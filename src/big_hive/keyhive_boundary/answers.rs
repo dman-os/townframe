@@ -60,6 +60,8 @@ impl KeyhiveBoundary {
                         token: call,
                         ciphertext: prepared.ciphertext,
                         epoch,
+                        // the fragment's ciphertext travels beside the machine, with the rows
+                        fragment: None,
                     }),
                 });
             }

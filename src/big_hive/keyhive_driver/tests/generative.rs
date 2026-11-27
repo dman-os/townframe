@@ -696,7 +696,7 @@ impl Run<'_> {
             let oracle = &self.model.oracles[doc].doc;
             let changes: Vec<_> = oracle.get_changes(&[]).into_iter().collect();
             self.hive
-                .assert_commits_are_the_dag(hive_id(doc), &changes)
+                .assert_tree_is_the_minimized_dag(hive_id(doc), &changes)
                 .await;
             for commit in self.hive.commits(hive_id(doc)).await {
                 let mut change = changes

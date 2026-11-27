@@ -73,7 +73,7 @@ enum Ask {
     Encrypt {
         plan: PlanId,
         doc: usize,
-        change: Vec<u8>,
+        change: Draft,
     },
     Commit {
         plan: PlanId,
@@ -450,7 +450,9 @@ impl Sim {
                     change: Some(change),
                     ..
                 }) => {
-                    let hash = Change::from_bytes(change.clone()).expect("a change").hash();
+                    let hash = Change::from_bytes(change.bytes.clone())
+                        .expect("a change")
+                        .hash();
                     seen.changes.insert(hash);
                 }
                 Ok(_) => {}
@@ -695,8 +697,9 @@ impl Sim {
                     *self.serial.entry((plan, doc)).or_default() += 1;
                     Outcome::Done(EncryptedChange {
                         token: self.next_token,
-                        ciphertext: change,
+                        ciphertext: change.bytes,
                         epoch,
+                        fragment: change.fragment.map(|bundle| bundle.bytes),
                     })
                 };
                 self.coordinator.encrypted(flight.call, out);

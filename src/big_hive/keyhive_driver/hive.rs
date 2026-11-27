@@ -28,7 +28,10 @@ use future_form::FutureForm;
 use future_form::Sendable;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
+use keyhive_content::ancestor_key::AncestorKey;
+use keyhive_content::application_secret::ApplicationSecret;
 use keyhive_content::encrypted::EncryptedContent;
+use keyhive_content::envelope::Envelope;
 use keyhive_content::store::memory::MemoryCiphertextStore;
 use keyhive_core::certificate::decode_stored;
 use keyhive_core::content::heads::ContentHeads;
@@ -256,6 +259,8 @@ pub(crate) struct Ran {
 pub(crate) struct Held {
     pub rows: KeyhiveRows<Ref>,
     pub pcs_update_hash: [u8; 32],
+    /// The encoded blob of the fragment the change heads, if it does.
+    pub fragment: Option<Vec<u8>>,
 }
 
 /// A decryption keyhive answered. A key that has not arrived is an answer, not a failure: it is
@@ -485,6 +490,7 @@ where
         head: Ref,
         parents: &[Ref],
         bytes: &[u8],
+        fragment: Option<&[u8]>,
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
@@ -505,6 +511,36 @@ where
         let epoch = self.epoch(doc).await?;
         let encrypted = content.encrypted_content();
         let ciphertext = encrypted.encode().into_bytes();
+        let fragment = fragment.map(|bundle| {
+            // The bundle is a second encryption of the same block: same reference and
+            // predecessors, so the key keyhive derived for the change is the fragment's too, and
+            // the envelope carries the same predecessors' keys, read back out of the change's
+            // own (a nonce is synthetic over the plaintext, so one key over two plaintexts is
+            // safe). A reader of the fragment alone learns the head's key from it.
+            let key = content.application_secret_key();
+            let doc_id: Identifier = doc.into();
+            let (envelope, _): (Envelope<Ref, Vec<u8>>, _) =
+                Envelope::open(encrypted, &key, doc_id)
+                    .expect("a ciphertext just made opens under its own key");
+            let ancestors: Vec<AncestorKey<Ref>> = envelope
+                .ancestors
+                .into_iter()
+                .map(|(content_ref, key)| {
+                    AncestorKey::from_trusted_storage(content_ref, doc_id, key)
+                })
+                .collect();
+            let secret = ApplicationSecret::new(
+                key,
+                encrypted.group_secret_hash,
+                encrypted.group_secret_origin_hash,
+                encrypted.content_ref,
+                encrypted.pred_refs,
+            );
+            let (sealed, _) = secret
+                .try_encrypt::<Vec<u8>>(doc_id, &ancestors, bundle)
+                .expect("the change's own predecessors are the secret's predecessors");
+            sealed.encode().into_bytes()
+        });
         let pcs_update_hash = *encrypted.group_secret_origin_hash.raw.as_bytes();
         let mut ops: Vec<&Verified<CgkaOperation>> = Vec::new();
         ops.extend(content.preliminary().cgka_ops.iter().map(|op| op.as_ref()));
@@ -544,6 +580,7 @@ where
             Held {
                 rows,
                 pcs_update_hash,
+                fragment,
             },
         ))
     }
