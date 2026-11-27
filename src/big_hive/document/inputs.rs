@@ -58,10 +58,26 @@ impl<O> Document<O> {
     /// They are applied, persisted and released like a write, and the answer is
     /// [`Command::Ingested`]. Changes the document already holds are a no-op. Needs no handle:
     /// the author is not one of ours.
+    ///
+    /// `changes` come in causal order (a change after those it depends on, as automerge's
+    /// `get_changes` gives them). They are a burst: each is made, encrypted and committed as a
+    /// sedimentree commit of its own (named by its hash, parented by its dependencies) before
+    /// the next is made, and the answer comes after the last. One at a time because a change's
+    /// encryption is prepared only after the key of every in-hive predecessor is applied, which
+    /// the predecessor's commit is what makes possible (see the module docs). A change that
+    /// fails ends the burst, since the changes after it depend on it.
     pub fn ingest(&mut self, ticket: Ticket, changes: Vec<Change>) {
-        self.queue.push_back(Queued::Write {
+        let mut later = BTreeSet::new();
+        for change in changes.iter().rev() {
+            assert!(
+                change.deps().iter().all(|dep| !later.contains(dep)),
+                "an author's changes come in causal order"
+            );
+            later.insert(change.hash());
+        }
+        self.queue.push_back(Queued::Burst {
             ticket,
-            work: Work::Changes(changes),
+            changes: changes.into(),
         });
     }
 
@@ -195,15 +211,17 @@ impl<O> Document<O> {
     pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
         match work {
             Work::Op(op) => self.prepare(plan, op),
-            Work::Changes(changes) => self.prepare_ingest(plan, changes),
+            Work::Change(change) => self.prepare_ingest(plan, *change),
         }
     }
 
-    /// As [`Document::prepare`], for changes an external author built.
-    pub fn prepare_ingest(&mut self, plan: PlanId, changes: Vec<Change>) {
+    /// As [`Document::prepare`], for a change an external author built. A plan carries at most
+    /// one change per document: its encryptions are all prepared before any commits, so a second
+    /// change could not name the first as a predecessor with a stored key.
+    pub fn prepare_ingest(&mut self, plan: PlanId, change: Change) {
         self.queue.push_back(Queued::Plan {
             plan,
-            work: Work::Changes(changes),
+            work: Work::Change(Box::new(change)),
         });
     }
 
@@ -385,7 +403,7 @@ impl<O> Document<O> {
         let Outcome::Done(enc) = outcome else {
             // (an encryption is never stale: only a commit checks an epoch)
             self.forget_write(false);
-            self.answer(ticket, built.out.is_none(), Err(Rejected::Failed));
+            self.end_write(ticket, built, Err(Rejected::Failed));
             return;
         };
         let call = self.fresh_call();
@@ -429,8 +447,7 @@ impl<O> Document<O> {
                 });
                 self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
                 // the change is committed before the caller hears of it (law 3)
-                let ingest = built.out.is_none();
-                self.answer(ticket, ingest, Ok(built.out));
+                self.end_write(ticket, built, Ok(()));
             }
             Outcome::Failed | Outcome::Cancelled => {
                 self.pending.push(Command::SettleEncrypt {
@@ -439,7 +456,7 @@ impl<O> Document<O> {
                 });
                 // a commit that failed may have landed: the next change takes a fresh actor
                 self.forget_write(true);
-                self.answer(ticket, built.out.is_none(), Err(Rejected::Failed));
+                self.end_write(ticket, built, Err(Rejected::Failed));
             }
         }
     }
@@ -462,14 +479,13 @@ impl<O> Document<O> {
                 _ => unreachable!("a write holds a live document"),
             };
             self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
-            let ingest = built.out.is_none();
-            self.answer(ticket, ingest, Ok(built.out));
+            self.end_write(ticket, built, Ok(()));
             return;
         }
         if attempts >= self.config.max_stale_retries {
             // the commit wrote nothing, so no actor is at risk: the change is just forgotten
             self.forget_write(false);
-            self.answer(ticket, built.out.is_none(), Err(Rejected::Stale));
+            self.end_write(ticket, built, Err(Rejected::Stale));
             return;
         }
         let call = self.fresh_call();
@@ -483,6 +499,22 @@ impl<O> Document<O> {
             built,
             attempts: attempts + 1,
         };
+    }
+
+    /// A write of the queue ended with `result`. A closure or an ingest's last change answers its
+    /// ticket; a change that is not the last of a burst, once landed, answers nothing, and the
+    /// burst goes on from the front of the queue. A burst that fails ends, the changes after the
+    /// failed one being dropped (they depend on it), and is answered with the failure.
+    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected>) {
+        let ingest = built.out.is_none();
+        match result {
+            Ok(()) if !built.burst.is_empty() => self.queue.push_front(Queued::Burst {
+                ticket,
+                changes: built.burst,
+            }),
+            Ok(()) => self.answer(ticket, ingest, Ok(built.out)),
+            Err(error) => self.answer(ticket, ingest, Err(error)),
+        }
     }
 
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {

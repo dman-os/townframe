@@ -21,7 +21,11 @@
 //! several documents on its own side (a `BigDocHandle`-level lock, not in any machine) and mutates
 //! their live docs submits a plan of closures; a client that holds its own automerge document
 //! and sends change bytes for several documents submits a plan of ingests. Both go down the same
-//! path with the same laws.
+//! path with the same laws. A plan carries one change per document, never a chain: every
+//! encryption of a plan is prepared before any of its commits lands, so a second change of one
+//! document could not name the first as a predecessor with a stored key (see the Document
+//! machine's notes on one change per write). A chain of an author's changes is the Document
+//! machine's burst.
 //!
 //! # The protocol, in order
 //!

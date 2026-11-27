@@ -77,6 +77,28 @@
 //!   and waits for [`Document::apply`] or [`Document::abort`]. Nothing else is prepared or
 //!   committed on the document until then.
 //!
+//! **One change per write, and why a burst is a queue.** A write is exactly one automerge change
+//! and so exactly one sedimentree commit. A change's encryption names the changes it depends on
+//! as predecessors, and keyhive finds each predecessor's content key among the keys it has
+//! *stored*: a key exists there only once the predecessor's commit landed and keyhive applied
+//! its preparation (a preparation that is only prepared is not stored, and a change encrypted
+//! against it is refused with `NoKeyForPredecessor`). The invariant is therefore: **a change's
+//! encryption is prepared only after every in-hive predecessor's key is applied**, which the
+//! machine keeps by never having two changes of one document between preparation and apply: the
+//! pipeline is `Encrypting`, `Committing`, then the [`Command::SettleEncrypt`] that has keyhive
+//! apply the key, and only then the next change's [`Command::PrepareEncrypt`] (the machine
+//! issues it after the settle, and the Keyhive boundary holds it until that apply has ended: its
+//! law 10). Several changes of an external author arriving together ([`Document::ingest`]) are
+//! a *burst*: they wait in the queue as one item, in causal order, and each is made, encrypted
+//! and committed (one transaction each) before the next is made, the ticket being answered
+//! after the last. Batching them into one preparation instead cannot work, since the second's
+//! predecessor, the first, is not stored yet, and a rotation of the group key that the first's
+//! preparation made would leave the second's preparation stale. A failure ends the burst: the
+//! changes that landed stay landed (each is a commit of its own), the failed one and those
+//! after it, which depend on it, are dropped, and the ticket is answered with the failure. A
+//! plan carries at most one change per document for the same reason (all its encryptions are
+//! prepared before any commits).
+//!
 //! **Remote materialization** (`Remote`, inside `Live`): content other nodes committed. The
 //! Hub reports the newest tree revision it knows ([`Document::tree_changed`]); the machine asks
 //! the driver for the changes it lacks.
@@ -539,17 +561,19 @@ enum Frontier {
     },
 }
 
-/// What a write is: a caller's closure, or changes an external author built.
+/// What a write is: a caller's closure, or one change an external author built. (Several
+/// changes of an author are [`Document::ingest`]'s, which commits them one after another: see
+/// the module docs on bursts.)
 pub enum Work<O> {
     Op(WriteOp<O>),
-    Changes(Vec<Change>),
+    Change(Box<Change>),
 }
 
 impl<O> std::fmt::Debug for Work<O> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Work::Op(_) => write!(f, "Op(..)"),
-            Work::Changes(changes) => write!(f, "Changes({})", changes.len()),
+            Work::Change(_) => write!(f, "Change(..)"),
         }
     }
 }
@@ -562,6 +586,10 @@ struct Built<O> {
     frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest, which has no closure.
     out: Option<O>,
+    /// The changes of the same [`Queued::Burst`] that follow this one, which the ticket still
+    /// waits on: landing this change puts them back at the front of the queue, and only the
+    /// last one answers. Empty for a closure.
+    burst: VecDeque<Change>,
 }
 
 /// What a write did to the live document.
@@ -599,8 +627,22 @@ enum Writes<O> {
 }
 
 enum Queued<O> {
-    Write { ticket: Ticket, work: Work<O> },
-    Plan { plan: PlanId, work: Work<O> },
+    Write {
+        ticket: Ticket,
+        work: Work<O>,
+    },
+    /// An external author's changes, in causal order, of which the front one is made next. What
+    /// follows the one made goes with it into the write in flight and, once that has landed,
+    /// back to the front of the queue, so nothing is queued between the changes of a burst and
+    /// its ticket is held by exactly one place and answered once.
+    Burst {
+        ticket: Ticket,
+        changes: VecDeque<Change>,
+    },
+    Plan {
+        plan: PlanId,
+        work: Work<O>,
+    },
 }
 
 /// The idle deadline: armed while the machine is evictable.

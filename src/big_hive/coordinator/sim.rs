@@ -569,7 +569,12 @@ impl Sim {
             }
             Part::Ingest => {
                 self.next_author[doc] += 1;
-                Work::Changes(vec![self.world.author_change(doc, self.next_author[doc])])
+                Work::Change(Box::new(
+                    self.world
+                        .author_changes(doc, self.next_author[doc], 1)
+                        .pop()
+                        .expect("one change"),
+                ))
             }
             Part::Noop => Work::Op(Box::new(|_| Ok(vec![]))),
             Part::Bad => Work::Op(Box::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![]))),
@@ -953,6 +958,10 @@ impl Sim {
                     "doc {doc}: a quiet live document is what a reader may see ({})",
                     machine.describe()
                 );
+                if self.world.docs[doc].keyless().is_empty() {
+                    self.world
+                        .assert_dag(doc, machine.live_changes().as_deref());
+                }
             }
         }
     }

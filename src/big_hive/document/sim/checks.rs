@@ -112,28 +112,35 @@ impl Sim {
 
     /// An ingest's answer: committed and applied before the author hears of it, or nothing left.
     pub(super) fn ingested(&mut self, ticket: Ticket, result: Result<(), Rejected>) {
-        let Some(Waiting::Ingest { doc, key }) = self.waiting.remove(&ticket) else {
+        let Some(Waiting::Ingest { doc, keys }) = self.waiting.remove(&ticket) else {
             panic!("an ingest is answered once");
         };
-        let committed = self.world.visible(doc).contains(&key);
-        let live = self.live(doc).is_some_and(|live| live.contains(&key));
+        let visible = self.world.visible(doc);
+        let live = self.live(doc);
         match result {
             Ok(()) => {
                 assert!(
-                    committed,
-                    "doc {doc}: {key} answered before it was committed (law 1)"
+                    keys.iter().all(|key| visible.contains(key)),
+                    "doc {doc}: {keys:?} answered before it was committed (law 1)"
                 );
                 // (an unreadable document's live copy is dropped in the flush that answers)
                 assert!(
-                    live || self.live(doc).is_none(),
-                    "doc {doc}: {key} answered but not applied"
+                    live.is_none()
+                        || live
+                            .as_ref()
+                            .is_some_and(|live| keys.iter().all(|key| live.contains(key))),
+                    "doc {doc}: {keys:?} answered but not applied"
                 );
-                self.acked[doc].insert(key);
+                self.acked[doc].extend(keys);
             }
-            // (the key may be the one in an ingest that is still in flight)
+            // A burst that failed keeps the changes that landed before it, and nothing else (the
+            // key may be one in an ingest that is still in flight).
             Err(_) => assert!(
-                !live || committed || !self.in_flight_changes(doc).is_empty(),
-                "doc {doc}: a refused ingest left {key} in the document (law 1)"
+                live.is_none_or(|live| keys
+                    .iter()
+                    .all(|key| !live.contains(key) || visible.contains(key)))
+                    || !self.in_flight_changes(doc).is_empty(),
+                "doc {doc}: a refused ingest left {keys:?} in the document (law 1)"
             ),
         }
     }
@@ -274,6 +281,14 @@ impl Sim {
                             || !model.keyless().is_empty(),
                         "doc {doc}: blocked with every key present (law 6)"
                     );
+                    // The committed changes and the live document are one DAG, change for change:
+                    // what the store holds as commits (one per change, parented by its deps) is
+                    // what automerge has. Only without keyless content, which a live document
+                    // cannot hold.
+                    if model.keyless().is_empty() {
+                        self.world
+                            .assert_dag(doc, machine.live_changes().as_deref());
+                    }
                     // law 9: whoever holds a handle was told where the heads are
                     assert!(
                         machine_sim.handles.is_empty()
