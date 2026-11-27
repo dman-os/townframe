@@ -19,6 +19,7 @@
 //! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
+mod content;
 mod ephemeral;
 mod fragments;
 mod hub_driver;

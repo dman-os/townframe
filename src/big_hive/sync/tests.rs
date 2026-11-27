@@ -139,6 +139,8 @@ impl Documents for Docs {
             .map(|doc| names(*doc))
             .find(|names| names.frontier == *frontier)
     }
+
+    async fn register(&self, _: &DocNames) {}
 }
 
 impl Directory for Docs {

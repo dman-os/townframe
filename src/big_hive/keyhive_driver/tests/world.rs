@@ -59,7 +59,9 @@ pub(crate) fn kek() -> Kek {
 pub(crate) fn partitions() -> Partitions {
     Partitions {
         object: |doc| ObjKey::new(&doc.to_bytes()),
+        frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
         part: |who| PartKey::new(&who.to_bytes()),
+        peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }
 }
 
@@ -150,6 +152,7 @@ impl<D: SqliteDb> World<D> {
                 signer.clone(),
                 Arc::new(|| OsRng),
                 partitions(),
+                crate::keyhive_driver::MemberHook::new(),
                 64,
             )
             .await
@@ -312,6 +315,7 @@ where
         world.signer.clone(),
         Arc::new(|| OsRng),
         partitions(),
+        crate::keyhive_driver::MemberHook::new(),
     )
     .await;
     let (exit, out) = futures::join!(run, body(handle, notices));

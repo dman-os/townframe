@@ -725,3 +725,30 @@ async fn a_batch_chains_in_the_real_cipher() {
     })
     .await;
 }
+
+/// Content of a write whose commit landed but whose preparation was settled as **not** applied is
+/// never openable by keyhive: the rotation it carries is a CGKA operation this instance never took
+/// in, so it cannot derive the root secret. The strict fake now answers the same (found by a proptest
+/// run: `Make, Prepare, Commit, Settle { applied: false }, Decrypt`, which the two once disagreed on).
+///
+/// The consequence is a hole in the Document machine, not in the fake: a commit that landed and
+/// was reported failed is settled as dropped, and the rehydration that finds it in the tree then
+/// asks keyhive to open it, which parks the document for a key that never comes. The e2e test
+/// `a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration` passes only because
+/// the fake is lax; the fix is to apply the preparation when the landing is discovered, and it
+/// is the Document machine's to make.
+#[tokio::test(flavor = "current_thread")]
+async fn a_landed_write_whose_preparation_was_dropped_is_never_openable_by_keyhive() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: false,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let real = on_real(async |real| run(&real, &ops).await).await;
+    assert_eq!(real[4].0, Seen::Opened(vec![None]));
+}

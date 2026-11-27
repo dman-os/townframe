@@ -1,24 +1,16 @@
-//! The hive over real keyhive, driven only through the facade ([`BigHive`]): open, get a handle,
-//! read, write, grant, shut down and open again. The Hub, the Documents, the Write coordinator and
-//! the keyhive driver are the production ones, wired by [`BigHive::open`]; nothing here builds or
-//! reaches a piece of them.
-//!
-//! What a peer would deliver is not a facade API yet, so the tests found their documents on a peer
-//! keyhive (a real one, in memory) and hand its output to the hive through the one named stand-in
-//! ([`SyncStandIn`](crate::facade::stand_in::SyncStandIn)), which is deleted when sync lands.
-
-use std::time::Duration;
+//! The hive over real keyhive, driven only through the facade ([`BigHive`]): open, found a
+//! document, get a handle, read, write, grant, revoke, shut down and open again. The Hub, the
+//! Documents, the Write coordinator and the keyhive driver are the production ones, wired by
+//! [`BigHive::open`]; nothing here builds or reaches a piece of them. What a peer delivers is
+//! tested with two real hives, in [`rounds`](super::rounds) and [`content`](super::content).
 
 use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
-use big_automata::rev::Rev;
-use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_sqlite::Kek;
 use keyline::power::Power;
-use nonempty::nonempty;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
@@ -26,16 +18,8 @@ use sqlite_rs::SqliteRuntime;
 use crate::BigHive;
 use crate::Config;
 use crate::Embedder;
-use crate::document::Rejected;
-use crate::e2e::made_change;
 use crate::keyhive_driver::LockedError;
-use crate::keyhive_driver::Ref;
-use crate::keyhive_driver::tests::documents::remote_write;
-use crate::keyhive_driver::tests::world::Scene;
 use crate::keyhive_driver::tests::world::peer;
-
-/// The session the peers' events arrive from.
-const SOURCE: u64 = 7;
 
 const SEED: [u8; 32] = [9; 32];
 
@@ -82,285 +66,25 @@ async fn open(embedder: &TestEmbedder) -> std::sync::Arc<BigHive<Database>> {
     BigHive::open(embedder, Config::new(SEED)).await
 }
 
-/// Wait, in small steps of real time, for `condition` to hold.
-async fn until(mut condition: impl AsyncFnMut() -> bool) {
-    while !condition().await {
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-}
-
-/// A peer founds a document, knowing us: nothing of it is ours to see until it grants us.
-async fn founded_by_a_peer(hive: &BigHive<Database>) -> Scene {
-    let founder = peer().await;
-    for op in hive.sync_stand_in().prekey_ops().await {
-        founder.receive_prekey_op(&op).await.unwrap();
-    }
-    let doc = founder
-        .generate_doc(vec![], nonempty![[0; 32]])
-        .await
-        .expect("the founder founds a document");
-    Scene {
-        founder,
-        doc,
-        events: Vec::new(),
-    }
-}
-
-async fn grant(hive: &BigHive<Database>, scene: &Scene, can: Power) {
-    scene
-        .founder
-        .add_member(hive.local_peer_id(), scene.doc, can)
-        .await
-        .expect("the founder adds us");
-}
-
-/// Everything the founder would send us of its document now.
-async fn events_for_us(hive: &BigHive<Database>, scene: &Scene) -> Vec<StaticEvent<Ref>> {
-    scene
-        .founder
-        .events_for_agent(hive.local_peer_id())
-        .await
-        .expect("the founder serves us")
-        .into_values()
-        .map(StaticEvent::from)
-        .collect()
-}
-
 /// A document no keyhive of ours has heard of.
 async fn unknown_doc() -> DocumentId {
     DocumentId::from(Identifier::from(peer().await.id()))
-}
-
-/// The revision of the tree and of the published frontier of `doc`.
-async fn revs(hive: &BigHive<Database>, doc: &DocumentId) -> (Rev, Rev) {
-    let state = hive.doc_head_state(doc).await.expect("the hive holds it");
-    (state.tree_rev, state.frontier_rev)
-}
-
-#[tokio::test]
-async fn keyhive_events_that_deliver_a_parked_documents_key_requeue_it_and_it_catches_up_to_the_tree()
- {
-    let embedder = TestEmbedder::new().await;
-    let hive = open(&embedder).await;
-    let us = hive.local_peer_id();
-    let scene = founded_by_a_peer(&hive).await;
-    grant(&hive, &scene, Power::Admin).await;
-    let stand_in = hive.sync_stand_in();
-    let doc = stand_in.register(scene.doc).await;
-    stand_in
-        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &scene).await)
-        .await
-        .unwrap();
-    let known: std::collections::BTreeSet<_> = scene
-        .founder
-        .events_for_agent(us)
-        .await
-        .unwrap()
-        .into_keys()
-        .collect();
-
-    // The founder writes, which leaves keyhive events we have not been sent, and its commit
-    // reaches our tree. We want the document: its decryption finds no key, so it parks, and a read
-    // of it waits.
-    let rev = stand_in
-        .commit_remote(remote_write(doc, &scene, &made_change("remote", "1")).await)
-        .await;
-    let held = hive
-        .get_doc(&scene.doc)
-        .await
-        .unwrap()
-        .into_ready(scene.doc)
-        .unwrap();
-    let mut read = Box::pin(held.with_document_read(|doc| {
-        doc.get(ROOT, "remote")
-            .expect("a read of a key")
-            .map(|(value, _)| value.into_string().expect("a string value"))
-    }));
-    // (a negative: nothing can say "parked" without waiting, until the Hub's status is public)
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut read)
-            .await
-            .is_err(),
-        "a document with no key reads nothing, it waits"
-    );
-    assert_eq!(
-        revs(&hive, &scene.doc).await,
-        (rev, 0),
-        "no key, nothing published"
-    );
-
-    // The events arrive through keyhive's locked path, and nothing but keyhive says so.
-    let fresh: Vec<StaticEvent<Ref>> = scene
-        .founder
-        .events_for_agent(us)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|(digest, _)| !known.contains(digest))
-        .map(|(_, event)| StaticEvent::from(event))
-        .collect();
-    assert!(!fresh.is_empty(), "the founder's write made events for us");
-    stand_in
-        .ingest_keyhive_events(SOURCE, &fresh)
-        .await
-        .unwrap();
-
-    assert_eq!(read.await.unwrap().as_deref(), Some("1"));
-    until(async || revs(&hive, &scene.doc).await == (rev, rev)).await;
-    drop(held);
-    hive.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_document_we_may_not_read_is_not_hydrated_until_keyhive_grants_us_it_and_one_granted_before_its_tree_arrives_is()
- {
-    let embedder = TestEmbedder::new().await;
-    let hive = open(&embedder).await;
-    let stand_in = hive.sync_stand_in();
-    // A: the founder makes us a reader and writes; the commit reaches our tree before the
-    // events that make us a member reach our keyhive.
-    let a = founded_by_a_peer(&hive).await;
-    grant(&hive, &a, Power::Read).await;
-    let a_doc = stand_in.register(a.doc).await;
-    let a_write = remote_write(a_doc, &a, &made_change("remote", "1")).await;
-    // B: keyhive learns of it, and that we are a reader, before its tree exists.
-    let b = founded_by_a_peer(&hive).await;
-    grant(&hive, &b, Power::Read).await;
-    let b_doc = stand_in.register(b.doc).await;
-    let b_write = remote_write(b_doc, &b, &made_change("remote", "1")).await;
-    let b_events = events_for_us(&hive, &b).await;
-
-    // B's membership arrives first, and nothing has named its document.
-    stand_in
-        .ingest_keyhive_events(SOURCE, &b_events)
-        .await
-        .unwrap();
-
-    // A's commit arrives. The Hub learns of the tree and finds nothing it may read: asking for
-    // the document is refused, and nothing is published.
-    let a_rev = stand_in.commit_remote(a_write).await;
-    {
-        let held = hive
-            .get_doc(&a.doc)
-            .await
-            .unwrap()
-            .into_ready(a.doc)
-            .unwrap();
-        assert!(
-            matches!(
-                held.with_document_read(|_| ()).await,
-                Err(Rejected::Unreadable)
-            ),
-            "a document we are not a member of is not hydrated"
-        );
-    }
-    assert_eq!(revs(&hive, &a.doc).await, (a_rev, 0));
-
-    // We are granted A through keyhive's locked path, and the Hub catches it up, though nobody
-    // holds the document.
-    stand_in
-        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &a).await)
-        .await
-        .unwrap();
-    until(async || revs(&hive, &a.doc).await == (a_rev, a_rev)).await;
-
-    // B's commit arrives, for a document keyhive knew before the Hub did and that we may read: it
-    // is caught up on arrival.
-    let b_rev = stand_in.commit_remote(b_write).await;
-    until(async || revs(&hive, &b.doc).await == (b_rev, b_rev)).await;
-    hive.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_write_is_durable_across_a_restart_and_a_document_we_do_not_hold_is_missing() {
-    let embedder = TestEmbedder::new().await;
-    let hive = open(&embedder).await;
-    let us = hive.local_peer_id();
-    let scene = founded_by_a_peer(&hive).await;
-    grant(&hive, &scene, Power::Admin).await;
-    let stand_in = hive.sync_stand_in();
-    stand_in.register(scene.doc).await;
-    stand_in
-        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &scene).await)
-        .await
-        .unwrap();
-
-    let unknown = unknown_doc().await;
-    assert!(
-        hive.get_doc(&unknown)
-            .await
-            .unwrap()
-            .into_ready(unknown)
-            .is_err()
-    );
-
-    let held = hive
-        .get_doc(&scene.doc)
-        .await
-        .unwrap()
-        .into_ready(scene.doc)
-        .unwrap();
-    assert_eq!(held.document_id(), scene.doc);
-    held.with_document(|tx| tx.put(ROOT, "title", "hello"))
-        .await
-        .unwrap();
-    let title = |doc: &automerge::Automerge| {
-        doc.get(ROOT, "title")
-            .expect("a read of a key")
-            .map(|(value, _)| value.into_string().expect("a string value"))
-    };
-    assert_eq!(
-        held.with_document_read(title).await.unwrap().as_deref(),
-        Some("hello")
-    );
-    drop(held);
-    hive.shutdown().await;
-
-    // Opening over the same storage is a restart: the identity, the directory and the document.
-    let hive = open(&embedder).await;
-    assert_eq!(
-        hive.local_peer_id(),
-        us,
-        "the identity is loaded, not made again"
-    );
-    let held = hive
-        .get_doc(&scene.doc)
-        .await
-        .unwrap()
-        .into_ready(scene.doc)
-        .unwrap();
-    assert_eq!(
-        held.with_document_read(title).await.unwrap().as_deref(),
-        Some("hello")
-    );
-    drop(held);
-    hive.shutdown().await;
 }
 
 #[tokio::test]
 async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so() {
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
-    let scene = founded_by_a_peer(&hive).await;
-    grant(&hive, &scene, Power::Admin).await;
-    let stand_in = hive.sync_stand_in();
-    stand_in
-        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &scene).await)
-        .await
-        .unwrap();
+    let doc = hive.create_doc().await.expect("the hive founds a document");
     let third = peer().await;
-    stand_in
-        .ingest_keyhive_events(
-            SOURCE,
-            &crate::keyhive_driver::tests::world::introduction(&third).await,
-        )
+    hive.receive_keyhive_contact_card(&third.get_existing_contact_card().await)
         .await
-        .unwrap();
+        .expect("the hive takes the third party's card");
 
-    hive.grant_doc_access(scene.doc, third.id().into(), Power::Read)
+    hive.grant_doc_access(doc, third.id().into(), Power::Read)
         .await
         .unwrap();
-    hive.revoke_doc_access(scene.doc, third.id().into())
+    hive.revoke_doc_access(doc, third.id().into())
         .await
         .unwrap();
     // keyhive does not know this document, so it refuses
@@ -377,11 +101,23 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
 async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_a_restart() {
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
+    let us = hive.local_peer_id();
     assert!(hive.doc_ids().is_empty());
+
+    let unknown = unknown_doc().await;
+    assert!(
+        hive.get_doc(&unknown)
+            .await
+            .unwrap()
+            .into_ready(unknown)
+            .is_err(),
+        "a document we do not hold is missing"
+    );
 
     let doc = hive.create_doc().await.expect("the hive founds a document");
     assert_eq!(hive.doc_ids(), [doc]);
     let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    assert_eq!(held.document_id(), doc);
     held.with_document(|tx| tx.put(ROOT, "title", "hello"))
         .await
         .unwrap();
@@ -389,6 +125,11 @@ async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_
     hive.shutdown().await;
 
     let hive = open(&embedder).await;
+    assert_eq!(
+        hive.local_peer_id(),
+        us,
+        "the identity is loaded, not made again"
+    );
     assert_eq!(
         hive.doc_ids(),
         [doc],
@@ -440,20 +181,8 @@ async fn documents_founded_at_once_get_distinct_names_and_all_survive_a_restart(
 async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
-    let scene = founded_by_a_peer(&hive).await;
-    grant(&hive, &scene, Power::Admin).await;
-    let stand_in = hive.sync_stand_in();
-    stand_in.register(scene.doc).await;
-    stand_in
-        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &scene).await)
-        .await
-        .unwrap();
-    let held = hive
-        .get_doc(&scene.doc)
-        .await
-        .unwrap()
-        .into_ready(scene.doc)
-        .unwrap();
+    let doc = hive.create_doc().await.expect("the hive founds a document");
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
 
     let mut written = 0_i64;
     let mut tail = 0;
@@ -462,7 +191,7 @@ async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
             .await
             .unwrap();
         written += 1;
-        let state = hive.doc_head_state(&scene.doc).await.unwrap();
+        let state = hive.doc_head_state(&doc).await.unwrap();
         if state.fragments >= fragments {
             tail += 1;
         }
@@ -490,16 +219,16 @@ async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
 
     // A restart hydrates the document from what the tree holds: loose commits and fragments.
     let hive = open(&embedder).await;
-    let after = hive.doc_head_state(&scene.doc).await.unwrap();
+    let after = hive.doc_head_state(&doc).await.unwrap();
     assert_eq!(
         (after.loose_commits, after.fragments),
         (state.loose_commits, state.fragments)
     );
     let held = hive
-        .get_doc(&scene.doc)
+        .get_doc(&doc)
         .await
         .unwrap()
-        .into_ready(scene.doc)
+        .into_ready(doc)
         .unwrap();
     let keys = held
         .with_document_read(|doc| doc.keys(ROOT).count())
