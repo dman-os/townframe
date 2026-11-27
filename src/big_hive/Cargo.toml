@@ -39,8 +39,6 @@ automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true
 futures.workspace = true
-async-channel.workspace = true
-tracing.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 tokio = { workspace = true, features = ["sync"] }
 web-time.workspace = true
@@ -54,7 +52,7 @@ getrandom03 = { workspace = true, features = ["wasm_js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["sync", "rt"] }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }
 big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 async-trait.workspace = true
 proptest.workspace = true
@@ -70,4 +68,3 @@ ed25519-dalek.workspace = true
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
 keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "a41afc079b000a09ac07c93c655d90b736207eb5" }
 nonempty.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
