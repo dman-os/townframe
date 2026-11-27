@@ -42,9 +42,9 @@ use crate::sedimentree::SedimentreeStore;
 
 const SOURCE: u64 = 7;
 
-type Exec = Executor<Database, CountLeadingZeroBytes, Ref, ContentHeads<Ref>>;
+pub(super) type Exec = Executor<Database, CountLeadingZeroBytes, Ref, ContentHeads<Ref>>;
 
-fn executor(world: &World<Database>) -> Exec {
+pub(super) fn executor(world: &World<Database>) -> Exec {
     Executor::new(
         SedimentreeStore::new(world.db.clone(), CountLeadingZeroBytes),
         SqliteKeyline::new(world.db.clone()),
@@ -54,7 +54,7 @@ fn executor(world: &World<Database>) -> Exec {
 }
 
 /// The plan that commits `change` of `doc`, carrying the rows the encryption made.
-fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>> {
+pub(super) fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>> {
     CommitPlan {
         docs: vec![DocCommit {
             doc: DOC,
