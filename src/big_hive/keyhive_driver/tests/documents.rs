@@ -155,6 +155,12 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let mut heard = doc.subscribe();
+            // `open` does not wait for the hydration it starts. A hydration that reads the
+            // remote commit below parks the document from `Cold` and, once woken, hydrates
+            // silently (only a live document tells its listeners that its heads moved), so
+            // the commit must find a document that is already live and hears of it by notice.
+            let before: Out = doc.read(open, get("remote")).await.unwrap();
+            assert_eq!(before, None, "nothing has been written yet");
 
             // the founder writes, which leaves keyhive events we have not been sent
             let rev = remote_commit(&hive, &scene, "remote", "1").await;
