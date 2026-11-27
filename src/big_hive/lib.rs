@@ -9,6 +9,10 @@
 //! than the revisions `big_repo` is pinned to; the two coexist in one workspace until `big_repo`
 //! is retired.
 
+// `hub::driver::DocumentLoop` names the Document loop's opaque future so a `Spawn<F>` bound can
+// carry `Send` (a `tokio::spawn` embedder); it is this crate's one use of a feature gate.
+#![feature(type_alias_impl_trait)]
+
 pub mod backend;
 pub mod cipher;
 pub mod coordinator;
