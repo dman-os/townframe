@@ -54,6 +54,9 @@ module boundary {
   // 0, or the modulus the epochs wrap at. Only the `mutantRotationNeverClears` mutant sets it, so
   // that its endless rotations stay a finite graph (equality of epochs is all the model reads).
   const EPOCH_WRAP: int
+  // Whether an encryption waits for the applies of its document (law 10). false is a mutant that
+  // shows `s6EncryptAfterApply` is sensitive to it.
+  const ENCRYPT_WAITS_APPLY: bool
 
   pure def moved(e: int): int = if (EPOCH_WRAP > 0) (e + 1) % EPOCH_WRAP else e + 1
 
@@ -144,6 +147,12 @@ module boundary {
       + (if (m.dec.phase == "out") 1 else 0)
       + DOCS.filter(d => m.docs.get(d) == "loading").size()
 
+  // Law 10: a preparation of the document is settled as applied and its apply has not ended
+  // (`awaiting_apply`): it waits for the lock to be free, or `ApplyEncrypt` is out.
+  pure def awaitingApply(m: M, d: int): bool =
+    SLOTS.exists(r => m.enc.get(r).doc == d
+      and (m.enc.get(r).phase == "applyWanted" or m.enc.get(r).phase == "applying"))
+
   // Something that is not lost and refers to the document: a token of it, or a decryption out.
   pure def busy(m: M, d: int): bool =
     SLOTS.exists(r => {
@@ -172,7 +181,8 @@ module boundary {
   // need and issue those whose document is loaded and not about to be evicted.
   pure def issueShared(m: M): (M, Set[Cmd]) = {
     val applies = SLOTS.filter(r => m.enc.get(r).phase == "applyWanted")
-    val encIssued = SLOTS.filter(r => m.enc.get(r).phase == "held" and ready(m, m.enc.get(r).doc))
+    val encIssued = SLOTS.filter(r => m.enc.get(r).phase == "held" and ready(m, m.enc.get(r).doc)
+      and not(ENCRYPT_WAITS_APPLY and awaitingApply(m, m.enc.get(r).doc)))
     val decIssued = m.dec.phase == "held" and ready(m, m.dec.doc)
     val heldDocs = SLOTS.filter(r => m.enc.get(r).phase == "held").map(r => m.enc.get(r).doc)
       .union(if (m.dec.phase == "held") Set(m.dec.doc) else Set())
@@ -530,6 +540,12 @@ module boundary {
   // Locked operations run one at a time, in a phase their commands name.
   val s3 = and { s3NoCallDuringLocked, s3LockStartsIdle, s3NoCallWhileQueued }
 
+  // S6 (law 10): an encryption is not issued for a document while a preparation of it waits to be
+  // applied or its apply is out. Read after the edge: an apply issued by the same flush is out.
+  val s6EncryptAfterApply = lastCmds.forall(c =>
+    c.kind == "Encrypt" implies not(awaitingApply(mach, c.doc)))
+  val s6 = s6EncryptAfterApply
+
   // S4 (state part): a token is exactly one of the phases, only a prepared one is ever lost,
   // and a token is settled once: it is `prepared` until it is settled and never again after
   // (a settled one is `applyWanted`, `applying` or gone).
@@ -557,7 +573,7 @@ module boundary {
   temporal s5Forever = always(mach.trapped implies always(mach.trapped))
 
   // Safety, all of the above.
-  val safety = and { s1, s2, s3, s4, s5 }
+  val safety = and { s1, s2, s3, s4, s5, s6 }
 
   // ---- fairness and liveness ----
 
@@ -628,54 +644,62 @@ module boundary {
 // runs; `graph` is the conformance graph's, without ghosts.
 module check {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 // The liveness configuration: one locked operation and one encryption slot more than it needs
 // to show an encryption racing it, so the liveness runs finish.
 module live {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 // The conformance graphs' configurations, exported by `boundary.py`: two encryptions at once
 // (no decryption), and one encryption beside a decryption.
 module graph {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 // Mutants: each turns off one thing the model assumes of its environment, to show the
 // property that depends on it fails without it.
 module mutantNoEpochCheck {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 module mutantApplyAfterRevoke {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 module graphDecrypt {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 module mutantQueuedDoesNotBlock {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
-                  QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 // The rotation liveness run: `live` with the ghosts, which `lastStale` needs.
 module liveStale {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
-                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
 }
 
 module mutantRotationNeverClears {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
-                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4).*
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4, ENCRYPT_WAITS_APPLY = true).*
+}
+
+// Law 10's mutant: an encryption is issued while an apply of its document is pending or out.
+module mutantEncryptBeforeApply {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = false).*
 }
