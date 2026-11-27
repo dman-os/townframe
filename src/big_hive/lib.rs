@@ -13,6 +13,7 @@ pub mod backend;
 pub mod cipher;
 pub mod coordinator;
 pub mod document;
+pub mod ephemeral;
 pub mod executor;
 pub mod hub;
 pub mod keyhive_boundary;
