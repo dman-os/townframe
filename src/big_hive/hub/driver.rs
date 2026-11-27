@@ -49,7 +49,7 @@
 //!   than the row's revision if the tree moved since, in which case a later row follows;
 //! - `readable`: [`Catalog::readable`].
 //!
-//! A row names a tree; [`Catalog::doc_of`] says which document it is. A tree that belongs to no
+//! A row names a tree; [`Directory::doc_of`] says which document it is. A tree that belongs to no
 //! document of this hive is skipped, and still counts toward the revision's completeness.
 //!
 //! **Completeness.** A page never splits a revision, so a revision is complete when the next row
@@ -132,6 +132,7 @@ use crate::document::Work;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input as DocumentInput;
 use crate::document::driver::Reports;
+use crate::translate::Directory;
 
 /// How many feed entries a step reads at most. A page may exceed it by one revision.
 const PAGE: Limits = Limits {
@@ -145,13 +146,9 @@ pub struct Config {
     pub document: crate::document::driver::Config,
 }
 
-/// What the node knows about its documents that the hive's storage does not: which document a
-/// tree belongs to, and whether this node can read one.
-pub trait Catalog {
-    /// The document whose tree `tree` is, or `None` for a tree that is no document's (its feed
-    /// entries are skipped).
-    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
-
+/// What the node knows about its documents that the hive's storage does not: whether it can read
+/// one. Which document a feed row's tree is comes from the [`Directory`] it extends.
+pub trait Catalog: Directory {
     /// Whether this node can read each document now, in the order asked (the keyhive's answer).
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 }

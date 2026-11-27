@@ -77,6 +77,7 @@ use super::KeylinePolicy;
 use super::NotServed;
 use super::Pull;
 use super::SubductionPull;
+use crate::coordinator::DocId;
 use crate::executor::Frontier;
 use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
@@ -89,6 +90,7 @@ use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 use crate::sedimentree::suite::seal_commit;
+use crate::translate::Directory;
 use crate::translate::DocNames;
 
 type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
@@ -143,12 +145,18 @@ impl Documents for Docs {
             .map(|doc| names(*doc))
             .find(|names| names.frontier == *frontier)
     }
+}
 
-    fn by_tree(&self, tree: &SedimentreeId) -> Option<DocNames> {
+impl Directory for Docs {
+    fn names(&self, doc: DocId) -> DocNames {
+        names(u8::try_from(doc).expect("a test document is a byte"))
+    }
+
+    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
         self.0
             .iter()
-            .map(|doc| names(*doc))
-            .find(|names| names.tree == *tree)
+            .find(|doc| tree(**doc) == tree_id)
+            .map(|doc| DocId::from(*doc))
     }
 }
 
