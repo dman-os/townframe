@@ -536,6 +536,14 @@ impl Run<'_> {
                 concurrent,
             } => {
                 let doc = *doc;
+                // The author forks the oracle, so its changes depend on everything the oracle holds,
+                // remote commits included. A burst is ingested only once the document has read them
+                // (as a write is): a change whose predecessor the document has not read has no key
+                // for it yet, and keyhive refuses to encrypt it (`NoKeyForPredecessor`, answered
+                // `Denied`). An author that sends changes built on content the node has not read is
+                // not what is under test.
+                self.opened(doc).await;
+                self.settle(doc, 0).await;
                 let oracle = &mut self.model.oracles[doc];
                 let author = match &mut oracle.author {
                     Some(author) if *concurrent => author,
