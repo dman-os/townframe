@@ -19,9 +19,13 @@ keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }
 sqlite_rs.workspace = true
 web-time.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+async-channel.workspace = true
+js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Window", "Document", "Element"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "WorkerNavigator"] }
 console_error_panic_hook = "0.1.7"
 
 [[bin]]

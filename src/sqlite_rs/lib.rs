@@ -26,6 +26,8 @@ pub use web::WebDb;
 pub use web::WebRead;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::WebWrite;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use web::install_opfs_pool;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
