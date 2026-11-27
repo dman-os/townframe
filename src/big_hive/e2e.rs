@@ -139,6 +139,23 @@ pub(crate) fn made_change(key: &'static str, val: &'static str) -> automerge::Ch
     other.get_last_local_change().expect("it wrote").clone()
 }
 
+/// Chained changes an external author made on a document of their own, one per key, each
+/// depending on the one before, in the order they were made.
+pub(crate) fn author_chain(keys: &[&'static str]) -> Vec<automerge::Change> {
+    let mut author = automerge::Automerge::new();
+    keys.iter()
+        .map(|key| {
+            author
+                .transact::<_, _, automerge::AutomergeError>(|tx| {
+                    tx.put(ROOT, *key, "v")?;
+                    Ok(())
+                })
+                .expect("an author writes");
+            author.get_last_local_change().expect("it wrote").clone()
+        })
+        .collect()
+}
+
 /// The hub's name for test document `doc` is `doc` itself. Its keyhive document is the test's own
 /// stand-in, unless the test runs on a real keyhive, whose one document is `keyhive`.
 #[derive(Default)]
@@ -606,6 +623,34 @@ impl<C: Cipher + 'static> World<C> {
         Storage::<Sendable>::load_loose_commits(&self.rig.trees, tree(doc))
             .await
             .expect("the tree's commits load")
+    }
+
+    /// The stored commits of `doc` are the DAG of `changes`, one to one: a commit per change,
+    /// named by the change's hash and parented by the change's dependencies, and nothing else.
+    pub(crate) async fn assert_commits_are_the_dag(&self, doc: u8, changes: &[automerge::Change]) {
+        let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
+            .commits(doc)
+            .await
+            .iter()
+            .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
+            .collect();
+        let expected: BTreeMap<CommitId, BTreeSet<CommitId>> = changes
+            .iter()
+            .map(|change| {
+                (
+                    CommitId::new(change.hash().0),
+                    change
+                        .deps()
+                        .iter()
+                        .map(|dep| CommitId::new(dep.0))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            stored, expected,
+            "doc {doc}: the stored commit DAG is not the automerge change DAG"
+        );
     }
 
     /// The published frontier of `doc`: its heads, the revision it reflects and its parts.

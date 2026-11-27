@@ -82,6 +82,10 @@ struct Machine {
     told_heads: Vec<ChangeHash>,
     /// How many notifications the machine has sent.
     notices: usize,
+    /// The preparations it accepted and has not settled: a change is prepared only after the
+    /// one before it has been settled, which is what has its key applied (see the module docs of
+    /// the machine on one change per write).
+    unsettled: BTreeSet<u64>,
 }
 
 /// What a call in flight asks of the driver.
@@ -142,10 +146,10 @@ enum Waiting {
         doc: usize,
         tag: Option<u64>,
     },
-    /// An external author's changes, adding `key`.
+    /// An external author's changes (none, one or a burst), adding `keys`.
     Ingest {
         doc: usize,
-        key: String,
+        keys: Vec<String>,
     },
     Read {
         doc: usize,
@@ -177,7 +181,7 @@ pub(super) struct Sim {
     acked: Vec<BTreeSet<String>>,
     stale_handles: Vec<(usize, Handle)>,
     /// The last change an external author sent for each document, and the key it adds.
-    last_ingest: Vec<Option<(Change, String)>>,
+    last_ingest: Vec<Option<(Vec<Change>, Vec<String>)>>,
     next_author: Vec<u64>,
     /// Documents whose last commit was left undecided and landed: the machine's frontier may be
     /// behind the store's until it hydrates.
@@ -288,6 +292,7 @@ impl Sim {
             told_readable: model.readable,
             told_heads: vec![],
             notices: 0,
+            unsettled: BTreeSet::new(),
         });
         self.flush(doc);
     }
@@ -341,6 +346,10 @@ impl Sim {
             }
             Command::PrepareEncrypt { call, change } => {
                 self.check_not_held(doc);
+                assert!(
+                    self.machine(doc).unsettled.is_empty(),
+                    "doc {doc}: a change is prepared before the one before it was settled"
+                );
                 self.made(doc, &change);
                 self.fly(doc, call, Ask::Encrypt(change));
             }
@@ -350,6 +359,7 @@ impl Sim {
             }
             Command::SettleEncrypt { token, .. } => {
                 assert!(self.settled.insert(token), "a preparation is settled once");
+                self.machine(doc).unsettled.remove(&token);
             }
             Command::Prepared { plan, result } => self.prepared(doc, plan, result),
             Command::Reply { ticket, result } => self.replied(ticket, result),
@@ -447,8 +457,11 @@ impl Sim {
         let machine = self.machine(doc);
         let handle = machine.doc.opened();
         machine.handles.push(handle);
-        // a handle opened on a live document learns its heads by reading it
-        if let Phase::Live(live) = &machine.doc.phase {
+        // A handle opened on a live document learns its heads by reading it, which waits for any
+        // write in flight: it never learns the uncommitted heads of one.
+        if let Phase::Live(live) = &machine.doc.phase
+            && matches!(machine.doc.writes, Writes::Idle)
+        {
             machine.told_heads = live.doc.get_heads();
         }
         self.flush(doc);
@@ -534,20 +547,24 @@ impl Sim {
         ticket
     }
 
-    /// An external author sends a change, or sends the last one again if `dup`.
-    pub fn ingest(&mut self, doc: usize, dup: bool) -> Ticket {
-        let (change, key) = match (dup, self.last_ingest[doc].clone()) {
+    /// An external author sends a burst of `count` changes (possibly none), or sends the last
+    /// burst again if `dup`.
+    pub fn ingest(&mut self, doc: usize, dup: bool, count: u64) -> Ticket {
+        let (changes, keys) = match (dup, self.last_ingest[doc].clone()) {
             (true, Some(sent)) => sent,
             _ => {
-                self.next_author[doc] += 1;
-                let n = self.next_author[doc];
-                let sent = (self.world.author_change(doc, n), format!("e{n}"));
+                let n = self.next_author[doc] + 1;
+                self.next_author[doc] += count;
+                let sent = (
+                    self.world.author_changes(doc, n, count),
+                    (n..n + count).map(|key| format!("e{key}")).collect(),
+                );
                 self.last_ingest[doc] = Some(sent.clone());
                 sent
             }
         };
-        let ticket = self.ticket(Waiting::Ingest { doc, key });
-        self.machine(doc).doc.ingest(ticket, vec![change]);
+        let ticket = self.ticket(Waiting::Ingest { doc, keys });
+        self.machine(doc).doc.ingest(ticket, changes);
         self.flush(doc);
         ticket
     }
@@ -728,6 +745,10 @@ impl Sim {
                         epoch: self.world.docs[doc].epoch,
                     }),
                 );
+                // (an answer to a call the machine dropped is ignored, and is not a preparation)
+                if matches!(machine.doc.writes, Writes::Committing { .. }) {
+                    machine.unsettled.insert(token);
+                }
             }
             Ask::Commit(_) if refused => machine.doc.committed(
                 call,
@@ -845,9 +866,14 @@ impl Sim {
                 break;
             }
             if ingest.unwrap_or_else(|| self.draw(3) == 0) {
+                // (a plan carries one change of an author per document)
                 self.next_author[doc] += 1;
-                let change = self.world.author_change(doc, self.next_author[doc]);
-                self.machine(doc).doc.prepare_ingest(plan, vec![change]);
+                let change = self
+                    .world
+                    .author_changes(doc, self.next_author[doc], 1)
+                    .pop()
+                    .expect("one change");
+                self.machine(doc).doc.prepare_ingest(plan, change);
             } else {
                 let (_, op) = self.write_op(doc, &WriteKind::Normal);
                 self.machine(doc).doc.prepare(plan, op);

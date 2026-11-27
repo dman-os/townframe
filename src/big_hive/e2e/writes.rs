@@ -7,6 +7,7 @@ use super::*;
 use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
+use crate::e2e::author_chain;
 use crate::hub::Notice;
 use crate::translate;
 
@@ -456,6 +457,48 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             BTreeSet::from([extra_part()]),
             "the frontier follows the document's parts as of its own transaction"
         );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn several_changes_ingested_together_land_as_one_commit_each_one_after_another() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let chain = author_chain(&["a", "b", "c"]);
+        doc.ingest(chain.clone())
+            .await
+            .expect("the author's changes commit");
+
+        // the commits are the change DAG: one each, named by the change, parented by its deps
+        world.assert_commits_are_the_dag(0, &chain).await;
+        // each change was its own transaction: the burst took three revisions of the tree
+        assert_eq!(world.tree_rev(0).await, 3);
+        // each encryption was its own preparation, and each was settled as applied
+        let settled: Vec<_> = world
+            .cipher
+            .settled
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, applied)| *applied)
+            .collect();
+        assert_eq!(settled, [true, true, true]);
+
+        // a machine that starts afterwards hydrates all of it
+        world.stop(0, doc).await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        for key in ["a", "b", "c"] {
+            assert_eq!(
+                value(doc.read(handle, get(key)).await).as_deref(),
+                Some("v"),
+                "{key}"
+            );
+        }
+        doc.close(handle);
+        drop(doc);
         world.finish().await;
     });
 }

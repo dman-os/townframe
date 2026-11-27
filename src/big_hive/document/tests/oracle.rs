@@ -113,19 +113,64 @@ impl World {
         visible.keys(ROOT).collect()
     }
 
-    /// A change an external author builds on a document of their own, with no history: it adds
-    /// the key `e{n}`.
-    pub fn author_change(&self, doc: usize, n: u64) -> Change {
+    /// `count` changes an external author builds in a row on a document of their own, with no
+    /// other history: each depends on the one before and adds the key `e{n}`, `e{n+1}`, and so on.
+    pub fn author_changes(&self, doc: usize, n: u64, count: u64) -> Vec<Change> {
         let mut actor = vec![0xc0, doc as u8];
         actor.extend(n.to_be_bytes());
         let mut author = Automerge::new().with_actor(ActorId::from(actor));
-        let mut tx = author.transaction();
-        tx.put(ROOT, format!("e{n}"), 0_i64)
-            .expect("the author writes");
-        tx.commit();
-        author
-            .get_last_local_change()
-            .expect("the change just made")
+        (n..n + count)
+            .map(|key| {
+                let mut tx = author.transaction();
+                tx.put(ROOT, format!("e{key}"), 0_i64)
+                    .expect("the author writes");
+                tx.commit();
+                author
+                    .get_last_local_change()
+                    .expect("the change just made")
+            })
+            .collect()
+    }
+
+    /// The committed changes of `doc` are one DAG: each named once, every dependency committed too. With
+    /// `live`, the changes of a live document that holds everything committed, they are that
+    /// document's DAG, change for change and dependency for dependency. This is the shape the
+    /// real store keeps: a commit per change, named by its hash and parented by its deps.
+    pub fn assert_dag(&self, doc: usize, live: Option<&[Change]>) {
+        let dag = |changes: Vec<&Change>| {
+            let mut dag = std::collections::BTreeMap::new();
+            for change in changes {
+                let mut deps = change.deps().to_vec();
+                deps.sort();
+                // (the real store drops a commit it already holds; the oracle keeps the row, which
+                // must then be the same commit: one name, one set of parents)
+                if let Some(before) = dag.insert(change.hash(), deps.clone()) {
+                    assert_eq!(
+                        before, deps,
+                        "doc {doc}: a change is committed under two sets of dependencies"
+                    );
+                }
+            }
+            dag
+        };
+        let stored = dag(self.docs[doc]
+            .changes
+            .iter()
+            .map(|stored| &stored.change)
+            .collect());
+        for (hash, deps) in &stored {
+            assert!(
+                deps.iter().all(|dep| stored.contains_key(dep)),
+                "doc {doc}: change {hash} is committed without its dependencies"
+            );
+        }
+        if let Some(live) = live {
+            assert_eq!(
+                stored,
+                dag(live.iter().collect()),
+                "doc {doc}: the committed commits and the live document are not one DAG"
+            );
+        }
     }
 
     /// The tag of the local write that made `change`: the one root key it adds to the committed

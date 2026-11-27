@@ -157,7 +157,7 @@ fn law_1_an_aborted_plan_is_forgotten() {
 #[test]
 fn law_1_an_ingested_change_is_visible_only_once_committed() {
     let mut sim = live();
-    sim.ingest(0, false);
+    sim.ingest(0, false, 1);
     sim.read(0);
     assert_eq!(sim.in_flight(0), ["encrypt"]);
     assert_eq!(sim.unanswered(), 2);
@@ -168,12 +168,12 @@ fn law_1_an_ingested_change_is_visible_only_once_committed() {
     assert!(sim.complete_kind(0, "hydrate", false));
     assert_eq!(sim.live(0), Some(keys(&[])));
     // sent again, it lands
-    sim.ingest(0, true);
+    sim.ingest(0, true, 1);
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
     assert_eq!(sim.live(0), Some(keys(&["e1"])));
     // and sent a third time it changes nothing: no call at all
-    sim.ingest(0, true);
+    sim.ingest(0, true, 1);
     assert!(sim.in_flight(0).is_empty());
     assert_eq!(sim.unanswered(), 0);
 }

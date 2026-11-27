@@ -10,6 +10,8 @@ use std::sync::Arc;
 use automerge::transaction::Transactable;
 use big_automata::rev::Rev;
 use keyhive_codec::traits::Encode;
+use keyhive_core::principal::membered::id::MemberedId;
+use keyline::power::Power;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::Database;
 
@@ -18,12 +20,15 @@ use super::world::DOC;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
+use super::world::introduction;
+use super::world::peer;
 use super::world::quick;
 use crate::backend::Backend;
 use crate::document::Origin;
 use crate::e2e::Out;
 use crate::e2e::TestDirectory;
 use crate::e2e::World as Hive;
+use crate::e2e::author_chain;
 use crate::e2e::get;
 use crate::e2e::local;
 use crate::e2e::made_change;
@@ -34,6 +39,7 @@ use crate::executor::suite::committed;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::Membership;
 use crate::translate::Extras;
 use crate::translate::Write;
 
@@ -97,6 +103,143 @@ fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
         .await;
         assert!(matches!(exit, Exit::Closed));
     });
+}
+
+#[test]
+fn two_writes_queued_together_each_find_the_previous_ones_key_stored() {
+    local(async {
+        let world = World::on(fresh_db().await).await;
+        let scene = world.founded().await;
+        let db = world.db.clone();
+        let (_, exit) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            let mut hive = hive_on(&db, &handle, &scene).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            // Both are queued before the first commits, so the second is made (on the first's
+            // change) and encrypted the moment the first's commit settles: its predecessor's key
+            // must be stored by then.
+            let (first, second, third) = futures::join!(
+                doc.write(open, put("a", "1")),
+                doc.write(open, put("b", "2")),
+                doc.write(open, put("c", "3")),
+            );
+            first.expect("the first commits");
+            second.expect("the second commits");
+            third.expect("the third commits");
+            assert_eq!(hive.commits(DOC as u8).await.len(), 3);
+
+            doc.close(open);
+            hive.stop(DOC as u8, doc).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            for (key, val) in [("a", "1"), ("b", "2"), ("c", "3")] {
+                let read = doc.read(open, get(key)).await.expect("answered");
+                assert_eq!(read.as_deref(), Some(val), "{key}");
+            }
+            doc.close(open);
+            drop(doc);
+            drop(hive.finish_loops().await);
+            drop(handle);
+        })
+        .await;
+        assert!(matches!(exit, Exit::Closed));
+    });
+}
+
+#[test]
+fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_machine() {
+    local(async {
+        let world = World::on(fresh_db().await).await;
+        let scene = world.founded().await;
+        let db = world.db.clone();
+        let (_, exit) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            let mut hive = hive_on(&db, &handle, &scene).await;
+            let doc = hive.start(DOC as u8).await;
+            // each change names the one before as a predecessor, so each is encrypted only
+            // once the one before is committed and its key applied
+            let chain = author_chain(&["a", "b", "c"]);
+            doc.ingest(chain.clone())
+                .await
+                .expect("the author's changes commit");
+            // one sedimentree commit per automerge change, each named by its own hash
+            hive.assert_commits_are_the_dag(DOC as u8, &chain).await;
+            hive.stop(DOC as u8, doc).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            for key in ["a", "b", "c"] {
+                let read = doc.read(open, get(key)).await.expect("answered");
+                assert_eq!(read.as_deref(), Some("v"), "{key}");
+            }
+            doc.close(open);
+            drop(doc);
+            drop(hive.finish_loops().await);
+            drop(handle);
+        })
+        .await;
+        assert!(matches!(exit, Exit::Closed));
+    });
+}
+
+/// A burst of an author's changes next to a membership change, read back on a fresh machine: a
+/// change prepared after it is encrypted under the rotated key, and the commits are the change DAG.
+async fn burst_beside_a_membership_change(together: bool) {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let db = world.db.clone();
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let add = Membership::Add {
+        who: third.id().into(),
+        resource: MemberedId::DocumentId(scene.doc),
+        can: Power::Read,
+    };
+    let (_, exit) = driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        handle.ingest(SOURCE, &intro).await.unwrap();
+        let mut hive = hive_on(&db, &handle, &scene).await;
+        let doc = hive.start(DOC as u8).await;
+        let chain = author_chain(&["a", "b", "c", "d"]);
+        if together {
+            // the membership change runs between the burst's changes: a change prepared before it
+            // goes stale at its commit and is encrypted again under the new epoch, and the ones
+            // after it are prepared under it
+            let (burst, added) = futures::join!(doc.ingest(chain.clone()), handle.membership(add));
+            burst.expect("the author's changes commit");
+            added.expect("the member is added");
+        } else {
+            // the first encryption after the change is the one that rotates the group key
+            handle.membership(add).await.expect("the member is added");
+            doc.ingest(chain.clone())
+                .await
+                .expect("the author's changes commit");
+        }
+        hive.assert_commits_are_the_dag(DOC as u8, &chain).await;
+        hive.stop(DOC as u8, doc).await;
+        let doc = hive.start(DOC as u8).await;
+        let open = doc.open().await;
+        for key in ["a", "b", "c", "d"] {
+            let read = doc.read(open, get(key)).await.expect("answered");
+            assert_eq!(read.as_deref(), Some("v"), "{key}");
+        }
+        doc.close(open);
+        drop(doc);
+        drop(hive.finish_loops().await);
+        drop(handle);
+    })
+    .await;
+    assert!(matches!(exit, Exit::Closed));
+}
+
+#[test]
+fn a_burst_prepared_right_after_a_membership_change_is_each_a_commit_and_reads_back() {
+    local(burst_beside_a_membership_change(false));
+}
+
+#[test]
+fn a_burst_with_a_membership_change_landing_among_its_changes_reads_back() {
+    local(burst_beside_a_membership_change(true));
 }
 
 /// A change a founder made and encrypted on its own keyhive, committed to our tree the way a
