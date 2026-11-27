@@ -7,6 +7,12 @@
 //! embedder spawns the loop future, calls are futures in a pool of one concrete type, the clock
 //! is injected, and a store failure is a trap, not a retry.
 //!
+//! [`Handle`] is the [`Cipher`] the Document and Write coordinator drivers call; nothing else of
+//! keyhive reaches them. Which of the two is asking is only a label the loop echoes in its answer
+//! (the machine's `Asker`): `Handle` itself labels each call as its document's, and
+//! [`Handle::as_coordinator`] is the view that labels them as the coordinator's. The Hub gives the
+//! Document drivers the handle and the coordinator the view.
+//!
 //! # What it owns
 //!
 //! - The keyhive instance, opened over [`keyhive_sqlite`]'s store and [`keyline_sqlite`]'s
@@ -78,14 +84,29 @@
 //!
 //! # Encryption
 //!
-//! A change is encrypted with the change's hash as its content reference and the change's
-//! dependencies as its predecessors, so an automerge change is one keyhive content block. The
-//! answer carries the ciphertext and the document's key epoch at that moment, read from
-//! `kh_doc_epoch` under the shared lock; the commit executor compares it with the store's. The
-//! rows the commit carries for the encryption (content key, rotation, the CGKA operations the
-//! preparation issued first) are [`Handle::rows`], by the preparation's token.
+//! A change is encrypted with the caller's [`Plain::head`] as its content reference and
+//! [`Plain::parents`] as its predecessors; the caller owns that choice (it is the sedimentree
+//! commit's id and causal parents), and the driver does not look inside the bytes. The machine
+//! carries a request as opaque bytes, so [`Plain`] travels in them ([`codec::encode_plain`]).
+//!
+//! The answer carries the ciphertext and the document's key epoch at that moment, read from
+//! `kh_doc_epoch` under the shared lock; the commit executor compares it with the store's. What
+//! the commit also carries for the encryption (the content key, a rotation, the CGKA operations
+//! the preparation issued first, and the PCS update hash its blob is indexed by) the keyhive call
+//! reports with the preparation, and the loop keeps it by the preparation's token until it
+//! attaches it to the answer ([`Prepared::rows`](crate::cipher::Prepared)). The machine never
+//! sees it: its answer is the ciphertext and the epoch, and this join is the loop's.
 //!
 //! # Decryption
+//!
+//! [`Cipher::decrypt`] takes a batch and the machine takes one payload, so a batch is its items
+//! asked one after another, in order, and answered in order. A key that has not arrived is
+//! [`Opened::NoKey`] (keyhive's `KeyNotFound`), which is how a document parks; the machine's
+//! answer carries the plaintext, so the loop tags what it hands the machine
+//! ([`codec::encode_decrypted`]) to let that distinction through. Ciphertext keyhive rejects for
+//! any other reason is [`Refused`](crate::cipher::Refused), and a store error is a trap. A fragment
+//! is not decrypted yet (`unimplemented!`): nothing writes one, and its plaintext and nonce
+//! format are unsettled.
 //!
 //! The machine hydrates the document first if it is not loaded. A key that keyhive had to derive
 //! (content from before we could read, which arrived inside a later commit's envelope) is kept in
@@ -122,8 +143,10 @@
 //! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`LockedError::Refused`].
 //! Every other store error is `StoreFailed`, which the machine answers with a
 //! trap: the loop ends with [`Exit::Trapped`], whatever transaction it held is dropped (which rolls
-//! it back and frees the writer), and the supervisor tears the hive down. Callers still waiting get
-//! `Outcome::Cancelled`, or [`LockedError::Trapped`] for a locked operation.
+//! it back and frees the writer), and the supervisor tears the hive down. A trap is never
+//! answered to a [`Cipher`] call: the call stays pending until the hive is torn down and its
+//! future is dropped, and [`Cipher::settle`] to a loop that has ended does nothing. A locked
+//! operation waiting gets [`LockedError::Trapped`].
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -144,11 +167,13 @@ use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_sqlite::KekSource;
 use sqlite_rs::SqliteDb;
 
+use crate::cipher::Cipher;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
+use crate::cipher::Sealed;
 use crate::coordinator::DocId;
 use crate::document::CallId;
-use crate::document::EncryptedChange;
 use crate::document::Outcome;
-use crate::executor::KeyhiveRows;
 use crate::keyhive_boundary::Asker;
 use crate::keyhive_boundary::Command;
 use crate::keyhive_boundary::Ended;
@@ -166,7 +191,9 @@ mod hive;
 #[cfg(test)]
 mod tests;
 
+use hive::Decrypted;
 use hive::Fail;
+use hive::Held;
 use hive::Hive;
 
 pub use codec::Membership;
@@ -174,33 +201,6 @@ pub use hive::Partitions;
 
 /// The content reference of a hive: the hash of an automerge change.
 pub type Ref = [u8; 32];
-
-/// What a Document needs from the Keyhive boundary: prepare an encryption, settle it once its
-/// commit has landed or not, and decrypt. [`Handle`] implements it. The Write coordinator asks
-/// for the same two encryption calls, under [`Asker::Coordinator`].
-pub trait DocumentKeys {
-    /// Encrypt `change`, an automerge change, as content of `doc`. The answer carries the
-    /// preparation's token and the key epoch it was made under, or `Failed` if keyhive refused.
-    fn prepare_encrypt(
-        &self,
-        asker: Asker,
-        doc: DocId,
-        change: Vec<u8>,
-    ) -> impl Future<Output = Outcome<EncryptedChange>> + Send;
-
-    /// The preparation `token` was committed (`applied`) or will not be. Once per token, after
-    /// its answer.
-    fn settle_encrypt(&self, token: u64, applied: bool);
-
-    /// Decrypt `payload`, an encoded ciphertext, of `doc`. The loop hydrates the document first
-    /// if it is not loaded.
-    fn decrypt(
-        &self,
-        asker: Asker,
-        doc: DocId,
-        payload: Vec<u8>,
-    ) -> impl Future<Output = Outcome<Vec<u8>>> + Send;
-}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -259,22 +259,18 @@ enum Input {
     PrepareEncrypt {
         asker: Asker,
         doc: DocId,
-        change: Vec<u8>,
-        reply: oneshot::Sender<Outcome<EncryptedChange>>,
+        plain: Plain,
+        reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
     },
     Decrypt {
         asker: Asker,
         doc: DocId,
         payload: Vec<u8>,
-        reply: oneshot::Sender<Outcome<Vec<u8>>>,
+        reply: oneshot::Sender<Result<Opened, crate::cipher::Refused>>,
     },
     Settle {
         token: u64,
         applied: bool,
-    },
-    Rows {
-        token: u64,
-        reply: oneshot::Sender<KeyhiveRows<Ref>>,
     },
     Locked {
         op: LockedOp,
@@ -358,6 +354,7 @@ impl Handle {
             names: Names::default(),
             principals: BTreeMap::new(),
             waiters: BTreeMap::new(),
+            held: BTreeMap::new(),
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -383,18 +380,6 @@ impl Handle {
     /// first request about it.
     pub fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
         self.send(Input::Name { doc, keyhive_doc });
-    }
-
-    /// The rows the commit of preparation `token` carries for its encryption: the content key,
-    /// the leaf key and CGKA operation of a rotation, the operations the preparation issued
-    /// first. Until the token is settled.
-    pub async fn rows(&self, token: u64) -> KeyhiveRows<Ref> {
-        let (reply, rows) = oneshot::channel();
-        assert!(
-            self.request(Input::Rows { token, reply }),
-            "rows are asked for a preparation the driver still holds"
-        );
-        rows.await.expect("the driver answers a rows request")
     }
 
     /// Change who holds what, under the exclusive lock and one transaction.
@@ -442,47 +427,143 @@ impl Handle {
     }
 }
 
-impl DocumentKeys for Handle {
-    async fn prepare_encrypt(
+impl Handle {
+    /// Send the request `make` builds around a reply, and wait for the answer.
+    ///
+    /// A storage failure is never answered: the machine traps, the loop ends and drops every
+    /// waiter, and the hive is torn down by the embedder's supervisor. A call that finds the loop
+    /// gone, or loses it while it waits, therefore stays pending for good instead of inventing an
+    /// answer ([`Cipher`]'s promise). The future is dropped with whatever awaits it when the hive
+    /// is torn down: the Document and Write coordinator drivers run it in a pool that a loop that
+    /// is ending drops, which is how they end when no handle can ask them for anything.
+    async fn ask<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Input) -> T {
+        let (reply, answer) = oneshot::channel();
+        if self.request(make(reply)) {
+            if let Ok(answer) = answer.await {
+                return answer;
+            }
+        }
+        std::future::pending().await
+    }
+
+    async fn prepare(
         &self,
         asker: Asker,
         doc: DocId,
-        change: Vec<u8>,
-    ) -> Outcome<EncryptedChange> {
-        let (reply, answer) = oneshot::channel();
-        if !self.request(Input::PrepareEncrypt {
+        plain: Plain,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        self.ask(|reply| Input::PrepareEncrypt {
             asker,
             doc,
-            change,
+            plain,
             reply,
-        }) {
-            return Outcome::Cancelled;
-        }
-        answer.await.unwrap_or(Outcome::Cancelled)
+        })
+        .await
     }
 
+    /// Open `sealed` one after another, in order, each as a request of its own to the loop. The
+    /// loop could take them all at once, but a batch is a whole tree's worth on a document's
+    /// first read, and one at a time keeps a cancelled read from leaving thousands of keyhive
+    /// calls to run for nobody.
+    async fn open(
+        &self,
+        asker: Asker,
+        doc: DocId,
+        sealed: Vec<Sealed>,
+    ) -> Result<Vec<Opened>, crate::cipher::Refused> {
+        let mut opened = Vec::with_capacity(sealed.len());
+        for item in sealed {
+            let payload = match item.kind {
+                crate::cipher::Kind::Commit => item.blob,
+                // Nothing writes fragments yet, and what a fragment's plaintext holds and how its
+                // nonce is derived are unsettled (the Document driver's backend refuses them for
+                // the same reason), so this does not guess a format that stored data would then
+                // have to keep.
+                crate::cipher::Kind::Fragment => unimplemented!("fragment decryption"),
+            };
+            opened.push(
+                self.ask(|reply| Input::Decrypt {
+                    asker,
+                    doc,
+                    payload,
+                    reply,
+                })
+                .await?,
+            );
+        }
+        Ok(opened)
+    }
+
+    /// This handle as the Write coordinator's [`Cipher`]. The loop echoes who asked in its answer
+    /// and nothing else depends on it, so the view only labels the coordinator's calls; the
+    /// handle itself labels each call as its document's.
+    pub fn as_coordinator(&self) -> CoordinatorView {
+        CoordinatorView(self.clone())
+    }
+
+    /// Whether the preparation `token` was committed. A loop that has trapped has nothing left to
+    /// settle, and tearing the hive down is the supervisor's job, so a closed channel is the
+    /// signal to stop here and not a lifecycle bug.
     fn settle_encrypt(&self, token: u64, applied: bool) {
-        self.send(Input::Settle { token, applied });
+        if let Err(error) = self.inputs.try_send(Input::Settle { token, applied }) {
+            assert!(error.is_closed(), "the loop's channel is unbounded");
+        }
+    }
+}
+
+/// The Keyhive boundary as the Document drivers use it: a call is labelled as its document's.
+impl Cipher for Handle {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        plain: Plain,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        self.prepare(Asker::Document(doc), doc, plain).await
     }
 
-    async fn decrypt(&self, asker: Asker, doc: DocId, payload: Vec<u8>) -> Outcome<Vec<u8>> {
-        let (reply, answer) = oneshot::channel();
-        if !self.request(Input::Decrypt {
-            asker,
-            doc,
-            payload,
-            reply,
-        }) {
-            return Outcome::Cancelled;
-        }
-        answer.await.unwrap_or(Outcome::Cancelled)
+    fn settle(&self, token: u64, applied: bool) {
+        self.settle_encrypt(token, applied);
+    }
+
+    async fn decrypt(
+        &self,
+        doc: DocId,
+        sealed: Vec<Sealed>,
+    ) -> Result<Vec<Opened>, crate::cipher::Refused> {
+        self.open(Asker::Document(doc), doc, sealed).await
+    }
+}
+
+/// A [`Handle`] whose calls are labelled as the Write coordinator's ([`Handle::as_coordinator`]).
+#[derive(Clone)]
+pub struct CoordinatorView(Handle);
+
+impl Cipher for CoordinatorView {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        plain: Plain,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        self.0.prepare(Asker::Coordinator, doc, plain).await
+    }
+
+    fn settle(&self, token: u64, applied: bool) {
+        self.0.settle_encrypt(token, applied);
+    }
+
+    async fn decrypt(
+        &self,
+        doc: DocId,
+        sealed: Vec<Sealed>,
+    ) -> Result<Vec<Opened>, crate::cipher::Refused> {
+        self.0.open(Asker::Coordinator, doc, sealed).await
     }
 }
 
 /// Who waits for an answer the machine will produce.
 enum Waiter {
-    Encrypt(oneshot::Sender<Outcome<EncryptedChange>>),
-    Decrypt(oneshot::Sender<Outcome<Vec<u8>>>),
+    Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
+    Decrypt(oneshot::Sender<Result<Opened, crate::cipher::Refused>>),
     Locked(oneshot::Sender<Result<(), Refused>>),
 }
 
@@ -503,9 +584,10 @@ impl Names {
 /// A call of the loop, one future type for all of them.
 enum Call {
     Hydrate(DocumentId),
+    /// `payload` is a [`codec::encode_plain`].
     Encrypt {
         doc: DocumentId,
-        change: Vec<u8>,
+        payload: Vec<u8>,
     },
     Decrypt {
         doc: DocumentId,
@@ -529,8 +611,8 @@ enum Call {
 
 enum Answer {
     Hydrate(Result<(), Fail>),
-    Encrypt(Result<Prepared, Fail>),
-    Decrypt(Result<Vec<u8>, Fail>),
+    Encrypt(Result<(Prepared, Held), Fail>),
+    Decrypt(Result<Decrypted, Fail>),
     Apply(Result<(), Fail>),
     Begin(Result<(), Fail>),
     Run(Result<Report, Fail>),
@@ -555,7 +637,10 @@ where
     let answer = match call {
         Call::Hydrate(doc) => Answer::Hydrate(hive.hydrate(doc).await),
         // a preparation is named by the call that made it
-        Call::Encrypt { doc, change } => Answer::Encrypt(hive.encrypt(id, doc, change).await),
+        Call::Encrypt { doc, payload } => {
+            let (head, parents, bytes) = codec::decode_plain(payload);
+            Answer::Encrypt(hive.encrypt(id, doc, head, &parents, &bytes).await)
+        }
         Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Begin => Answer::Begin(hive.begin().await),
@@ -578,6 +663,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     names: Names,
     principals: BTreeMap<SessionId, Identifier>,
     waiters: BTreeMap<u64, Waiter>,
+    /// What each encryption left for its commit, by preparation token, from the call that made it
+    /// until the answer that carries it to the asker.
+    held: BTreeMap<u64, Held>,
     /// The names the loop gives the callers' requests and tickets. The machine's own call ids
     /// are a separate space.
     next_ask: u64,
@@ -643,12 +731,14 @@ where
             Input::PrepareEncrypt {
                 asker,
                 doc,
-                change,
+                plain,
                 reply,
             } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Encrypt(reply));
-                self.machine.prepare_encrypt(asker, call, doc, change);
+                // the machine carries the request as the opaque bytes it is told to encrypt
+                self.machine
+                    .prepare_encrypt(asker, call, doc, codec::encode_plain(plain));
             }
             Input::Decrypt {
                 asker,
@@ -661,12 +751,6 @@ where
                 self.machine.decrypt(asker, call, doc, payload);
             }
             Input::Settle { token, applied } => self.machine.settle_encrypt(token, applied),
-            Input::Rows { token, reply } => {
-                // a caller that stopped waiting has no use for the rows
-                if reply.send(self.hive.rows(token)).is_err() {
-                    tracing::debug!(token, "the caller dropped its request for rows");
-                }
-            }
             Input::Locked { op, reply } => {
                 let ticket = self.ask();
                 self.waiters.insert(ticket, Waiter::Locked(reply));
@@ -693,11 +777,18 @@ where
                 self.machine.hydrated(call, ended);
             }
             Answer::Encrypt(result) => {
+                // the machine's token for the preparation is this call's id
+                let result = result.map(|(prepared, held)| {
+                    self.held.insert(call, held);
+                    prepared
+                });
                 let ended = self.ended(result);
                 self.machine.encrypted(call, ended);
             }
             Answer::Decrypt(result) => {
-                let ended = self.ended(result);
+                // the machine's answer carries the plaintext, so whether there was a key travels
+                // inside it
+                let ended = self.ended(result.map(codec::encode_decrypted));
                 self.machine.decrypted(call, ended);
             }
             Answer::Apply(result) => {
@@ -771,7 +862,7 @@ where
                         call,
                         Call::Encrypt {
                             doc: self.names.keyhive(doc),
-                            change,
+                            payload: change,
                         },
                     ),
                     Command::Decrypt { call, doc, payload } => (
@@ -850,16 +941,27 @@ where
                         let Some(Waiter::Encrypt(reply)) = self.waiters.remove(&call) else {
                             panic!("an encryption is answered to its asker");
                         };
-                        let token = match &outcome {
-                            Outcome::Done(change) => Some(change.token),
-                            _ => None,
+                        let answer = match outcome {
+                            Outcome::Done(change) => {
+                                let held = self
+                                    .held
+                                    .remove(&change.token)
+                                    .expect("an encryption that is done left its rows");
+                                Ok(crate::cipher::Prepared {
+                                    token: change.token,
+                                    ciphertext: change.ciphertext,
+                                    epoch: change.epoch,
+                                    pcs_update_hash: held.pcs_update_hash,
+                                    rows: held.rows,
+                                })
+                            }
+                            Outcome::Failed => Err(crate::cipher::Refused),
+                            other => panic!("an encryption is done or failed: {other:?}"),
                         };
                         // The asker dropped its future (it was cancelled): a preparation nobody
                         // will commit is dropped, and nothing else is owed.
-                        if reply.send(outcome).is_err()
-                            && let Some(token) = token
-                        {
-                            self.machine.settle_encrypt(token, false);
+                        if let Err(Ok(prepared)) = reply.send(answer) {
+                            self.machine.settle_encrypt(prepared.token, false);
                         }
                         continue;
                     }
@@ -867,8 +969,13 @@ where
                         let Some(Waiter::Decrypt(reply)) = self.waiters.remove(&call) else {
                             panic!("a decryption is answered to its asker");
                         };
+                        let answer = match outcome {
+                            Outcome::Done(payload) => Ok(codec::decode_decrypted(payload)),
+                            Outcome::Failed => Err(crate::cipher::Refused),
+                            other => panic!("a decryption is done or failed: {other:?}"),
+                        };
                         // a dropped asker has no use for the plaintext
-                        if reply.send(outcome).is_err() {
+                        if reply.send(answer).is_err() {
                             tracing::debug!(call, "the asker dropped its decryption");
                         }
                         continue;

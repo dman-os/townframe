@@ -126,9 +126,22 @@ pub struct Partitions {
 
 /// A preparation that has not settled.
 struct Preparation {
-    doc: DocumentId,
     content: PreparedContent<Ref>,
-    content_ref: Ref,
+}
+
+/// What an encryption leaves for the commit that carries it, beside the machine's [`Prepared`]:
+/// the keyhive rows, and the hash of the PCS update (the CGKA operation that generated the group
+/// secret the content was encrypted under), which indexes the stored blob.
+pub(crate) struct Held {
+    pub rows: KeyhiveRows<Ref>,
+    pub pcs_update_hash: [u8; 32],
+}
+
+/// A decryption keyhive answered. A key that has not arrived is an answer, not a failure: it is
+/// how a document learns that it must park.
+pub(crate) enum Decrypted {
+    Plain(Vec<u8>),
+    NoKey,
 }
 
 /// Which keyhive events the driver can still be asked about, by the name the machine knows them
@@ -337,23 +350,23 @@ where
         self.keyhive().hydrate(doc).await.map_err(hydrate_fault)
     }
 
-    /// Prepare `change`, an automerge change, as the content of `doc`. Its content reference is
-    /// the change's hash and its predecessors are the change's dependencies.
+    /// Prepare `bytes` as the content of `doc` under the content reference `head`, with
+    /// `parents` as its predecessors. The caller chooses both (they are the sedimentree commit's
+    /// id and causal parents), so a later write that names this content as a predecessor finds
+    /// the key stored for exactly that reference.
     pub(crate) async fn encrypt(
         &self,
         token: u64,
         doc: DocumentId,
-        change: Vec<u8>,
-    ) -> Result<Prepared, Fail> {
+        head: Ref,
+        parents: &[Ref],
+        bytes: &[u8],
+    ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
-        let change = automerge::Change::from_bytes(change)
-            .expect("the document machine hands over a valid automerge change");
-        let content_ref: Ref = change.hash().0;
-        let preds: Vec<Ref> = change.deps().iter().map(|dep| dep.0).collect();
         let keyhive = self.keyhive();
         let content = keyhive
-            .prepare_encrypt_content(doc, &content_ref, &preds, change.raw_bytes())
+            .prepare_encrypt_content(doc, &head, parents, bytes)
             .await
             .map_err(|error| match error {
                 EncryptContentError::Hydrate(error) => hydrate_fault(error),
@@ -366,10 +379,28 @@ where
         // written: the epoch is what the store holds of the document's CGKA operations, which is
         // what the memory this encryption used was built from.
         let epoch = self.epoch(doc).await?;
-        let ciphertext = content.encrypted_content().encode().into_bytes();
+        let encrypted = content.encrypted_content();
+        let ciphertext = encrypted.encode().into_bytes();
+        let pcs_update_hash = *encrypted.group_secret_origin_hash.raw.as_bytes();
         let mut ops: Vec<&Verified<CgkaOperation>> = Vec::new();
         ops.extend(content.preliminary().cgka_ops.iter().map(|op| op.as_ref()));
         ops.extend(content.rotation().map(|(op, _)| op));
+        // The rows the commit carries for the encryption: the content key, and what the
+        // preparation issued before it (a rotation's leaf key and operation, the operations it
+        // had to catch up on).
+        let mut rows = KeyhiveRows::default();
+        rows.key_pairs
+            .extend(content.preliminary().key_pairs.iter().cloned());
+        let mut cgka: Vec<Arc<Verified<CgkaOperation>>> = content.preliminary().cgka_ops.clone();
+        if let Some((op, key_pair)) = content.rotation() {
+            rows.key_pairs.push(key_pair);
+            cgka.push(Arc::new(op.clone()));
+        }
+        if !cgka.is_empty() {
+            rows.cgka_ops.push((doc, cgka));
+        }
+        rows.content_keys
+            .push((doc, head, content.application_secret_key()));
         let mut state = self.state.lock().expect("never held across a panic");
         let events = ops
             .into_iter()
@@ -379,46 +410,18 @@ where
                     .register(DocumentId::from(op.payload().doc_id).into())
             })
             .collect();
-        state.prepared.insert(
-            token,
-            Preparation {
-                doc,
-                content,
-                content_ref,
+        state.prepared.insert(token, Preparation { content });
+        Ok((
+            Prepared {
+                ciphertext,
+                events,
+                epoch,
             },
-        );
-        Ok(Prepared {
-            ciphertext,
-            events,
-            epoch,
-        })
-    }
-
-    /// The rows an encryption's commit carries for it, for the plan that commits it.
-    pub(crate) fn rows(&self, token: u64) -> KeyhiveRows<Ref> {
-        let state = self.state.lock().expect("never held across a panic");
-        let prepared = state
-            .prepared
-            .get(&token)
-            .expect("rows are asked for a preparation that is held");
-        let mut rows = KeyhiveRows::default();
-        let content = &prepared.content;
-        rows.key_pairs
-            .extend(content.preliminary().key_pairs.iter().cloned());
-        let mut cgka: Vec<Arc<Verified<CgkaOperation>>> = content.preliminary().cgka_ops.clone();
-        if let Some((op, key_pair)) = content.rotation() {
-            rows.key_pairs.push(key_pair);
-            cgka.push(Arc::new(op.clone()));
-        }
-        if !cgka.is_empty() {
-            rows.cgka_ops.push((prepared.doc, cgka));
-        }
-        rows.content_keys.push((
-            prepared.doc,
-            prepared.content_ref,
-            content.application_secret_key(),
-        ));
-        rows
+            Held {
+                rows,
+                pcs_update_hash,
+            },
+        ))
     }
 
     /// Apply a preparation whose commit landed. Refused if the document's CGKA group changed
@@ -454,27 +457,35 @@ where
 
     /// Decrypt `payload`, an encoded ciphertext, of `doc`. A key that had to be derived is kept
     /// in the store: it is the only way to name this content as a predecessor of a later write.
-    pub(crate) async fn decrypt(&self, doc: DocumentId, payload: Vec<u8>) -> Result<Vec<u8>, Fail> {
+    /// Keyhive not having the key is [`Decrypted::NoKey`]; ciphertext it rejects for any other
+    /// reason is refused.
+    pub(crate) async fn decrypt(
+        &self,
+        doc: DocumentId,
+        payload: Vec<u8>,
+    ) -> Result<Decrypted, Fail> {
         let _call = self.shared();
         self.note("decrypt");
         let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&payload) else {
             return Err(Fail::Refused);
         };
-        let (envelope, key) = self
+        let (envelope, key) = match self
             .keyhive()
             .try_decrypt_content_keyed(doc, &encrypted)
             .await
-            .map_err(|error| match error {
-                DecryptError::Store(message) | DecryptError::KeylineStorage(message) => {
-                    Fail::Store(message.into())
-                }
-                _ => Fail::Refused,
-            })?;
+        {
+            Ok(opened) => opened,
+            Err(DecryptError::KeyNotFound) => return Ok(Decrypted::NoKey),
+            Err(DecryptError::Store(message) | DecryptError::KeylineStorage(message)) => {
+                return Err(Fail::Store(message.into()));
+            }
+            Err(_) => return Err(Fail::Refused),
+        };
         let cached = self.cached_key(doc, &encrypted.content_ref).await?;
         if !cached {
             self.store_key(doc, &encrypted.content_ref, &key).await?;
         }
-        Ok(envelope.plaintext)
+        Ok(Decrypted::Plain(envelope.plaintext))
     }
 
     pub(crate) async fn evict(&self, doc: DocumentId) {

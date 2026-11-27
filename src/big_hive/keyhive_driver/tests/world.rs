@@ -23,8 +23,10 @@ use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use nonempty::nonempty;
 use rand08::rngs::OsRng;
+use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 
+use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::keyhive_boundary::Config as BoundaryConfig;
 use crate::keyhive_driver::Exit;
@@ -238,17 +240,26 @@ impl Author {
         Self(automerge::AutoCommit::new())
     }
 
-    /// The next change: it sets `key` and depends on the one before.
-    pub(super) fn change(&mut self, key: &str) -> Vec<u8> {
+    /// The next change, as a commit to encrypt: it sets `key` and depends on the one before, which
+    /// are its content reference and its predecessors.
+    pub(super) fn change(&mut self, key: &str) -> Plain {
         use automerge::transaction::Transactable;
         self.0
             .put(automerge::ROOT, key, 1_i64)
             .expect("the author writes");
         self.0.commit();
-        self.0
+        let change = self
+            .0
             .get_last_local_change()
-            .expect("the change just made")
-            .raw_bytes()
-            .to_vec()
+            .expect("the change just made");
+        Plain {
+            head: CommitId::new(change.hash().0),
+            parents: change
+                .deps()
+                .iter()
+                .map(|dep| CommitId::new(dep.0))
+                .collect(),
+            bytes: change.raw_bytes().to_vec(),
+        }
     }
 }
