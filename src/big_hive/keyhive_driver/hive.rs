@@ -1341,13 +1341,13 @@ where
     }
 
     /// The named documents whose readers an operation concerning `subjects` can change. A subject
-    /// that is a named document affects it with no query; any other subject (a group) is probed
-    /// against each named document, which costs a query each, so an operation that concerns only
-    /// documents queries nothing here.
+    /// that is a named document affects it with no query, and every subject is probed against each
+    /// other named document (a group may govern it, a document may be its coparent), which costs a
+    /// query each.
     async fn affected(
         &self,
         named: &BTreeMap<DocId, DocumentId>,
-        mut subjects: BTreeSet<Identifier>,
+        subjects: BTreeSet<Identifier>,
     ) -> Result<BTreeSet<DocumentId>, Fail> {
         let mut affected = BTreeSet::new();
         // Every subject an operation concerns has its membership mirrored into the part store, named
@@ -1357,12 +1357,18 @@ where
         // nothing publishes a frontier for.
         affected.extend(subjects.iter().map(|subject| DocumentId::from(*subject)));
         for doc in named.values() {
-            if subjects.remove(&Identifier::from(*doc)) {
+            if subjects.contains(&Identifier::from(*doc)) {
                 affected.insert(*doc);
             }
         }
+        // A subject that is a document can be a member of other documents (a coparent of one it
+        // was named at founding): whoever it admits then reads those too, so the other named
+        // documents are probed against it like against a group.
         if !subjects.is_empty() {
             for doc in named.values() {
+                if affected.contains(doc) {
+                    continue;
+                }
                 for subject in &subjects {
                     let standing = Keyline::<Sendable>::positive_power(
                         &self.routed_keyline,
