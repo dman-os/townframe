@@ -153,6 +153,7 @@ pub struct Config {
 
 /// What the node knows about its documents that the hive's storage does not: whether it can read
 /// one. Which document a feed row's tree is comes from the [`Directory`] it extends.
+/// [`KeylineCatalog`](super::catalog::KeylineCatalog) is the production one.
 pub trait Catalog: Directory {
     /// Whether this node can read each document now, in the order asked (the keyhive's answer).
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;

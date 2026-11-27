@@ -1,0 +1,131 @@
+//! [`KeylineCatalog`]: the production [`Catalog`]. What the Hub asks of it is whether this node
+//! can read a document, and the answer is read from the hive's Keyline; it also names every
+//! document it is asked about to the keyhive driver, which is what makes the driver's epoch
+//! moves exact.
+//!
+//! # Readable
+//!
+//! "We can read document D" means our identity's **effective power** over D's keyhive document is
+//! at least `Read` ([`Power::is_reader`]), asked of the committed Keyline.
+//!
+//! - `effective_power`, not `positive_power`. Readability gates hydration, and a revocation must
+//!   stop it: a revoked reader still holds its `positive_power` forever (that query ignores every
+//!   revocation, which is what makes it safe for decisions that must never be undone, such as
+//!   which events a session may be told). Hydrating a document we were revoked from would only
+//!   park it for a key that never comes. Serving a tree uses `effective_power` for the same
+//!   reason ([`KeylinePolicy`](crate::sync::KeylinePolicy)), and the two agree on the revocation
+//!   side. They differ on the level: serving needs `Relay` (ciphertext may travel), reading needs
+//!   `Read`, because a `Relay` member can hold the tree and cannot decrypt it, so a Document
+//!   started for it could only park.
+//! - It is a read of committed state, so it never sees an operation that may still roll back. The
+//!   keyhive driver commits a locked operation and only then reports the documents it moved, so
+//!   what is read in answer is at least as new as that commit.
+//!
+//! The batch is one [`SqliteKeyline::effective_powers`] call: one read snapshot however many
+//! documents, and every answer of the same version of the set.
+//!
+//! # Naming
+//!
+//! The keyhive driver reports an epoch move only for a document it has been told the identity of
+//! ([`Handle::name_doc`]), and it must be told before the hub reads the document's readability,
+//! or a commit between the read and the naming would move the document unreported and leave a
+//! stale "unreadable" in the Hub. The Hub learns of a document only through this catalog: the
+//! change feed reads [`Catalog::readable`] for each tree it has not settled before the document
+//! is considered, and an epoch move reads it for the documents the move names. So naming here,
+//! before the Keyline read and waiting for the driver's acknowledgement, covers every document
+//! whose tree the hive learns, however it learned it (a local commit, a sync ingest, a document
+//! keyhive already knew when the tree arrived). A document keyhive knows but whose tree has not
+//! arrived is not named and needs no move: when its tree arrives the feed names it and reads
+//! readability from the committed state, which already includes the grant.
+//!
+//! A document is named once per catalog (the set it remembers), so a steady state costs no
+//! channel round trip.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use keyhive_core::content::heads::ContentHeads;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::SqliteDb;
+
+use super::driver::Catalog;
+use crate::coordinator::DocId;
+use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::Ref;
+use crate::translate::Directory;
+use crate::translate::DocNames;
+
+/// The [`Catalog`] over the hive's Keyline and keyhive driver. `N` is the hive's [`Directory`],
+/// which this catalog extends. See the [module docs](self).
+pub struct KeylineCatalog<N, D: SqliteDb> {
+    docs: N,
+    /// A read-only handle on the committed Keyline (a `SqliteKeyline::new` on the hive's
+    /// database), not the keyhive driver's routed one.
+    keyline: SqliteKeyline<ContentHeads<Ref>, D>,
+    keyhive: Handle,
+    /// Our identity, as Keyline names it.
+    us: Identifier,
+    named: Mutex<BTreeSet<DocId>>,
+}
+
+impl<N, D: SqliteDb> KeylineCatalog<N, D> {
+    pub fn new(
+        docs: N,
+        keyline: SqliteKeyline<ContentHeads<Ref>, D>,
+        keyhive: Handle,
+        us: Identifier,
+    ) -> Self {
+        Self {
+            docs,
+            keyline,
+            keyhive,
+            us,
+            named: Mutex::default(),
+        }
+    }
+}
+
+impl<N: Directory, D: SqliteDb> Directory for KeylineCatalog<N, D> {
+    fn names(&self, doc: DocId) -> DocNames {
+        self.docs.names(doc)
+    }
+
+    fn doc_of(&self, tree: sedimentree_core::id::SedimentreeId) -> Option<DocId> {
+        self.docs.doc_of(tree)
+    }
+}
+
+impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
+    async fn readable(&self, docs: &[DocId]) -> Vec<bool> {
+        let unnamed: BTreeSet<DocId> = {
+            let named = self.named.lock().expect("never held across a panic");
+            docs.iter()
+                .copied()
+                .filter(|doc| !named.contains(doc))
+                .collect()
+        };
+        for doc in &unnamed {
+            self.keyhive
+                .name_doc(*doc, self.docs.names(*doc).keyhive)
+                .await;
+        }
+        self.named
+            .lock()
+            .expect("never held across a panic")
+            .extend(unnamed);
+        let subjects: Vec<Identifier> = docs
+            .iter()
+            .map(|doc| self.docs.names(*doc).keyhive.into())
+            .collect();
+        // a store failure is a trap, as everywhere else in the hive
+        self.keyline
+            .effective_powers(self.us, &subjects)
+            .await
+            .expect("Keyline answers an effective power")
+            .into_iter()
+            .map(|power| power.is_some_and(Power::is_reader))
+            .collect()
+    }
+}
