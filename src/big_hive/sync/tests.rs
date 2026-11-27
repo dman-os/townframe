@@ -31,28 +31,11 @@ use big_automata::okv::Selector;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
-use big_automata::replay::responder::Responder;
-use big_automata::replay::server::ReplayServer;
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::SessionPage;
-use big_automata::replay::wire::SessionUpdated;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
-use big_automata::sync::rpc::BigSyncRpcClient;
-use big_automata::sync::rpc::BigSyncRpcResult;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsResponse;
-use big_automata::sync::rpc::responder::RpcResponder;
-use big_automata::sync::rpc::summary::PartSummariesError;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
-use big_automata::sync::rpc::summary::PartSummariesResponse;
+use big_automata::sync::rpc::in_process::InProcessClient;
+use big_automata::sync::rpc::in_process::InProcessServer;
 use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
@@ -169,105 +152,12 @@ impl Pull for Probe {
     }
 }
 
-/// A hive's serving half, which a peer's driver calls in process.
-struct Serving {
-    store: SqlitePartStore<Database>,
-    rpc: RpcResponder<SqlitePartStore<Database>>,
-    server: Mutex<ReplayServer>,
-}
+/// A hive's serving half, which a peer's driver calls in process: the real responders over the
+/// hive's part store.
+type Serving = InProcessServer<SqlitePartStore<Database>, RuntimeTimer>;
 
-/// A driver's connection to a hive: the real responders, called in process, as `reader`.
-#[derive(Clone)]
-struct Wire {
-    serving: Arc<Serving>,
-    reader: PeerKey,
-}
-
-impl BigSyncRpcClient for Wire {
-    async fn part_summaries(
-        &self,
-        req: PartSummariesRequest,
-    ) -> BigSyncRpcResult<Result<PartSummariesResponse, PartSummariesError>> {
-        Ok(self
-            .serving
-            .rpc
-            .part_summaries(&self.reader, req)
-            .await
-            .expect("store"))
-    }
-
-    async fn update_replay_session(
-        &self,
-        req: UpdateSession,
-    ) -> BigSyncRpcResult<Result<SessionUpdated, SessionError>> {
-        let mut responder = Responder::new(self.serving.store.clone(), RuntimeTimer);
-        let admits = responder
-            .admission(&self.reader, &req)
-            .await
-            .expect("store");
-        Ok(self.serving.server.lock().unwrap().update(
-            &self.reader,
-            &req,
-            web_time::Instant::now(),
-            admits,
-        ))
-    }
-
-    async fn page_replay_session(
-        &self,
-        req: PageSession,
-    ) -> BigSyncRpcResult<Result<SessionPage, SessionError>> {
-        let mut responder = Responder::new(self.serving.store.clone(), RuntimeTimer);
-        Ok(responder
-            .page(&self.reader, |round| {
-                self.serving.server.lock().unwrap().resolve_round(
-                    &self.reader,
-                    &req,
-                    web_time::Instant::now(),
-                    round,
-                )
-            })
-            .await
-            .expect("store")
-            .cloned())
-    }
-
-    async fn close_replay_session(
-        &self,
-        req: CloseSession,
-    ) -> BigSyncRpcResult<Result<(), SessionError>> {
-        self.serving
-            .server
-            .lock()
-            .unwrap()
-            .close(&self.reader, &req);
-        Ok(Ok(()))
-    }
-
-    async fn get_changed_buckets(
-        &self,
-        req: GetChangedBucketsRequest,
-    ) -> BigSyncRpcResult<Result<GetChangedBucketsResponse, BucketsError>> {
-        Ok(self
-            .serving
-            .rpc
-            .changed_buckets(&self.reader, req)
-            .await
-            .expect("store"))
-    }
-
-    async fn leaf_buckets(
-        &self,
-        req: LeafBucketsRequest,
-    ) -> BigSyncRpcResult<Result<LeafBucketsResponse, BucketsError>> {
-        Ok(self
-            .serving
-            .rpc
-            .leaf_buckets(&self.reader, req)
-            .await
-            .expect("store"))
-    }
-}
+/// A driver's connection to a hive's serving half.
+type Wire = InProcessClient<SqlitePartStore<Database>, RuntimeTimer>;
 
 type SessionOf = fn(&PeerKey) -> Option<Session>;
 type HiveBackend = HiveSync<Database, Probe, Docs>;
@@ -365,11 +255,7 @@ impl Hive {
             path,
             peer_id,
             key: peer_key(peer_id),
-            serving: Arc::new(Serving {
-                rpc: RpcResponder::new(parts.clone()),
-                store: parts.clone(),
-                server: Mutex::default(),
-            }),
+            serving: Arc::new(Serving::new(parts.clone(), RuntimeTimer)),
             db,
             trees,
             parts,
@@ -417,10 +303,11 @@ impl Hive {
             self.parts.clone(),
         );
         self.tasks.push(tokio::spawn(driver_loop));
-        driver.connect(Wire {
-            serving: Arc::clone(&source.serving),
-            reader: self.key.clone(),
-        });
+        driver.connect(Wire::new(
+            Arc::clone(&source.serving),
+            self.key.clone(),
+            Arc::new(web_time::Instant::now),
+        ));
         driver
             .update_routes(RouteUpdate {
                 added_parts: vec![group()],
