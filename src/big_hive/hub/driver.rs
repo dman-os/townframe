@@ -72,14 +72,19 @@
 //! stopped every Document, so [`HubHandle::drain`] is the shutdown: handles dropped before it
 //! panic the loop, because Documents still running would report to a Hub that is gone.
 //!
+//! # Keyhive epoch moves
+//!
+//! [`HubHandle::epoch_moved`] takes the documents whose keyhive epoch or readers moved, which the
+//! keyhive driver reports as [`Notice::EpochMoved`](crate::keyhive_driver::Notice) when a locked
+//! operation commits; the composition forwards the list (see the Hub's module docs, "Where epoch
+//! moves come from"). The loop handles it inline, between steps: it reads the frontier revisions
+//! (before the trees, so a frontier can only be older), the tree revisions and [`Catalog::readable`]
+//! for the documents, hands the Hub one [`EpochMove`] each, and only then takes the next input. So
+//! moves reach the Hub in the order keyhive committed them, and what is read is at least as new as
+//! the commit that moved it.
+//!
 //! # Not wired
 //!
-//! - **Keyhive epoch moves.** [`HubHandle::epoch_moved`] feeds [`Hub::epoch_moved`], but nothing
-//!   calls it: the keyhive driver's only report to the Hub is
-//!   [`Notice::Notify`](crate::keyhive_driver::Notice), the events a session may be told, and
-//!   it reports no document's key epoch or readability. An epoch move needs the affected
-//!   documents with their readability and their tree and frontier revisions, which the locked
-//!   operation already computes (the documents whose readers changed).
 //! - **Sessions and rounds over a real network.** [`Network`] and [`Rounds`] are traits with fakes
 //!   in the tests; the peering inputs ([`Peering`]) are the Hub's, and the caller that knows the
 //!   peers (Keyline's standing, the connections) sends them.
@@ -282,7 +287,7 @@ enum Input<O, P, L> {
         reply: oneshot::Sender<Result<(), Draining>>,
     },
     Release(DocId),
-    Epoch(EpochMove),
+    Epoch(Vec<DocId>),
     Peering(Peering<P, L>),
     Reconcile {
         peer: P,
@@ -496,10 +501,12 @@ impl<O, P, L> HubHandle<O, P, L> {
         Ok(answer)
     }
 
-    /// The keyhive epoch of a document moved (see [`EpochMove`]). The keyhive driver does not
-    /// report these yet, so nothing in this crate calls it.
-    pub fn epoch_moved(&self, moved: EpochMove) {
-        self.send(Input::Epoch(moved));
+    /// The keyhive epoch or readers of these documents moved (the keyhive driver's
+    /// [`Notice::EpochMoved`](crate::keyhive_driver::Notice), which the composition forwards here).
+    /// The loop reads where each stands (readability, tree and frontier revisions) and gives the
+    /// Hub an [`EpochMove`] each.
+    pub fn epoch_moved(&self, docs: Vec<DocId>) {
+        self.send(Input::Epoch(docs));
     }
 
     pub fn peering(&self, input: Peering<P, L>) {
@@ -785,7 +792,7 @@ where
                 .await
             {
                 Event::Done(done) => self.feed_done(now, done),
-                Event::Input(Some(input)) => self.input(input),
+                Event::Input(Some(input)) => self.input(input).await,
                 Event::Input(None) => break,
                 Event::Extra(report) => {
                     let (doc, generation, report) = report.expect("the loop holds a sender");
@@ -803,7 +810,7 @@ where
         );
     }
 
-    fn input(&mut self, input: Input<O, P, L>) {
+    async fn input(&mut self, input: Input<O, P, L>) {
         match input {
             Input::Demand { doc, reply } => match self.hub.demand(doc) {
                 Ok(()) => self.serving.push((doc, reply)),
@@ -821,7 +828,11 @@ where
                 }
             }
             Input::Release(doc) => self.hub.interest_released(doc),
-            Input::Epoch(moved) => self.hub.epoch_moved(moved),
+            Input::Epoch(docs) => {
+                for moved in self.epoch_moves(docs).await {
+                    self.hub.epoch_moved(moved);
+                }
+            }
             Input::Peering(peering) => match peering {
                 Peering::Connected {
                     peer,
@@ -851,6 +862,34 @@ where
                 }
             }
         }
+    }
+
+    /// Where each of `docs` stands now, as the Hub's [`EpochMove`]s. Read inline, in the order the
+    /// moves arrived, so a later move never lands before an earlier one.
+    async fn epoch_moves(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
+        // the frontier before the tree, so it can only be older than the tree
+        let frontier_revs = self.backend.frontier_revs(&docs).await;
+        assert_eq!(
+            frontier_revs.len(),
+            docs.len(),
+            "one answer per document asked"
+        );
+        let mut tree_revs = Vec::with_capacity(docs.len());
+        for doc in &docs {
+            tree_revs.push(self.backend.tree_rev(*doc).await);
+        }
+        let readable = self.catalog.readable(&docs).await;
+        assert_eq!(readable.len(), docs.len(), "one answer per document asked");
+        docs.into_iter()
+            .zip(readable)
+            .zip(tree_revs.into_iter().zip(frontier_revs))
+            .map(|((doc, readable), (tree_rev, frontier_rev))| EpochMove {
+                doc,
+                readable,
+                tree_rev,
+                frontier_rev,
+            })
+            .collect()
     }
 
     /// Hand each demand a handle once its document has a machine that serves, and release the
