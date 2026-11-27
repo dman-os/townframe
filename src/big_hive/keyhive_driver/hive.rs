@@ -1,0 +1,1117 @@
+//! The keyhive instance and everything the driver does to it and its stores. The loop in
+//! [`super`] decides which of these to call and when; nothing here knows about the machine.
+//!
+//! Every method answers `Result<_, Fail>`: [`Fail::Refused`] is keyhive's own rule saying no and
+//! leaves the store fine, [`Fail::Store`] is a store failure that is not contention. Contention
+//! (`SQLITE_BUSY` that survived the busy timeout) panics where it is seen, because with one
+//! writer process it means a second writer exists.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+use std::error::Error;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use beekem::operation::CgkaChange;
+use beekem::operation::CgkaOperation;
+use big_automata::ObjKey;
+use big_automata::PartKey;
+use big_automata::part_store::PartStoreWrite;
+use big_automata_sqlite::SqlitePartStore;
+use big_automata_sqlite::SqlitePartTx;
+use future_form::Sendable;
+use keyhive_codec::traits::Decode;
+use keyhive_codec::traits::Encode;
+use keyhive_content::encrypted::EncryptedContent;
+use keyhive_content::store::memory::MemoryCiphertextStore;
+use keyhive_core::certificate::decode_stored;
+use keyhive_core::content::heads::ContentHeads;
+use keyhive_core::event::Event;
+use keyhive_core::event::static_event::StaticEvent;
+use keyhive_core::keyhive::EncryptContentError;
+use keyhive_core::keyhive::Keyhive;
+use keyhive_core::keyhive::PreparedContent;
+use keyhive_core::listener::deque::Deque;
+use keyhive_core::principal::document::DecryptError;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_core::principal::individual::op::KeyOp;
+use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_core::store::HydrateError;
+use keyhive_crypto::digest::Digest;
+use keyhive_crypto::identifier::Identifier;
+use keyhive_crypto::share_key::ShareKey;
+use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::verified::Verified;
+use keyhive_sqlite::KekSource;
+use keyhive_sqlite::SqliteKeyhiveStore;
+use keyline::certificate::Certificate;
+use keyline::certificate::CertificateId;
+use keyline::contract::Keyline;
+use keyline::delegation::Delegation;
+use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::SharedTx;
+use sqlite_rs::SqlError;
+use sqlite_rs::SqliteDb;
+
+use super::Ref;
+use super::codec;
+use super::codec::Membership;
+use crate::coordinator::DocId;
+use crate::document::Epoch;
+use crate::executor::KeyhiveRows;
+use crate::executor::PartRows;
+use crate::keyhive_boundary::EventId;
+use crate::keyhive_boundary::LockedOp;
+use crate::keyhive_boundary::Prepared;
+use crate::keyhive_boundary::Report;
+use crate::keyhive_boundary::SessionId;
+
+type Kh<D, S, R> = Keyhive<
+    Sendable,
+    S,
+    Ref,
+    Vec<u8>,
+    MemoryCiphertextStore<Ref, Vec<u8>>,
+    Deque<Ref>,
+    R,
+    SqliteKeyline<ContentHeads<Ref>, D>,
+    SqliteKeyhiveStore<Ref, D>,
+>;
+
+/// Why a call did not produce its answer.
+#[derive(Debug)]
+pub(crate) enum Fail {
+    /// Keyhive's own rules said no. The store is fine.
+    Refused,
+    /// The store failed for a reason other than contention.
+    Store(Box<dyn Error + Send + Sync>),
+}
+
+/// A store failure, after checking it is not contention.
+pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
+    let error = error.into();
+    let mut link: Option<&(dyn Error + 'static)> = Some(&*error);
+    while let Some(link_error) = link {
+        assert!(
+            !matches!(
+                link_error.downcast_ref::<SqlError>(),
+                Some(SqlError::Busy(_))
+            ),
+            "write contention: a second writer exists on the hive's database: {error}"
+        );
+        link = link_error.source();
+    }
+    Fail::Store(error)
+}
+
+fn hydrate_fault(error: HydrateError) -> Fail {
+    match error {
+        HydrateError::Store(inner) | HydrateError::Keyline(inner) => fault(inner),
+    }
+}
+
+/// How the part store names a document's frontier object and a principal's group part. The key
+/// scheme is the embedder's; the driver only computes who gained or lost the document.
+#[derive(Clone, Copy)]
+pub struct Partitions {
+    pub object: fn(DocumentId) -> ObjKey,
+    pub part: fn(Identifier) -> PartKey,
+}
+
+/// A preparation that has not settled.
+struct Preparation {
+    doc: DocumentId,
+    content: PreparedContent<Ref>,
+    content_ref: Ref,
+}
+
+/// Which keyhive events the driver can still be asked about, by the name the machine knows them
+/// by: the resource each concerns, which is what eligibility is decided on. Bounded: past
+/// `cap` the oldest are forgotten, and a session asked about one is not told (it learns by the
+/// hub's keyhive round).
+struct Events {
+    next: EventId,
+    subjects: BTreeMap<EventId, Identifier>,
+    order: VecDeque<EventId>,
+    cap: usize,
+}
+
+impl Events {
+    fn register(&mut self, subject: Identifier) -> EventId {
+        self.next += 1;
+        let id = self.next;
+        self.subjects.insert(id, subject);
+        self.order.push_back(id);
+        while self.order.len() > self.cap {
+            let oldest = self.order.pop_front().expect("over the cap, so not empty");
+            self.subjects.remove(&oldest);
+        }
+        id
+    }
+}
+
+/// What a locked operation has written and not yet committed.
+struct Locked<D: SqliteDb> {
+    tx: SqlitePartTx<D>,
+    /// What the persisted sets become when the commit lands.
+    key_pairs: BTreeSet<ShareKey>,
+    pending: HashSet<Digest<StaticEvent<Ref>>>,
+}
+
+struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
+    keyhive: Kh<D, S, R>,
+    capture: Deque<Ref>,
+    prepared: BTreeMap<u64, Preparation>,
+    /// The key pairs and waiting events the store holds, so a locked operation writes only what
+    /// is new.
+    persisted_keys: BTreeSet<ShareKey>,
+    persisted_pending: HashSet<Digest<StaticEvent<Ref>>>,
+    events: Events,
+    locked: Option<Locked<D>>,
+}
+
+/// The one keyhive instance of the hive, its stores, and the bookkeeping around them.
+pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
+    /// The stores the driver itself reads committed state through: epochs, eligibility.
+    keyline: SqliteKeyline<ContentHeads<Ref>, D>,
+    store: SqliteKeyhiveStore<Ref, D>,
+    /// The handles the keyhive instance holds. While a locked operation runs they read and write
+    /// through its transaction.
+    routed_keyline: SqliteKeyline<ContentHeads<Ref>, D>,
+    routed_store: SqliteKeyhiveStore<Ref, D>,
+    db: D,
+    parts: SqlitePartStore<D>,
+    shared: SharedTx<D::Write>,
+    signer: S,
+    make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+    partitions: Partitions,
+    state: Mutex<State<D, S, R>>,
+    /// Keyhive calls of the shared kind in flight, and whether the exclusive lock is held: the
+    /// machine promises these never overlap, and the driver checks the promise.
+    pub(crate) shared_calls: AtomicUsize,
+    exclusive: AtomicBool,
+    #[cfg(test)]
+    pub(crate) trace: Mutex<Vec<&'static str>>,
+    /// Makes every run refuse after it has written everything, to see what a refusal leaves.
+    #[cfg(test)]
+    pub(crate) refuse_runs: AtomicBool,
+}
+
+/// Counts a shared keyhive call while it runs.
+struct SharedCall<'a>(&'a AtomicUsize);
+
+impl Drop for SharedCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl<D, S, R> Hive<D, S, R>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+{
+    /// Open the instance over `db`, which holds the hive's identity.
+    pub(crate) async fn open(
+        db: D,
+        parts: SqlitePartStore<D>,
+        keks: impl KekSource,
+        signer: S,
+        make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+        partitions: Partitions,
+        event_memory: usize,
+    ) -> Result<Self, Fail> {
+        let keyline = SqliteKeyline::new(db.clone());
+        let store = SqliteKeyhiveStore::new(db.clone(), keks);
+        let shared = SharedTx::new();
+        let routed_keyline = keyline.routed(shared.clone());
+        let routed_store = store.routed(shared.clone());
+        let (keyhive, capture, persisted_keys, persisted_pending) =
+            Self::instance(&signer, &make_rng, &routed_keyline, &routed_store).await?;
+        Ok(Self {
+            keyline,
+            store,
+            routed_keyline,
+            routed_store,
+            db,
+            parts,
+            shared,
+            signer,
+            make_rng,
+            partitions,
+            state: Mutex::new(State {
+                keyhive,
+                capture,
+                prepared: BTreeMap::new(),
+                persisted_keys,
+                persisted_pending,
+                events: Events {
+                    next: 0,
+                    subjects: BTreeMap::new(),
+                    order: VecDeque::new(),
+                    cap: event_memory,
+                },
+                locked: None,
+            }),
+            shared_calls: AtomicUsize::new(0),
+            exclusive: AtomicBool::new(false),
+            #[cfg(test)]
+            trace: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            refuse_runs: AtomicBool::new(false),
+        })
+    }
+
+    /// A new keyhive instance, and what the store already holds of what locked operations write.
+    async fn instance(
+        signer: &S,
+        make_rng: &Arc<dyn Fn() -> R + Send + Sync>,
+        keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
+        store: &SqliteKeyhiveStore<Ref, D>,
+    ) -> Result<
+        (
+            Kh<D, S, R>,
+            Deque<Ref>,
+            BTreeSet<ShareKey>,
+            HashSet<Digest<StaticEvent<Ref>>>,
+        ),
+        Fail,
+    > {
+        let capture = Deque::new();
+        let keyhive = Keyhive::open(
+            signer.clone(),
+            MemoryCiphertextStore::new(),
+            capture.clone(),
+            keyline.clone(),
+            store.clone(),
+            make_rng(),
+        )
+        .await
+        .map_err(fault)?;
+        let persisted_keys = keyhive.identity().await.key_pairs.into_keys().collect();
+        let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
+        Ok((keyhive, capture, persisted_keys, persisted_pending))
+    }
+
+    fn keyhive(&self) -> Kh<D, S, R> {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .keyhive
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn note(&self, what: &'static str) {
+        self.trace
+            .lock()
+            .expect("never held across a panic")
+            .push(what);
+    }
+
+    #[cfg(not(test))]
+    fn note(&self, _what: &'static str) {}
+
+    /// A shared keyhive call is starting. Panics if the exclusive lock is held.
+    fn shared(&self) -> SharedCall<'_> {
+        assert!(
+            !self.exclusive.load(Ordering::SeqCst),
+            "a shared keyhive call started under the exclusive lock"
+        );
+        self.shared_calls.fetch_add(1, Ordering::SeqCst);
+        SharedCall(&self.shared_calls)
+    }
+
+    // ── the shared calls ────────────────────────────────────────────────────────────────────
+
+    pub(crate) async fn hydrate(&self, doc: DocumentId) -> Result<(), Fail> {
+        let _call = self.shared();
+        self.note("hydrate");
+        self.keyhive().hydrate(doc).await.map_err(hydrate_fault)
+    }
+
+    /// Prepare `change`, an automerge change, as the content of `doc`. Its content reference is
+    /// the change's hash and its predecessors are the change's dependencies.
+    pub(crate) async fn encrypt(
+        &self,
+        token: u64,
+        doc: DocumentId,
+        change: Vec<u8>,
+    ) -> Result<Prepared, Fail> {
+        let _call = self.shared();
+        self.note("encrypt");
+        let change = automerge::Change::from_bytes(change)
+            .expect("the document machine hands over a valid automerge change");
+        let content_ref: Ref = change.hash().0;
+        let preds: Vec<Ref> = change.deps().iter().map(|dep| dep.0).collect();
+        let keyhive = self.keyhive();
+        let content = keyhive
+            .prepare_encrypt_content(doc, &content_ref, &preds, change.raw_bytes())
+            .await
+            .map_err(|error| match error {
+                EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                error => {
+                    tracing::warn!(?error, "keyhive refused an encryption");
+                    Fail::Refused
+                }
+            })?;
+        // Read here, still under the shared lock and before any row of this preparation is
+        // written: the epoch is what the store holds of the document's CGKA operations, which is
+        // what the memory this encryption used was built from.
+        let epoch = self.epoch(doc).await?;
+        let ciphertext = content.encrypted_content().encode().into_bytes();
+        let mut ops: Vec<&Verified<CgkaOperation>> = Vec::new();
+        ops.extend(content.preliminary().cgka_ops.iter().map(|op| op.as_ref()));
+        ops.extend(content.rotation().map(|(op, _)| op));
+        let mut state = self.state.lock().expect("never held across a panic");
+        let events = ops
+            .into_iter()
+            .map(|op| {
+                state
+                    .events
+                    .register(DocumentId::from(op.payload().doc_id).into())
+            })
+            .collect();
+        state.prepared.insert(
+            token,
+            Preparation {
+                doc,
+                content,
+                content_ref,
+            },
+        );
+        Ok(Prepared {
+            ciphertext,
+            events,
+            epoch,
+        })
+    }
+
+    /// The rows an encryption's commit carries for it, for the plan that commits it.
+    pub(crate) fn rows(&self, token: u64) -> KeyhiveRows<Ref> {
+        let state = self.state.lock().expect("never held across a panic");
+        let prepared = state
+            .prepared
+            .get(&token)
+            .expect("rows are asked for a preparation that is held");
+        let mut rows = KeyhiveRows::default();
+        let content = &prepared.content;
+        rows.key_pairs
+            .extend(content.preliminary().key_pairs.iter().cloned());
+        let mut cgka: Vec<Arc<Verified<CgkaOperation>>> = content.preliminary().cgka_ops.clone();
+        if let Some((op, key_pair)) = content.rotation() {
+            rows.key_pairs.push(key_pair);
+            cgka.push(Arc::new(op.clone()));
+        }
+        if !cgka.is_empty() {
+            rows.cgka_ops.push((prepared.doc, cgka));
+        }
+        rows.content_keys.push((
+            prepared.doc,
+            prepared.content_ref,
+            content.application_secret_key(),
+        ));
+        rows
+    }
+
+    /// Apply a preparation whose commit landed. Refused if the document's CGKA group changed
+    /// since it was prepared.
+    pub(crate) async fn apply(&self, token: u64) -> Result<(), Fail> {
+        let _call = self.shared();
+        self.note("apply");
+        let Preparation { content, .. } = self
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .prepared
+            .remove(&token)
+            .expect("an apply is issued for a preparation that is held");
+        self.keyhive()
+            .apply_prepared_encryption(content)
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                _ => Fail::Refused,
+            })
+    }
+
+    pub(crate) fn drop_prepared(&self, token: u64) {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .prepared
+            .remove(&token)
+            .expect("a drop is issued for a preparation that is held");
+    }
+
+    /// Decrypt `payload`, an encoded ciphertext, of `doc`. A key that had to be derived is kept
+    /// in the store: it is the only way to name this content as a predecessor of a later write.
+    pub(crate) async fn decrypt(&self, doc: DocumentId, payload: Vec<u8>) -> Result<Vec<u8>, Fail> {
+        let _call = self.shared();
+        self.note("decrypt");
+        let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&payload) else {
+            return Err(Fail::Refused);
+        };
+        let (envelope, key) = self
+            .keyhive()
+            .try_decrypt_content_keyed(doc, &encrypted)
+            .await
+            .map_err(|error| match error {
+                DecryptError::Store(message) | DecryptError::KeylineStorage(message) => {
+                    Fail::Store(message.into())
+                }
+                _ => Fail::Refused,
+            })?;
+        let cached = self.cached_key(doc, &encrypted.content_ref).await?;
+        if !cached {
+            self.store_key(doc, &encrypted.content_ref, &key).await?;
+        }
+        Ok(envelope.plaintext)
+    }
+
+    pub(crate) async fn evict(&self, doc: DocumentId) {
+        self.note("evict");
+        self.keyhive().evict(doc).await;
+    }
+
+    pub(crate) async fn prekeys(&self) -> usize {
+        self.keyhive().individual().prekeys().await.len()
+    }
+
+    // ── store reads the driver makes itself ─────────────────────────────────────────────────
+
+    async fn epoch(&self, doc: DocumentId) -> Result<Epoch, Fail> {
+        let reader = self.db.begin_read().await.map_err(fault)?;
+        let epoch = self
+            .store
+            .session(&reader)
+            .doc_epoch(doc)
+            .await
+            .map_err(fault)?;
+        D::end_read(reader).await.map_err(fault)?;
+        Ok(epoch)
+    }
+
+    async fn cached_key(&self, doc: DocumentId, content_ref: &Ref) -> Result<bool, Fail> {
+        let reader = self.db.begin_read().await.map_err(fault)?;
+        let key = self
+            .store
+            .session(&reader)
+            .get_cached_content_key(doc, content_ref)
+            .await
+            .map_err(fault)?;
+        D::end_read(reader).await.map_err(fault)?;
+        Ok(key.is_some())
+    }
+
+    async fn store_key(
+        &self,
+        doc: DocumentId,
+        content_ref: &Ref,
+        key: &keyhive_crypto::symmetric_key::SymmetricKey,
+    ) -> Result<(), Fail> {
+        let tx = self.db.begin_write().await.map_err(fault)?;
+        self.store
+            .session(&tx)
+            .cache_content_key(doc, content_ref, key)
+            .await
+            .map_err(fault)?;
+        D::commit(tx).await.map_err(fault)
+    }
+
+    /// Which of `events` the principal may see: those about a resource it has standing over.
+    pub(crate) async fn eligible(
+        &self,
+        principal: Identifier,
+        events: &BTreeSet<EventId>,
+    ) -> Result<BTreeSet<EventId>, Fail> {
+        let subjects: Vec<(EventId, Option<Identifier>)> = {
+            let state = self.state.lock().expect("never held across a panic");
+            events
+                .iter()
+                .map(|event| (*event, state.events.subjects.get(event).copied()))
+                .collect()
+        };
+        let mut standing: BTreeMap<Identifier, bool> = BTreeMap::new();
+        let mut granted = BTreeSet::new();
+        for (event, subject) in subjects {
+            let Some(subject) = subject else { continue };
+            let sees = match standing.get(&subject) {
+                Some(sees) => *sees,
+                None => {
+                    let sees =
+                        Keyline::<Sendable>::positive_power(&self.keyline, subject, principal)
+                            .await
+                            .map_err(fault)?
+                            .value
+                            .is_some();
+                    standing.insert(subject, sees);
+                    sees
+                }
+            };
+            if sees {
+                granted.insert(event);
+            }
+        }
+        Ok(granted)
+    }
+
+    // ── the locked path ─────────────────────────────────────────────────────────────────────
+
+    /// The exclusive lock is ours. Panics if a shared keyhive call is in flight.
+    pub(crate) fn acquire_lock(&self) {
+        assert_eq!(
+            self.shared_calls.load(Ordering::SeqCst),
+            0,
+            "the exclusive lock was taken with a keyhive call in flight"
+        );
+        assert!(
+            !self.exclusive.swap(true, Ordering::SeqCst),
+            "the exclusive lock is held once"
+        );
+    }
+
+    pub(crate) fn release_lock(&self) {
+        assert!(
+            self.exclusive.swap(false, Ordering::SeqCst),
+            "the exclusive lock was held"
+        );
+    }
+
+    /// Open the write transaction and route the keyhive instance's stores into it.
+    pub(crate) async fn begin(&self) -> Result<(), Fail> {
+        self.note("begin");
+        let tx = self.db.begin_write().await.map_err(fault)?;
+        self.shared.open(tx);
+        Ok(())
+    }
+
+    /// Run `op` (or only a refill), and write what keyhive reports into the transaction.
+    pub(crate) async fn run(
+        &self,
+        op: Option<LockedOp>,
+        refill: bool,
+        named: &BTreeMap<DocId, DocumentId>,
+    ) -> Result<Report, Fail> {
+        self.note("run");
+        let keyhive = self.keyhive();
+        let capture = self
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .capture
+            .clone();
+        capture.clear().await;
+
+        let version_before = Keyline::<Sendable>::version(&self.routed_keyline)
+            .await
+            .map_err(fault)?;
+        let readers_before = if op.is_some() {
+            self.readers(named.values().copied()).await?
+        } else {
+            BTreeMap::new()
+        };
+
+        let mut handed: Vec<Event<Ref>> = Vec::new();
+        let mut handed_digests: HashSet<Digest<Event<Ref>>> = HashSet::new();
+        let source = match op {
+            None => None,
+            Some(LockedOp::Membership(bytes)) => {
+                self.membership(&keyhive, Membership::decode(&bytes))
+                    .await?;
+                None
+            }
+            Some(LockedOp::Ingest { from, events }) => {
+                (handed, handed_digests) =
+                    self.ingest(&keyhive, codec::decode_events(&events)).await?;
+                Some(from)
+            }
+        };
+        if refill {
+            keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
+        }
+
+        // What keyhive reported, and what was handed in and applied.
+        let mut reported: Vec<Event<Ref>> = Vec::new();
+        while let Some(event) = capture.pop_earliest().await {
+            reported.push(event);
+        }
+        let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
+            keyhive.pending_event_hashes().await.into_iter().collect();
+        let identity = keyhive.identity().await;
+        let pending_events = keyhive.pending_events().await;
+
+        let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
+            .await
+            .map_err(fault)?;
+        let readers_after = if version_after != version_before {
+            self.readers(named.values().copied()).await?
+        } else {
+            readers_before.clone()
+        };
+        let hydrated: Vec<DocId> = {
+            let mut loaded = Vec::new();
+            for (doc, keyhive_doc) in named {
+                if keyhive.has_document(*keyhive_doc).await {
+                    loaded.push(*doc);
+                }
+            }
+            loaded
+        };
+
+        // Close the shared transaction: from here the part store owns it, and everything below
+        // writes through it.
+        let tx = self.shared.close();
+        let tx = self.parts.adopt(tx).await.map_err(fault)?;
+        let durable = {
+            let session = self.store.session(tx.executor());
+            let new_keys: Vec<_> = {
+                let held = self.persisted(|state| state.persisted_keys.clone());
+                identity
+                    .key_pairs
+                    .iter()
+                    .filter(|(key, _)| !held.contains(*key))
+                    .map(|(key, secret)| (*key, secret.clone()))
+                    .collect()
+            };
+            session.put_key_pairs(&new_keys).await.map_err(fault)?;
+            let durable = self
+                .write_events(
+                    &session,
+                    reported.into_iter().chain(handed),
+                    &handed_digests,
+                    source,
+                )
+                .await?;
+            self.write_pending(&session, &pending_now, pending_events)
+                .await?;
+            durable
+        };
+        let mut tx = tx;
+        self.write_parts(&mut tx, &readers_before, &readers_after)
+            .await?;
+
+        #[cfg(test)]
+        if self.refuse_runs.load(Ordering::SeqCst) {
+            return Err(Fail::Refused);
+        }
+
+        let events = self.register(&durable).await?;
+        let prekeys = keyhive.individual().prekeys().await.len();
+        let mut state = self.state.lock().expect("never held across a panic");
+        state.locked = Some(Locked {
+            tx,
+            key_pairs: identity.key_pairs.into_keys().collect(),
+            pending: pending_now,
+        });
+        Ok(Report {
+            hydrated,
+            events,
+            prekeys,
+        })
+    }
+
+    /// Write the prekey and CGKA operations among `events`, the ones keyhive reported and the ones
+    /// an ingest handed in that applied. Every event comes back with the session it came from:
+    /// `source` if its digest is among `handed`, none if keyhive issued it itself.
+    async fn write_events(
+        &self,
+        session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+        events: impl Iterator<Item = Event<Ref>>,
+        handed: &HashSet<Digest<Event<Ref>>>,
+        source: Option<SessionId>,
+    ) -> Result<Vec<(Event<Ref>, Option<SessionId>)>, Fail> {
+        let mut prekey_ops: BTreeMap<IndividualId, Vec<Arc<KeyOp>>> = BTreeMap::new();
+        let mut cgka_ops: BTreeMap<DocumentId, Vec<Arc<Verified<CgkaOperation>>>> = BTreeMap::new();
+        let mut durable = Vec::new();
+        for event in events {
+            let from = handed.contains(&event.digest()).then_some(source).flatten();
+            match &event {
+                Event::PrekeysExpanded(signed) => {
+                    let op = KeyOp::Add(
+                        signed
+                            .as_ref()
+                            .clone()
+                            .verify()
+                            .map_err(|_| Fail::Refused)?,
+                    );
+                    prekey_ops
+                        .entry(IndividualId::from(signed.issuer()))
+                        .or_default()
+                        .push(Arc::new(op));
+                }
+                Event::PrekeyRotated(signed) => {
+                    let op = KeyOp::Rotate(
+                        signed
+                            .as_ref()
+                            .clone()
+                            .verify()
+                            .map_err(|_| Fail::Refused)?,
+                    );
+                    prekey_ops
+                        .entry(IndividualId::from(signed.issuer()))
+                        .or_default()
+                        .push(Arc::new(op));
+                }
+                Event::CgkaOperation(op) => {
+                    cgka_ops
+                        .entry(DocumentId::from(op.payload().doc_id))
+                        .or_default()
+                        .push(Arc::clone(op));
+                }
+                // certificates are in Keyline already, inserted by keyhive in this transaction
+                Event::Delegated(_) | Event::Revoked(_) => {}
+            }
+            durable.push((event, from));
+        }
+        for (who, ops) in &prekey_ops {
+            session.append_prekey_ops(*who, ops).await.map_err(fault)?;
+        }
+        for (doc, ops) in &cgka_ops {
+            session.append_cgka_ops(*doc, ops).await.map_err(fault)?;
+        }
+        Ok(durable)
+    }
+
+    /// The waiting events: put the new ones, drop the ones that applied or can never apply.
+    async fn write_pending(
+        &self,
+        session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+        now: &HashSet<Digest<StaticEvent<Ref>>>,
+        events: Vec<StaticEvent<Ref>>,
+    ) -> Result<(), Fail> {
+        let held = self.persisted(|state| state.persisted_pending.clone());
+        let put: Vec<_> = events
+            .into_iter()
+            .filter(|event| !held.contains(&event.digest()))
+            .collect();
+        let gone: Vec<_> = held
+            .iter()
+            .filter(|digest| !now.contains(*digest))
+            .copied()
+            .collect();
+        session.drop_pending_events(&gone).await.map_err(fault)?;
+        session.put_pending_events(&put).await.map_err(fault)
+    }
+
+    /// Group-part membership of the documents whose readers changed: the principals that gained
+    /// a document are added to its object's parts, the ones that lost it removed.
+    async fn write_parts(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        before: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
+        after: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
+    ) -> Result<(), Fail> {
+        let mut rows = PartRows::default();
+        for (doc, readers) in after {
+            let was = before.get(doc).cloned().unwrap_or_default();
+            let object = (self.partitions.object)(*doc);
+            for gained in readers.difference(&was) {
+                rows.add
+                    .push((object.clone(), (self.partitions.part)(*gained)));
+            }
+            for lost in was.difference(readers) {
+                rows.remove
+                    .push((object.clone(), (self.partitions.part)(*lost)));
+            }
+        }
+        if !rows.add.is_empty() {
+            self.parts.add_members(tx, &rows.add).await.map_err(fault)?;
+        }
+        if !rows.remove.is_empty() {
+            self.parts
+                .remove_members(tx, &rows.remove)
+                .await
+                .map_err(fault)?;
+        }
+        Ok(())
+    }
+
+    fn persisted<T>(&self, read: impl FnOnce(&State<D, S, R>) -> T) -> T {
+        read(&self.state.lock().expect("never held across a panic"))
+    }
+
+    async fn membership(&self, keyhive: &Kh<D, S, R>, change: Membership) -> Result<(), Fail> {
+        use keyhive_core::principal::document::AddMemberError;
+        use keyhive_core::principal::group::RevokeMemberError;
+        let (Membership::Add { who, resource, .. } | Membership::Revoke { who, resource, .. }) =
+            change;
+        // A keyhive opened from the store holds neither the prekeys of the individual it is about
+        // to add nor the document it changes, until told to load them.
+        keyhive
+            .hydrate_individuals(&[IndividualId::from(who)])
+            .await
+            .map_err(hydrate_fault)?;
+        if let MemberedId::DocumentId(doc) = resource {
+            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+        }
+        match change {
+            Membership::Add { who, resource, can } => keyhive
+                .add_member(who, resource, can)
+                .await
+                .map(|_| ())
+                .map_err(|error| match error {
+                    AddMemberError::Hydrate(error) => hydrate_fault(error),
+                    AddMemberError::KeylineStorage(error) => fault(error),
+                    _ => Fail::Refused,
+                }),
+            Membership::Revoke {
+                who,
+                resource,
+                retain_others,
+            } => keyhive
+                .revoke_member(who, retain_others, resource)
+                .await
+                .map(|_| ())
+                .map_err(|error| match error {
+                    RevokeMemberError::Hydrate(error) => hydrate_fault(error),
+                    RevokeMemberError::KeylineStorage(error) => fault(error),
+                    _ => Fail::Refused,
+                }),
+        }
+    }
+
+    /// Hydrate what the events and the waiting ones concern, then ingest. The prekey and CGKA
+    /// events that applied, those not left waiting, come back, for the caller to persist.
+    /// (Certificates land in Keyline as keyhive receives them, inside the open transaction.)
+    async fn ingest(
+        &self,
+        keyhive: &Kh<D, S, R>,
+        events: Vec<StaticEvent<Ref>>,
+    ) -> Result<(Vec<Event<Ref>>, HashSet<Digest<Event<Ref>>>), Fail> {
+        let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
+        let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
+        for event in &events {
+            match event {
+                StaticEvent::PrekeysExpanded(signed) => {
+                    individuals.insert(IndividualId::from(signed.issuer()));
+                }
+                StaticEvent::PrekeyRotated(signed) => {
+                    individuals.insert(IndividualId::from(signed.issuer()));
+                }
+                StaticEvent::CgkaOperation(signed) => {
+                    let payload: CgkaOperation = signed
+                        .encoded()
+                        .decode()
+                        .expect("a handed-in CGKA operation decodes");
+                    docs.insert(DocumentId::from(payload.doc_id));
+                    individuals.insert(IndividualId::from(signed.issuer()));
+                    if let CgkaChange::Add { added_id, .. } = &payload.change {
+                        individuals.insert(IndividualId::from(added_id.id()));
+                    }
+                }
+                StaticEvent::Delegated(signed) => {
+                    let delegation: Delegation = signed
+                        .encoded()
+                        .decode()
+                        .expect("a handed-in delegation decodes");
+                    individuals.insert(IndividualId::from(signed.issuer()));
+                    individuals.insert(IndividualId::from(delegation.audience));
+                }
+                StaticEvent::Revoked(signed) => {
+                    individuals.insert(IndividualId::from(signed.issuer()));
+                }
+            }
+        }
+        // What an operation about these individuals needs is their prekeys, which a keyhive opened
+        // from the store does not hold until it is told to load them.
+        keyhive
+            .hydrate_individuals(&individuals.into_iter().collect::<Vec<_>>())
+            .await
+            .map_err(hydrate_fault)?;
+        for doc in docs {
+            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+        }
+        let handed: Vec<(Digest<StaticEvent<Ref>>, StaticEvent<Ref>)> = events
+            .iter()
+            .map(|event| (event.digest(), event.clone()))
+            .collect();
+        let digests = handed.iter().map(|(digest, _)| digest.coerce()).collect();
+        keyhive.ingest_unsorted_static_events(events).await;
+        let waiting = keyhive.pending_event_hashes().await;
+        let mut applied = Vec::new();
+        for (digest, event) in handed {
+            if waiting.contains(&digest) {
+                continue;
+            }
+            match event {
+                StaticEvent::PrekeysExpanded(signed) => {
+                    applied.push(Event::PrekeysExpanded(Arc::new(signed)));
+                }
+                StaticEvent::PrekeyRotated(signed) => {
+                    applied.push(Event::PrekeyRotated(Arc::new(signed)));
+                }
+                // one that does not verify was dropped by the ingest, and is not ours to keep
+                StaticEvent::CgkaOperation(signed) => {
+                    if let Ok(op) = signed.verify() {
+                        applied.push(Event::CgkaOperation(Arc::new(op)));
+                    }
+                }
+                StaticEvent::Delegated(_) | StaticEvent::Revoked(_) => {}
+            }
+        }
+        Ok((applied, digests))
+    }
+
+    /// The principals that may read each document, as of the open transaction.
+    async fn readers(
+        &self,
+        docs: impl Iterator<Item = DocumentId>,
+    ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
+        let mut readers = BTreeMap::new();
+        for doc in docs {
+            let members = Keyline::<Sendable>::members(&self.routed_keyline, doc.into())
+                .await
+                .map_err(fault)?
+                .value;
+            readers.insert(
+                doc,
+                members
+                    .into_iter()
+                    .filter(|(_, power)| power.is_reader())
+                    .map(|(who, _)| who)
+                    .collect(),
+            );
+        }
+        Ok(readers)
+    }
+
+    /// Give each durable event the name the machine knows it by. Prekey events have none: they
+    /// travel by the hub's keyhive round, not by notification.
+    async fn register(
+        &self,
+        durable: &[(Event<Ref>, Option<SessionId>)],
+    ) -> Result<Vec<(EventId, Option<SessionId>)>, Fail> {
+        let mut seen = HashSet::new();
+        let mut named = Vec::new();
+        for (event, from) in durable {
+            if !seen.insert(event.digest()) {
+                continue;
+            }
+            let subject = match event {
+                Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id).into()),
+                Event::Delegated(signed) => {
+                    let (_, delegation): (Identifier, Delegation) =
+                        decode_stored::<_, std::convert::Infallible>(signed)
+                            .expect("keyhive reported a delegation it could decode");
+                    Some(delegation.subject)
+                }
+                Event::Revoked(signed) => {
+                    let (_, revocation): (
+                        Identifier,
+                        keyline::revocation::Revocation<ContentHeads<Ref>>,
+                    ) = decode_stored::<_, std::convert::Infallible>(signed)
+                        .expect("keyhive reported a revocation it could decode");
+                    match Keyline::<Sendable>::get(
+                        &self.routed_keyline,
+                        CertificateId::Delegation(revocation.revoke),
+                    )
+                    .await
+                    .map_err(fault)?
+                    .value
+                    {
+                        Some(Certificate::Delegation(delegation)) => {
+                            let (_, delegation): (Identifier, Delegation) =
+                                decode_stored::<_, std::convert::Infallible>(&delegation)
+                                    .expect("the set holds delegations it can decode");
+                            Some(delegation.subject)
+                        }
+                        _ => None,
+                    }
+                }
+                Event::PrekeysExpanded(_) | Event::PrekeyRotated(_) => None,
+            };
+            if let Some(subject) = subject {
+                let id = self
+                    .state
+                    .lock()
+                    .expect("never held across a panic")
+                    .events
+                    .register(subject);
+                named.push((id, *from));
+            }
+        }
+        Ok(named)
+    }
+
+    /// The transaction lands.
+    pub(crate) async fn commit(&self) -> Result<(), Fail> {
+        let locked = self
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .locked
+            .take()
+            .expect("a commit follows a run");
+        let Locked {
+            tx,
+            key_pairs,
+            pending,
+        } = locked;
+        tx.commit().await.map_err(fault)?;
+        self.routed_keyline.committed_routed();
+        let mut state = self.state.lock().expect("never held across a panic");
+        state.persisted_keys = key_pairs;
+        state.persisted_pending = pending;
+        drop(state);
+        // after the commit is durable, so a test that waits for it waits for the rows
+        self.note("commit");
+        Ok(())
+    }
+
+    /// Whatever is open goes: the shared transaction if the run had not finished, or the part
+    /// store's if it had.
+    pub(crate) async fn rollback(&self) -> Result<(), Fail> {
+        self.note("rollback");
+        self.routed_keyline.rolled_back_routed();
+        let locked = self
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .locked
+            .take();
+        if let Some(locked) = locked {
+            locked.tx.rollback().await.map_err(fault)?;
+        } else if self.shared.is_open() {
+            D::rollback(self.shared.close()).await.map_err(fault)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the instance and open a new one, which holds our identity and the waiting events
+    /// and nothing else. Whatever was prepared on the old one is gone with it.
+    pub(crate) async fn reopen(&self) -> Result<(), Fail> {
+        self.note("reopen");
+        let (keyhive, capture, persisted_keys, persisted_pending) = Self::instance(
+            &self.signer,
+            &self.make_rng,
+            &self.routed_keyline,
+            &self.routed_store,
+        )
+        .await?;
+        let mut state = self.state.lock().expect("never held across a panic");
+        state.keyhive = keyhive;
+        state.capture = capture;
+        state.prepared.clear();
+        state.persisted_keys = persisted_keys;
+        state.persisted_pending = persisted_pending;
+        Ok(())
+    }
+
+    /// The driver is going away: drop whatever transaction is open, which rolls it back and
+    /// releases the writer. No call of this instance may be in flight.
+    pub(crate) fn abandon(&self) {
+        self.state.lock().expect("never held across a panic").locked = None;
+        if self.shared.is_open() {
+            drop(self.shared.close());
+        }
+    }
+}

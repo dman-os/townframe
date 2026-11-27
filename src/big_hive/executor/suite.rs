@@ -62,7 +62,7 @@ use crate::sedimentree::suite::seal_commit;
 mod atomic;
 mod differential;
 mod epoch;
-mod flaky;
+pub(crate) mod flaky;
 mod frontier;
 
 pub(crate) type Ref = [u8; 32];
