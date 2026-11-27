@@ -85,12 +85,45 @@
 //! rows the commit carries for the encryption (content key, rotation, the CGKA operations the
 //! preparation issued first) are [`Handle::rows`], by the preparation's token.
 //!
+//! # Decryption
+//!
+//! The machine hydrates the document first if it is not loaded. A key that keyhive had to derive
+//! (content from before we could read, which arrived inside a later commit's envelope) is kept in
+//! the store as it is read, because a later write can name that content as a predecessor only if
+//! its key is there.
+//!
+//! # Telling peers
+//!
+//! [`Command::Notify`] becomes a [`Notice`] on the hub's channel. Which events a session may be
+//! told is decided from Keyline alone, at the time the machine asks: an event is eligible when the
+//! session's principal has standing over the resource the event concerns (the document of a CGKA
+//! operation, the subject of a delegation or of the delegation a revocation revokes). Prekey
+//! operations concern no resource and are never notified; they travel by the hub's keyhive
+//! round. An event is named for the machine when it commits, and the names are kept for
+//! [`Config::event_memory`] events, so a session that is asked about an event older than that is
+//! not told of it.
+//!
+//! # Limits
+//!
+//! - A membership change names a person or group and a resource, and the driver hydrates both
+//!   before the call. Founding a document is not a locked operation of the machine, so tests found
+//!   one on a peer keyhive and ingest what it sends.
+//! - The loop reports the named documents that keyhive holds loaded after an operation as
+//!   hydrated, so the machine can evict them. A document keyhive holds only as an unjoined group
+//!   is not reported, and the machine hydrates it again, which does nothing.
+//! - The group-part rows follow the readers of the named documents; a document is named before the
+//!   events that give someone standing arrive, or its rows are written by its first frontier
+//!   commit and kept by the changes after it.
+//!
 //! # Errors
 //!
 //! Contention is the SQLite driver's: a surviving `SQLITE_BUSY` panics here. A keyhive refusal
 //! is `Refused`: an encryption it refuses is answered as failed, a locked operation it refuses
-//! is rolled back. Every other store error is `StoreFailed`, which the machine answers with a
-//! trap: the loop ends with [`Exit::Trapped`], and the supervisor tears the hive down.
+//! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`LockedError::Refused`].
+//! Every other store error is `StoreFailed`, which the machine answers with a
+//! trap: the loop ends with [`Exit::Trapped`], whatever transaction it held is dropped (which rolls
+//! it back and frees the writer), and the supervisor tears the hive down. Callers still waiting get
+//! `Outcome::Cancelled`, or [`LockedError::Trapped`] for a locked operation.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
