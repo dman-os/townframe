@@ -8,7 +8,7 @@
 //!
 //! [`World`] is one hive's database with:
 //!
-//! - the production [`Hive`](crate::backend::Hive) behind [`Faulty`], which can decline or
+//! - the production [`SqliteBackend`](crate::backend::SqliteBackend) behind [`Faulty`], which can decline or
 //!   half-run a commit and hold a read until the test releases it;
 //! - [`FakeCipher`], a [`Cipher`](crate::cipher::Cipher) whose ciphertext is the change's bytes
 //!   masked, which reports the document's real key epoch, can withhold a document's keys, and can
@@ -59,9 +59,9 @@ use tokio::task::JoinHandle;
 
 use crate::backend::Backend;
 use crate::backend::CommitFailed;
-use crate::backend::Hive;
 use crate::backend::Read;
 use crate::backend::Seen;
+use crate::backend::SqliteBackend;
 use crate::cipher::Cipher;
 use crate::cipher::Kind;
 use crate::cipher::Opened;
@@ -105,7 +105,7 @@ use crate::translate::Write;
 pub(crate) type Out = Option<String>;
 
 pub(crate) type TestHive =
-    Hive<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
+    SqliteBackend<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
 
 /// The seed of the node's signer, so a test can name its verifying key.
 const SIGNER_SEED: [u8; 32] = [42; 32];
@@ -239,7 +239,7 @@ impl Faulty {
         let hive_rig = rig.sharing();
         let (trap, faults) = Trap::new();
         let backend = Arc::new(Self {
-            inner: Hive::new(
+            inner: SqliteBackend::new(
                 db.clone(),
                 hive_rig.exec,
                 hive_rig.trees,

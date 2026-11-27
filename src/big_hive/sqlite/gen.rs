@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_big_hive_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_hub_feed_cursor.sql", sql: include_str!("migrations/002_hub_feed_cursor.sql") },
+    Migration { version: 3, name: "003_hive_document.sql", sql: include_str!("migrations/003_hive_document.sql") },
 ];
 
 pub const CHANGES_BEYOND_SQL: &str = include_str!("queries/changes_beyond.sql");
@@ -108,6 +109,24 @@ pub async fn delete_fragments(db: &impl crate::sqlite_rs_alias::Executor, tree_i
     db.execute(DELETE_FRAGMENTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentsRow {
+    pub doc_id: i64,
+    pub keyhive_doc: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for DocumentsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(DocumentsRow { doc_id: row.get::<i64>("doc_id")?, keyhive_doc: row.get::<Vec<u8>>("keyhive_doc")? })
+    }
+}
+
+pub const DOCUMENTS_SQL: &str = include_str!("queries/documents.sql");
+pub async fn documents(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<DocumentsRow>> {
+    let set = db.query(DOCUMENTS_SQL, &[]).await?;
+    set.all()
+}
+
 pub const FEED_CURSOR_SQL: &str = include_str!("queries/feed_cursor.sql");
 pub async fn feed_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(FEED_CURSOR_SQL, &[]).await?;
@@ -178,6 +197,12 @@ pub const LIVE_TREE_IDS_SQL: &str = include_str!("queries/live_tree_ids.sql");
 pub async fn live_tree_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(LIVE_TREE_IDS_SQL, &[]).await?;
     set.all()
+}
+
+pub const REGISTER_DOCUMENT_SQL: &str = include_str!("queries/register_document.sql");
+pub async fn register_document(db: &impl crate::sqlite_rs_alias::Executor, keyhive_doc: Vec<u8>) -> SqlResult<i64> {
+    let set = db.execute(REGISTER_DOCUMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(keyhive_doc)]).await?.result_set;
+    set.one()
 }
 
 pub const REGISTER_TREE_SQL: &str = include_str!("queries/register_tree.sql");
