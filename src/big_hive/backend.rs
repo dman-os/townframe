@@ -29,7 +29,7 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata_sqlite::SqlitePartStore;
-use future_form::Local;
+use future_form::FutureForm;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
 use sedimentree_core::depth::DepthMetric;
@@ -139,23 +139,23 @@ pub trait Backend {
 }
 
 /// The stores of a hive's database behind [`Backend`].
-pub struct Hive<D: SqliteDb, M, W, S, N> {
+pub struct Hive<D: SqliteDb, M, W, S, N, K> {
     db: D,
     executor: Executor<D, M, Ref, W>,
     trees: SedimentreeStore<D, M>,
     parts: SqlitePartStore<D>,
-    translator: Translator<S, N>,
+    translator: Translator<K, S, N>,
     trap: Trap,
 }
 
-impl<D: SqliteDb, M, W, S, N> Hive<D, M, W, S, N> {
+impl<D: SqliteDb, M, W, S, N, K> Hive<D, M, W, S, N, K> {
     /// `trees` and `parts` are the stores `executor` writes through (clones of its own).
     pub fn new(
         db: D,
         executor: Executor<D, M, Ref, W>,
         trees: SedimentreeStore<D, M>,
         parts: SqlitePartStore<D>,
-        translator: Translator<S, N>,
+        translator: Translator<K, S, N>,
         trap: Trap,
     ) -> Self {
         Self {
@@ -169,12 +169,13 @@ impl<D: SqliteDb, M, W, S, N> Hive<D, M, W, S, N> {
     }
 }
 
-impl<D, M, W, S, N> Backend for Hive<D, M, W, S, N>
+impl<D, M, W, S, N, K> Backend for Hive<D, M, W, S, N, K>
 where
     D: SqliteDb,
     M: DepthMetric + Send + Sync + 'static,
     W: Encode + Decode,
-    S: Signer<Local>,
+    K: FutureForm,
+    S: Signer<K>,
     N: Directory,
 {
     type Trees = SedimentreeStore<D, M>;
