@@ -1,0 +1,214 @@
+//! What the loop promises on top of the machine's laws, with every call really run: each
+//! locked operation's transaction ends once, keyhive calls and the exclusive lock never overlap,
+//! the hub is told of a committed event only when its session may see it, and a prekey shortfall
+//! is refilled through the locked path.
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use futures::future::join_all;
+use keyhive_core::principal::membered::id::MemberedId;
+use keyline::power::Power;
+
+use super::world::Author;
+use super::world::DOC;
+use super::world::Scene;
+use super::world::World;
+use super::world::driven;
+use super::world::introduction;
+use super::world::peer;
+use super::world::quick;
+use crate::document::Outcome;
+use crate::executor::suite::fresh_db;
+use crate::keyhive_boundary::Asker;
+use crate::keyhive_boundary::Config as BoundaryConfig;
+use crate::keyhive_driver::DocumentKeys;
+use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::Notice;
+
+const SOURCE: u64 = 7;
+
+fn count(trace: &[&str], step: &str) -> usize {
+    trace.iter().filter(|seen| **seen == step).count()
+}
+
+#[tokio::test]
+async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() {
+    let world = World::on(fresh_db().await).await;
+    let Scene {
+        founder,
+        doc,
+        events,
+    } = world.founded().await;
+    let (third, stranger) = (peer().await, peer().await);
+    let (intro3, intro4) = (introduction(&third).await, introduction(&stranger).await);
+    driven(&world, quick(), async |handle, notices| {
+        // the founder's connection, a reader-to-be's and a stranger's
+        handle.session_opened(SOURCE, founder.id().into());
+        handle.session_opened(1, third.id().into());
+        handle.session_opened(2, stranger.id().into());
+        handle.name_doc(DOC, doc);
+        handle.ingest(SOURCE, &events).await.unwrap();
+        handle.ingest(SOURCE, &intro3).await.unwrap();
+        handle.ingest(SOURCE, &intro4).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            notices.try_recv().is_err(),
+            "what the founder's own connection sent is not sent back, and nobody else may see it yet"
+        );
+
+        handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        let mut told = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let Notice::Notify { session, events } = notices.recv().await.unwrap();
+            assert!(!events.is_empty());
+            told.insert(session);
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            told,
+            [SOURCE, 1].into(),
+            "the founder (an admin) and the new reader are told; the stranger is not"
+        );
+        assert!(notices.try_recv().is_err(), "each is told once");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_transaction_ends_once_and_a_refusal_always_reopens() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let add = Membership::Add {
+        who: third.id().into(),
+        resource: MemberedId::DocumentId(scene.doc),
+        can: Power::Read,
+    };
+    let trace = driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, scene.doc);
+        handle.ingest(SOURCE, &scene.events).await.unwrap();
+        handle.ingest(SOURCE, &intro).await.unwrap();
+        for refuse in [false, true, false, true, true, false] {
+            world.hive.refuse_runs.store(refuse, Ordering::SeqCst);
+            let answer = handle.membership(add).await;
+            assert_eq!(answer.is_err(), refuse);
+        }
+        world.hive.trace.lock().unwrap().clone()
+    })
+    .await
+    .0;
+    // (the first transaction is the refill the machine runs at start, the prekeys being below its
+    // floor)
+    assert_eq!(
+        count(&trace, "begin"),
+        count(&trace, "commit") + count(&trace, "rollback"),
+        "every transaction ends once: {trace:?}"
+    );
+    assert_eq!(
+        count(&trace, "rollback"),
+        3,
+        "the three refused operations: {trace:?}"
+    );
+    assert_eq!(
+        count(&trace, "reopen"),
+        3,
+        "each rollback is followed by a reopen: {trace:?}"
+    );
+}
+
+#[tokio::test]
+async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let resource = MemberedId::DocumentId(scene.doc);
+    let (answers, exit) = driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, scene.doc);
+        handle.ingest(SOURCE, &scene.events).await.unwrap();
+        handle.ingest(SOURCE, &intro).await.unwrap();
+        // The hive panics if a keyhive call starts under the exclusive lock or the lock is taken
+        // with a call in flight, so finishing is the check.
+        let mut encryptions = Vec::new();
+        for n in 0..6 {
+            let change = Author::new().change(&format!("k{n}"));
+            encryptions.push(handle.prepare_encrypt(Asker::Document(DOC), DOC, change));
+        }
+        let decryptions = (0..3)
+            .map(|_| handle.decrypt(Asker::Document(DOC), DOC, vec![0; 4]))
+            .collect::<Vec<_>>();
+        let changes = [
+            Membership::Add {
+                who: third.id().into(),
+                resource,
+                can: Power::Edit,
+            },
+            Membership::Revoke {
+                who: third.id().into(),
+                resource,
+                retain_others: false,
+            },
+            Membership::Add {
+                who: third.id().into(),
+                resource,
+                can: Power::Read,
+            },
+        ];
+        handle.evict(DOC);
+        let locked = join_all(changes.map(|change| handle.membership(change)));
+        let (encrypted, decrypted, locked) =
+            futures::join!(join_all(encryptions), join_all(decryptions), locked);
+        for outcome in &encrypted {
+            if let Outcome::Done(change) = outcome {
+                handle.settle_encrypt(change.token, false);
+            }
+        }
+        (encrypted.len(), decrypted, locked)
+    })
+    .await;
+    assert_eq!(answers.0, 6);
+    assert!(answers.1.iter().all(|outcome| *outcome == Outcome::Failed));
+    assert!(answers.2.iter().all(Result::is_ok));
+    assert!(matches!(exit, crate::keyhive_driver::Exit::Closed));
+    assert_eq!(world.hive.shared_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
+    let mut world = World::on(fresh_db().await).await;
+    let have = world.hive.prekeys().await;
+    let floor = have + 3;
+    let config = BoundaryConfig {
+        prekey_floor: floor,
+        ..quick()
+    };
+    driven(&world, config, async |_handle, _| {
+        // each refill adds a prekey and is a locked operation of its own until the floor is
+        // restored, and the loop ends with the handle, so wait for the last one to commit
+        loop {
+            let (runs, commits) = {
+                let trace = world.hive.trace.lock().unwrap();
+                (count(&trace, "run"), count(&trace, "commit"))
+            };
+            if runs == commits && world.hive.prekeys().await >= floor {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    world.restart().await;
+    assert!(
+        world.hive.prekeys().await >= floor,
+        "the refill was committed: an instance opened from the store has the prekeys"
+    );
+}

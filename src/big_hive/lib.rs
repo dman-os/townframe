@@ -16,6 +16,7 @@ pub mod document;
 pub mod executor;
 pub mod hub;
 pub mod keyhive_boundary;
+pub mod keyhive_driver;
 pub mod sedimentree;
 pub mod translate;
 

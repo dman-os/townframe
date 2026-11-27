@@ -1,0 +1,8 @@
+//! The driver over real SQLite: a hive that holds our identity, and a peer keyhive in memory that
+//! founds a document, makes us an admin of it and sends us the events. Each module below is one
+//! of the driver's promises, checked through the [`Handle`](super::Handle) a hub would use.
+
+mod keys;
+mod laws;
+mod locked;
+mod world;

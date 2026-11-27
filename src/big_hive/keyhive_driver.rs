@@ -1,0 +1,859 @@
+//! The Keyhive boundary driver: the loop that owns the [Keyhive boundary](crate::keyhive_boundary)
+//! machine and the one keyhive instance, and runs the machine's commands against them and the
+//! hive's one SQLite database.
+//!
+//! The machine decides when keyhive may be called; this loop is what calls it. It follows the
+//! skeleton every driver in [`big_automata::kit::calls`] shares: one loop owns the machine, the
+//! embedder spawns the loop future, calls are futures in a pool of one concrete type, the clock
+//! is injected, and a store failure is a trap, not a retry.
+//!
+//! # What it owns
+//!
+//! - The keyhive instance, opened over [`keyhive_sqlite`]'s store and [`keyline_sqlite`]'s
+//!   Keyline, both on the hive's one database. Dropping it and opening it again is always safe:
+//!   [`Keyhive::open`](keyhive_core::keyhive::Keyhive::open) loads only our identity and the
+//!   waiting events, and documents load when the machine hydrates them.
+//! - The preparations an encryption made and a commit has not settled: the keyhive objects that
+//!   [`apply`](keyhive_core::keyhive::Keyhive::apply_prepared_encryption) will consume.
+//! - The names the machine knows documents and events by (small integers) and what they stand
+//!   for. [`Handle::name_doc`] gives the loop a document's keyhive identity before it is
+//!   asked for; an event is named when it commits, with the resource it concerns.
+//!
+//! # The commands
+//!
+//! | command | what the loop does |
+//! |---|---|
+//! | `Hydrate`, `Decrypt`, `Encrypt`, `ApplyEncrypt` | the keyhive call, under the shared lock |
+//! | `DropEncrypt`, `Evict` | forget a preparation, or a document's keyhive state; no answer |
+//! | `AcquireLock` | take the exclusive lock |
+//! | `Begin` | open the write transaction and route keyhive's stores into it |
+//! | `Run` | run the operation, write what it reports |
+//! | `Commit`, `Rollback`, `Reopen` | end the transaction; open a new instance |
+//! | `ReleaseLock` | release the exclusive lock |
+//! | `Eligible` | ask Keyline which of a session's events its principal may see |
+//! | `Notify`, `Encrypted`, `Decrypted`, `Reply` | answer the caller or the hub; no call |
+//! | `Trap` | end the loop, reporting the cause |
+//!
+//! # The shared lock and the exclusive lock
+//!
+//! The machine promises that no keyhive call runs during a locked operation and that a locked
+//! operation starts only with no keyhive call in flight. The loop does not wait on a lock to make
+//! that so; it checks it. A keyhive call counts itself while it runs, `AcquireLock` panics if the
+//! count is not zero, and a keyhive call that starts while the lock is held panics. A broken
+//! promise is a bug in the machine, and it is better to crash than to run keyhive under a
+//! transaction that can roll back.
+//!
+//! # The locked path's transaction
+//!
+//! Keyhive writes to its Keyline as a side effect of a membership change or an ingest
+//! (certificates, then the reads that follow), and reads its store while it does (hydrating the
+//! documents the change affects). Those calls cannot be told which transaction to use. So
+//! the instance is given *routed* handles ([`SqliteKeyline::routed`](keyline_sqlite::SqliteKeyline::routed),
+//! [`SqliteKeyhiveStore::routed`](keyhive_sqlite::SqliteKeyhiveStore::routed)) on one
+//! [`SharedTx`](sqlite_rs::SharedTx):
+//!
+//! 1. `Begin` opens the write transaction into the slot. From then on every call the instance
+//!    makes to its stores runs inside it: certificates keyhive inserts are written into it, and
+//!    every read sees them. The loop's other handles to the same stores are not routed, so what
+//!    they read (an eligibility question, an epoch) is committed state only.
+//! 2. `Run` runs the operation. Then, with the transaction taken out of the slot and handed to
+//!    the part store, it writes what keyhive reported (below) through the same transaction. The
+//!    certificates are already in it.
+//! 3. `Commit` commits. `Rollback` rolls back, which erases the certificates too, and `Reopen`
+//!    replaces the instance, whose memory changed during the call.
+//!
+//! What `Run` writes besides the certificates:
+//!
+//! - the key pairs the identity holds that the store does not (a refill's prekey secrets, the leaf
+//!   key of a rotation), found by comparing with what the store held at the last commit;
+//! - the CGKA operations keyhive issued (reported to its listener) and the ones handed in by an
+//!   ingest that applied, and the prekey operations the same way;
+//! - the waiting events: those that are new since the last commit are put, those that applied
+//!   or can never apply are dropped;
+//! - the part store's group-part membership of the named documents whose readers changed, found by
+//!   asking Keyline who may read each before and after, when the certificate set grew.
+//!
+//! Which part keys a document's frontier belongs to is the embedder's ([`Partitions`]); the loop
+//! only computes who gained or lost the document.
+//!
+//! # Encryption
+//!
+//! A change is encrypted with the change's hash as its content reference and the change's
+//! dependencies as its predecessors, so an automerge change is one keyhive content block. The
+//! answer carries the ciphertext and the document's key epoch at that moment, read from
+//! `kh_doc_epoch` under the shared lock; the commit executor compares it with the store's. The
+//! rows the commit carries for the encryption (content key, rotation, the CGKA operations the
+//! preparation issued first) are [`Handle::rows`], by the preparation's token.
+//!
+//! # Errors
+//!
+//! Contention is the SQLite driver's: a surviving `SQLITE_BUSY` panics here. A keyhive refusal
+//! is `Refused`: an encryption it refuses is answered as failed, a locked operation it refuses
+//! is rolled back. Every other store error is `StoreFailed`, which the machine answers with a
+//! trap: the loop ends with [`Exit::Trapped`], and the supervisor tears the hive down.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::sync::Arc;
+
+use big_automata::kit::Clock;
+use big_automata::kit::calls::Aborts;
+use big_automata::kit::calls::Event;
+use big_automata::kit::calls::Pool;
+use future_form::Sendable;
+use futures::channel::oneshot;
+use futures::future::Either;
+use keyhive_core::event::static_event::StaticEvent;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_sqlite::KekSource;
+use sqlite_rs::SqliteDb;
+
+use crate::coordinator::DocId;
+use crate::document::CallId;
+use crate::document::EncryptedChange;
+use crate::document::Outcome;
+use crate::executor::KeyhiveRows;
+use crate::keyhive_boundary::Asker;
+use crate::keyhive_boundary::Command;
+use crate::keyhive_boundary::Ended;
+use crate::keyhive_boundary::EventId;
+use crate::keyhive_boundary::KeyhiveBoundary;
+use crate::keyhive_boundary::LockedOp;
+use crate::keyhive_boundary::Prepared;
+use crate::keyhive_boundary::Refused;
+use crate::keyhive_boundary::Report;
+use crate::keyhive_boundary::SessionId;
+use crate::keyhive_boundary::Step;
+
+mod codec;
+mod hive;
+#[cfg(test)]
+mod tests;
+
+use hive::Fail;
+use hive::Hive;
+
+pub use codec::Membership;
+pub use hive::Partitions;
+
+/// The content reference of a hive: the hash of an automerge change.
+pub type Ref = [u8; 32];
+
+/// What a Document needs from the Keyhive boundary: prepare an encryption, settle it once its
+/// commit has landed or not, and decrypt. [`Handle`] implements it. The Write coordinator asks
+/// for the same two encryption calls, under [`Asker::Coordinator`].
+pub trait DocumentKeys {
+    /// Encrypt `change`, an automerge change, as content of `doc`. The answer carries the
+    /// preparation's token and the key epoch it was made under, or `Failed` if keyhive refused.
+    fn prepare_encrypt(
+        &self,
+        asker: Asker,
+        doc: DocId,
+        change: Vec<u8>,
+    ) -> impl Future<Output = Outcome<EncryptedChange>> + Send;
+
+    /// The preparation `token` was committed (`applied`) or will not be. Once per token, after
+    /// its answer.
+    fn settle_encrypt(&self, token: u64, applied: bool);
+
+    /// Decrypt `payload`, an encoded ciphertext, of `doc`. The loop hydrates the document first
+    /// if it is not loaded.
+    fn decrypt(
+        &self,
+        asker: Asker,
+        doc: DocId,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = Outcome<Vec<u8>>> + Send;
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub boundary: crate::keyhive_boundary::Config,
+    /// How many committed events the loop can still be asked to judge eligibility of. Past it
+    /// the oldest are forgotten; a session asked about one is not told.
+    pub event_memory: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            boundary: crate::keyhive_boundary::Config::default(),
+            event_memory: 4096,
+        }
+    }
+}
+
+/// Why a locked operation did not commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockedError {
+    /// Keyhive refused it (it is not allowed, or names something unknown). Nothing changed.
+    Refused,
+    /// The driver ended before it answered: the store failed and the hive is being torn down.
+    /// Whether the operation landed is for the next start to find out.
+    Trapped,
+}
+
+/// What the loop tells the hub.
+#[derive(Debug)]
+pub enum Notice {
+    /// These committed events may be of interest to the session: tell it.
+    Notify {
+        session: SessionId,
+        events: Vec<EventId>,
+    },
+}
+
+/// Why the loop ended.
+#[derive(Debug)]
+pub enum Exit {
+    /// Every handle dropped.
+    Closed,
+    /// The store failed; the hive is torn down.
+    Trapped {
+        during: Step,
+        cause: Option<Box<dyn Error + Send + Sync>>,
+    },
+}
+
+enum Input {
+    Name {
+        doc: DocId,
+        keyhive_doc: DocumentId,
+    },
+    PrepareEncrypt {
+        asker: Asker,
+        doc: DocId,
+        change: Vec<u8>,
+        reply: oneshot::Sender<Outcome<EncryptedChange>>,
+    },
+    Decrypt {
+        asker: Asker,
+        doc: DocId,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Outcome<Vec<u8>>>,
+    },
+    Settle {
+        token: u64,
+        applied: bool,
+    },
+    Rows {
+        token: u64,
+        reply: oneshot::Sender<KeyhiveRows<Ref>>,
+    },
+    Locked {
+        op: LockedOp,
+        reply: oneshot::Sender<Result<(), Refused>>,
+    },
+    Evict(DocId),
+    SessionOpened {
+        session: SessionId,
+        principal: Identifier,
+    },
+    SessionClosed(SessionId),
+}
+
+/// The handle of a running driver. Clones share it; the loop ends when the last drops.
+#[derive(Clone)]
+pub struct Handle {
+    inputs: async_channel::Sender<Input>,
+}
+
+impl Handle {
+    /// Open the keyhive instance over `db` and start the driver: the handle, the hub's
+    /// notices, and the loop, which the embedder spawns (`tokio::spawn` natively, `spawn_local`
+    /// in the browser). The database must hold the hive's identity, which `keks` unseals; the
+    /// loop is `Send` exactly when the store, the signer and the random source are.
+    #[expect(clippy::too_many_arguments, reason = "the pieces of one hive")]
+    pub async fn start<D, S, R>(
+        config: Config,
+        clock: Clock,
+        db: D,
+        parts: big_automata_sqlite::SqlitePartStore<D>,
+        keks: impl KekSource,
+        signer: S,
+        make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+        partitions: Partitions,
+    ) -> (
+        Self,
+        async_channel::Receiver<Notice>,
+        impl Future<Output = Exit>,
+    )
+    where
+        D: SqliteDb,
+        S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+    {
+        let hive = Hive::open(
+            db,
+            parts,
+            keks,
+            signer,
+            make_rng,
+            partitions,
+            config.event_memory,
+        )
+        .await
+        .unwrap_or_else(|fail| panic!("the keyhive instance did not open: {fail:?}"));
+        Self::attach(config.boundary, clock, Arc::new(hive))
+    }
+
+    /// [`start`](Self::start) over an instance that is already open.
+    pub(crate) fn attach<D, S, R>(
+        boundary: crate::keyhive_boundary::Config,
+        clock: Clock,
+        hive: Arc<Hive<D, S, R>>,
+    ) -> (
+        Self,
+        async_channel::Receiver<Notice>,
+        impl Future<Output = Exit>,
+    )
+    where
+        D: SqliteDb,
+        S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+    {
+        let (inputs, receiver) = async_channel::unbounded();
+        let (notices, notified) = async_channel::unbounded();
+        let driver = Driver {
+            machine: KeyhiveBoundary::new(boundary),
+            clock,
+            hive,
+            notices,
+            names: Names::default(),
+            principals: BTreeMap::new(),
+            waiters: BTreeMap::new(),
+            next_ask: 0,
+            aborts: Aborts::default(),
+            cause: None,
+        };
+        (Self { inputs }, notified, driver.run(receiver))
+    }
+
+    /// A request that waits for an answer. `false` if the loop is gone, which only a trap or a
+    /// panic in it causes.
+    fn request(&self, input: Input) -> bool {
+        self.inputs.try_send(input).is_ok()
+    }
+
+    fn send(&self, input: Input) {
+        // this handle keeps the channel open, so the loop only goes away by panicking or
+        // trapping, which the embedder's supervisor sees
+        self.inputs
+            .try_send(input)
+            .expect("the keyhive driver outlives its handles");
+    }
+
+    /// Tell the driver which keyhive document the machines' name `doc` stands for. Before the
+    /// first request about it.
+    pub fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
+        self.send(Input::Name { doc, keyhive_doc });
+    }
+
+    /// The rows the commit of preparation `token` carries for its encryption: the content key,
+    /// the leaf key and CGKA operation of a rotation, the operations the preparation issued
+    /// first. Until the token is settled.
+    pub async fn rows(&self, token: u64) -> KeyhiveRows<Ref> {
+        let (reply, rows) = oneshot::channel();
+        assert!(
+            self.request(Input::Rows { token, reply }),
+            "rows are asked for a preparation the driver still holds"
+        );
+        rows.await.expect("the driver answers a rows request")
+    }
+
+    /// Change who holds what, under the exclusive lock and one transaction.
+    pub async fn membership(&self, change: Membership) -> Result<(), LockedError> {
+        self.locked(LockedOp::Membership(change.encode())).await
+    }
+
+    /// Ingest keyhive events a peer sent, under the exclusive lock and one transaction.
+    pub async fn ingest(
+        &self,
+        from: SessionId,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), LockedError> {
+        self.locked(LockedOp::Ingest {
+            from,
+            events: codec::encode_events(events),
+        })
+        .await
+    }
+
+    async fn locked(&self, op: LockedOp) -> Result<(), LockedError> {
+        let (reply, answer) = oneshot::channel();
+        if !self.request(Input::Locked { op, reply }) {
+            return Err(LockedError::Trapped);
+        }
+        match answer.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(Refused)) => Err(LockedError::Refused),
+            Err(oneshot::Canceled) => Err(LockedError::Trapped),
+        }
+    }
+
+    /// Another process moved the document's version row.
+    pub fn evict(&self, doc: DocId) {
+        self.send(Input::Evict(doc));
+    }
+
+    /// A peer connected as `principal`. `session` is new.
+    pub fn session_opened(&self, session: SessionId, principal: Identifier) {
+        self.send(Input::SessionOpened { session, principal });
+    }
+
+    pub fn session_closed(&self, session: SessionId) {
+        self.send(Input::SessionClosed(session));
+    }
+}
+
+impl DocumentKeys for Handle {
+    async fn prepare_encrypt(
+        &self,
+        asker: Asker,
+        doc: DocId,
+        change: Vec<u8>,
+    ) -> Outcome<EncryptedChange> {
+        let (reply, answer) = oneshot::channel();
+        if !self.request(Input::PrepareEncrypt {
+            asker,
+            doc,
+            change,
+            reply,
+        }) {
+            return Outcome::Cancelled;
+        }
+        answer.await.unwrap_or(Outcome::Cancelled)
+    }
+
+    fn settle_encrypt(&self, token: u64, applied: bool) {
+        self.send(Input::Settle { token, applied });
+    }
+
+    async fn decrypt(&self, asker: Asker, doc: DocId, payload: Vec<u8>) -> Outcome<Vec<u8>> {
+        let (reply, answer) = oneshot::channel();
+        if !self.request(Input::Decrypt {
+            asker,
+            doc,
+            payload,
+            reply,
+        }) {
+            return Outcome::Cancelled;
+        }
+        answer.await.unwrap_or(Outcome::Cancelled)
+    }
+}
+
+/// Who waits for an answer the machine will produce.
+enum Waiter {
+    Encrypt(oneshot::Sender<Outcome<EncryptedChange>>),
+    Decrypt(oneshot::Sender<Outcome<Vec<u8>>>),
+    Locked(oneshot::Sender<Result<(), Refused>>),
+}
+
+#[derive(Default)]
+struct Names {
+    by_id: BTreeMap<DocId, DocumentId>,
+}
+
+impl Names {
+    fn keyhive(&self, doc: DocId) -> DocumentId {
+        *self
+            .by_id
+            .get(&doc)
+            .expect("a document is named before it is asked about")
+    }
+}
+
+/// A call of the loop, one future type for all of them.
+enum Call {
+    Hydrate(DocumentId),
+    Encrypt {
+        doc: DocumentId,
+        change: Vec<u8>,
+    },
+    Decrypt {
+        doc: DocumentId,
+        payload: Vec<u8>,
+    },
+    Apply(u64),
+    Begin,
+    Run {
+        op: Option<LockedOp>,
+        refill: bool,
+        named: BTreeMap<DocId, DocumentId>,
+    },
+    Commit,
+    Rollback,
+    Reopen,
+    Eligible {
+        principal: Identifier,
+        events: BTreeSet<EventId>,
+    },
+}
+
+enum Answer {
+    Hydrate(Result<(), Fail>),
+    Encrypt(Result<Prepared, Fail>),
+    Decrypt(Result<Vec<u8>, Fail>),
+    Apply(Result<(), Fail>),
+    Begin(Result<(), Fail>),
+    Run(Result<Report, Fail>),
+    Commit(Result<(), Fail>),
+    Rollback(Result<(), Fail>),
+    Reopen(Result<(), Fail>),
+    Eligible(Result<BTreeSet<EventId>, Fail>),
+    Cancelled,
+}
+
+struct Done {
+    call: CallId,
+    answer: Answer,
+}
+
+async fn call_hive<D, S, R>(hive: Arc<Hive<D, S, R>>, id: CallId, call: Call) -> Done
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+{
+    let answer = match call {
+        Call::Hydrate(doc) => Answer::Hydrate(hive.hydrate(doc).await),
+        // a preparation is named by the call that made it
+        Call::Encrypt { doc, change } => Answer::Encrypt(hive.encrypt(id, doc, change).await),
+        Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
+        Call::Apply(token) => Answer::Apply(hive.apply(token).await),
+        Call::Begin => Answer::Begin(hive.begin().await),
+        Call::Run { op, refill, named } => Answer::Run(hive.run(op, refill, &named).await),
+        Call::Commit => Answer::Commit(hive.commit().await),
+        Call::Rollback => Answer::Rollback(hive.rollback().await),
+        Call::Reopen => Answer::Reopen(hive.reopen().await),
+        Call::Eligible { principal, events } => {
+            Answer::Eligible(hive.eligible(principal, &events).await)
+        }
+    };
+    Done { call: id, answer }
+}
+
+struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
+    machine: KeyhiveBoundary,
+    clock: Clock,
+    hive: Arc<Hive<D, S, R>>,
+    notices: async_channel::Sender<Notice>,
+    names: Names,
+    principals: BTreeMap<SessionId, Identifier>,
+    waiters: BTreeMap<u64, Waiter>,
+    /// The names the loop gives the callers' requests and tickets. The machine's own call ids
+    /// are a separate space.
+    next_ask: u64,
+    aborts: Aborts<CallId>,
+    /// The error behind the store failure that is about to trap.
+    cause: Option<Box<dyn Error + Send + Sync>>,
+}
+
+impl<D, S, R> Driver<D, S, R>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+{
+    async fn run(mut self, inputs: async_channel::Receiver<Input>) -> Exit {
+        self.machine.prekeys_remaining(self.hive.prekeys().await);
+        let mut calls = Pool::default();
+        loop {
+            let mut evictions = Vec::new();
+            let (issued, trapped) = self.flush(&mut evictions);
+            for doc in evictions {
+                self.hive.evict(doc).await;
+            }
+            calls.extend(issued);
+            if let Some(during) = trapped {
+                // nothing of what was in flight is reported: the hive is torn down, and dropping
+                // it rolls back a transaction it still holds
+                calls.clear();
+                self.hive.abandon();
+                return Exit::Trapped {
+                    during,
+                    cause: self.cause.take(),
+                };
+            }
+            let now = (self.clock)();
+            let due = self.machine.next_due();
+            match calls
+                .wait(&inputs, std::future::pending::<()>(), now, due)
+                .await
+            {
+                Event::Input(Some(input)) => self.input(input),
+                Event::Input(None) => return Exit::Closed,
+                Event::Done(done) => self.feed(done),
+                Event::Extra(()) | Event::Timer => {}
+            }
+        }
+    }
+
+    fn ask(&mut self) -> u64 {
+        self.next_ask += 1;
+        self.next_ask
+    }
+
+    fn input(&mut self, input: Input) {
+        match input {
+            Input::Name { doc, keyhive_doc } => {
+                let old = self.names.by_id.insert(doc, keyhive_doc);
+                assert!(
+                    old.is_none_or(|old| old == keyhive_doc),
+                    "a document keeps its keyhive identity"
+                );
+            }
+            Input::PrepareEncrypt {
+                asker,
+                doc,
+                change,
+                reply,
+            } => {
+                let call = self.ask();
+                self.waiters.insert(call, Waiter::Encrypt(reply));
+                self.machine.prepare_encrypt(asker, call, doc, change);
+            }
+            Input::Decrypt {
+                asker,
+                doc,
+                payload,
+                reply,
+            } => {
+                let call = self.ask();
+                self.waiters.insert(call, Waiter::Decrypt(reply));
+                self.machine.decrypt(asker, call, doc, payload);
+            }
+            Input::Settle { token, applied } => self.machine.settle_encrypt(token, applied),
+            Input::Rows { token, reply } => {
+                // a caller that stopped waiting has no use for the rows
+                if reply.send(self.hive.rows(token)).is_err() {
+                    tracing::debug!(token, "the caller dropped its request for rows");
+                }
+            }
+            Input::Locked { op, reply } => {
+                let ticket = self.ask();
+                self.waiters.insert(ticket, Waiter::Locked(reply));
+                self.machine.locked(ticket, op);
+            }
+            Input::Evict(doc) => self.machine.evict(doc),
+            Input::SessionOpened { session, principal } => {
+                self.principals.insert(session, principal);
+                self.machine.session_opened(session);
+            }
+            Input::SessionClosed(session) => {
+                self.principals.remove(&session);
+                self.machine.session_closed(session);
+            }
+        }
+    }
+
+    /// Report an outcome to the machine, once.
+    fn feed(&mut self, done: Done) {
+        let Done { call, answer } = done;
+        match answer {
+            Answer::Hydrate(result) => {
+                let ended = self.ended(result);
+                self.machine.hydrated(call, ended);
+            }
+            Answer::Encrypt(result) => {
+                let ended = self.ended(result);
+                self.machine.encrypted(call, ended);
+            }
+            Answer::Decrypt(result) => {
+                let ended = self.ended(result);
+                self.machine.decrypted(call, ended);
+            }
+            Answer::Apply(result) => {
+                let ended = self.ended(result);
+                self.machine.applied(call, ended);
+            }
+            Answer::Begin(result) => {
+                let ended = self.ended(result);
+                self.machine.began(call, ended);
+            }
+            Answer::Run(result) => {
+                let ended = self.ended(result);
+                self.machine.ran(call, ended);
+            }
+            Answer::Commit(result) => {
+                let ended = self.ended(result);
+                self.machine.committed(call, ended);
+            }
+            Answer::Rollback(result) => {
+                let ended = self.ended(result);
+                self.machine.rolled_back(call, ended);
+            }
+            Answer::Reopen(result) => {
+                let ended = self.ended(result);
+                self.machine.reopened(call, ended);
+            }
+            Answer::Eligible(result) => {
+                self.aborts.finish(&call);
+                let ended = self.ended(result);
+                self.machine.eligible(call, ended);
+            }
+            Answer::Cancelled => {
+                self.aborts.finish(&call);
+                self.machine.eligible(call, Ended::Cancelled);
+            }
+        }
+    }
+
+    fn ended<T>(&mut self, result: Result<T, Fail>) -> Ended<T> {
+        match result {
+            Ok(value) => Ended::Done(value),
+            Err(Fail::Refused) => Ended::Refused,
+            Err(Fail::Store(cause)) => {
+                self.cause.get_or_insert(cause);
+                Ended::StoreFailed
+            }
+        }
+    }
+
+    /// Take the machine's commands until it owes none: the answers to callers and the hub go
+    /// out now, a document to evict goes into `evictions` (the loop runs those before any call
+    /// of the batch is polled, which keeps a hydration after an eviction after it), and the
+    /// calls come back for the pool. `Some` is the step a trap happened in, which ends the loop.
+    fn flush(
+        &mut self,
+        evictions: &mut Vec<DocumentId>,
+    ) -> (Vec<impl Future<Output = Done> + use<D, S, R>>, Option<Step>) {
+        let mut issued = Vec::new();
+        let mut cmds = Vec::new();
+        loop {
+            self.machine.flush((self.clock)(), &mut cmds);
+            if cmds.is_empty() {
+                return (issued, None);
+            }
+            for cmd in cmds.drain(..) {
+                let (id, work) = match cmd {
+                    Command::Hydrate { call, doc } => {
+                        (call, Call::Hydrate(self.names.keyhive(doc)))
+                    }
+                    Command::Encrypt { call, doc, change } => (
+                        call,
+                        Call::Encrypt {
+                            doc: self.names.keyhive(doc),
+                            change,
+                        },
+                    ),
+                    Command::Decrypt { call, doc, payload } => (
+                        call,
+                        Call::Decrypt {
+                            doc: self.names.keyhive(doc),
+                            payload,
+                        },
+                    ),
+                    Command::ApplyEncrypt { call, token } => (call, Call::Apply(token)),
+                    Command::DropEncrypt { token } => {
+                        self.hive.drop_prepared(token);
+                        continue;
+                    }
+                    Command::Evict { doc } => {
+                        evictions.push(self.names.keyhive(doc));
+                        continue;
+                    }
+                    Command::AcquireLock { call } => {
+                        self.hive.acquire_lock();
+                        self.machine.lock_acquired(call);
+                        continue;
+                    }
+                    Command::Begin { call } => (call, Call::Begin),
+                    Command::Run { call, op, refill } => (
+                        call,
+                        Call::Run {
+                            op,
+                            refill,
+                            named: self.names.by_id.clone(),
+                        },
+                    ),
+                    Command::Commit { call } => (call, Call::Commit),
+                    Command::Rollback { call } => (call, Call::Rollback),
+                    Command::Reopen { call } => (call, Call::Reopen),
+                    Command::ReleaseLock => {
+                        self.hive.release_lock();
+                        continue;
+                    }
+                    Command::Eligible {
+                        call,
+                        session,
+                        events,
+                    } => {
+                        let principal = *self
+                            .principals
+                            .get(&session)
+                            .expect("a session is asked about while it is open");
+                        let eligible = self.aborts.track(
+                            call,
+                            call_hive(
+                                Arc::clone(&self.hive),
+                                call,
+                                Call::Eligible { principal, events },
+                            ),
+                            Done {
+                                call,
+                                answer: Answer::Cancelled,
+                            },
+                        );
+                        issued.push(Either::Left(eligible));
+                        continue;
+                    }
+                    Command::Notify { session, events } => {
+                        // the hub outlives the driver, so a closed channel is a bug
+                        self.notices
+                            .try_send(Notice::Notify { session, events })
+                            .expect("the hub outlives the keyhive driver");
+                        continue;
+                    }
+                    Command::Cancel { call } => {
+                        self.aborts.cancel(&call);
+                        continue;
+                    }
+                    Command::Encrypted { call, outcome, .. } => {
+                        let Some(Waiter::Encrypt(reply)) = self.waiters.remove(&call) else {
+                            panic!("an encryption is answered to its asker");
+                        };
+                        let token = match &outcome {
+                            Outcome::Done(change) => Some(change.token),
+                            _ => None,
+                        };
+                        // The asker dropped its future (it was cancelled): a preparation nobody
+                        // will commit is dropped, and nothing else is owed.
+                        if reply.send(outcome).is_err()
+                            && let Some(token) = token
+                        {
+                            self.machine.settle_encrypt(token, false);
+                        }
+                        continue;
+                    }
+                    Command::Decrypted { call, outcome, .. } => {
+                        let Some(Waiter::Decrypt(reply)) = self.waiters.remove(&call) else {
+                            panic!("a decryption is answered to its asker");
+                        };
+                        // a dropped asker has no use for the plaintext
+                        if reply.send(outcome).is_err() {
+                            tracing::debug!(call, "the asker dropped its decryption");
+                        }
+                        continue;
+                    }
+                    Command::Reply { ticket, result } => {
+                        let Some(Waiter::Locked(reply)) = self.waiters.remove(&ticket) else {
+                            panic!("a locked operation is answered to its caller");
+                        };
+                        // a dropped caller has no use for the verdict
+                        if reply.send(result).is_err() {
+                            tracing::debug!(ticket, "the caller dropped its locked operation");
+                        }
+                        continue;
+                    }
+                    Command::Trap { during } => return (issued, Some(during)),
+                };
+                issued.push(Either::Right(call_hive(Arc::clone(&self.hive), id, work)));
+            }
+        }
+    }
+}
