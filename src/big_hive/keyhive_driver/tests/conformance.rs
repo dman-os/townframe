@@ -89,6 +89,9 @@ enum Seen {
     Opened(Vec<Option<bool>>),
     OpenRefused,
     Membership,
+    /// After everything was settled and the document read again from the rows: each landed
+    /// commit opened to its plaintext, or `None` for no key.
+    Reloaded(Vec<Option<bool>>),
 }
 
 /// The two implementations of [`Cipher`], with the other half of a Document's side: committing
@@ -100,6 +103,9 @@ trait Subject {
     /// Commit the plan that carries `prepared`'s rows under the epoch it reports.
     async fn commit(&self, prepared: &Prepared) -> Verdict;
     async fn membership(&self);
+    /// Read the document again from the rows, as a node does that was restarted or told another
+    /// process moved it (the fake holds nothing a restart loses).
+    async fn reload(&self);
 }
 
 /// The strict fake over its own database.
@@ -137,6 +143,8 @@ impl Subject for Strict {
     async fn membership(&self) {
         self.cipher.membership_change(DOC as u8).await;
     }
+
+    async fn reload(&self) {}
 }
 
 /// The keyhive driver over a real SQLite hive that holds a document, with a third party to add
@@ -181,6 +189,10 @@ impl Subject for Real<'_> {
             }
         };
         self.handle.membership(change).await.unwrap();
+    }
+
+    async fn reload(&self) {
+        self.handle.evict(DOC);
     }
 }
 
@@ -262,6 +274,31 @@ pub(super) fn plain_of(change: &automerge::Change) -> Plain {
     }
 }
 
+/// The stored items of `changes`: those whose commit landed, as sealed blobs of the first
+/// preparation that landed for each.
+fn stored_items<'a>(pool: &'a Pool, made: &[Made], changes: &[usize]) -> Vec<(&'a Plain, Sealed)> {
+    changes
+        .iter()
+        .filter_map(|change| {
+            let change = change % pool.changes.len();
+            let made = made
+                .iter()
+                .find(|made| made.change == change && made.committed == Some(true))?;
+            let plain = &pool.changes[change];
+            let sealed = Sealed {
+                // never a fragment: the real cipher does not open them yet (`unimplemented!`), the
+                // one known divergence from the fake, which opens them for the hand-built remote
+                // trees of the e2e tests
+                kind: Kind::Commit,
+                head: plain.head,
+                parents: plain.parents.clone(),
+                blob: made.prepared.ciphertexts[0].clone(),
+            };
+            Some((plain, sealed))
+        })
+        .collect()
+}
+
 /// A preparation, and what the script has done with it.
 struct Made {
     change: usize,
@@ -299,7 +336,9 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
             // machine keeps one batch between its preparation and settle (cipher contract, rule
             // 3), so it is not waiting on a call of its own there; a script that did would hang,
             // not disagree.
-            Op::Prepare { .. } | Op::Decrypt { .. } if reloading && made.iter().any(|made| !made.settled) => {
+            Op::Prepare { .. } | Op::Decrypt { .. }
+                if reloading && made.iter().any(|made| !made.settled) =>
+            {
                 Seen::Skipped
             }
             Op::Prepare { change } if !pool.changes.is_empty() => {
@@ -347,33 +386,16 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                 } else {
                     let applied = *applied && made.committed == Some(true);
                     reloading |= applied && made.memberships != memberships;
+                    // a dropped preparation that carried a rotation has its document read again
+                    // from the rows too, which waits as well (its commit may have landed)
+                    reloading |= !applied && !made.prepared.rows.cgka_ops.is_empty();
                     subject.cipher().settle(made.prepared.token, applied);
                     made.settled = true;
                     Seen::Settled
                 }
             }
             Op::Decrypt { changes } if !pool.changes.is_empty() => {
-                // the stored items: the ones whose commit landed
-                let items: Vec<_> = changes
-                    .iter()
-                    .filter_map(|change| {
-                        let change = change % pool.changes.len();
-                        let made = made
-                            .iter()
-                            .find(|made| made.change == change && made.committed == Some(true))?;
-                        let plain = &pool.changes[change];
-                        let sealed = Sealed {
-                            // never a fragment: the real cipher does not open them yet
-                            // (`unimplemented!`), the one known divergence from the fake, which
-                            // opens them for the hand-built remote trees of the e2e tests
-                            kind: Kind::Commit,
-                            head: plain.head,
-                            parents: plain.parents.clone(),
-                            blob: made.prepared.ciphertexts[0].clone(),
-                        };
-                        Some((plain, sealed))
-                    })
-                    .collect();
+                let items = stored_items(&pool, &made, changes);
                 if items.is_empty() {
                     Seen::Skipped
                 } else {
@@ -411,7 +433,39 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
             .cipher()
             .settle(made.prepared.token, made.committed == Some(true));
     }
+    // The durability law: what landed is durable with its commit, so once the document is read
+    // again from the rows every landed commit opens, whether its preparation was applied, was
+    // refused after a membership change, or was dropped (contract 9a). Reported as the last step.
+    subject.reload().await;
+    let changes: Vec<usize> = (0..pool.changes.len()).collect();
+    let items = stored_items(&pool, &made, &changes);
+    let opened = if items.is_empty() {
+        Vec::new()
+    } else {
+        let sealed = items.iter().map(|(_, sealed)| sealed.clone()).collect();
+        subject
+            .cipher()
+            .decrypt(DOC, sealed)
+            .await
+            .expect("keyhive does not refuse what it made")
+            .into_iter()
+            .zip(&items)
+            .map(|(opened, (plain, _))| match opened {
+                Opened::Plain(bytes) => Some(bytes == plain.bytes),
+                Opened::NoKey => None,
+            })
+            .collect()
+    };
+    seen.push((Seen::Reloaded(opened), subject.epoch().await - base));
     seen
+}
+
+/// Whether a run's last step, the read-again, opened every landed commit.
+fn every_landed_commit_opens(seen: &[(Seen, u64)]) -> bool {
+    match seen.last() {
+        Some((Seen::Reloaded(opened), _)) => opened.iter().all(|opened| *opened == Some(true)),
+        other => panic!("a run ends with its read-again, not {other:?}"),
+    }
 }
 
 /// Both subjects' answers to `ops`.
@@ -443,6 +497,9 @@ fn explain(ops: &[Op], fake: &[(Seen, u64)], real: &[(Seen, u64)]) -> String {
             fake[index], real[index]
         );
     }
+    if let (Some(fake), Some(real)) = (fake.get(ops.len()), real.get(ops.len())) {
+        out += &format!("read again\n    fake {fake:?}\n    real {real:?}\n");
+    }
     out
 }
 
@@ -453,6 +510,11 @@ async fn agree(ops: &[Op]) -> Vec<(Seen, u64)> {
         fake,
         real,
         "the fake and the real cipher disagree:\n{}",
+        explain(ops, &fake, &real)
+    );
+    assert!(
+        every_landed_commit_opens(&fake),
+        "a landed commit does not open after the document is read again:\n{}",
         explain(ops, &fake, &real)
     );
     fake
@@ -469,6 +531,7 @@ proptest! {
             .unwrap();
         let (fake, real) = runtime.block_on(both(&ops));
         prop_assert_eq!(&fake, &real, "{}", explain(&ops, &fake, &real));
+        prop_assert!(every_landed_commit_opens(&real), "a landed commit does not open after a read-again:\n{}", explain(&ops, &fake, &real));
     }
 }
 
@@ -612,7 +675,10 @@ async fn nothing_one_and_a_compressed_change_agree() {
         Op::Decrypt { changes: vec![0] },
     ])
     .await;
-    assert!(empty.iter().all(|(seen, _)| *seen == Seen::Skipped));
+    // every step was skipped, and the read-again has nothing landed to open
+    let (steps, reloaded) = empty.split_at(empty.len() - 1);
+    assert!(steps.iter().all(|(seen, _)| *seen == Seen::Skipped));
+    assert_eq!(reloaded[0].0, Seen::Reloaded(vec![]));
     assert_eq!(
         Strict::new().await.cipher().decrypt(DOC, vec![]).await,
         Ok(vec![])
@@ -717,7 +783,9 @@ async fn a_batch_chains_through_its_own_items<C: Cipher>(cipher: &C) {
         .iter()
         .map(|(_, content_ref, _)| *content_ref)
         .collect();
-    assert_eq!(keyed, [*a.head.as_bytes(), *b.head.as_bytes()]);
+    // a key per change, in order (the fake adds a marker row of its own after them, to tell its
+    // preparations' commits apart)
+    assert_eq!(keyed[..2], [*a.head.as_bytes(), *b.head.as_bytes()]);
     cipher.settle(prepared.token, false);
 }
 
@@ -747,19 +815,14 @@ async fn a_batch_chains_in_the_real_cipher() {
     .await;
 }
 
-/// Content of a write whose commit landed but whose preparation was settled as **not** applied is
-/// never openable by keyhive: the rotation it carries is a CGKA operation this instance never took
-/// in, so it cannot derive the root secret. The strict fake now answers the same (found by a proptest
-/// run: `Make, Prepare, Commit, Settle { applied: false }, Decrypt`, which the two once disagreed on).
-///
-/// The consequence is a hole in the Document machine, not in the fake: a commit that landed and
-/// was reported failed is settled as dropped, and the rehydration that finds it in the tree then
-/// asks keyhive to open it, which parks the document for a key that never comes. The e2e test
-/// `a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration` passes only because
-/// the fake is lax; the fix is to apply the preparation when the landing is discovered, and it
-/// is the Document machine's to make.
+/// A commit that landed but was reported failed is settled as dropped (contract 7): keyhive never
+/// took its rotation in, so until the document is read again from the rows its content has no key.
+/// The preparation carried a rotation, so the dropped settle has the document read again, and
+/// the write that did land opens, the first one of the document included. (Found by a proptest run:
+/// `Make, Prepare, Commit, Settle { applied: false }, Decrypt`.) Where the write was not the
+/// first, the same.
 #[tokio::test(flavor = "current_thread")]
-async fn a_landed_write_whose_preparation_was_dropped_is_never_openable_by_keyhive() {
+async fn a_landed_write_whose_preparation_was_dropped_opens_once_the_document_is_read_again() {
     let ops = [
         Op::Make { author: 0, size: 1 },
         Op::Prepare { change: 0 },
@@ -770,17 +833,38 @@ async fn a_landed_write_whose_preparation_was_dropped_is_never_openable_by_keyhi
         },
         Op::Decrypt { changes: vec![0] },
     ];
-    let real = on_real(async |real| run(&real, &ops).await).await;
-    assert_eq!(real[4].0, Seen::Opened(vec![None]));
+    let seen = agree(&ops).await;
+    assert_eq!(seen[4].0, Seen::Opened(vec![Some(true)]));
+    // and a write after it names it as a predecessor, which needs its key
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: false,
+        },
+        Op::Prepare { change: 1 },
+        Op::Commit { prep: 1 },
+        Op::Settle {
+            prep: 1,
+            applied: true,
+        },
+        Op::Decrypt {
+            changes: vec![0, 1],
+        },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[8].0, Seen::Opened(vec![Some(true), Some(true)]));
 }
 
-
-/// A membership change between a write's commit and its apply loses the write (contract 9a): the
-/// apply is refused, the reload replays the rotation as concurrent with the change, and the
-/// content never opens, even after a later write. Found by a saved proptest seed; the real
-/// behaviour is a production hazard, the fake now models it.
+/// A membership change between a write's commit and its apply (contract 9a): the apply is refused,
+/// the document is read again from the rows, which hold the rotation and its leaf secret, and the
+/// write opens, for the author as for every later write. The rotation is concurrent with the
+/// change, so the next write rotates again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_membership_change_between_commit_and_apply_loses_the_write() {
+async fn a_membership_change_between_commit_and_apply_does_not_lose_the_write() {
     let make = Op::Make { author: 0, size: 1 };
     let ops = [
         make.clone(),
@@ -804,8 +888,28 @@ async fn a_membership_change_between_commit_and_apply_loses_the_write() {
         },
     ];
     let seen = agree(&ops).await;
-    assert_eq!(seen[6].0, Seen::Opened(vec![None]));
-    assert_eq!(seen[10].0, Seen::Opened(vec![None, Some(true)]));
+    assert_eq!(seen[6].0, Seen::Opened(vec![Some(true)]));
+    assert_eq!(seen[10].0, Seen::Opened(vec![Some(true), Some(true)]));
+}
+
+/// The same with a Revoke between the commit and the apply (the third party is a member after the
+/// first membership change, so a second one removes it).
+#[tokio::test(flavor = "current_thread")]
+async fn a_revoke_between_commit_and_apply_does_not_lose_the_write() {
+    let ops = [
+        Op::Make { author: 0, size: 1 },
+        Op::Membership,
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Membership,
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+        Op::Decrypt { changes: vec![0] },
+    ];
+    let seen = agree(&ops).await;
+    assert_eq!(seen[6].0, Seen::Opened(vec![Some(true)]));
 }
 
 /// Other preparations of the same content, still held, do not hide a write whose own preparation
@@ -851,25 +955,35 @@ async fn dropping_a_second_preparation_of_an_applied_write_leaves_it_open() {
     assert_eq!(seen[6].0, Seen::Opened(vec![Some(true)]));
 }
 
-/// A ciphertext opens with the rotation it was made under: a second preparation of the same
-/// change, applied, does not open the first one's ciphertext, whose rotation this instance never
-/// took in. (A stress run of the property found this.)
+/// A ciphertext opens with the rotation it was made under, which only a landed commit has in the
+/// rows: of two preparations of one change, the one whose commit landed opens when the document is
+/// read again, whichever of them was applied or dropped. (A stress run of the property found this.)
 #[tokio::test(flavor = "current_thread")]
-async fn a_second_preparation_applied_does_not_open_the_first_ones_ciphertext() {
+async fn only_the_preparation_whose_commit_landed_opens() {
     let ops = [
         Op::Make { author: 0, size: 1 },
         Op::Prepare { change: 0 },
-        Op::Commit { prep: 0 },
         Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        // stale: the first one's rotation moved the epoch
         Op::Commit { prep: 1 },
+        // dropped (it did not land), which has the document read again
         Op::Settle {
             prep: 1,
             applied: true,
         },
+        // the first one is still held: the read-again waits for it, and the script does not call
+        // meanwhile
+        Op::Decrypt { changes: vec![0] },
+        Op::Settle {
+            prep: 0,
+            applied: false,
+        },
         Op::Decrypt { changes: vec![0] },
     ];
     let seen = agree(&ops).await;
-    assert_eq!(seen[6].0, Seen::Opened(vec![None]));
+    assert_eq!(seen[6].0, Seen::Skipped);
+    assert_eq!(seen[8].0, Seen::Opened(vec![Some(true)]));
 }
 
 /// A script that prepares or decrypts again while a refused apply's reload waits on an outstanding preparation
@@ -909,4 +1023,47 @@ async fn a_decryption_that_would_wait_on_a_reload_is_not_issued() {
     ];
     let seen = agree(&ops).await;
     assert_eq!(seen[6].0, Seen::Skipped);
+}
+
+/// The planted bug of the durability law: a rotation's leaf secret left out of the rows its commit
+/// carries. Memory still holds it where the apply went through, so only the paths that read the
+/// rows to learn it (a refused apply, a dropped preparation) lose the write, and the law's
+/// read-again step reports it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_leaf_secret_left_out_of_the_commit_is_caught_by_the_durability_law() {
+    let refused_apply = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Membership,
+        Op::Settle {
+            prep: 0,
+            applied: true,
+        },
+    ];
+    let dropped = [
+        Op::Make { author: 0, size: 1 },
+        Op::Prepare { change: 0 },
+        Op::Commit { prep: 0 },
+        Op::Settle {
+            prep: 0,
+            applied: false,
+        },
+    ];
+    for ops in [&refused_apply[..], &dropped[..]] {
+        let healthy = on_real(async |real| run(&real, ops).await).await;
+        assert!(every_landed_commit_opens(&healthy), "{healthy:?}");
+        let planted = on_real(async |real| {
+            real.world
+                .hive
+                .drop_rotation_secret
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            run(&real, ops).await
+        })
+        .await;
+        assert!(
+            !every_landed_commit_opens(&planted),
+            "the planted bug was not caught: {planted:?}"
+        );
+    }
 }

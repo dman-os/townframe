@@ -353,3 +353,8 @@ fn planted_card_recorded_on_refusal_is_caught() {
 fn planted_founded_document_that_is_not_held_loaded_is_caught() {
     caught(Plant::FoundedDocumentNotLoaded, "law 13");
 }
+
+#[test]
+fn planted_drop_that_leaves_the_document_loaded_is_caught() {
+    caught(Plant::DropKeepsMemory, "law 14");
+}

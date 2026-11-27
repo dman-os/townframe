@@ -99,6 +99,20 @@
 //! attaches it to the answer ([`Prepared::rows`](crate::cipher::Prepared)). The machine never
 //! sees it: its answer is the ciphertext and the epoch, and this join is the loop's.
 //!
+//! **The durability law.** Everything needed to open a landed commit is durable in the transaction
+//! of the commit itself: those rows hold the content key, the rotation's CGKA operation and the leaf
+//! secret (`KeyhiveRows::key_pairs`) the operation was made with, whether or not the preparation is
+//! ever applied. Keyhive's memory takes the rotation in at the apply only, so memory can be behind
+//! the rows (an apply refused after a locked operation ran, a commit whose outcome was lost and was
+//! dropped), and the one recovery is to read the document again from the rows: `Hive::evict`, then
+//! keyhive's `hydrate`, which for an evicted document reads the stored leaf secrets (a secret the
+//! store gained and this instance did not generate or import) and replays the stored operations,
+//! which derives the root secret of every landed write. The machine decides when (law 14 of the
+//! [boundary](crate::keyhive_boundary)); this driver supplies what a reload reads. The other
+//! members learn the rotation from the same rows: a keyhive round serves the store's operations,
+//! and the machine tells the sessions about them (an apply that was refused and a dropped preparation
+//! included).
+//!
 //! # Decryption
 //!
 //! [`Cipher::decrypt`] takes a batch and the machine takes one payload, so a batch is its items
