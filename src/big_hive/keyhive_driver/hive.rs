@@ -24,6 +24,7 @@ use big_automata::PartKey;
 use big_automata::part_store::PartStoreWrite;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
+use future_form::FutureForm;
 use future_form::Sendable;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
@@ -36,17 +37,25 @@ use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::keyhive::EncryptContentError;
 use keyhive_core::keyhive::Keyhive;
 use keyhive_core::keyhive::PreparedContent;
+use keyhive_core::listener::cgka::CgkaListener;
 use keyhive_core::listener::deque::Deque;
+use keyhive_core::listener::membership::MembershipListener;
+use keyhive_core::listener::prekey::PrekeyListener;
+use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
+use keyhive_core::principal::individual::op::add_key::AddKeyOp;
+use keyhive_core::principal::individual::op::rotate_key::RotateKeyOp;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_core::store::HydrateError;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::share_key::ShareKey;
+use keyhive_crypto::share_key::ShareSecretKey;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::verified::Signed;
 use keyhive_crypto::verified::Verified;
 use keyhive_sqlite::KekSource;
 use keyhive_sqlite::SqliteKeyhiveStore;
@@ -78,7 +87,7 @@ type Kh<D, S, R> = Keyhive<
     Ref,
     Vec<u8>,
     MemoryCiphertextStore<Ref, Vec<u8>>,
-    Deque<Ref>,
+    Capture,
     R,
     SqliteKeyline<ContentHeads<Ref>, D>,
     SqliteKeyhiveStore<Ref, D>,
@@ -122,6 +131,93 @@ fn hydrate_fault(error: HydrateError) -> Fail {
 pub struct Partitions {
     pub object: fn(DocumentId) -> ObjKey,
     pub part: fn(Identifier) -> PartKey,
+}
+
+/// What keyhive announces to its listener: the events [`Deque`] queues, and the secret half of
+/// every prekey this replica generated, which the events leave out. A locked operation persists
+/// exactly these new secrets, so it never has to read the identity's whole key set to find them.
+#[derive(Clone, Default)]
+pub(crate) struct Capture {
+    events: Deque<Ref>,
+    secrets: Arc<Mutex<Vec<(ShareKey, ShareSecretKey)>>>,
+}
+
+impl Capture {
+    async fn pop_earliest(&self) -> Option<Event<Ref>> {
+        self.events.pop_earliest().await
+    }
+
+    async fn clear(&self) {
+        self.events.clear().await;
+        self.secrets
+            .lock()
+            .expect("never held across a panic")
+            .clear();
+    }
+
+    fn take_secrets(&self) -> Vec<(ShareKey, ShareSecretKey)> {
+        std::mem::take(&mut *self.secrets.lock().expect("never held across a panic"))
+    }
+
+    fn keep(&self, secret: Option<&LocalPrekeySecret>) {
+        if let Some(secret) = secret {
+            self.secrets
+                .lock()
+                .expect("never held across a panic")
+                .push((secret.share_key(), secret.share_secret_key().clone()));
+        }
+    }
+}
+
+impl PrekeyListener<Sendable> for Capture {
+    fn on_prekeys_expanded<'a>(
+        &'a self,
+        new_prekey: &'a Arc<Signed<AddKeyOp>>,
+        local_secret: Option<&'a LocalPrekeySecret>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        Sendable::from_future(async move {
+            self.keep(local_secret);
+            PrekeyListener::<Sendable>::on_prekeys_expanded(&self.events, new_prekey, local_secret)
+                .await
+        })
+    }
+
+    fn on_prekey_rotated<'a>(
+        &'a self,
+        rotate_key: &'a Arc<Signed<RotateKeyOp>>,
+        local_secret: Option<&'a LocalPrekeySecret>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        Sendable::from_future(async move {
+            self.keep(local_secret);
+            PrekeyListener::<Sendable>::on_prekey_rotated(&self.events, rotate_key, local_secret)
+                .await
+        })
+    }
+}
+
+impl CgkaListener<Sendable> for Capture {
+    fn on_cgka_op<'a>(
+        &'a self,
+        data: &'a Arc<keyhive_crypto::verified::Verified<CgkaOperation>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        CgkaListener::<Sendable>::on_cgka_op(&self.events, data)
+    }
+}
+
+impl MembershipListener<Sendable, Ref> for Capture {
+    fn on_delegation<'a>(
+        &'a self,
+        data: &'a Arc<Verified<Delegation>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        MembershipListener::<Sendable, Ref>::on_delegation(&self.events, data)
+    }
+
+    fn on_revocation<'a>(
+        &'a self,
+        data: &'a Arc<Verified<keyline::revocation::Revocation<ContentHeads<Ref>>>>,
+    ) -> <Sendable as FutureForm>::Future<'a, ()> {
+        MembershipListener::<Sendable, Ref>::on_revocation(&self.events, data)
+    }
 }
 
 /// A preparation that has not settled.
@@ -172,18 +268,15 @@ impl Events {
 /// What a locked operation has written and not yet committed.
 struct Locked<D: SqliteDb> {
     tx: SqlitePartTx<D>,
-    /// What the persisted sets become when the commit lands.
-    key_pairs: BTreeSet<ShareKey>,
+    /// What the persisted set becomes when the commit lands.
     pending: HashSet<Digest<StaticEvent<Ref>>>,
 }
 
 struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     keyhive: Kh<D, S, R>,
-    capture: Deque<Ref>,
+    capture: Capture,
     prepared: BTreeMap<u64, Preparation>,
-    /// The key pairs and waiting events the store holds, so a locked operation writes only what
-    /// is new.
-    persisted_keys: BTreeSet<ShareKey>,
+    /// The waiting events the store holds, so a locked operation writes only what is new.
     persisted_pending: HashSet<Digest<StaticEvent<Ref>>>,
     events: Events,
     locked: Option<Locked<D>>,
@@ -209,6 +302,10 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// machine promises these never overlap, and the driver checks the promise.
     pub(crate) shared_calls: AtomicUsize,
     exclusive: AtomicBool,
+    /// Key pairs the locked operations have written, for a test to see the cost follow what each
+    /// did.
+    #[cfg(test)]
+    pub(crate) key_pairs_put: AtomicUsize,
     #[cfg(test)]
     pub(crate) trace: Mutex<Vec<&'static str>>,
     /// Makes every run refuse after it has written everything, to see what a refusal leaves.
@@ -246,7 +343,7 @@ where
         let shared = SharedTx::new();
         let routed_keyline = keyline.routed(shared.clone());
         let routed_store = store.routed(shared.clone());
-        let (keyhive, capture, persisted_keys, persisted_pending) =
+        let (keyhive, capture, persisted_pending) =
             Self::instance(&signer, &make_rng, &routed_keyline, &routed_store).await?;
         Ok(Self {
             keyline,
@@ -263,7 +360,6 @@ where
                 keyhive,
                 capture,
                 prepared: BTreeMap::new(),
-                persisted_keys,
                 persisted_pending,
                 events: Events {
                     next: 0,
@@ -278,6 +374,8 @@ where
             #[cfg(test)]
             trace: Mutex::new(Vec::new()),
             #[cfg(test)]
+            key_pairs_put: AtomicUsize::new(0),
+            #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
         })
     }
@@ -288,16 +386,8 @@ where
         make_rng: &Arc<dyn Fn() -> R + Send + Sync>,
         keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
         store: &SqliteKeyhiveStore<Ref, D>,
-    ) -> Result<
-        (
-            Kh<D, S, R>,
-            Deque<Ref>,
-            BTreeSet<ShareKey>,
-            HashSet<Digest<StaticEvent<Ref>>>,
-        ),
-        Fail,
-    > {
-        let capture = Deque::new();
+    ) -> Result<(Kh<D, S, R>, Capture, HashSet<Digest<StaticEvent<Ref>>>), Fail> {
+        let capture = Capture::default();
         let keyhive = Keyhive::open(
             signer.clone(),
             MemoryCiphertextStore::new(),
@@ -308,9 +398,8 @@ where
         )
         .await
         .map_err(fault)?;
-        let persisted_keys = keyhive.identity().await.key_pairs.into_keys().collect();
         let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
-        Ok((keyhive, capture, persisted_keys, persisted_pending))
+        Ok((keyhive, capture, persisted_pending))
     }
 
     fn keyhive(&self) -> Kh<D, S, R> {
@@ -657,7 +746,6 @@ where
         }
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
-        let identity = keyhive.identity().await;
         let pending_events = keyhive.pending_events().await;
 
         let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
@@ -684,15 +772,13 @@ where
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
         let durable = {
             let session = self.store.session(tx.executor());
-            let new_keys: Vec<_> = {
-                let held = self.persisted(|state| state.persisted_keys.clone());
-                identity
-                    .key_pairs
-                    .iter()
-                    .filter(|(key, _)| !held.contains(*key))
-                    .map(|(key, secret)| (*key, secret.clone()))
-                    .collect()
-            };
+            // The secrets keyhive made during this run, as it announced them: the cost follows what
+            // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
+            // encryption path travel in that preparation's rows.)
+            let new_keys = capture.take_secrets();
+            #[cfg(test)]
+            self.key_pairs_put
+                .fetch_add(new_keys.len(), Ordering::SeqCst);
             session.put_key_pairs(&new_keys).await.map_err(fault)?;
             let durable = self
                 .write_events(
@@ -720,7 +806,6 @@ where
         let mut state = self.state.lock().expect("never held across a panic");
         state.locked = Some(Locked {
             tx,
-            key_pairs: identity.key_pairs.into_keys().collect(),
             pending: pending_now,
         });
         Ok(Report {
@@ -1062,15 +1147,10 @@ where
             .locked
             .take()
             .expect("a commit follows a run");
-        let Locked {
-            tx,
-            key_pairs,
-            pending,
-        } = locked;
+        let Locked { tx, pending } = locked;
         tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
         let mut state = self.state.lock().expect("never held across a panic");
-        state.persisted_keys = key_pairs;
         state.persisted_pending = pending;
         drop(state);
         // after the commit is durable, so a test that waits for it waits for the rows
@@ -1101,7 +1181,7 @@ where
     /// and nothing else. Whatever was prepared on the old one is gone with it.
     pub(crate) async fn reopen(&self) -> Result<(), Fail> {
         self.note("reopen");
-        let (keyhive, capture, persisted_keys, persisted_pending) = Self::instance(
+        let (keyhive, capture, persisted_pending) = Self::instance(
             &self.signer,
             &self.make_rng,
             &self.routed_keyline,
@@ -1112,7 +1192,6 @@ where
         state.keyhive = keyhive;
         state.capture = capture;
         state.prepared.clear();
-        state.persisted_keys = persisted_keys;
         state.persisted_pending = persisted_pending;
         Ok(())
     }
