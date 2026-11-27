@@ -904,7 +904,7 @@ fn clock() -> Clock {
 impl World {
     pub(crate) async fn new() -> Self {
         let db = fresh_db().await;
-        let rig = Arc::new(Rig::on(db.clone()).await);
+        let rig = Arc::new(Rig::authored(db.clone()).await);
         let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
         Self::with(db, rig, cipher, TestDirectory::default()).await
     }

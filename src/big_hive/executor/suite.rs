@@ -27,6 +27,7 @@ use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata_sqlite::SqlitePartStore;
 use ed25519_dalek::SigningKey;
+use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::share_key::ShareSecretKey;
@@ -34,6 +35,7 @@ use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyhive_crypto::verified::Verified;
 use keyhive_sqlite::Kek;
 use keyhive_sqlite::SqliteKeyhiveStore;
+use keyline::contract::Keyline;
 use keyline::power::Power;
 use keyline::test_utils::delegation;
 use keyline::test_utils::id;
@@ -105,6 +107,9 @@ pub(crate) async fn file_db(path: &Path) -> Database {
     db
 }
 
+/// How many test documents the rig's fixture signer writes.
+const WRITABLE_DOCS: u8 = 8;
+
 /// The four stores over one database handle, and the executor over them.
 pub(crate) struct Rig<D: SqliteDb> {
     pub db: D,
@@ -115,8 +120,35 @@ pub(crate) struct Rig<D: SqliteDb> {
 }
 
 impl<D: SqliteDb> Rig<D> {
+    /// A rig whose trees let every author's fragment cover and whose Keyline is empty, for the
+    /// tests of what the executor commits, which are not about who may cover.
     pub(crate) async fn on(db: D) -> Self {
-        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes);
+        Self::over(db, trees).await
+    }
+
+    /// A rig whose trees ask the Keyline who may cover, as a hive's do: the trees are those of
+    /// documents `0..WRITABLE_DOCS`, which the fixture signer (`[42; 32]`, who seals the tests'
+    /// items) holds `Edit` over, so its fragments cover as a writer's do. A test of a fragment
+    /// that does not cover seats its author as it needs.
+    pub(crate) async fn authored(db: D) -> Self {
+        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |tree| {
+            // `tree(doc)` is `[doc + 1; 32]`
+            Some(doc_key(tree.as_bytes()[0].wrapping_sub(1)).into())
+        });
+        let grants = (0..WRITABLE_DOCS)
+            .map(|doc| {
+                let document = Identifier::from(doc_key(doc));
+                signed(delegation(document, id(42), document, Power::Edit))
+            })
+            .collect();
+        Keyline::<Sendable>::insert(&SqliteKeyline::<(), D>::new(db.clone()), grants)
+            .await
+            .expect("the fixture signer is granted");
+        Self::over(db, trees).await
+    }
+
+    async fn over(db: D, trees: SedimentreeStore<D, CountLeadingZeroBytes>) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
         let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), Kek::new(1, [7; 32]));
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))

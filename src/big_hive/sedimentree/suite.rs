@@ -37,6 +37,7 @@ mod laws;
 mod oracle;
 mod plans;
 mod rev;
+mod writers;
 
 pub(crate) type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
 
@@ -55,7 +56,7 @@ pub(crate) fn fresh_db() -> Database {
 }
 
 pub(crate) fn store_on(db: &Database) -> Store {
-    SedimentreeStore::new(db.clone(), CountLeadingZeroBytes)
+    SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
 }
 
 pub(crate) fn tree_id(n: u8) -> SedimentreeId {
@@ -127,8 +128,21 @@ pub(crate) async fn seal_fragment(
     blob: u8,
     pcs: Option<u8>,
 ) -> Save<Fragment> {
+    seal_fragment_by(&SIGNER, tree, head, boundary, checkpoints, blob, pcs).await
+}
+
+/// [`seal_fragment`], signed by `signer`.
+pub(crate) async fn seal_fragment_by(
+    signer: &MemorySigner,
+    tree: SedimentreeId,
+    head: CommitId,
+    boundary: BTreeSet<CommitId>,
+    checkpoints: Vec<CommitId>,
+    blob: u8,
+    pcs: Option<u8>,
+) -> Save<Fragment> {
     let verified = VerifiedMeta::seal::<Sendable, _>(
-        &*SIGNER,
+        signer,
         (tree, head, boundary, checkpoints),
         VerifiedBlobMeta::new(Blob::new(vec![blob])),
     )
