@@ -607,6 +607,7 @@ impl Sim {
                     Outcome::Done(EncryptedChange {
                         token: self.next_token,
                         ciphertext: change,
+                        if_epoch: None,
                     })
                 };
                 self.coordinator.encrypted(flight.call, out);

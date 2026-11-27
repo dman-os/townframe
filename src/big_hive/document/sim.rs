@@ -679,6 +679,7 @@ impl Sim {
                     Outcome::Done(EncryptedChange {
                         token,
                         ciphertext: change,
+                        if_epoch: None,
                     }),
                 );
             }
