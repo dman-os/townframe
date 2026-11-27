@@ -11,9 +11,11 @@ use super::locked::epoch;
 use super::world::Author;
 use super::world::DOC;
 use super::world::World;
+use super::world::driven;
 use super::world::found;
 use super::world::partitions;
 use super::world::peer;
+use super::world::quick;
 use super::world::started;
 use crate::cipher::Cipher;
 use crate::executor::suite::dump;
@@ -246,4 +248,62 @@ async fn a_group_is_founded_with_its_members_and_can_then_be_a_member_of_a_docum
     })
     .await;
     assert!(matches!(exit, Exit::Closed));
+}
+
+#[tokio::test]
+async fn a_founding_writes_the_hives_name_for_the_document_and_a_refused_one_leaves_no_name() {
+    let world = World::on(fresh_db().await).await;
+    let reserved = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let id = DocumentId::from(keyhive_crypto::identifier::Identifier::from(&reserved));
+    let names = async |world: &World<_>| -> Vec<(i64, Vec<u8>)> {
+        let rows = crate::sqlite::queries::documents(&world.db).await.unwrap();
+        rows.into_iter()
+            .map(|row| (row.doc_id, row.keyhive_doc))
+            .collect()
+    };
+    let (outcome, _) = driven(&world, quick(), async |handle, _| {
+        // the run is refused after everything, the name included, was written
+        let before = dump(&world.db).await;
+        world
+            .hive
+            .refuse_runs
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = handle
+            .found_document(DOC, Some(reserved.clone()), &Founding::default())
+            .await;
+        world
+            .hive
+            .refuse_runs
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let untouched = dump(&world.db).await == before;
+        let nameless = names(&world).await.is_empty();
+
+        // the same founding, not refused, commits the name with the document
+        let made = handle
+            .found_document(DOC, Some(reserved.clone()), &Founding::default())
+            .await;
+        let named = names(&world).await;
+        // and a retry that finds the document made adds no second name
+        let again = handle
+            .found_document(DOC, Some(reserved.clone()), &Founding::default())
+            .await;
+        (
+            refused,
+            untouched,
+            nameless,
+            made,
+            named,
+            again,
+            names(&world).await,
+        )
+    })
+    .await;
+    let (refused, untouched, nameless, made, named, again, after) = outcome;
+    assert_eq!(refused, Err(LockedError::Refused));
+    assert!(untouched && nameless, "a refused founding left no name");
+    assert_eq!(made, Ok(Founded::Document { id, created: true }));
+    let expected = vec![(i64::try_from(DOC).unwrap(), id.to_bytes().to_vec())];
+    assert_eq!(named, expected, "the commit carried the name");
+    assert_eq!(again, Ok(Founded::Document { id, created: false }));
+    assert_eq!(after, expected, "a retry names nothing again");
 }

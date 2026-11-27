@@ -879,7 +879,7 @@ where
         let mut tx = tx;
         self.write_parts(&mut tx, &readers_before, &readers_after)
             .await?;
-
+        Self::write_name(&tx, naming, founded).await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
@@ -907,6 +907,31 @@ where
             founded,
             naming,
         })
+    }
+
+    /// The hive's name for a document this run made, as a row of the run's transaction, so a
+    /// founding that does not commit leaves no name behind. (A founding that found its document
+    /// already made committed its row the first time, so it writes none.)
+    async fn write_name(
+        tx: &SqlitePartTx<D>,
+        naming: Option<(DocId, DocumentId)>,
+        founded: Option<Founded>,
+    ) -> Result<(), Fail> {
+        let (Some((doc, keyhive_doc)), Some(Founded::Document { created: true, .. })) =
+            (naming, founded)
+        else {
+            return Ok(());
+        };
+        let id = i64::try_from(doc).expect("an id fits a rowid");
+        let row = crate::sqlite::queries::register_document(
+            tx.executor(),
+            id,
+            keyhive_doc.to_bytes().to_vec(),
+        )
+        .await
+        .map_err(fault)?;
+        assert_eq!(row, id, "a founding's name is new");
+        Ok(())
     }
 
     /// The key epoch of each of `docs` as `session`'s transaction sees it.

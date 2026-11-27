@@ -41,6 +41,11 @@
 //! `u64` is private to the hive (see [`directory`]). [`BigHive::get_doc`] answers a handle on a
 //! document the hive holds. [`BigHive::create_doc`] founds one.
 //!
+//! The law of the registry: a number the hive has persisted for a document is one a founding
+//! committed or a peer sent. A founding writes its row in its own transaction, so it cannot
+//! leave one behind by failing or by a crash, and [`BigHive::doc_ids`] never lists a document
+//! whose founding has not committed.
+//!
 //! # What a write is now
 //!
 //! `big_repo`'s `with_document` ran the caller's closure on the live document under a synchronous
@@ -524,28 +529,41 @@ impl<D: SqliteDb> BigHive<D> {
     /// [`get_doc`](Self::get_doc) takes.
     ///
     /// The document's signing key is generated here and reserved, so its identity is known before
-    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The directory row
-    /// is written first because the founding names the document by the hive's number; a crash
-    /// between the two leaves a registered number that no document stands behind (a founding
-    /// retried under the same key would complete it; nothing retries one yet).
+    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The hive's number for
+    /// the document is allocated here and its `hive_document` row is written by that same
+    /// transaction (see the directory's docs), so no registered number exists that no document
+    /// stands behind: a founding that fails, or a crash in the middle of one, leaves no row and
+    /// [`doc_ids`](Self::doc_ids) does not list it.
+    ///
+    /// The founding runs to its end even if this future is dropped, so a caller that gives up
+    /// cannot leave the directory out of step with a founding that committed anyway.
     pub async fn create_doc(&self) -> Result<DocumentId, LockedError> {
         let mut seed = [0u8; 32];
         OsRng.fill_bytes(&mut seed);
         let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
         let id = DocumentId::from(Identifier::from(&reserved));
-        let doc = self.directory.register(id).await;
-        match self
-            .keyhive
-            .found_document(doc, Some(reserved), &Founding::default())
-            .await?
-        {
-            Founded::Document { id: made, created } => {
-                assert!(created, "a fresh key's document is new");
-                assert_eq!(made, id, "the document's identity is its reserved key's");
-                Ok(made)
+        let doc = self.directory.reserve(id);
+        let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
+        n0_future::task::spawn(async move {
+            match keyhive
+                .found_document(doc, Some(reserved), &Founding::default())
+                .await
+            {
+                Ok(Founded::Document { id: made, created }) => {
+                    assert!(created, "a fresh key's document is new");
+                    assert_eq!(made, id, "the document's identity is its reserved key's");
+                    directory.settle(doc);
+                    Ok(made)
+                }
+                Ok(Founded::Group { .. }) => panic!("a document founding makes a document"),
+                Err(error) => {
+                    directory.release(doc);
+                    Err(error)
+                }
             }
-            Founded::Group { .. } => panic!("a document founding makes a document"),
-        }
+        })
+        .await
+        .expect("the founding task does not panic")
     }
 
     /// The documents this hive holds: every one registered, founded here or sent by a peer, in

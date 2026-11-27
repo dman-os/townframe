@@ -66,3 +66,22 @@ test("a document the hive founds in the worker keeps its identity and its data a
   await expect(hive).toContainText("result: not found");
   expect(failures).toEqual([]);
 });
+
+test("the hive founds, writes and reads several documents at once in the worker without stalling", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  const hive = page.getByRole("region", { name: /^Hive/ });
+  await page.goto("/");
+  await expect(hive).toContainText("worker: ready", { timeout: 120_000 });
+
+  // the worker answers only if no task held a snapshot while it waited for the writer
+  await hive.getByRole("button", { name: "Race" }).click();
+  await expect(hive).toContainText(
+    "result: race ok: 8 writes on each of 2 documents, 2 more founded",
+  );
+  await expect(
+    hive.getByRole("list", { name: "Documents" }).getByRole("listitem"),
+  ).toHaveCount(4);
+  expect(failures).toEqual([]);
+});

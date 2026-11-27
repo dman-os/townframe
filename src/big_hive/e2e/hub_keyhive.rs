@@ -407,3 +407,25 @@ async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_
     drop(held);
     hive.shutdown().await;
 }
+
+#[tokio::test]
+async fn documents_founded_at_once_get_distinct_names_and_all_survive_a_restart() {
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    let founded = futures::future::join_all((0..4).map(|_| hive.create_doc())).await;
+    let mut founded: Vec<_> = founded
+        .into_iter()
+        .map(|made| made.expect("the hive founds a document"))
+        .collect();
+    founded.sort();
+    let mut listed = hive.doc_ids();
+    listed.sort();
+    assert_eq!(listed, founded);
+    hive.shutdown().await;
+
+    let hive = open(&embedder).await;
+    let mut listed = hive.doc_ids();
+    listed.sort();
+    assert_eq!(listed, founded, "every founding's name was committed");
+    hive.shutdown().await;
+}

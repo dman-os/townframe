@@ -10,15 +10,18 @@
 //!                  {"id": 2, "op": "write", "doc": "<hex>", "key": "k", "value": "v"}
 //!                  {"id": 3, "op": "read",  "doc": "<hex>", "key": "k"}
 //!                  {"id": 4, "op": "list"}
+//!                  {"id": 5, "op": "race"}
 //! worker -> page   {"ready": true}                       once the hive is open
 //!                  {"id": 1, "doc": "<hex>"}             a founded document's identity
 //!                  {"id": 2, "value": null}              a write; a read answers its value
 //!                  {"id": 4, "docs": ["<hex>", ...]}     the documents the hive holds
+//!                  {"id": 5, "value": "<summary>"}       a race that ended as it should
 //!                  {"id": 3, "error": "..."}             a request that cannot be served
 //! ```
 //!
 //! A document is named by its keyhive identity in lower-case hex; a key is a property of the
-//! document's root map and a value is text. Requests are served one at a time, in arrival order.
+//! document's root map and a value is text. Requests are served one at a time, in arrival order;
+//! `race` is the one request that makes the hive do several things at once (see [`race`]).
 //! A storage fault or a refusal of the hive is a bug or a dead disk and panics the worker; only a
 //! request the page got wrong (a document that is not hex, or that the hive does not hold) is
 //! answered with an error.
@@ -72,6 +75,7 @@ enum Op {
         key: String,
     },
     List,
+    Race,
 }
 
 #[derive(Serialize)]
@@ -141,6 +145,63 @@ async fn lead(scope: &DedicatedWorkerGlobalScope) {
     turn.recv().await.expect("the lock is granted");
 }
 
+/// Documents founded and written at the same time as another document is read.
+///
+/// `WebDb` is one connection with no concurrent readers, so a task that holds a snapshot while it
+/// waits for the writer stalls the hive for good (see sqlite_rs's web.rs). The requests are
+/// served one at a time, so this is where the hive meets itself: two documents are held open for
+/// the whole of it, and in one join, writes to both (each its own commit through the keyhive
+/// driver's transaction path and the part store), reads of one of them while its writes are in
+/// flight, two more foundings (locked operations that take the writer for their transaction) and
+/// a listing. It returns only if every write is read back and every founding is listed.
+async fn race(hive: &std::sync::Arc<BigHive<WebDb>>) -> String {
+    const WRITES: usize = 8;
+    let docs = [
+        hive.create_doc().await.expect("the hive founds a document"),
+        hive.create_doc().await.expect("the hive founds a document"),
+    ];
+    let mut held = Vec::new();
+    for doc in docs {
+        let DocLookup::Ready(handle) = hive.get_doc(&doc).await.expect("the hive runs") else {
+            panic!("a document just founded is ready");
+        };
+        held.push(handle);
+    }
+    let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
+        held.iter().map(move |handle| {
+            handle.with_document(move |tx| tx.put(ROOT, format!("k{i}"), format!("v{i}")))
+        })
+    }));
+    let reads = futures::future::join_all(
+        (0..WRITES).map(|_| held[0].with_document_read(|doc| doc.keys(ROOT).count())),
+    );
+    let founded = futures::future::join_all((0..2).map(|_| hive.create_doc()));
+    let (writes, reads, founded) = futures::join!(writes, reads, founded);
+    for write in writes {
+        write.expect("the write commits");
+    }
+    for read in reads {
+        let keys = read.expect("the document reads");
+        assert!(keys <= WRITES, "a read sees no more than was written");
+    }
+    let founded: Vec<_> = founded
+        .into_iter()
+        .map(|made| made.expect("the hive founds a document"))
+        .collect();
+    for handle in &held {
+        let keys = handle
+            .with_document_read(|doc| doc.keys(ROOT).count())
+            .await
+            .expect("the document reads");
+        assert_eq!(keys, WRITES, "every write was read back");
+    }
+    let listed = hive.doc_ids();
+    for doc in docs.iter().chain(&founded) {
+        assert!(listed.contains(doc), "a founded document is listed");
+    }
+    format!("race ok: {WRITES} writes on each of 2 documents, 2 more founded")
+}
+
 async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply {
     match op {
         Op::CreateDoc => {
@@ -150,6 +211,10 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply
                 doc: to_hex(doc),
             }
         }
+        Op::Race => Reply::Value {
+            id,
+            value: Some(race(hive).await),
+        },
         Op::List => Reply::Docs {
             id,
             docs: hive.doc_ids().into_iter().map(to_hex).collect(),
