@@ -144,6 +144,16 @@ impl Sessions {
         Some(session)
     }
 
+    /// The peer that signs as the key of an open `session`, if it is still open.
+    pub fn peer_of(&self, session: SessionId) -> Option<[u8; 32]> {
+        self.inner
+            .lock()
+            .expect("never held across a panic")
+            .by_peer
+            .iter()
+            .find_map(|(key, open)| (*open == session).then_some(*key))
+    }
+
     /// The session open with the peer that signs as `key`.
     pub fn of(&self, key: &[u8; 32]) -> Option<SessionId> {
         self.inner
@@ -172,7 +182,11 @@ impl Access {
 
     /// Our own contact card, as it is now (nothing is rotated).
     pub async fn contact_card(&self) -> Vec<u8> {
-        let Served::ContactCard(card) = self.serve(ServeRequest::ContactCard).await.expect("a card is served") else {
+        let Served::ContactCard(card) = self
+            .serve(ServeRequest::ContactCard)
+            .await
+            .expect("a card is served")
+        else {
             panic!("ContactCard answers ContactCard");
         };
         card
@@ -227,7 +241,8 @@ impl KeyhiveAccess<Sendable> for Access {
     ) -> futures::future::BoxFuture<'_, Result<bool, AccessError>> {
         Box::pin(async move {
             Ok(answer!(
-                self.serve(ServeRequest::IsKnownAgent(id.to_bytes())).await?,
+                self.serve(ServeRequest::IsKnownAgent(id.to_bytes()))
+                    .await?,
                 IsKnownAgent
             ))
         })
@@ -326,10 +341,9 @@ impl KeyhiveAccess<Sendable> for Access {
         Box::pin(async move {
             let card = ContactCard::from_bytes(card)?;
             // the card's individual is the peer that sent it (see "The hive's keyhive identity")
-            let session = self
-                .sessions
-                .of(&card.id().to_bytes())
-                .ok_or_else(|| AccessError::NoSession(KeyhivePeerId::from_bytes(card.id().to_bytes())))?;
+            let session = self.sessions.of(&card.id().to_bytes()).ok_or_else(|| {
+                AccessError::NoSession(KeyhivePeerId::from_bytes(card.id().to_bytes()))
+            })?;
             self.handle.receive_contact_card(session, &card).await?;
             Ok(StaticEvent::from(Event::<Ref>::from(card.op().clone()))
                 .encode()
