@@ -332,8 +332,6 @@ pub struct BigHive<D: SqliteDb> {
     us: Identifier,
     /// The running Document loops, which [`BigHive::until_evicted`] watches.
     registry: Arc<Registry<Output>>,
-    #[cfg(test)]
-    db: D,
     loops: Loops,
     backend: Arc<Backend<D>>,
 }
@@ -503,8 +501,6 @@ impl<D: SqliteDb> BigHive<D> {
             directory,
             us,
             registry,
-            #[cfg(test)]
-            db,
             loops: Loops {
                 stop_pump,
                 pump,

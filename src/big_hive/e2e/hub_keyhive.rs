@@ -24,7 +24,6 @@ use crate::Embedder;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 use crate::document::Rejected;
-use crate::e2e::made_change;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::tests::world::peer;
 
