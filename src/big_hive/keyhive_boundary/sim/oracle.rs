@@ -162,10 +162,7 @@ impl Oracle {
             }
             Command::Encrypt { call, doc, .. } => {
                 keyhive_call(self, "an encryption");
-                assert!(
-                    !self.reload_owed.contains(doc),
-                    "an encryption on document {doc} starts before the document was read again after a dropped preparation of it carried CGKA operations (law 14)"
-                );
+                self.reloaded(*doc, "an encryption");
                 assert!(
                     !self.applying.values().any(|d| d == doc),
                     "an encryption on document {doc} starts while an apply of it is out (law 10)"
@@ -178,10 +175,7 @@ impl Oracle {
             }
             Command::Decrypt { call, doc, .. } => {
                 keyhive_call(self, "a decryption");
-                assert!(
-                    !self.reload_owed.contains(doc),
-                    "a decryption on document {doc} starts before the document was read again after a dropped preparation of it carried CGKA operations (law 14)"
-                );
+                self.reloaded(*doc, "a decryption");
                 assert!(
                     self.loaded.contains(doc),
                     "a decryption on document {doc} that was not hydrated (law 5)"
@@ -301,6 +295,15 @@ impl Oracle {
             }
             Command::Cancel { .. } | Command::Encrypted { .. } | Command::Decrypted { .. } => {}
         }
+    }
+
+    /// A call on `doc` starts only once the document was read again, if a dropped preparation of
+    /// it carried CGKA operations (law 14).
+    fn reloaded(&self, doc: DocId, what: &str) {
+        assert!(
+            !self.reload_owed.contains(&doc),
+            "{what} on document {doc} starts before the document was read again after a dropped preparation of it carried CGKA operations (law 14)"
+        );
     }
 
     /// A serve's answer goes to the call that asked, once (law 11).
