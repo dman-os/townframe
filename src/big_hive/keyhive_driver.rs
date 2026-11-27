@@ -217,6 +217,9 @@ use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_sqlite::KekSource;
 use sqlite_rs::SqliteDb;
 
+pub use access::Access;
+pub use access::AccessError;
+pub use access::Sessions;
 pub use wire::KeyhiveChanged;
 pub use wire::KeyhiveNotifyClient;
 pub use wire::KeyhiveNotifyError;
@@ -242,6 +245,7 @@ use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_boundary::Step;
 
+mod access;
 mod codec;
 mod hive;
 #[cfg(test)]

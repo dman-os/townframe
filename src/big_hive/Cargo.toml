@@ -23,6 +23,7 @@ ed25519-dalek.workspace = true
 async-channel.workspace = true
 # Founding hands keyhive a non-empty set of initial content heads.
 nonempty.workspace = true
+dupe = "0.9"
 tracing.workspace = true
 
 # This crate runs on the newer keyhive and subduction forks (branch `townframe-changes`), not on
