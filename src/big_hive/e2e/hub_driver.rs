@@ -88,11 +88,15 @@ impl Network<Peer, Principal> for FakeNetwork {
     }
 }
 
-/// Rounds that reconcile at once, having covered no admissions.
-struct FakeRounds;
+/// Rounds that reconcile at once, having covered no admissions, and count themselves.
+#[derive(Default)]
+struct FakeRounds {
+    started: AtomicUsize,
+}
 
 impl Rounds<Peer> for FakeRounds {
     async fn round(&self, _: Peer) -> crate::document::Outcome<u64> {
+        self.started.fetch_add(1, Ordering::SeqCst);
         crate::document::Outcome::Done(0)
     }
 }
@@ -164,6 +168,7 @@ pub(super) struct HubWorld<C = FakeCipher, K = TestCatalog> {
     pub(super) backend: Arc<Faulty>,
     pub(super) cipher: Arc<C>,
     pub(super) catalog: Arc<K>,
+    rounds: Arc<FakeRounds>,
     routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
     documents: LocalSpawn,
     pub(super) hub: HubHandle<Out, Peer, Principal>,
@@ -221,6 +226,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
     ) -> Self {
         let (backend, faults) = Faulty::over(&db, &rig, directory);
         let (routes_tx, routes) = watch::channel(BTreeSet::new());
+        let rounds = Arc::new(FakeRounds::default());
         let documents = LocalSpawn::default();
         let registry = Arc::new(Registry::default());
         // the loops run on the test's local set, in the `Local` future form
@@ -239,7 +245,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
             Arc::clone(&cipher),
             Arc::clone(&catalog),
             Arc::new(FakeNetwork { routes: routes_tx }),
-            Arc::new(FakeRounds),
+            Arc::clone(&rounds),
             documents.clone(),
             DocumentHandle::start,
             plans,
@@ -252,6 +258,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
             backend,
             cipher,
             catalog,
+            rounds,
             routes,
             documents,
             hub,
@@ -638,6 +645,35 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
     });
 }
 
+#[test]
+fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_does_not() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+
+        world.hub.keyhive_changed(1);
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+        });
+        // the inputs are taken in order, so the stranger's notification was dropped before this
+        // reconcile's round started
+        assert!(world.hub.reconcile(1).await);
+        assert_eq!(
+            world.rounds.started.load(Ordering::SeqCst),
+            1,
+            "only the reconcile's round ran: a notification of a peer that was not connected is stale"
+        );
+
+        world.hub.keyhive_changed(1);
+        world
+            .until(async || world.rounds.started.load(Ordering::SeqCst) == 2)
+            .await;
+
+        world.hub.peering(Peering::Disconnected(1));
+        world.finish().await;
+    });
+}
+
 /// Spawns each Document loop with `tokio::spawn`, which needs the loop to be `Send`.
 #[derive(Clone, Default)]
 struct TokioSpawn {
@@ -675,7 +711,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
         Arc::clone(&cipher),
         Arc::new(TestCatalog::default()),
         Arc::new(FakeNetwork { routes }),
-        Arc::new(FakeRounds),
+        Arc::new(FakeRounds::default()),
         documents.clone(),
         DocumentHandle::start,
         plans,
