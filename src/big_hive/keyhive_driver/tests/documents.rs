@@ -1,0 +1,200 @@
+//! A real Document driver on the real keyhive driver's [`Handle`] as its [`Cipher`], over real
+//! SQLite: the fixtures of both ([`crate::e2e`]'s hive harness, and this module's founder and
+//! peers) on one database. What the Document and keyhive tests each fake of the other is real
+//! here: what the Document commits is what keyhive encrypted and stored the keys of, and what it
+//! reads is what keyhive opens.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_automata::rev::Rev;
+use keyhive_codec::traits::Encode;
+use sedimentree_core::loose_commit::id::CommitId;
+use sqlite_rs::Database;
+
+use super::keys::joined;
+use super::world::DOC;
+use super::world::Scene;
+use super::world::World;
+use super::world::driven;
+use super::world::quick;
+use crate::backend::Backend;
+use crate::document::Origin;
+use crate::e2e::Out;
+use crate::e2e::TestDirectory;
+use crate::e2e::World as Hive;
+use crate::e2e::get;
+use crate::e2e::local;
+use crate::e2e::made_change;
+use crate::e2e::put;
+use crate::executor::KeyhiveRows;
+use crate::executor::suite::Rig;
+use crate::executor::suite::committed;
+use crate::executor::suite::fresh_db;
+use crate::keyhive_driver::Exit;
+use crate::keyhive_driver::Handle;
+use crate::translate::Extras;
+use crate::translate::Write;
+
+const SOURCE: u64 = 7;
+
+/// The Document and coordinator loops over `db`, with `handle` their cipher and `scene`'s
+/// document their keyhive document.
+async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hive<Handle> {
+    Hive::with(
+        db.clone(),
+        Arc::new(Rig::on(db.clone()).await),
+        Arc::new(handle.clone()),
+        TestDirectory {
+            keyhive: Some(scene.doc),
+        },
+    )
+    .await
+}
+
+#[test]
+fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
+    local(async {
+        let world = World::on(fresh_db().await).await;
+        let scene = world.founded().await;
+        let db = world.db.clone();
+        let (_, exit) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            let mut hive = hive_on(&db, &handle, &scene).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            let written = doc
+                .write(open, put("k", "v"))
+                .await
+                .expect("the write commits");
+            assert_eq!(written.as_deref(), Some("v"));
+
+            // what is stored is keyhive's ciphertext of the change, not the change
+            let commits = hive.commits(DOC as u8).await;
+            assert_eq!(commits.len(), 1);
+            assert!(
+                automerge::Change::from_bytes(commits[0].blob().as_slice().to_vec()).is_err(),
+                "the blob is not an automerge change"
+            );
+
+            // a machine that starts afterwards opens the blob with keyhive
+            doc.close(open);
+            hive.stop(DOC as u8, doc).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            let read = doc
+                .read(open, get("k"))
+                .await
+                .expect("the read is answered");
+            assert_eq!(read.as_deref(), Some("v"));
+
+            doc.close(open);
+            drop(doc);
+            drop(hive.finish_loops().await);
+            drop(handle);
+        })
+        .await;
+        assert!(matches!(exit, Exit::Closed));
+    });
+}
+
+/// A change a founder made and encrypted on its own keyhive, committed to our tree the way a
+/// remote commit arrives. Answers the tree's revision after it.
+async fn remote_commit(
+    hive: &Hive<Handle>,
+    scene: &Scene,
+    key: &'static str,
+    val: &'static str,
+) -> Rev {
+    let change = made_change(key, val);
+    let encrypted = scene
+        .founder
+        .try_encrypt_content(scene.doc, &change.hash().0, &[], change.raw_bytes())
+        .await
+        .expect("the founder encrypts");
+    let content = encrypted.encrypted_content();
+    let extras = Extras {
+        head: CommitId::new(change.hash().0),
+        parents: BTreeSet::new(),
+        pcs_update_hash: *content.group_secret_origin_hash.raw.as_bytes(),
+        // the keys of a remote commit are the founder's to give: we have none to store
+        rows: KeyhiveRows::default(),
+    };
+    let verdict = hive
+        .backend
+        .commit(vec![Write {
+            doc: DOC,
+            change: Some((content.encode().into_bytes(), Box::new(extras))),
+            frontier: None,
+            if_epoch: None,
+        }])
+        .await
+        .expect("the backend runs it");
+    let rev = committed(verdict)
+        .tree_rev
+        .expect("a new commit moved the tree");
+    rev
+}
+
+#[test]
+fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() {
+    local(async {
+        let world = World::on(fresh_db().await).await;
+        let scene = world.founded().await;
+        let db = world.db.clone();
+        let us = world.identifier();
+        let (_, exit) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            let known: BTreeSet<_> = scene
+                .founder
+                .events_for_agent(us)
+                .await
+                .unwrap()
+                .into_keys()
+                .collect();
+            let mut hive = hive_on(&db, &handle, &scene).await;
+            let doc = hive.start(DOC as u8).await;
+            let open = doc.open().await;
+            let mut heard = doc.subscribe();
+
+            // the founder writes, which leaves keyhive events we have not been sent
+            let rev = remote_commit(&hive, &scene, "remote", "1").await;
+            doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
+                tree: Some(rev),
+                ..Default::default()
+            }));
+            hive.statuses
+                .clone()
+                .wait_for(|all| all.get(&DOC).is_some_and(|status| status.parked))
+                .await
+                .unwrap();
+
+            // the events arrive, and the hub tells the document it may read now
+            let fresh: Vec<_> = scene
+                .founder
+                .events_for_agent(us)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|(digest, _)| !known.contains(digest))
+                .map(|(_, event)| keyhive_core::event::static_event::StaticEvent::from(event))
+                .collect();
+            assert!(!fresh.is_empty(), "the founder's write made events for us");
+            handle.ingest(SOURCE, &fresh).await.unwrap();
+            doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
+                readable: Some(true),
+                ..Default::default()
+            }));
+            assert_eq!(heard.recv().await.unwrap().origin, Origin::Remote);
+            let read: Out = doc.read(open, get("remote")).await.unwrap();
+            assert_eq!(read.as_deref(), Some("1"));
+
+            doc.close(open);
+            drop(doc);
+            drop(hive.finish_loops().await);
+            drop(handle);
+        })
+        .await;
+        assert!(matches!(exit, Exit::Closed));
+    });
+}

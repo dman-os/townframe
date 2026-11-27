@@ -413,7 +413,10 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         else {
             panic!("the fake cipher encrypts");
         };
-        let translator = Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), TestDirectory);
+        let translator = Translator::new(
+            MemorySigner::from_bytes(&SIGNER_SEED),
+            TestDirectory::default(),
+        );
         let (docs, keyhive) = translator
             .plan(vec![Write {
                 doc: did,
