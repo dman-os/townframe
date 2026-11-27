@@ -970,6 +970,12 @@ impl Cluster {
                     .remove(0);
                 assert_eq!(counted, u64::from(root.live_count), "node {at} part {of}");
                 parts.push((counted, root.fp));
+                eprintln!(
+                    "INSTR aligned node {at} part {of}: live {} dead {} fp {:?}",
+                    root.live_count,
+                    root.len - root.live_count,
+                    root.fp
+                );
             }
             per_node.push(parts);
         }
@@ -1032,10 +1038,13 @@ impl Cluster {
 async fn run(plan: Plan) -> Res<()> {
     utils_rs::testing::setup_tracing_once();
     let mut cluster = Cluster::start(plan).await?;
+    let began = std::time::Instant::now();
+    let phase = |name: &str| eprintln!("INSTR phase {name} at {:?}", began.elapsed());
     for round in 0..=plan.rounds {
         for at in 0..plan.nodes {
             cluster.write_round(at, round).await?;
         }
+        phase(&format!("round {round}"));
         if round == 0 {
             continue;
         }
@@ -1057,8 +1066,11 @@ async fn run(plan: Plan) -> Res<()> {
     }
     // Removals and re-adds interleave with the sync all along: a peer's stale echo of an old
     // add is only a notification, and cannot resurrect what the node's own keyhive removed.
+    phase("rounds done");
     cluster.converge().await?;
+    phase("converged");
     cluster.assert_aligned().await?;
+    phase("aligned");
     cluster.assert_cursors_persisted().await?;
     cluster.assert_quiet().await?;
 
