@@ -49,6 +49,7 @@ use big_automata::kit::Clock;
 use big_automata::rev::Rev;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::symmetric_key::SymmetricKey;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::LooseCommit;
@@ -403,6 +404,9 @@ struct Outstanding {
     rotates: bool,
     /// The document's membership changes when it was prepared.
     membership: u64,
+    /// The store held CGKA operations this instance's memory did not when it was prepared (a
+    /// landed rotation that was never applied): its rotation is concurrent with them.
+    behind: bool,
 }
 
 #[derive(Default)]
@@ -424,13 +428,27 @@ struct Strict {
     keys: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
-    /// The rotating preparations whose rotation this instance never holds: dropped ones (if their
-    /// commit landed anyway the rotation is in the store but not in memory, which keeps keyhive
-    /// from deriving the root secret the content was encrypted under) and ones applied after a
-    /// membership change ran past their commit (contract 9a). Their ciphertexts answer no key for
-    /// good, whatever another preparation of the same content does: a ciphertext opens with the
-    /// rotation it was made under, which is why a prepared blob names its token.
-    lost: BTreeSet<u64>,
+    /// Rotating preparations settled as dropped, whose document keyhive reads again from the rows
+    /// (contract 7, 9a). Whether the commit landed is read from the store at the next async call,
+    /// which is when the reload would have made the root secret derivable again.
+    reloads: Vec<Reload>,
+    /// How many CGKA operations this instance's memory holds of each document, by the store's
+    /// count: it falls behind the store when a commit lands whose preparation is not applied, and
+    /// catches up when the document is read again from the rows.
+    memory: BTreeMap<DocId, u64>,
+    /// Documents read again from the rows because an apply was refused after a membership change.
+    resync: BTreeSet<DocId>,
+}
+
+/// A rotating preparation that was dropped: keyhive reads its document again from the rows, which
+/// hold its rotation if its commit landed.
+struct Reload {
+    doc: DocId,
+    token: u64,
+    /// The document's membership changes when the preparation was made.
+    membership: u64,
+    /// See [`Outstanding::behind`].
+    behind: bool,
 }
 
 pub(crate) const MASK: u8 = 0x5a;
@@ -513,11 +531,14 @@ impl FakeCipher {
 
     /// A membership change of `doc`: the next operation of its CGKA history, as a plan of its own.
     pub(crate) async fn membership_change(&self, doc: u8) {
+        let before = self.rig.epoch(doc).await;
         {
             let mut strict = self.strict.lock().unwrap();
             let doc = DocId::from(doc);
             strict.fresh.remove(&doc);
             *strict.membership.entry(doc).or_default() += 1;
+            // the change runs on memory, which holds one operation more
+            *strict.memory.entry(doc).or_insert(before) += 1;
         }
         let mut change = plan(vec![]).await;
         change.keyhive.cgka_ops =
@@ -537,6 +558,43 @@ impl FakeCipher {
                 "a preparation is applied only after its commit landed"
             );
         }
+        // The documents keyhive read again from the rows: a dropped rotation whose commit landed is
+        // in them, with its secret, so the root secret is derivable again unless a membership
+        // change came between (contract 7, 9a). Two landed rotations of one document that were
+        // made without each other (each was prepared before the other was applied) are concurrent
+        // updates by one member, which conflict at the root: the next write rotates again.
+        let (reloads, resync) = {
+            let mut strict = self.strict.lock().unwrap();
+            (
+                std::mem::take(&mut strict.reloads),
+                std::mem::take(&mut strict.resync),
+            )
+        };
+        let mut read_again = resync;
+        for Reload {
+            doc,
+            token,
+            membership,
+            behind,
+        } in reloads
+        {
+            read_again.insert(doc);
+            if self.landed(doc, token).await {
+                let mut strict = self.strict.lock().unwrap();
+                if behind {
+                    strict.fresh.remove(&doc);
+                } else if strict.membership.get(&doc).copied().unwrap_or(0) == membership {
+                    strict.fresh.insert(doc);
+                }
+            }
+        }
+        for doc in read_again {
+            let epoch = self
+                .rig
+                .epoch(u8::try_from(doc).expect("a test document is a byte"))
+                .await;
+            self.strict.lock().unwrap().memory.insert(doc, epoch);
+        }
     }
 
     /// Whether this instance holds the key of `doc`'s content `head`: in memory, or stored by a
@@ -548,20 +606,39 @@ impl FakeCipher {
         self.stored(doc, head).await
     }
 
+    /// The content key preparation `token` stores, which tells its commit from another's of the same
+    /// content.
+    fn marker(token: u64) -> Ref {
+        let mut marker = [0xEE; 32];
+        marker[..8].copy_from_slice(&token.to_le_bytes());
+        marker
+    }
+
+    /// Whether the commit of preparation `token` landed: the marker row it carries is stored. (Two
+    /// preparations of one change share every other row, and both can land.)
+    async fn landed(&self, doc: DocId, token: u64) -> bool {
+        self.stored_key(doc, &Self::marker(token)).await.is_some()
+    }
+
     async fn stored(&self, doc: DocId, head: CommitId) -> bool {
+        self.stored_key(doc, head.as_bytes()).await.is_some()
+    }
+
+    /// The content key a commit that landed stored under `content_ref`.
+    async fn stored_key(&self, doc: DocId, content_ref: &Ref) -> Option<SymmetricKey> {
         let byte = u8::try_from(doc).expect("a test document is a byte");
         let reader = self.rig.db.begin_read().await.unwrap();
         let key = self
             .rig
             .keyhive
             .session(&reader)
-            .get_cached_content_key(doc_key(byte), head.as_bytes())
+            .get_cached_content_key(doc_key(byte), content_ref)
             .await
             .unwrap();
         <Database as sqlite_rs::SqliteDb>::end_read(reader)
             .await
             .unwrap();
-        key.is_some()
+        key
     }
 
     /// The caller's side of the contract: `bytes` is one automerge change in chunk form, `head`
@@ -606,11 +683,13 @@ impl Cipher for FakeCipher {
             batch.insert(plain.head);
         }
         let epoch = self.rig.epoch(byte).await;
-        let (rotates, membership) = {
-            let strict = self.strict.lock().unwrap();
+        let (rotates, membership, behind) = {
+            let mut strict = self.strict.lock().unwrap();
+            let held = *strict.memory.entry(doc).or_insert(epoch);
             (
                 !strict.fresh.contains(&doc),
                 strict.membership.get(&doc).copied().unwrap_or(0),
+                epoch > held,
             )
         };
         let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
@@ -638,6 +717,7 @@ impl Cipher for FakeCipher {
                 heads: plains.iter().map(|plain| plain.head).collect(),
                 rotates,
                 membership,
+                behind,
             },
         );
         let ciphertexts = plains
@@ -659,6 +739,9 @@ impl Cipher for FakeCipher {
                 .collect(),
             ..KeyhiveRows::default()
         };
+        // names this preparation's commit among the rows, so a reload can tell whether it landed
+        rows.content_keys
+            .push((doc_key(byte), Self::marker(token), content_key(byte, 1)));
         if rotates {
             // the write rotates this member's leaf, which is the next operation of the CGKA
             // history, and moves the epoch when the commit lands
@@ -696,6 +779,7 @@ impl Cipher for FakeCipher {
                 heads,
                 rotates,
                 membership,
+                behind,
             }) = strict.outstanding.remove(&token)
             else {
                 if strict.settled.contains(&token) {
@@ -704,24 +788,31 @@ impl Cipher for FakeCipher {
                 panic!("settling a preparation that is held");
             };
             strict.settled.insert(token);
-            if !applied && rotates {
-                strict.lost.insert(token);
-            }
             if applied {
                 strict.keys.extend(heads.iter().map(|head| (doc, *head)));
                 // the rotation is in memory now; it holds the root secret unless a membership
-                // change blanked the tree since it was prepared
+                // change blanked the tree since it was prepared, in which case the apply is
+                // refused and the document is read again from the rows (contract 9a): the
+                // content opens, but the rotation is concurrent with the change, so the next
+                // write rotates again
                 if rotates && strict.membership.get(&doc).copied().unwrap_or(0) == membership {
                     strict.fresh.insert(doc);
+                    *strict.memory.entry(doc).or_default() += 1;
                 } else if rotates {
-                    // a membership change ran between this commit landing and this apply: the
-                    // apply is refused and the reload from rows replays the rotation as concurrent
-                    // with the change, which loses it, so the content never opens (contract 9a)
-                    strict.lost.insert(token);
+                    strict.resync.insert(doc);
                 }
                 strict
                     .unverified
                     .extend(heads.iter().map(|head| (doc, *head)));
+            } else if rotates {
+                // dropped, whether or not its commit landed: the document is read again from the
+                // rows (contract 7)
+                strict.reloads.push(Reload {
+                    doc,
+                    token,
+                    membership,
+                    behind,
+                });
             }
         }
         self.settled.lock().unwrap().push((token, applied));
@@ -743,11 +834,10 @@ impl Cipher for FakeCipher {
             };
             let rotation_pending = prepared.is_some_and(|token| {
                 let strict = self.strict.lock().unwrap();
-                strict.lost.contains(&token)
-                    || strict
-                        .outstanding
-                        .get(&token)
-                        .is_some_and(|held| held.rotates)
+                strict
+                    .outstanding
+                    .get(&token)
+                    .is_some_and(|held| held.rotates)
             });
             if withheld || rotation_pending || withheld_commits.contains(&sealed.head) {
                 opened.push(Opened::NoKey);

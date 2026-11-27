@@ -330,19 +330,17 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
         let doc = world.start(0).await;
         let handle = doc.open().await;
 
-        // The first write rotates the member's leaf, a CGKA operation keyhive holds in memory only
-        // once the preparation is applied. A commit that landed but was reported failed is dropped
-        // unapplied, so its content opens only if it carried no rotation: this write is not the
-        // first. (The first one landing and failing leaves its content without a key in memory:
-        // the real cipher answers no key for it, as the strict fake does.)
-        doc.write(handle, put("k0", "v0")).await.unwrap();
-
+        // This is the document's first write, so it rotates the member's leaf: a CGKA operation keyhive
+        // holds in memory only once the preparation is applied. A commit that landed but was
+        // reported failed is dropped unapplied, and what opens it is the rows it landed with (the
+        // rotation, its leaf secret, its content key): the dropped preparation has the document read
+        // again from them (cipher contract 7, 9a).
         world.backend.fail_next(Fail::After);
         assert_eq!(
             doc.write(handle, put("k", "v")).await,
             Err(Rejected::Failed)
         );
-        assert_eq!(world.commits(0).await.len(), 2, "it landed all the same");
+        assert_eq!(world.commits(0).await.len(), 1, "it landed all the same");
 
         // the machine learns what landed by reading the tree again
         assert_eq!(
@@ -351,7 +349,7 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
         );
         // under a fresh actor, so the next change cannot collide with the undecided one
         doc.write(handle, put("k2", "w")).await.unwrap();
-        assert_eq!(world.commits(0).await.len(), 3);
+        assert_eq!(world.commits(0).await.len(), 2);
         assert_eq!(
             value(doc.read(handle, get("k")).await).as_deref(),
             Some("v")

@@ -190,3 +190,77 @@ async fn a_revocation_stops_what_b_may_pull() {
     drop(handle);
     pair.close().await;
 }
+
+/// A writes while a membership change of the same document runs at the same time, over and over,
+/// so that the change lands between some write's commit and its apply (the preparation is settled
+/// applied after the change: the apply is refused and a's keyhive reads the document again from
+/// the rows). Whenever that interleaving happens, the write must be read by a and by b: what
+/// opens a landed commit is durable with it (cipher contract 9a), including its rotation, which
+/// b is served from a's rows.
+///
+/// The public API cannot force the interleaving, and it is not asserted to have happened: the
+/// driver's conformance suite (`a_membership_change_between_commit_and_apply_does_not_lose_the_write`
+/// and the proptest) pins it, and this is the same law over two real hives.
+#[tokio::test]
+async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
+    let pair = Pair::open().await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+
+    let third = crate::keyhive_driver::tests::world::peer().await;
+    a.receive_keyhive_contact_card(&third.get_existing_contact_card().await)
+        .await
+        .expect("a takes the third party's card");
+    let third_id = third.id().into();
+
+    const KEYS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
+    for (round, key) in KEYS.into_iter().enumerate() {
+        let write = handle.with_document(move |tx| {
+            tx.put(ROOT, key, "raced")?;
+            Ok(())
+        });
+        // every other round the third party is removed again, so the epoch keeps moving
+        let membership = async {
+            if round % 2 == 0 {
+                a.grant_doc_access(doc, third_id, Power::Read).await
+            } else {
+                a.revoke_doc_access(doc, third_id).await
+            }
+        };
+        let (written, changed) = tokio::join!(write, membership);
+        written.expect("a writes");
+        changed.expect("a changes the membership");
+    }
+
+    for key in KEYS {
+        // a reads its own writes: the author's reload opens them
+        let own = tokio::time::timeout(
+            Duration::from_secs(30),
+            handle.with_document_read(move |doc| {
+                doc.get(ROOT, key)
+                    .expect("a read of a key")
+                    .map(|(value, _)| value.into_string().expect("a string value"))
+            }),
+        )
+        .await
+        .expect("a reads its own write")
+        .expect("a document read");
+        assert_eq!(own.as_deref(), Some("raced"), "a lost its own write {key}");
+        assert_eq!(read(b, &doc, key).await.as_deref(), Some("raced"));
+    }
+
+    drop(handle);
+    pair.close().await;
+}

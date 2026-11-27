@@ -394,6 +394,14 @@ impl KeyhiveBoundary {
         false
     }
     #[cfg(test)]
+    pub(super) fn planted_drop_keeps_memory(&self) -> bool {
+        self.plant == Some(Plant::DropKeepsMemory)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_drop_keeps_memory(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
     pub(super) fn planted_founded_not_loaded(&self) -> bool {
         self.plant == Some(Plant::FoundedDocumentNotLoaded)
     }

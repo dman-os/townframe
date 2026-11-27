@@ -61,6 +61,10 @@ pub(super) struct Oracle {
     founded: BTreeSet<DocId>,
     /// Sessions whose contact card committed while they were open (law 12).
     cards: BTreeSet<SessionId>,
+    /// Documents whose keyhive memory may be behind the rows, because a preparation that carried
+    /// CGKA operations was dropped (its commit may have landed all the same): they are evicted
+    /// before anything else is asked of them (law 14).
+    reload_owed: BTreeSet<DocId>,
 }
 
 impl Oracle {
@@ -93,6 +97,7 @@ impl Oracle {
             committed_tickets: BTreeSet::new(),
             founded: BTreeSet::new(),
             cards: BTreeSet::new(),
+            reload_owed: BTreeSet::new(),
         }
     }
 
@@ -158,6 +163,10 @@ impl Oracle {
             Command::Encrypt { call, doc, .. } => {
                 keyhive_call(self, "an encryption");
                 assert!(
+                    !self.reload_owed.contains(doc),
+                    "an encryption on document {doc} starts before the document was read again after a dropped preparation of it carried CGKA operations (law 14)"
+                );
+                assert!(
                     !self.applying.values().any(|d| d == doc),
                     "an encryption on document {doc} starts while an apply of it is out (law 10)"
                 );
@@ -169,6 +178,10 @@ impl Oracle {
             }
             Command::Decrypt { call, doc, .. } => {
                 keyhive_call(self, "a decryption");
+                assert!(
+                    !self.reload_owed.contains(doc),
+                    "a decryption on document {doc} starts before the document was read again after a dropped preparation of it carried CGKA operations (law 14)"
+                );
                 assert!(
                     self.loaded.contains(doc),
                     "a decryption on document {doc} that was not hydrated (law 5)"
@@ -212,6 +225,7 @@ impl Oracle {
                 );
                 self.loaded.remove(doc);
                 self.founded.remove(doc);
+                self.reload_owed.remove(doc);
             }
             Command::AcquireLock { .. } => {
                 assert!(!self.exclusive, "a lock taken twice");
@@ -351,6 +365,18 @@ impl Oracle {
             } else {
                 self.commit_token(token);
             }
+        } else if let Some(doc) = self.enc.get(&token).copied()
+            && self
+                .token_events
+                .get(&token)
+                .is_some_and(|events| !events.is_empty())
+        {
+            // dropped with CGKA operations: its commit may have landed (law 14), so its events
+            // are told and the document is read again
+            if self.loaded.contains(&doc) || self.hydrating.contains(&doc) {
+                self.reload_owed.insert(doc);
+            }
+            self.commit_token(token);
         }
     }
 
@@ -460,6 +486,7 @@ impl Oracle {
         if *ended == Ended::Done(()) {
             self.loaded.clear();
             self.founded.clear();
+            self.reload_owed.clear();
             self.dirty = false;
             // the new instance holds none of the preparations: settled ones are not applied
             for token in std::mem::take(&mut self.apply_pending) {
@@ -539,6 +566,11 @@ impl Oracle {
         assert_eq!(
             loaded, &self.loaded,
             "the machine's loaded documents are keyhive's"
+        );
+        assert!(
+            self.reload_owed.is_empty(),
+            "documents were not read again after a dropped preparation carried CGKA operations: {:?} (law 14)",
+            self.reload_owed
         );
     }
 }
