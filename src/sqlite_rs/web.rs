@@ -44,7 +44,8 @@
 //!   pre-allocated OPFS files, one per database file or journal, so several databases fit one
 //!   pool, but it needs synchronous access handles and so a dedicated worker, and its crate asks
 //!   for wasm-bindgen 0.2.128, ahead of the CLI the flake pins.
-//! - The host hooks below are minimal: no blocking sleep, no local time.
+//! - The host hooks (clock, entropy, local time) come from `sqlite-wasm-rs`'s `wasm-bindgen` feature;
+//!   its sleep is a no-op on the main thread.
 
 use std::ffi::CStr;
 use std::ffi::CString;
@@ -681,64 +682,4 @@ impl SqliteDb for WebDb {
     fn supports_concurrent_readers(&self) -> bool {
         false
     }
-}
-
-// The hooks `sqlite-wasm-rs` links against. Its own `wasm-bindgen` implementation needs a newer
-// wasm-bindgen than the one pinned, so these are the minimum SQLite and the in-memory VFS ask for.
-
-/// Sleeping would block the page, so it does nothing (the in-memory VFS never waits).
-#[unsafe(export_name = "rust_sqlite_wasm_host_sleep")]
-extern "C" fn host_sleep(_seconds: u64, _nanoseconds: u32) {}
-
-/// Randomness for the VFS and `randomblob()`; the page's CSPRNG through getrandom.
-///
-/// # Safety
-/// `buf` is writable for `len` bytes.
-#[unsafe(export_name = "rust_sqlite_wasm_host_random")]
-unsafe extern "C" fn host_random(buf: *mut u8, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    // SAFETY: the caller's contract.
-    let buf = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-    match getrandom03::fill(buf) {
-        Ok(()) => len,
-        Err(_) => 0,
-    }
-}
-
-/// # Safety
-/// `out` is writable for one `i64`.
-#[unsafe(export_name = "rust_sqlite_wasm_host_epoch_timestamp_in_ms")]
-unsafe extern "C" fn host_epoch_timestamp_in_ms(out: *mut i64) -> i32 {
-    let now = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .expect("the clock is past 1970");
-    // SAFETY: the caller's contract.
-    unsafe { out.write(i64::try_from(now.as_millis()).expect("a timestamp fits i64")) };
-    ffi::host::OK
-}
-
-/// # Safety
-/// `buf` is writable for `len` bytes.
-#[unsafe(export_name = "rust_sqlite_wasm_host_fill_entropy")]
-unsafe extern "C" fn host_fill_entropy(buf: *mut u8, len: usize) -> i32 {
-    if len == 0 {
-        return ffi::host::OK;
-    }
-    // SAFETY: the caller's contract.
-    let buf = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-    match getrandom03::fill(buf) {
-        Ok(()) => ffi::host::OK,
-        Err(_) => ffi::host::Error::Unavailable as i32,
-    }
-}
-
-/// Local time is not offered: SQLite's `localtime` modifier reports the error.
-///
-/// # Safety
-/// `out` is writable for one `LocalTime`; it is not touched.
-#[unsafe(export_name = "rust_sqlite_wasm_host_localtime")]
-unsafe extern "C" fn host_localtime(_unix_seconds: i64, _out: *mut ffi::host::LocalTime) -> i32 {
-    ffi::host::Error::Unsupported as i32
 }
