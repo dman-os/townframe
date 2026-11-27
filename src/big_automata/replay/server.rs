@@ -43,7 +43,11 @@ pub const MAX_TARGETS_PER_SESSION: usize = 16_384;
 
 /// The most sessions one client principal may hold at once (law 14). A client keeps one per
 /// peer; the slack covers sessions it abandoned that the TTL has not swept yet. An opening update
-/// past the cap is refused with [`SessionError::Limit`].
+/// at the cap evicts the principal's least recently touched session to make room, instead of
+/// being refused: the sessions a client abandons (its process died, its connection dropped
+/// unclosed) are always the idlest, and refusing the live one for the TTL would stall a client
+/// that restarts a few times inside it. A live session that gets evicted anyway answers its
+/// next request with [`SessionError::UnknownSession`], and its client opens a new one.
 pub const MAX_SESSIONS_PER_CLIENT: usize = 8;
 
 /// The largest page `limit` a round may ask for (law 14), in log rows. A larger one is capped
@@ -175,9 +179,17 @@ impl ReplayServer {
         if update.generation != 0 {
             return Err(SessionError::UnknownSession);
         }
-        let held = self.clients.get(principal).map_or(0, Map::len);
-        if held >= MAX_SESSIONS_PER_CLIENT || update.additions.len() > MAX_TARGETS_PER_SESSION {
+        if update.additions.len() > MAX_TARGETS_PER_SESSION {
             return Err(SessionError::Limit);
+        }
+        let sessions = self.clients.entry(principal.clone()).or_default();
+        if sessions.len() >= MAX_SESSIONS_PER_CLIENT {
+            let idlest = sessions
+                .iter()
+                .min_by_key(|(_, session)| session.last_touched)
+                .map(|(id, _)| *id)
+                .expect("a client at the cap holds sessions");
+            sessions.remove(&idlest);
         }
         let mut session = Session {
             generation: 0,
@@ -187,10 +199,7 @@ impl ReplayServer {
         };
         admit_into(&mut session, &update.additions, &mut admits);
         let answer = session.answer();
-        self.clients
-            .entry(principal.clone())
-            .or_default()
-            .insert(update.session_id, session);
+        sessions.insert(update.session_id, session);
         Ok(answer)
     }
 

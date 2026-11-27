@@ -19,8 +19,10 @@ the model allows. Trace replay samples paths; this cannot miss an edge of the al
   the per-session graph with itself (141 nodes becomes 19881, with 1106 events each: 22M edges).
   The conformance test instead checks isolation directly: every edge, run beside a busy second
   session, on either id, leaves the other session untouched (`sessions_are_isolated`).
-* **No `Limit`** (law 14): the caps are 16384 targets and 8 sessions, unreachable in a graph
-  this small, and scaling them down would mean making the constants configurable in `server.rs`.
+* **No `Limit`** (law 14): it now covers only the cap of 16384 targets per session, unreachable
+  in a graph this small, and scaling it down would mean making the constant configurable in
+  `server.rs`. The cap of 8 sessions per client is not a refusal any more: an update that opens
+  a session at it evicts the client's least recently touched one. Neither is modelled.
 * No `resolve_round` (it depends on a part store) and no TTL beyond `sweep`.
 
 ## Regenerating `server.graph.json`
