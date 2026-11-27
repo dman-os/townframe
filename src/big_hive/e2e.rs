@@ -423,15 +423,20 @@ struct Strict {
     keys: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
-    /// The content of rotating preparations that were dropped. If their commit landed anyway the
-    /// rotation is in the store but not in this instance's memory, which keeps keyhive from
-    /// deriving the root secret the content was encrypted under (it answers no key) until an apply
-    /// of a preparation of the same content or a reload, which the fake does not model.
-    unapplied: BTreeSet<(DocId, CommitId)>,
+    /// The rotating preparations whose rotation this instance never holds: dropped ones (if their
+    /// commit landed anyway the rotation is in the store but not in memory, which keeps keyhive
+    /// from deriving the root secret the content was encrypted under) and ones applied after a
+    /// membership change ran past their commit (contract 9a). Their ciphertexts answer no key for
+    /// good, whatever another preparation of the same content does: a ciphertext opens with the
+    /// rotation it was made under, which is why a prepared blob names its token.
+    lost: BTreeSet<u64>,
 }
 
 pub(crate) const MASK: u8 = 0x5a;
 pub(crate) const MAGIC: &[u8] = b"FAKE";
+/// The prefix of a blob a preparation made, followed by its token: two preparations of one
+/// change are two ciphertexts, as they are in keyhive.
+const PREPARED: &[u8] = b"FAKT";
 
 impl FakeCipher {
     pub(crate) fn new(rig: Arc<Rig<Database>>) -> Self {
@@ -492,8 +497,17 @@ impl FakeCipher {
 
     /// The change bytes a stored blob holds.
     pub(crate) fn unmask(blob: &[u8]) -> Vec<u8> {
-        let body = blob.strip_prefix(MAGIC).expect("a blob this cipher made");
+        let (_, body) = Self::split(blob).expect("a blob this cipher made");
         body.iter().map(|byte| byte ^ MASK).collect()
+    }
+
+    /// A blob's preparation (none for one built by hand) and its masked body.
+    fn split(blob: &[u8]) -> Option<(Option<u64>, &[u8])> {
+        if let Some(body) = blob.strip_prefix(MAGIC) {
+            return Some((None, body));
+        }
+        let (token, body) = blob.strip_prefix(PREPARED)?.split_first_chunk::<8>()?;
+        Some((Some(u64::from_le_bytes(*token)), body))
     }
 
     /// A membership change of `doc`: the next operation of its CGKA history, as a plan of its own.
@@ -628,7 +642,8 @@ impl Cipher for FakeCipher {
         let ciphertexts = plains
             .iter()
             .map(|plain| {
-                let mut ciphertext = MAGIC.to_vec();
+                let mut ciphertext = PREPARED.to_vec();
+                ciphertext.extend(token.to_le_bytes());
                 ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
                 ciphertext
             })
@@ -689,19 +704,19 @@ impl Cipher for FakeCipher {
             };
             strict.settled.insert(token);
             if !applied && rotates {
-                strict
-                    .unapplied
-                    .extend(heads.iter().map(|head| (doc, *head)));
+                strict.lost.insert(token);
             }
             if applied {
-                for head in &heads {
-                    strict.unapplied.remove(&(doc, *head));
-                }
                 strict.keys.extend(heads.iter().map(|head| (doc, *head)));
                 // the rotation is in memory now; it holds the root secret unless a membership
                 // change blanked the tree since it was prepared
                 if rotates && strict.membership.get(&doc).copied().unwrap_or(0) == membership {
                     strict.fresh.insert(doc);
+                } else if rotates {
+                    // a membership change ran between this commit landing and this apply: the
+                    // apply is refused and the reload from rows replays the rotation as concurrent
+                    // with the change, which loses it, so the content never opens (contract 9a)
+                    strict.lost.insert(token);
                 }
                 strict
                     .unverified
@@ -721,16 +736,18 @@ impl Cipher for FakeCipher {
             // a write's rotation is a CGKA operation this instance holds only once the
             // preparation is applied; until then keyhive cannot derive the root secret the
             // content was encrypted under, even once the commit that carries it landed
-            let rotation_pending = {
-                let strict = self.strict.lock().unwrap();
-                strict.outstanding.values().any(|held| {
-                    held.doc == doc && held.heads.contains(&sealed.head) && held.rotates
-                }) || strict.unapplied.contains(&(doc, sealed.head))
-            };
             // a blob the cipher did not make is ciphertext keyhive rejects
-            let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
+            let Some((prepared, body)) = Self::split(&sealed.blob) else {
                 return Err(Refused);
             };
+            let rotation_pending = prepared.is_some_and(|token| {
+                let strict = self.strict.lock().unwrap();
+                strict.lost.contains(&token)
+                    || strict
+                        .outstanding
+                        .get(&token)
+                        .is_some_and(|held| held.rotates)
+            });
             if withheld || rotation_pending || withheld_commits.contains(&sealed.head) {
                 opened.push(Opened::NoKey);
                 continue;

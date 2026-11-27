@@ -119,6 +119,19 @@
 //!    is a CGKA operation the instance holds only once the preparation is applied, so until then
 //!    even the content it made answers [`Opened::NoKey`] (the stored row holds the content key for
 //!    a later predecessor, law 3, not the root secret to open with).
+//!
+//! **9a.** *A membership change between a write's commit and its apply loses the write.* A
+//!     membership change (Add or Revoke) that runs after a rotating preparation's commit landed and
+//!     before it is settled as applied is built on keyhive's memory, which does not hold the
+//!     rotation yet: the two are concurrent CGKA operations. The apply is refused (the document is
+//!     reloaded from the rows) and the replayed history does not give the rotation's root secret,
+//!     so the write's content answers [`Opened::NoKey`] from then on, for the author too, and a
+//!     later write does not bring it back. Content of a write whose apply came first is unaffected
+//!     by later membership changes, and so is the content of a write that did not rotate.
+//!     A ciphertext opens with the rotation it was made under: of two preparations of one change,
+//!     the one that was applied opens only its own ciphertext (the other's rotation was never taken
+//!     in, applied or dropped alike).
+//!
 //! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
 //!     a predecessor. Items are opened in order, one at a time, and a refusal ends the batch: the
 //!     items before it were opened and their keys kept.
