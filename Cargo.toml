@@ -382,6 +382,12 @@ irpc-iroh = "0.17.0"
 # Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
 # already depends on it.
 n0-future = "0.3.2"
+# The browser SQLite backend: the SQLite C amalgamation built for wasm32-unknown-unknown. Its
+# `wasm-bindgen` feature needs wasm-bindgen 0.2.128, ahead of our pinned CLI, so `sqlite_rs`
+# supplies the five host hooks itself.
+sqlite-wasm-rs = "0.6.3"
+# Wraps a browser handle so a shared future stays `Send` (ADR 039 decision 1).
+send_wrapper = "0.6"
 
 #
 # gui

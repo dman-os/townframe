@@ -8,8 +8,7 @@ allow_external_api_types = false
 
 [builds.wasm32-wasip3]
 
-# Only the portable trait surface (`SqliteDb`, rows, values) compiles for the browser; there is no
-# browser database backend yet.
+# The portable surface plus `WebDb`, SQLite compiled from Rust over the in-memory VFS (`web.rs`).
 [builds.wasm32-unknown-unknown]
 
 [[exemptions]]

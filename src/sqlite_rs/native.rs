@@ -244,6 +244,10 @@ mod exec;
 mod gate;
 mod migrations;
 mod transaction;
+use crate::MigrationState;
+use crate::portable::checksum;
+use crate::portable::judge_history;
+use crate::portable::validate_migrations;
 pub(super) use crate::query::Executor;
 pub(super) use crate::query::IntoParams;
 pub(super) use crate::query::QueryExecutor;
@@ -252,7 +256,6 @@ pub use exec::Execution;
 use exec::StatementFn;
 use gate::Gate;
 use gate::Permit;
-pub use migrations::MigrationState;
 pub use migrations::migration_status;
 pub use migrations::run_migrations;
 
