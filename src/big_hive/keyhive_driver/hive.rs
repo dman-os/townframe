@@ -302,6 +302,9 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// did.
     #[cfg(test)]
     pub(crate) key_pairs_put: AtomicUsize,
+    /// The readers each document's part rows add up to, by the deltas the locked operations wrote.
+    #[cfg(test)]
+    pub(crate) written_readers: Mutex<BTreeMap<DocumentId, BTreeSet<Identifier>>>,
     /// Documents whose readers the locked operations have worked out.
     #[cfg(test)]
     pub(crate) readers_computed: AtomicUsize,
@@ -376,6 +379,8 @@ where
             key_pairs_put: AtomicUsize::new(0),
             #[cfg(test)]
             readers_computed: AtomicUsize::new(0),
+            #[cfg(test)]
+            written_readers: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
         })
@@ -939,6 +944,19 @@ where
         let mut rows = PartRows::default();
         for (doc, readers) in after {
             let was = before.get(doc).cloned().unwrap_or_default();
+            #[cfg(test)]
+            {
+                // what the rows written so far add up to, for a test to hold against the readers
+                let mut written = self
+                    .written_readers
+                    .lock()
+                    .expect("never held across a panic");
+                let held = written.entry(*doc).or_default();
+                held.extend(readers.difference(&was));
+                for lost in was.difference(readers) {
+                    held.remove(lost);
+                }
+            }
             let object = (self.partitions.object)(*doc);
             for gained in readers.difference(&was) {
                 rows.add
@@ -1164,7 +1182,7 @@ where
     }
 
     /// The principals that may read each document, as of the open transaction.
-    async fn readers(
+    pub(crate) async fn readers(
         &self,
         docs: impl Iterator<Item = DocumentId>,
     ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
