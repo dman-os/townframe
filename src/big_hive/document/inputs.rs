@@ -60,12 +60,10 @@ impl<O> Document<O> {
     /// the author is not one of ours.
     ///
     /// `changes` come in causal order (a change after those it depends on, as automerge's
-    /// `get_changes` gives them). They are a burst: each is made, encrypted and committed as a
-    /// sedimentree commit of its own (named by its hash, parented by its dependencies) before
-    /// the next is made, and the answer comes after the last. One at a time because a change's
-    /// encryption is prepared only after the key of every in-hive predecessor is applied, which
-    /// the predecessor's commit is what makes possible (see the module docs). A change that
-    /// fails ends the burst, since the changes after it depend on it.
+    /// `get_changes` gives them). They are a burst: one write, made all at once, encrypted as one
+    /// batch and committed in one transaction as a sedimentree commit each (named by its hash,
+    /// parented by its dependencies), and the answer comes after that commit. A burst is all or
+    /// nothing (see the module docs).
     pub fn ingest(&mut self, ticket: Ticket, changes: Vec<Change>) {
         let mut later = BTreeSet::new();
         for change in changes.iter().rev() {
@@ -75,9 +73,9 @@ impl<O> Document<O> {
             );
             later.insert(change.hash());
         }
-        self.queue.push_back(Queued::Burst {
+        self.queue.push_back(Queued::Write {
             ticket,
-            changes: changes.into(),
+            work: Work::Changes(changes),
         });
     }
 
@@ -211,17 +209,17 @@ impl<O> Document<O> {
     pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
         match work {
             Work::Op(edit) => self.prepare(plan, edit),
-            Work::Change(change) => self.prepare_ingest(plan, *change),
+            Work::Changes(changes) => self.prepare_ingest(plan, changes),
         }
     }
 
-    /// As [`Document::prepare`], for a change an external author built. A plan carries at most
-    /// one change per document: its encryptions are all prepared before any commits, so a second
-    /// change could not name the first as a predecessor with a stored key.
-    pub fn prepare_ingest(&mut self, plan: PlanId, change: Change) {
+    /// As [`Document::prepare`], for the changes (a burst, in causal order) an external author
+    /// built. A plan carries one batch per document: the batch is prepared together, and its
+    /// changes may name one another as predecessors (see the module docs).
+    pub fn prepare_ingest(&mut self, plan: PlanId, changes: Vec<Change>) {
         self.queue.push_back(Queued::Plan {
             plan,
-            work: Work::Change(Box::new(change)),
+            work: Work::Changes(changes),
         });
     }
 
@@ -389,7 +387,7 @@ impl<O> Document<O> {
         }
     }
 
-    pub fn encrypted(&mut self, call: CallId, outcome: Outcome<EncryptedChange>) {
+    pub fn encrypted(&mut self, call: CallId, outcome: Outcome<EncryptedBatch>) {
         if !matches!(self.writes, Writes::Encrypting { call: c, .. } if c == call) {
             return;
         }
@@ -421,7 +419,7 @@ impl<O> Document<O> {
         self.pending.push(Command::Commit {
             call,
             plan: Plan {
-                change: enc.clone(),
+                batch: enc.clone(),
                 frontier: built.frontier.clone(),
                 if_epoch: Some(enc.epoch),
             },
@@ -503,7 +501,7 @@ impl<O> Document<O> {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
-            change: built.draft.clone(),
+            changes: built.drafts.clone(),
         });
         self.writes = Writes::Encrypting {
             call,
@@ -513,20 +511,11 @@ impl<O> Document<O> {
         };
     }
 
-    /// A write of the queue ended with `result`. A closure or an ingest's last change answers its
-    /// ticket; a change that is not the last of a burst, once landed, answers nothing, and the
-    /// burst goes on from the front of the queue. A burst that fails ends, the changes after the
-    /// failed one being dropped (they depend on it), and is answered with the failure.
+    /// A write of the queue ended with `result`: its ticket is answered, once, with the closure's
+    /// output or the burst's acknowledgement, or with why it failed.
     fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected<O>>) {
         let ingest = built.out.is_none();
-        match result {
-            Ok(()) if !built.burst.is_empty() => self.queue.push_front(Queued::Burst {
-                ticket,
-                changes: built.burst,
-            }),
-            Ok(()) => self.answer(ticket, ingest, Ok(built.out)),
-            Err(error) => self.answer(ticket, ingest, Err(error)),
-        }
+        self.answer(ticket, ingest, result.map(|()| built.out));
     }
 
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {

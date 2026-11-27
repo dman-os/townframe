@@ -64,7 +64,7 @@ use crate::coordinator::Coordinator;
 use crate::document;
 use crate::document::Document;
 use crate::document::Edit;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Landed;
 use crate::document::Outcome;
 use crate::document::Work;
@@ -123,7 +123,7 @@ enum Ask {
         rev: Rev,
     },
     Encrypt {
-        change: Draft,
+        changes: Vec<Draft>,
     },
     Commit {
         rows: Vec<coordinator::DocRows>,
@@ -605,8 +605,8 @@ impl Sim {
                 self.flush_doc(doc);
             }
             C::PrepareEncrypt {
-                call, doc, change, ..
-            } => self.fly(doc as usize, call, Ask::Encrypt { change }),
+                call, doc, changes, ..
+            } => self.fly(doc as usize, call, Ask::Encrypt { changes }),
             C::Commit { call, rows, .. } => {
                 let doc = rows.first().map_or(0, |row| row.doc as usize);
                 self.fly(doc, call, Ask::Commit { rows });
@@ -715,16 +715,19 @@ impl Sim {
                     machine.doc.published(call, outcome);
                 }
             }
-            Ask::Encrypt { change, .. } => {
+            Ask::Encrypt { changes, .. } => {
                 self.next_token += 1;
                 let outcome = if refused {
                     refusal(cancelled)
                 } else {
-                    Outcome::Done(EncryptedChange {
+                    Outcome::Done(EncryptedBatch {
                         token: self.next_token,
-                        ciphertext: change.bytes,
+                        ciphertexts: changes.iter().map(|draft| draft.bytes.clone()).collect(),
+                        fragments: changes
+                            .into_iter()
+                            .map(|draft| draft.fragment.map(|bundle| bundle.bytes))
+                            .collect(),
                         epoch: self.world.docs[doc].epoch,
-                        fragment: change.fragment.map(|bundle| bundle.bytes),
                     })
                 };
                 self.coordinator.encrypted(call, outcome);
@@ -744,9 +747,13 @@ impl Sim {
                     let batch = rows
                         .iter()
                         .map(|row| {
-                            let change = Change::from_bytes(row.change.ciphertext.clone())
-                                .expect("a change");
-                            (row.doc as usize, change, row.frontier.clone())
+                            let changes = row
+                                .batch
+                                .ciphertexts
+                                .iter()
+                                .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
+                                .collect();
+                            (row.doc as usize, changes, row.frontier.clone())
                         })
                         .collect();
                     let landed: Vec<Landed> = self.world.commit(batch);

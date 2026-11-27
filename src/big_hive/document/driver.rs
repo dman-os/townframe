@@ -25,8 +25,8 @@
 //! |---|---|
 //! | `Hydrate` | read the tree's commits and the frontier's revision ([`Backend::read`]), open them ([`Cipher::decrypt`]), answer the changes and the content that has no key yet |
 //! | `Decrypt` | the same, for the commits not yet given to the machine (below) |
-//! | `PrepareEncrypt` | the change's hash is the commit id, the tree's heads are its parents ([`translate::encrypt`]), then [`Cipher::prepare_encrypt`] |
-//! | `Commit` | translate the plan into a signed commit and the frontier row and run it in one transaction ([`Backend::commit`]) |
+//! | `PrepareEncrypt` | each change's hash is its commit id, its dependencies are its parents ([`translate::encrypt`]), then [`Cipher::prepare_encrypt`] once for the whole batch |
+//! | `Commit` | translate the plan into the batch's signed commits and the frontier row and run it in one transaction ([`Backend::commit`]) |
 //! | `SettleEncrypt` | [`Cipher::settle`] |
 //! | `PublishFrontier` | a frontier-only commit, conditional on the tree still being at the revision the heads were read at |
 //! | `Reply`, `Ingested` | answer the caller's one-shot |
@@ -115,7 +115,7 @@ use super::Command;
 use super::Document;
 use super::Draft;
 use super::Edit;
-use super::EncryptedChange;
+use super::EncryptedBatch;
 use super::Handle;
 use super::Landed;
 use super::Materialized;
@@ -337,7 +337,7 @@ impl<O> DocumentHandle<O> {
 enum Call {
     Hydrate,
     Decrypt,
-    Encrypt { change: Draft },
+    Encrypt { changes: Vec<Draft> },
     Commit { write: Write },
     Publish { write: Write },
 }
@@ -362,7 +362,7 @@ enum Done {
     },
     Encrypted {
         call: CallId,
-        outcome: Outcome<(EncryptedChange, Box<Extras>)>,
+        outcome: Outcome<(EncryptedBatch, Box<Extras>)>,
     },
     Committed {
         call: CallId,
@@ -408,16 +408,21 @@ async fn run_call<B: Backend, C: Cipher>(
     match what {
         Call::Hydrate => read(&*backend, &*cipher, doc, Arc::default(), call, true).await,
         Call::Decrypt => read(&*backend, &*cipher, doc, seen, call, false).await,
-        Call::Encrypt { change } => Done::Encrypted {
+        Call::Encrypt { changes } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*cipher, doc, change).await,
+            outcome: translate::encrypt(&*cipher, doc, changes).await,
         },
         Call::Commit { write } => {
             let items = write
-                .change
+                .changes
                 .as_ref()
                 .map_or_else(Vec::new, |(encrypted, extras)| {
-                    stored_by(extras.head, encrypted.fragment.is_some())
+                    extras
+                        .items
+                        .iter()
+                        .zip(&encrypted.fragments)
+                        .flat_map(|(item, fragment)| stored_by(item.head, fragment.is_some()))
+                        .collect()
                 });
             Done::Committed {
                 call,
@@ -513,7 +518,7 @@ struct Driver<B, C, O> {
     /// Items that opened but were not what their kind says, each counted once.
     skipped: BTreeSet<SealedId>,
     skipped_count: Arc<AtomicUsize>,
-    /// What the change a plan prepared on this document will store, until the plan is decided.
+    /// What the changes a plan prepared on this document will store, until the plan is decided.
     plan_items: BTreeMap<PlanId, Vec<SealedId>>,
     tickets: BTreeMap<Ticket, Answer<O>>,
     next_ticket: Ticket,
@@ -767,17 +772,17 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 Command::Decrypt { call, .. } => {
                     issued.push(self.issue(call, Kind::Decrypt, Call::Decrypt));
                 }
-                Command::PrepareEncrypt { call, change } => {
-                    issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { change }));
+                Command::PrepareEncrypt { call, changes } => {
+                    issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { changes }));
                 }
                 Command::Commit { call, plan } => {
                     let extras = self
                         .encryptions
-                        .remove(&plan.change.token)
+                        .remove(&plan.batch.token)
                         .expect("a commit names an encryption this driver holds");
                     let write = Write {
                         doc: self.doc,
-                        change: Some((plan.change, extras)),
+                        changes: Some((plan.batch, extras)),
                         frontier: plan.frontier,
                         if_epoch: plan.if_epoch,
                     };
@@ -786,7 +791,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 Command::PublishFrontier { call, heads, rev } => {
                     let write = Write {
                         doc: self.doc,
-                        change: None,
+                        changes: None,
                         // the heads are the document's at `rev`, so the row is only true while
                         // the tree is still there
                         frontier: Some(FrontierRow {
@@ -806,17 +811,18 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     self.cipher.settle(token, applied);
                 }
                 Command::Prepared { plan, result } => {
-                    if let Ok(PlanPrepared {
-                        change: Some(draft),
-                        ..
-                    }) = &result
+                    if let Ok(PlanPrepared { changes, .. }) = &result
+                        && !changes.is_empty()
                     {
-                        let change = Change::from_bytes(draft.bytes.clone())
-                            .expect("a prepared change is one the machine made");
-                        self.plan_items.insert(
-                            plan,
-                            stored_by(CommitId::new(change.hash().0), draft.fragment.is_some()),
-                        );
+                        let items = changes
+                            .iter()
+                            .flat_map(|draft| {
+                                let change = Change::from_bytes(draft.bytes.clone())
+                                    .expect("a prepared change is one the machine made");
+                                stored_by(CommitId::new(change.hash().0), draft.fragment.is_some())
+                            })
+                            .collect();
+                        self.plan_items.insert(plan, items);
                     }
                     self.plans.prepared(self.doc, plan, result);
                 }

@@ -292,7 +292,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                 let change = change % pool.changes.len();
                 match subject
                     .cipher()
-                    .prepare_encrypt(DOC, pool.changes[change].clone())
+                    .prepare_encrypt(DOC, vec![pool.changes[change].clone()])
                     .await
                 {
                     Ok(prepared) => {
@@ -352,7 +352,7 @@ async fn run<S: Subject>(subject: &S, ops: &[Op]) -> Vec<(Seen, u64)> {
                             kind: Kind::Commit,
                             head: plain.head,
                             parents: plain.parents.clone(),
-                            blob: made.prepared.ciphertext.clone(),
+                            blob: made.prepared.ciphertexts[0].clone(),
                         };
                         Some((plain, sealed))
                     })
@@ -493,7 +493,11 @@ async fn concatenated_changes_are_not_one_change() {
     let strict = Strict::new().await;
     let mut both = a.clone();
     both.bytes.extend(&b.bytes);
-    strict.cipher().prepare_encrypt(DOC, both).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![both])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -502,7 +506,11 @@ async fn a_head_that_is_not_the_changes_hash_is_refused_by_the_fake() {
     let strict = Strict::new().await;
     let mut plain = first_change();
     plain.head = CommitId::new([9; 32]);
-    strict.cipher().prepare_encrypt(DOC, plain).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![plain])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -515,7 +523,11 @@ async fn a_large_change_in_its_uncompressed_form_is_refused_by_the_fake() {
     let mut plain = pool.changes.remove(0);
     plain.bytes = change.raw_bytes().to_vec();
     assert!(plain.bytes.len() > change.bytes().len(), "compressible");
-    strict.cipher().prepare_encrypt(DOC, plain).await.unwrap();
+    strict
+        .cipher()
+        .prepare_encrypt(DOC, vec![plain])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -524,7 +536,7 @@ async fn an_apply_before_the_commit_landed_is_caught_by_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, first_change())
+        .prepare_encrypt(DOC, vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, true);
@@ -539,7 +551,7 @@ async fn a_double_settle_panics_in_the_fake() {
     let strict = Strict::new().await;
     let prepared = strict
         .cipher()
-        .prepare_encrypt(DOC, first_change())
+        .prepare_encrypt(DOC, vec![first_change()])
         .await
         .unwrap();
     strict.cipher().settle(prepared.token, false);
@@ -552,7 +564,7 @@ async fn a_double_settle_panics_in_the_real_cipher() {
     on_real(async |real| {
         let prepared = real
             .cipher()
-            .prepare_encrypt(DOC, first_change())
+            .prepare_encrypt(DOC, vec![first_change()])
             .await
             .unwrap();
         real.cipher().settle(prepared.token, false);

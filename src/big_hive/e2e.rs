@@ -393,7 +393,8 @@ pub(crate) struct FakeCipher {
 /// A preparation that was answered and not settled.
 struct Outstanding {
     doc: DocId,
-    head: CommitId,
+    /// The heads of the batch, in order.
+    heads: Vec<CommitId>,
     /// Whether it carries a rotation of this member's leaf.
     rotates: bool,
     /// The document's membership changes when it was prepared.
@@ -565,15 +566,21 @@ impl FakeCipher {
 }
 
 impl Cipher for FakeCipher {
-    async fn prepare_encrypt(&self, doc: DocId, plain: Plain) -> Result<Prepared, Refused> {
+    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
         self.audit().await;
-        Self::check_plain(plain.head, &plain.parents, &plain.bytes);
+        assert!(!plains.is_empty(), "a batch has a change");
         let byte = u8::try_from(doc).expect("a test document is a byte");
-        // keyhive finds each predecessor's key among those it holds, and refuses otherwise
-        for parent in &plain.parents {
-            if !self.holds(doc, *parent).await {
-                return Err(Refused);
+        // keyhive finds each predecessor's key among the earlier items of the batch and those it
+        // holds, and refuses otherwise
+        let mut batch: BTreeSet<CommitId> = BTreeSet::new();
+        for plain in &plains {
+            Self::check_plain(plain.head, &plain.parents, &plain.bytes);
+            for parent in &plain.parents {
+                if !batch.contains(parent) && !self.holds(doc, *parent).await {
+                    return Err(Refused);
+                }
             }
+            batch.insert(plain.head);
         }
         let epoch = self.rig.epoch(byte).await;
         let (rotates, membership) = {
@@ -585,7 +592,10 @@ impl Cipher for FakeCipher {
         };
         let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         self.prepared.lock().unwrap().push((doc, token));
-        self.plains.lock().unwrap().push((doc, plain.clone()));
+        self.plains
+            .lock()
+            .unwrap()
+            .extend(plains.iter().map(|plain| (doc, plain.clone())));
         let bump = {
             let mut bump = self.bump.lock().unwrap();
             if bump.front() == Some(&doc) {
@@ -602,16 +612,29 @@ impl Cipher for FakeCipher {
             token,
             Outstanding {
                 doc,
-                head: plain.head,
+                heads: plains.iter().map(|plain| plain.head).collect(),
                 rotates,
                 membership,
             },
         );
-        let mut ciphertext = MAGIC.to_vec();
-        ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
-        let mut rows = KeyhiveRows::default();
-        let content_ref: Ref = *plain.head.as_bytes();
-        rows.content_keys = vec![(doc_key(byte), content_ref, content_key(byte, 1))];
+        let ciphertexts = plains
+            .iter()
+            .map(|plain| {
+                let mut ciphertext = MAGIC.to_vec();
+                ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
+                ciphertext
+            })
+            .collect();
+        let mut rows = KeyhiveRows {
+            content_keys: plains
+                .iter()
+                .map(|plain| {
+                    let content_ref: Ref = *plain.head.as_bytes();
+                    (doc_key(byte), content_ref, content_key(byte, 1))
+                })
+                .collect(),
+            ..KeyhiveRows::default()
+        };
         if rotates {
             // the write rotates this member's leaf, which is the next operation of the CGKA
             // history, and moves the epoch when the commit lands
@@ -621,18 +644,23 @@ impl Cipher for FakeCipher {
         let mut pcs_update_hash = [0xA5; 32];
         pcs_update_hash[..8].copy_from_slice(&epoch.to_le_bytes());
         // the bundle is masked as a commit's change is: opening it is the same call
-        let fragment = plain.fragment.as_ref().map(|bundle| {
-            let mut blob = MAGIC.to_vec();
-            blob.extend(bundle.iter().map(|byte| byte ^ MASK));
-            blob
-        });
+        let fragments = plains
+            .iter()
+            .map(|plain| {
+                plain.fragment.as_ref().map(|bundle| {
+                    let mut blob = MAGIC.to_vec();
+                    blob.extend(bundle.iter().map(|byte| byte ^ MASK));
+                    blob
+                })
+            })
+            .collect();
         Ok(Prepared {
             token,
-            ciphertext,
+            ciphertexts,
             epoch,
-            pcs_update_hash,
+            pcs_update_hashes: vec![pcs_update_hash; plains.len()],
             rows,
-            fragment,
+            fragments,
         })
     }
 
@@ -641,7 +669,7 @@ impl Cipher for FakeCipher {
             let mut strict = self.strict.lock().unwrap();
             let Some(Outstanding {
                 doc,
-                head,
+                heads,
                 rotates,
                 membership,
             }) = strict.outstanding.remove(&token)
@@ -653,13 +681,15 @@ impl Cipher for FakeCipher {
             };
             strict.settled.insert(token);
             if applied {
-                strict.keys.insert((doc, head));
+                strict.keys.extend(heads.iter().map(|head| (doc, *head)));
                 // the rotation is in memory now; it holds the root secret unless a membership
                 // change blanked the tree since it was prepared
                 if rotates && strict.membership.get(&doc).copied().unwrap_or(0) == membership {
                     strict.fresh.insert(doc);
                 }
-                strict.unverified.push((doc, head));
+                strict
+                    .unverified
+                    .extend(heads.iter().map(|head| (doc, *head)));
             }
         }
         self.settled.lock().unwrap().push((token, applied));
@@ -681,7 +711,7 @@ impl Cipher for FakeCipher {
                 .unwrap()
                 .outstanding
                 .values()
-                .any(|held| held.doc == doc && held.head == sealed.head && held.rotates);
+                .any(|held| held.doc == doc && held.heads.contains(&sealed.head) && held.rotates);
             // a blob the cipher did not make is ciphertext keyhive rejects
             let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
                 return Err(Refused);

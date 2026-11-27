@@ -245,3 +245,8 @@ fn planted_boundary_change_without_its_fragment_is_caught() {
 fn planted_fragment_bundled_one_member_short_is_caught() {
     caught(Plant::ShortFragment, "exactly the fragment's members");
 }
+
+#[test]
+fn planted_partial_landing_of_a_burst_is_caught() {
+    caught(Plant::PartialBurstLanding, "law 14");
+}

@@ -259,28 +259,31 @@ impl World {
     /// One transaction commits the changes of several documents at one revision, each with the
     /// frontier row it carries (written only if the tree was at the revision the row expects).
     /// Answers what each document's commit reports.
-    pub fn commit(&mut self, batch: Vec<(usize, Change, Option<FrontierRow>)>) -> Vec<Landed> {
+    pub fn commit(&mut self, batch: Vec<(usize, Vec<Change>, Option<FrontierRow>)>) -> Vec<Landed> {
         self.rev += 1;
         let rev = self.rev;
         let mut landed = vec![];
         let mut rows = vec![];
-        for (doc, change, row) in batch {
+        for (doc, changes, row) in batch {
             let model = &mut self.docs[doc];
             let prior_rev = model.tree_rev;
-            assert!(
-                !model
-                    .changes
-                    .iter()
-                    .any(|stored| stored.change.actor_id() == change.actor_id()
-                        && stored.change.seq() == change.seq()
-                        && stored.change.hash() != change.hash()),
-                "doc {doc}: a duplicate SeqNumber: two different changes by one actor with one sequence number"
-            );
-            model.changes.push(Stored {
-                change,
-                rev,
-                keyed: true,
-            });
+            // every change of a document's batch lands at the one revision
+            for change in changes {
+                assert!(
+                    !model
+                        .changes
+                        .iter()
+                        .any(|stored| stored.change.actor_id() == change.actor_id()
+                            && stored.change.seq() == change.seq()
+                            && stored.change.hash() != change.hash()),
+                    "doc {doc}: a duplicate SeqNumber: two different changes by one actor with one sequence number"
+                );
+                model.changes.push(Stored {
+                    change,
+                    rev,
+                    keyed: true,
+                });
+            }
             model.tree_rev = rev;
             landed.push(Landed { rev, prior_rev });
             rows.extend(

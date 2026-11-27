@@ -222,15 +222,16 @@ fn law_5_an_unreadable_document_refuses() {
 #[test]
 fn externally_authored_changes_for_n_documents_commit_in_one_plan() {
     let mut sim = ready();
-    let plan = sim.submit(0b111, &[Ingest, Ingest, Ingest]);
+    let plan = sim.submit(0b111, &[Ingest(1), Ingest(3), Ingest(2)]);
     assert_eq!(sim.kinds().len(), 3);
     finish(&mut sim);
     assert!(sim.reply(plan).is_ok());
-    for doc in 0..3 {
-        assert_eq!(sim.world.visible(doc), keys(&["e1"]));
-    }
+    // each document got its whole burst, in the one commit
+    assert_eq!(sim.world.visible(0), keys(&["e1"]));
+    assert_eq!(sim.world.visible(1), keys(&["e1", "e2", "e3"]));
+    assert_eq!(sim.world.visible(2), keys(&["e1", "e2"]));
     // and a plan that mixes an ingest with a local write
-    let mixed = sim.submit(0b011, &[Ingest, Write]);
+    let mixed = sim.submit(0b011, &[Ingest(2), Write]);
     finish(&mut sim);
     assert!(sim.reply(mixed).is_ok());
     sim.quiesce();

@@ -28,11 +28,12 @@
 //! their live docs submits a plan of closures; a client that holds its own automerge document
 //! and sends change bytes for several documents submits a plan of ingests. Both go down the same
 //! path with the same laws, and the laws hold for n = 1 as well, which is how the machine is
-//! simulated. A plan carries one change per document, never a chain: every
-//! encryption of a plan is prepared before any of its commits lands, so a second change of one
-//! document could not name the first as a predecessor with a stored key (see the Document
-//! machine's notes on one change per write). A chain of an author's changes is the Document
-//! machine's burst.
+//! simulated. A plan carries one batch per document: the changes of a document in a plan
+//! (one for a closure, any number for an author's burst, in causal order) are encrypted as one
+//! preparation, in order, so a change may name an earlier one of its batch as a predecessor
+//! although no key of it is stored yet (see the Document machine's notes on batches). Two
+//! batches of one document in one plan are still not possible: every encryption of a plan is
+//! prepared before any of its commits lands, so the second could not find the first's keys.
 //!
 //! # The protocol, in order
 //!
@@ -82,8 +83,8 @@
 //! # Laws
 //!
 //! 1. **Documents in flight are disjoint.** No document is in two plans at once.
-//! 2. **All or nothing.** A plan's changes are committed together by one commit, or none of
-//!    them is: no commit carries a part of a plan, and a plan that fails is never partly
+//! 2. **All or nothing.** A plan's changes (every change of every document's batch, a burst's
+//!    included) are committed together by one commit, or none of them is: no commit carries a part of a plan, and a plan that fails is never partly
 //!    committed.
 //! 3. **Every prepared Document is released exactly once.** A Document that was sent a prepare
 //!    and did not refuse gets exactly one of apply or abort, and never both. A Document that
@@ -123,7 +124,7 @@ use std::collections::VecDeque;
 
 use crate::document::CallId;
 use crate::document::Draft;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Epoch;
 use crate::document::FrontierRow;
 use crate::document::Landed;
@@ -182,7 +183,7 @@ pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocRows {
     pub doc: DocId,
-    pub change: EncryptedChange,
+    pub batch: EncryptedBatch,
     pub frontier: Option<FrontierRow>,
     /// The store refuses the commit if this document's epoch is no longer this. Only the
     /// plan's own documents are checked.
@@ -197,12 +198,12 @@ pub enum Command<O> {
         plan: PlanId,
         work: Work<O>,
     },
-    /// Ask the Keyhive boundary to encrypt a document's change.
+    /// Ask the Keyhive boundary to encrypt a document's batch of changes, in order.
     PrepareEncrypt {
         call: CallId,
         plan: PlanId,
         doc: DocId,
-        change: Draft,
+        changes: Vec<Draft>,
     },
     /// Commit every row of the plan in one transaction.
     Commit {
@@ -236,7 +237,8 @@ struct Queued<O> {
 
 /// What a Document answered to its prepare.
 struct Prepared<O> {
-    change: Option<Draft>,
+    /// The document's changes with their fragments, in order; empty if it changed nothing.
+    changes: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
 }
@@ -251,13 +253,13 @@ enum Stage<O> {
     Encrypting {
         calls: BTreeMap<CallId, DocId>,
         prepared: BTreeMap<DocId, Prepared<O>>,
-        encrypted: BTreeMap<DocId, EncryptedChange>,
+        encrypted: BTreeMap<DocId, EncryptedBatch>,
     },
     /// Waiting for the commit.
     Committing {
         call: CallId,
         prepared: BTreeMap<DocId, Prepared<O>>,
-        encrypted: BTreeMap<DocId, EncryptedChange>,
+        encrypted: BTreeMap<DocId, EncryptedBatch>,
     },
 }
 
@@ -363,7 +365,7 @@ impl<O> Coordinator<O> {
                 prepared.insert(
                     doc,
                     Prepared {
-                        change: answer.change,
+                        changes: answer.changes,
                         frontier: answer.frontier,
                         out: answer.out,
                     },
@@ -377,7 +379,7 @@ impl<O> Coordinator<O> {
     }
 
     /// The Keyhive boundary's answer to a [`Command::PrepareEncrypt`].
-    pub fn encrypted(&mut self, call: CallId, outcome: Outcome<EncryptedChange>) {
+    pub fn encrypted(&mut self, call: CallId, outcome: Outcome<EncryptedBatch>) {
         if self.orphans.remove(&call) {
             // the plan is gone: a preparation made for it is dropped
             if let Outcome::Done(enc) = outcome {
@@ -498,10 +500,8 @@ impl<O> Coordinator<O> {
         let stale = encrypted
             .remove(&doc)
             .expect("the stale document was encrypted");
-        let change = prepared[&doc]
-            .change
-            .clone()
-            .expect("an encrypted document changed");
+        let changes = prepared[&doc].changes.clone();
+        assert!(!changes.is_empty(), "an encrypted document changed");
         running.stage = Stage::Encrypting {
             calls: BTreeMap::new(),
             prepared,
@@ -521,7 +521,7 @@ impl<O> Coordinator<O> {
             call,
             plan,
             doc,
-            change,
+            changes,
         });
     }
 
@@ -616,10 +616,11 @@ impl<O> Coordinator<O> {
             unreachable!("encrypting follows preparing");
         };
         let prepared = std::mem::take(prepared);
-        let changed: Vec<(DocId, Draft)> = running
+        let changed: Vec<(DocId, Vec<Draft>)> = running
             .docs
             .iter()
-            .filter_map(|doc| Some((*doc, prepared[doc].change.clone()?)))
+            .filter(|doc| !prepared[doc].changes.is_empty())
+            .map(|doc| (*doc, prepared[doc].changes.clone()))
             .collect();
         if changed.is_empty() {
             running.stage = Stage::Encrypting {
@@ -631,14 +632,14 @@ impl<O> Coordinator<O> {
             return;
         }
         let mut calls = BTreeMap::new();
-        for (doc, change) in changed {
+        for (doc, changes) in changed {
             let call = self.fresh_call();
             calls.insert(call, doc);
             self.pending.push(Command::PrepareEncrypt {
                 call,
                 plan,
                 doc,
-                change,
+                changes,
             });
         }
         let running = self.running.get_mut(&plan).expect("a plan in flight");
@@ -668,7 +669,7 @@ impl<O> Coordinator<O> {
             .filter_map(|doc| {
                 Some(DocRows {
                     doc: *doc,
-                    change: encrypted.get(doc)?.clone(),
+                    batch: encrypted.get(doc)?.clone(),
                     frontier: prepared[doc].frontier.clone(),
                     if_epoch: Some(encrypted[doc].epoch),
                 })

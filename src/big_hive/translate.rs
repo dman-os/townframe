@@ -5,9 +5,10 @@
 //! [executor](crate::executor) takes the resolved form. This module is the difference, used by
 //! both drivers so the two cannot disagree.
 //!
-//! # Encrypting a change ([`encrypt`])
+//! # Encrypting changes ([`encrypt`])
 //!
-//! A change becomes the content of one sedimentree commit. Its id (`head`) is the automerge
+//! A write's changes (one for a closure, a burst's for an author) are encrypted as one batch,
+//! one preparation, in order. Each change becomes the content of one sedimentree commit. Its id (`head`) is the automerge
 //! change's own hash, so the commit and the change are the same name everywhere. Its parents are
 //! the change's own dependencies (`Change::deps`), never the tree's heads: the encryption's
 //! envelope carries the keys of its predecessors, so they must be commits whose keys we hold and the change
@@ -22,7 +23,7 @@
 //!
 //! For each [`Write`]:
 //!
-//! - **The sedimentree commit** is built from the ciphertext as the blob and the `head`/`parents`
+//! - **The sedimentree commits**, one per change of the batch, each built from the ciphertext as the blob and the `head`/`parents`
 //!   from the encryption, with the PCS update hash the encryption reported, and **signed by the
 //!   node's signer**. Trust lives on this signature (the automerge author footer is only a claim
 //!   checked against it at read time), so it is made here, once, over exactly the bytes stored.
@@ -99,7 +100,7 @@ use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::document::ContentRef;
 use crate::document::Draft;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Epoch;
 use crate::document::FrontierRow;
 use crate::document::Landed;
@@ -136,16 +137,23 @@ pub trait Directory {
     fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
 }
 
-/// What an encryption leaves for its commit, besides the ciphertext and the epoch the machines
-/// carry.
+/// What an encryption leaves for the commit of one of its changes, besides the ciphertext.
 #[derive(Clone)]
-pub struct Extras {
+pub struct ItemExtras {
     pub head: CommitId,
     pub parents: BTreeSet<CommitId>,
     pub pcs_update_hash: [u8; 32],
-    pub rows: KeyhiveRows<Ref>,
-    /// The shape of the fragment the commit heads, whose ciphertext is [`EncryptedChange::fragment`].
+    /// The shape of the fragment the change heads, whose ciphertext is the batch's fragment slot
+    /// of this change ([`EncryptedBatch::fragments`]).
     pub fragment: Option<FragmentShape>,
+}
+
+/// What an encryption leaves for its commits, besides the ciphertexts and the epoch the machines
+/// carry: what each change's commit needs, and the keyhive rows of the whole batch.
+#[derive(Clone)]
+pub struct Extras {
+    pub items: Vec<ItemExtras>,
+    pub rows: KeyhiveRows<Ref>,
 }
 
 /// What a fragment's record names besides its head and its blob.
@@ -159,9 +167,9 @@ pub struct FragmentShape {
 #[derive(Clone)]
 pub struct Write {
     pub doc: DocId,
-    /// The encryption (its ciphertext, and the fragment's if the change heads one) and what it
-    /// left; `None` for a frontier-only write.
-    pub change: Option<(EncryptedChange, Box<Extras>)>,
+    /// The encryption (each change's ciphertext, and the fragment's where the change heads one)
+    /// and what it left; `None` for a frontier-only write.
+    pub changes: Option<(EncryptedBatch, Box<Extras>)>,
     pub frontier: Option<FrontierRow>,
     pub if_epoch: Option<Epoch>,
 }
@@ -199,41 +207,62 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
             let names = self.directory.names(write.doc);
             let mut commits = Vec::new();
             let mut fragments = Vec::new();
-            if let Some((encrypted, extras)) = write.change {
-                let Extras {
-                    head,
-                    parents,
-                    pcs_update_hash,
-                    rows,
-                    fragment,
-                } = *extras;
-                let verified = VerifiedMeta::<LooseCommit>::seal::<K, _>(
-                    &self.signer,
-                    (names.tree, head, parents),
-                    VerifiedBlobMeta::new(Blob::new(encrypted.ciphertext)),
-                )
-                .await
-                .expect("the parents were checked against the wire limit when encrypting");
-                commits.push(Save {
-                    verified,
-                    pcs_update_hash: Some(pcs_update_hash),
-                });
-                match (fragment, encrypted.fragment) {
-                    (Some(shape), Some(blob)) => {
-                        let verified = VerifiedMeta::<Fragment>::seal::<K, _>(
-                            &self.signer,
-                            (names.tree, head, shape.boundary, shape.checkpoints),
-                            VerifiedBlobMeta::new(Blob::new(blob)),
-                        )
-                        .await
-                        .expect("the fragment was checked against the wire limits when encrypting");
-                        fragments.push(Save {
-                            verified,
-                            pcs_update_hash: Some(pcs_update_hash),
-                        });
+            if let Some((encrypted, extras)) = write.changes {
+                let Extras { items, rows } = *extras;
+                assert_eq!(
+                    encrypted.ciphertexts.len(),
+                    items.len(),
+                    "an encryption leaves one set of extras per ciphertext"
+                );
+                assert_eq!(
+                    encrypted.fragments.len(),
+                    items.len(),
+                    "an encryption leaves one fragment slot per ciphertext"
+                );
+                for ((ciphertext, blob), item) in encrypted
+                    .ciphertexts
+                    .into_iter()
+                    .zip(encrypted.fragments)
+                    .zip(items)
+                {
+                    let ItemExtras {
+                        head,
+                        parents,
+                        pcs_update_hash,
+                        fragment,
+                    } = item;
+                    let verified = VerifiedMeta::<LooseCommit>::seal::<K, _>(
+                        &self.signer,
+                        (names.tree, head, parents),
+                        VerifiedBlobMeta::new(Blob::new(ciphertext)),
+                    )
+                    .await
+                    .expect("the parents were checked against the wire limit when encrypting");
+                    commits.push(Save {
+                        verified,
+                        pcs_update_hash: Some(pcs_update_hash),
+                    });
+                    match (fragment, blob) {
+                        (Some(shape), Some(blob)) => {
+                            let verified = VerifiedMeta::<Fragment>::seal::<K, _>(
+                                &self.signer,
+                                (names.tree, head, shape.boundary, shape.checkpoints),
+                                VerifiedBlobMeta::new(Blob::new(blob)),
+                            )
+                            .await
+                            .expect(
+                                "the fragment was checked against the wire limits when encrypting",
+                            );
+                            fragments.push(Save {
+                                verified,
+                                pcs_update_hash: Some(pcs_update_hash),
+                            });
+                        }
+                        (None, None) => {}
+                        _ => {
+                            unreachable!("encrypting made each fragment's shape and blob together")
+                        }
                     }
-                    (None, None) => {}
-                    _ => unreachable!("encrypting made the fragment's shape and blob together"),
                 }
                 absorb(&mut keyhive, rows);
             }
@@ -276,92 +305,118 @@ fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
     into.pending_drop.extend(pending_drop);
 }
 
-/// Encrypt the change in `draft` (the bytes the Document machine made, and the bundle of the
-/// fragment it heads, if it does) for `doc`: the machines' [`EncryptedChange`] and what the
-/// commit needs besides. [`Outcome::Denied`] if keyhive refuses (the writer may not write the
-/// document), [`Outcome::Failed`] if the change has more dependencies than a commit can name
-/// parents, or its fragment more boundary or checkpoints than the wire format holds.
+/// Encrypt the changes in `drafts` (the bytes the Document machine made, in causal order, each
+/// with the bundle of the fragment it heads, if it does) for `doc` as one batch: the machines'
+/// [`EncryptedBatch`] and what the commits need besides. [`Outcome::Denied`] if keyhive refuses
+/// (the writer may not write the document), [`Outcome::Failed`] if a change has more
+/// dependencies than a commit can name parents, or a fragment more boundary or checkpoints than
+/// the wire format holds.
 pub(crate) async fn encrypt<C: Cipher>(
     cipher: &C,
     doc: DocId,
-    draft: Draft,
-) -> Outcome<(EncryptedChange, Box<Extras>)> {
-    let Draft {
+    drafts: Vec<Draft>,
+) -> Outcome<(EncryptedBatch, Box<Extras>)> {
+    let mut plains = Vec::with_capacity(drafts.len());
+    let mut items = Vec::with_capacity(drafts.len());
+    for Draft {
         bytes,
         fragment: bundle,
-    } = draft;
-    let mut change = Change::from_bytes(bytes).expect("the machine hands over a change it made");
-    let head = CommitId::new(change.hash().0);
-    // The change's own dependencies, not the tree's heads: the heads include commits the
-    // document holds unapplied (no key yet, or pending in the machine), which this change does not
-    // depend on and whose keys the envelope could not carry.
-    let parents: BTreeSet<CommitId> = change
-        .deps()
-        .iter()
-        .map(|dep| CommitId::new(dep.0))
-        .collect();
-    if parents.len() > MAX_PARENTS {
-        tracing::warn!(
-            doc,
-            deps = parents.len(),
-            "a change has too many dependencies to parent a commit"
-        );
-        return Outcome::Failed;
-    }
-    let (shape, fragment) = match bundle {
-        None => (None, None),
-        Some(bundle) => {
-            let boundary: BTreeSet<CommitId> = bundle
-                .boundary
-                .iter()
-                .map(|hash| CommitId::new(hash.0))
-                .collect();
-            let checkpoints: Vec<CommitId> = bundle
-                .checkpoints
-                .iter()
-                .map(|hash| CommitId::new(hash.0))
-                .collect();
-            if boundary.len() > MAX_BOUNDARIES || checkpoints.len() > MAX_CHECKPOINTS {
-                tracing::warn!(
-                    doc,
-                    boundary = boundary.len(),
-                    checkpoints = checkpoints.len(),
-                    "a fragment is too large for the wire format"
-                );
-                return Outcome::Failed;
-            }
-            (
-                Some(FragmentShape {
-                    boundary,
-                    checkpoints,
-                }),
-                Some(bundle.bytes),
-            )
+    } in drafts
+    {
+        let mut change =
+            Change::from_bytes(bytes).expect("the machine hands over a change it made");
+        let head = CommitId::new(change.hash().0);
+        // The change's own dependencies, not the tree's heads: the heads include commits the
+        // document holds unapplied (no key yet, or pending in the machine), which this change
+        // does not depend on and whose keys the envelope could not carry.
+        let parents: BTreeSet<CommitId> = change
+            .deps()
+            .iter()
+            .map(|dep| CommitId::new(dep.0))
+            .collect();
+        if parents.len() > MAX_PARENTS {
+            tracing::warn!(
+                doc,
+                deps = parents.len(),
+                "a change has too many dependencies to parent a commit"
+            );
+            return Outcome::Failed;
         }
-    };
-    let plain = Plain {
-        head,
-        parents: parents.clone(),
-        bytes: change.bytes().into_owned(),
-        fragment,
-    };
-    match cipher.prepare_encrypt(doc, plain).await {
+        let (shape, fragment) = match bundle {
+            None => (None, None),
+            Some(bundle) => {
+                let boundary: BTreeSet<CommitId> = bundle
+                    .boundary
+                    .iter()
+                    .map(|hash| CommitId::new(hash.0))
+                    .collect();
+                let checkpoints: Vec<CommitId> = bundle
+                    .checkpoints
+                    .iter()
+                    .map(|hash| CommitId::new(hash.0))
+                    .collect();
+                if boundary.len() > MAX_BOUNDARIES || checkpoints.len() > MAX_CHECKPOINTS {
+                    tracing::warn!(
+                        doc,
+                        boundary = boundary.len(),
+                        checkpoints = checkpoints.len(),
+                        "a fragment is too large for the wire format"
+                    );
+                    return Outcome::Failed;
+                }
+                (
+                    Some(FragmentShape {
+                        boundary,
+                        checkpoints,
+                    }),
+                    Some(bundle.bytes),
+                )
+            }
+        };
+        plains.push(Plain {
+            head,
+            parents: parents.clone(),
+            bytes: change.bytes().into_owned(),
+            fragment,
+        });
+        items.push((head, parents, shape));
+    }
+    match cipher.prepare_encrypt(doc, plains).await {
         Err(Refused) => Outcome::Denied,
-        Ok(prepared) => Outcome::Done((
-            EncryptedChange {
-                token: prepared.token,
-                ciphertext: prepared.ciphertext,
-                epoch: prepared.epoch,
-                fragment: prepared.fragment,
-            },
-            Box::new(Extras {
-                head,
-                parents,
-                pcs_update_hash: prepared.pcs_update_hash,
-                rows: prepared.rows,
-                fragment: shape,
-            }),
-        )),
+        Ok(prepared) => {
+            assert_eq!(
+                prepared.pcs_update_hashes.len(),
+                items.len(),
+                "an encryption answers a PCS update hash per change"
+            );
+            assert_eq!(
+                prepared.fragments.len(),
+                items.len(),
+                "an encryption answers a fragment slot per change"
+            );
+            let items = items
+                .into_iter()
+                .zip(prepared.pcs_update_hashes)
+                .map(|((head, parents, fragment), pcs_update_hash)| ItemExtras {
+                    head,
+                    parents,
+                    pcs_update_hash,
+                    fragment,
+                })
+                .collect();
+            Outcome::Done((
+                EncryptedBatch {
+                    token: prepared.token,
+                    ciphertexts: prepared.ciphertexts,
+                    fragments: prepared.fragments,
+                    epoch: prepared.epoch,
+                },
+                Box::new(Extras {
+                    items,
+                    rows: prepared.rows,
+                }),
+            ))
+        }
     }
 }
 

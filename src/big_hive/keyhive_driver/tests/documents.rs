@@ -27,7 +27,7 @@ use super::world::quick;
 use crate::backend::Backend;
 use crate::coordinator::DocId;
 use crate::document::Edit;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Origin;
 use crate::e2e::Faulty;
 use crate::e2e::Out;
@@ -46,6 +46,7 @@ use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 use crate::translate::Extras;
+use crate::translate::ItemExtras;
 use crate::translate::Write;
 
 const SOURCE: u64 = 7;
@@ -256,25 +257,27 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
         .expect("the founder encrypts");
     let content = encrypted.encrypted_content();
     let extras = Extras {
-        head: CommitId::new(change.hash().0),
-        parents: change
-            .deps()
-            .iter()
-            .map(|dep| CommitId::new(dep.0))
-            .collect(),
-        pcs_update_hash: *content.group_secret_origin_hash.raw.as_bytes(),
+        items: vec![ItemExtras {
+            head: CommitId::new(change.hash().0),
+            parents: change
+                .deps()
+                .iter()
+                .map(|dep| CommitId::new(dep.0))
+                .collect(),
+            pcs_update_hash: *content.group_secret_origin_hash.raw.as_bytes(),
+            fragment: None,
+        }],
         // the keys of a remote commit are the founder's to give: we have none to store
         rows: KeyhiveRows::default(),
-        fragment: None,
     };
     Write {
         doc,
-        change: Some((
-            EncryptedChange {
+        changes: Some((
+            EncryptedBatch {
                 token: 0,
-                ciphertext: content.encode().into_bytes(),
+                ciphertexts: vec![content.encode().into_bytes()],
                 epoch: 0,
-                fragment: None,
+                fragments: vec![None],
             },
             Box::new(extras),
         )),
