@@ -190,7 +190,7 @@ mod tests {
         let slot = SharedTx::<u32>::new();
         slot.open(1);
         let call = slot.current();
-        drop(slot.close());
+        let _closed = slot.close();
         drop(call);
     }
 }
