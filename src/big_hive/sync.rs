@@ -105,7 +105,7 @@
 //! peer is the connection's handshake-authenticated remote key read as a Keyline identifier,
 //! which is the principal of that side of the session. `subduction_keyhive::SubductionKeyhive`
 //! is the same rule over a whole `Keyhive` and assumes a tree's bytes are its document's id; the
-//! hive's `Keyhive` is owned by the keyhive driver and its trees are named by [`Documents`], so
+//! hive's `Keyhive` is owned by the keyhive driver and its trees are named by [`Directory`], so
 //! the policy asks Keyline directly. A refused pull is visible to the puller: subduction answers
 //! it as "not served" (no tree, no connection error), which [`SubductionPull`] turns into a
 //! [`NotServed`] error, never an empty success; subduction does not say whether the peer refused

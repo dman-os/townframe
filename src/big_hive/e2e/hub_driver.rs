@@ -13,6 +13,7 @@ use big_automata::sessions::interest::Tier;
 use future_form::Local;
 use futures::future::BoxFuture;
 use futures::future::LocalBoxFuture;
+use sedimentree_core::id::SedimentreeId;
 
 use super::fragments::remote_put;
 use super::*;
@@ -38,11 +39,17 @@ struct TestCatalog {
     asked: Mutex<Vec<Vec<DocId>>>,
 }
 
-impl Catalog for TestCatalog {
-    fn doc_of(&self, tree_id: sedimentree_core::id::SedimentreeId) -> Option<DocId> {
-        (0..32).find(|doc| tree(*doc) == tree_id).map(DocId::from)
+impl Directory for TestCatalog {
+    fn names(&self, doc: DocId) -> DocNames {
+        TestDirectory::default().names(doc)
     }
 
+    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId> {
+        TestDirectory::default().doc_of(tree)
+    }
+}
+
+impl Catalog for TestCatalog {
     async fn readable(&self, docs: &[DocId]) -> Vec<bool> {
         self.asked.lock().unwrap().push(docs.to_vec());
         let unreadable = self.unreadable.lock().unwrap();

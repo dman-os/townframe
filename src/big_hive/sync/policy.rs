@@ -22,7 +22,7 @@ use subduction_keyhive::policy::PUT_POWER;
 use subduction_keyhive::policy::PutDisallowedError;
 use subduction_keyhive::policy::peer_identifier;
 
-use super::Documents;
+use crate::translate::Directory;
 
 /// The hive's subduction policy: a peer may fetch a document's sedimentree, or push into it,
 /// when its **current** standing over the document in the hive's Keyline is at least `Relay`
@@ -35,7 +35,7 @@ use super::Documents;
 /// bytes. The hive's `Keyhive` is owned by the keyhive driver's loop, which routes it into the
 /// write transactions it runs, so a read-only handle on the committed Keyline (a
 /// `SqliteKeyline::new` on the hive's database) is what a serving policy can share; and a
-/// sedimentree is named by [`Documents::by_tree`], not assumed to be its document's own id.
+/// sedimentree is named by [`Directory::doc_of`], not assumed to be its document's own id.
 ///
 /// # Who the peer is
 ///
@@ -68,7 +68,7 @@ impl<K, N> KeylinePolicy<K, N>
 where
     K: Keyline<Sendable>,
     K::Error: Send + Sync + 'static,
-    N: Documents,
+    N: Directory,
 {
     /// `peer`'s effective power over the document whose sedimentree is `tree`, if any.
     async fn power(
@@ -76,9 +76,10 @@ where
         peer: Identifier,
         tree: SedimentreeId,
     ) -> Result<Option<Power>, AccessError<Sendable, K>> {
-        let Some(names) = self.docs.by_tree(&tree) else {
+        let Some(doc) = self.docs.doc_of(tree) else {
             return Ok(None);
         };
+        let names = self.docs.names(doc);
         let power = self
             .keyline
             .effective_power(names.keyhive.into(), peer)
@@ -120,7 +121,7 @@ impl<K, N> StoragePolicy<Sendable> for KeylinePolicy<K, N>
 where
     K: Keyline<Sendable> + Send + Sync,
     K::Error: Send + Sync + 'static,
-    N: Documents + Send + Sync,
+    N: Directory + Send + Sync,
 {
     type FetchDisallowed = FetchDisallowedError<AccessError<Sendable, K>>;
     type PutDisallowed = PutDisallowedError<AccessError<Sendable, K>>;

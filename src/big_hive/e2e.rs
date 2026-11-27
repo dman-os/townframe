@@ -42,6 +42,7 @@ use big_automata::rev::Rev;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::LooseCommit;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::Database;
@@ -174,6 +175,12 @@ impl Directory for TestDirectory {
             frontier: frontier_obj(doc),
             object: doc_obj(doc),
         }
+    }
+
+    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
+        (0..=u8::MAX)
+            .find(|doc| tree(*doc) == tree_id)
+            .map(DocId::from)
     }
 }
 
