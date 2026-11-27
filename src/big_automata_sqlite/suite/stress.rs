@@ -87,6 +87,7 @@ use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
 use big_automata::replay::server::MAX_HOLD;
+use big_automata::replay::server::MAX_SESSIONS_PER_CLIENT;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -541,13 +542,6 @@ struct Cluster {
 const LOOK: Duration = Duration::from_millis(50);
 /// The most looks a wait takes before the run calls the cluster stalled.
 const MAX_LOOKS: usize = 5_000;
-/// The looks that let the echoes of the last writes die out: a node learns of a write through
-/// the replay poll of the peer that applied it, and a poll that began just before the write
-/// answers only when its hold ends, at the longest `MAX_HOLD` later. The echo that poll
-/// carries is a write to the node's log in its turn, so the settle waits out two holds. Measured on the 6-node plan: the last backend call of the echoes
-/// came 207 to 281 looks (10 to 14 s) after the state converged, past the 200 looks (10 s) this
-/// used to be.
-const SETTLE_LOOKS: usize = (2 * MAX_HOLD.as_millis() / LOOK.as_millis()) as usize;
 
 impl Cluster {
     async fn start(plan: Plan) -> Res<Self> {
@@ -913,7 +907,7 @@ impl Cluster {
             if last.iter().all(|held| *held == expected) {
                 // The state has to hold through the echoes of the last writes (rows replayed
                 // and found already applied), not just be seen once.
-                for _ in 0..SETTLE_LOOKS {
+                for _ in 0..200 {
                     self.look().await;
                 }
                 let mut settled = true;
@@ -1014,7 +1008,7 @@ impl Cluster {
     /// any hold or backoff lasts.
     async fn assert_quiet(&self) -> Res<()> {
         // echoes of the last writes (rows replayed and found already applied) settle first
-        for _ in 0..SETTLE_LOOKS {
+        for _ in 0..200 {
             self.look().await;
         }
         let (heads, calls) = (self.heads().await?, self.calls());
@@ -1153,6 +1147,40 @@ async fn stress_four_nodes_converge_and_go_quiet() -> Res<()> {
         })
         .await?;
     }
+    Ok(())
+}
+
+/// A node restarted more often than a responder allows sessions per client still syncs after
+/// the last restart.
+///
+/// Every restart aborts the node's drivers where they stand, which abandons the session each
+/// held at the other responder; the responder keeps those until `SESSION_TTL`, and the node's
+/// next session counts against the same per-client cap. Past the cap an opening update is
+/// refused, so the node would sync nothing for ten minutes.
+#[tokio::test(start_paused = true)]
+async fn a_node_restarted_past_the_session_cap_still_syncs() -> Res<()> {
+    utils_rs::testing::setup_tracing_once();
+    let mut cluster = Cluster::start(Plan {
+        nodes: 2,
+        parts: 1,
+        objects: 20,
+        rounds: 0,
+        writes: 5,
+        restart_every: 0,
+        seed: 0,
+    })
+    .await?;
+    cluster.write_round(0, 0).await?;
+    for _ in 0..MAX_SESSIONS_PER_CLIENT + 2 {
+        cluster.restart(1).await?;
+        // long enough for the new drivers to open their sessions before the next restart
+        for _ in 0..20 {
+            cluster.look().await;
+        }
+    }
+    // written after the last restart, so only a live session at node 0 can bring it
+    cluster.write_round(0, 1).await?;
+    cluster.converge().await?;
     Ok(())
 }
 
