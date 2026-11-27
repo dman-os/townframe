@@ -575,3 +575,31 @@ fn law_12_every_actor_starts_with_the_embedders_prefix_and_the_suffix_keeps_them
         "the prefix is shared, the actors are not"
     );
 }
+
+#[test]
+fn availability_tells_missing_pending_parked_and_ready() {
+    let now = Instant::now();
+    let mut h = hub();
+    // nothing of it is held here, whatever the Hub is doing about it
+    assert_eq!(h.availability(1, false), Availability::Missing);
+    // held and nothing owed: ready
+    assert_eq!(h.availability(1, true), Availability::Ready);
+
+    // a machine that has not reported is not known to be ready
+    h.demand(1).unwrap();
+    let [(_, g)] = starts(&flush(&mut h, now))[..] else {
+        panic!()
+    };
+    assert_eq!(h.availability(1, true), Availability::Pending);
+    h.reported(1, g, settled(0, false, false, false));
+    assert_eq!(h.availability(1, true), Availability::Ready);
+    h.reported(1, g, settled(0, true, false, false));
+    assert_eq!(h.availability(1, true), Availability::Pending);
+    h.reported(1, g, settled(0, false, true, false));
+    assert_eq!(h.availability(1, true), Availability::Parked);
+
+    // a catch-up the Hub owes is pending whatever the machine says,
+    h.feed(stale(2, 5));
+    assert_eq!(h.availability(2, true), Availability::Pending);
+    assert_eq!(h.availability(2, false), Availability::Missing);
+}
