@@ -34,7 +34,7 @@ type Principal = u8;
 /// What this node can read: everything, except what a test takes away. It records which
 /// documents readability was asked of.
 #[derive(Default)]
-struct TestCatalog {
+pub(super) struct TestCatalog {
     unreadable: Mutex<BTreeSet<DocId>>,
     asked: Mutex<Vec<Vec<DocId>>>,
 }
@@ -156,16 +156,17 @@ async fn enroll(rig: &Rig<Database>, doc: u8) {
     committed(rig.exec.execute(join).await.unwrap());
 }
 
-/// One hive with its Hub driver, over a database that outlives a restart.
-struct HubWorld {
-    db: Database,
-    rig: Arc<Rig<Database>>,
-    backend: Arc<Faulty>,
-    cipher: Arc<FakeCipher>,
-    catalog: Arc<TestCatalog>,
+/// One hive with its Hub driver, over a database that outlives a restart. The cipher is the fake
+/// one, unless a test brings its own ([`HubWorld::with`]).
+pub(super) struct HubWorld<C = FakeCipher> {
+    pub(super) db: Database,
+    pub(super) rig: Arc<Rig<Database>>,
+    pub(super) backend: Arc<Faulty>,
+    pub(super) cipher: Arc<C>,
+    pub(super) catalog: Arc<TestCatalog>,
     routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
     documents: LocalSpawn,
-    hub: HubHandle<Out, Peer, Principal>,
+    pub(super) hub: HubHandle<Out, Peer, Principal>,
     config: Config,
     loops: Vec<JoinHandle<()>>,
     faults: mpsc::Receiver<Fault>,
@@ -181,7 +182,34 @@ impl HubWorld {
     /// A hive over `db`, as it is after a restart if `db` has run a hive before.
     async fn on(db: Database, rig: Arc<Rig<Database>>, config: Config) -> Self {
         let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
-        let (backend, faults) = Faulty::over(&db, &rig, TestDirectory::default());
+        Self::with(db, rig, config, cipher, TestDirectory::default()).await
+    }
+
+    /// Drain the Hub and check what every test owes: every loop ended without a panic, no storage
+    /// fault was trapped, and every encryption was settled exactly once. Every handle the test
+    /// made must be dropped first.
+    async fn finish(self) {
+        self.finish_loops().await.assert_settled();
+    }
+
+    /// Wind the hive down and bring it up again over the same database.
+    async fn restart(self) -> Self {
+        let (db, rig, config) = (self.db.clone(), Arc::clone(&self.rig), self.config.clone());
+        self.finish().await;
+        Self::on(db, rig, config).await
+    }
+}
+
+impl<C: Cipher + 'static> HubWorld<C> {
+    /// A hive over `db` whose Documents, Write coordinator and Hub use `cipher`.
+    pub(super) async fn with(
+        db: Database,
+        rig: Arc<Rig<Database>>,
+        config: Config,
+        cipher: Arc<C>,
+        directory: TestDirectory,
+    ) -> Self {
+        let (backend, faults) = Faulty::over(&db, &rig, directory);
         let catalog = Arc::new(TestCatalog::default());
         let (routes_tx, routes) = watch::channel(BTreeSet::new());
         let documents = LocalSpawn::default();
@@ -229,7 +257,7 @@ impl HubWorld {
 
     /// The document's own object joins the group its frontier is published in, as the hub's
     /// directory would have it before anything starts.
-    async fn enroll(&self, doc: u8) {
+    pub(super) async fn enroll(&self, doc: u8) {
         enroll(&self.rig, doc).await;
     }
 
@@ -248,12 +276,12 @@ impl HubWorld {
     }
 
     /// The revision of the document's tree.
-    async fn tree_rev_of(&self, doc: u8) -> Rev {
+    pub(super) async fn tree_rev_of(&self, doc: u8) -> Rev {
         self.rig.feed().await[&tree(doc)]
     }
 
     /// The revision the document's published frontier reflects, if it published one.
-    async fn frontier_rev(&self, doc: u8) -> Option<Rev> {
+    pub(super) async fn frontier_rev(&self, doc: u8) -> Option<Rev> {
         self.rig
             .frontier(doc)
             .await
@@ -261,7 +289,7 @@ impl HubWorld {
     }
 
     /// Wait, in small steps of real time, for `condition` to hold.
-    async fn until(&self, condition: impl AsyncFn() -> bool) {
+    pub(super) async fn until(&self, condition: impl AsyncFn() -> bool) {
         while !condition().await {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -277,10 +305,10 @@ impl HubWorld {
             .expect("the backend outlives the test");
     }
 
-    /// Drain the Hub and check what every test owes: every loop ended without a panic, no storage
-    /// fault was trapped, and every encryption was settled exactly once. Every handle the test
-    /// made must be dropped first.
-    async fn finish(mut self) {
+    /// Drain the Hub, wait for every loop of it to end without a panic, and check that no storage
+    /// fault was trapped. Answers the cipher, which the caller checks what it owes of. Every
+    /// handle the test made must be dropped first.
+    pub(super) async fn finish_loops(mut self) -> Arc<C> {
         self.hub.drain().await;
         drop(self.hub);
         for hub_loop in self.loops {
@@ -294,14 +322,7 @@ impl HubWorld {
             self.faults.try_recv().is_err(),
             "a storage fault was trapped"
         );
-        self.cipher.assert_settled();
-    }
-
-    /// Wind the hive down and bring it up again over the same database.
-    async fn restart(self) -> Self {
-        let (db, rig, config) = (self.db.clone(), Arc::clone(&self.rig), self.config.clone());
-        self.finish().await;
-        Self::on(db, rig, config).await
+        self.cipher
     }
 }
 
