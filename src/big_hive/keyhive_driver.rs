@@ -8,10 +8,8 @@
 //! is injected, and a store failure is a trap, not a retry.
 //!
 //! [`Handle`] is the [`Cipher`] the Document and Write coordinator drivers call; nothing else of
-//! keyhive reaches them. Which of the two is asking is only a label the loop echoes in its answer
-//! (the machine's `Asker`): `Handle` itself labels each call as its document's, and
-//! [`Handle::as_coordinator`] is the view that labels them as the coordinator's. The Hub gives the
-//! Document drivers the handle and the coordinator the view.
+//! keyhive reaches them. Every call gets a fresh call id from the loop, and the answer is routed back to
+//! the call's own oneshot by that id alone, so who asked does not matter to it.
 //!
 //! # What it owns
 //!
@@ -174,7 +172,6 @@ use crate::cipher::Sealed;
 use crate::coordinator::DocId;
 use crate::document::CallId;
 use crate::document::Outcome;
-use crate::keyhive_boundary::Asker;
 use crate::keyhive_boundary::Command;
 use crate::keyhive_boundary::Ended;
 use crate::keyhive_boundary::EventId;
@@ -257,13 +254,11 @@ enum Input {
         keyhive_doc: DocumentId,
     },
     PrepareEncrypt {
-        asker: Asker,
         doc: DocId,
         plain: Plain,
         reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
     },
     Decrypt {
-        asker: Asker,
         doc: DocId,
         payload: Vec<u8>,
         reply: oneshot::Sender<Result<Opened, crate::cipher::Refused>>,
@@ -448,17 +443,11 @@ impl Handle {
 
     async fn prepare(
         &self,
-        asker: Asker,
         doc: DocId,
         plain: Plain,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.ask(|reply| Input::PrepareEncrypt {
-            asker,
-            doc,
-            plain,
-            reply,
-        })
-        .await
+        self.ask(|reply| Input::PrepareEncrypt { doc, plain, reply })
+            .await
     }
 
     /// Open `sealed` one after another, in order, each as a request of its own to the loop. The
@@ -467,7 +456,6 @@ impl Handle {
     /// calls to run for nobody.
     async fn open(
         &self,
-        asker: Asker,
         doc: DocId,
         sealed: Vec<Sealed>,
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
@@ -483,7 +471,6 @@ impl Handle {
             };
             opened.push(
                 self.ask(|reply| Input::Decrypt {
-                    asker,
                     doc,
                     payload,
                     reply,
@@ -492,13 +479,6 @@ impl Handle {
             );
         }
         Ok(opened)
-    }
-
-    /// This handle as the Write coordinator's [`Cipher`]. The loop echoes who asked in its answer
-    /// and nothing else depends on it, so the view only labels the coordinator's calls; the
-    /// handle itself labels each call as its document's.
-    pub fn as_coordinator(&self) -> CoordinatorView {
-        CoordinatorView(self.clone())
     }
 
     /// Whether the preparation `token` was committed. A loop that has trapped has nothing left to
@@ -511,14 +491,14 @@ impl Handle {
     }
 }
 
-/// The Keyhive boundary as the Document drivers use it: a call is labelled as its document's.
+/// The Keyhive boundary as the Document and Write coordinator drivers use it.
 impl Cipher for Handle {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
         plain: Plain,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.prepare(Asker::Document(doc), doc, plain).await
+        self.prepare(doc, plain).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -530,33 +510,7 @@ impl Cipher for Handle {
         doc: DocId,
         sealed: Vec<Sealed>,
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
-        self.open(Asker::Document(doc), doc, sealed).await
-    }
-}
-
-/// A [`Handle`] whose calls are labelled as the Write coordinator's ([`Handle::as_coordinator`]).
-#[derive(Clone)]
-pub struct CoordinatorView(Handle);
-
-impl Cipher for CoordinatorView {
-    async fn prepare_encrypt(
-        &self,
-        doc: DocId,
-        plain: Plain,
-    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.0.prepare(Asker::Coordinator, doc, plain).await
-    }
-
-    fn settle(&self, token: u64, applied: bool) {
-        self.0.settle_encrypt(token, applied);
-    }
-
-    async fn decrypt(
-        &self,
-        doc: DocId,
-        sealed: Vec<Sealed>,
-    ) -> Result<Vec<Opened>, crate::cipher::Refused> {
-        self.0.open(Asker::Coordinator, doc, sealed).await
+        self.open(doc, sealed).await
     }
 }
 
@@ -728,27 +682,21 @@ where
                     "a document keeps its keyhive identity"
                 );
             }
-            Input::PrepareEncrypt {
-                asker,
-                doc,
-                plain,
-                reply,
-            } => {
+            Input::PrepareEncrypt { doc, plain, reply } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Encrypt(reply));
                 // the machine carries the request as the opaque bytes it is told to encrypt
                 self.machine
-                    .prepare_encrypt(asker, call, doc, codec::encode_plain(plain));
+                    .prepare_encrypt(call, doc, codec::encode_plain(plain));
             }
             Input::Decrypt {
-                asker,
                 doc,
                 payload,
                 reply,
             } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Decrypt(reply));
-                self.machine.decrypt(asker, call, doc, payload);
+                self.machine.decrypt(call, doc, payload);
             }
             Input::Settle { token, applied } => self.machine.settle_encrypt(token, applied),
             Input::Locked { op, reply } => {

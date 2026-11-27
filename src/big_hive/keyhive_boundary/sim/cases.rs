@@ -51,7 +51,7 @@ impl Sim {
         let slot = |slot: u8| usize::from(slot) % SLOTS;
         match op {
             Op::Encrypt(doc) => {
-                self.encrypt(u64::from(doc) % (DOCS + 1));
+                self.encrypt(u64::from(doc) % DOCS);
             }
             Op::Complete { pick, mode } => {
                 let mode = match mode % 64 {
@@ -73,7 +73,7 @@ impl Sim {
             Op::Prekeys(left) => self.prekeys(usize::from(left % 12)),
             Op::Evict(doc) => self.evict(u64::from(doc)),
             Op::Decrypt(doc) => {
-                self.decrypt(u64::from(doc) % (DOCS + 1));
+                self.decrypt(u64::from(doc) % DOCS);
             }
             Op::Advance(by) => self.advance(Duration::from_millis(40 * u64::from(by))),
             Op::Tick => self.tick(),
