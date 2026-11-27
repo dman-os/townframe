@@ -169,8 +169,8 @@ locked-operation requests are the environment's free choice and carry no fairnes
 
 TLC on mothership-alpha, 2026-11-27 (8 workers).
 
-**Safety (`check`).** `safety` holds, exhaustive: 36,590,379 states generated, 5,497,916 distinct,
-9m08s. This is the whole graph of the configuration, so every law above holds in every
+**Safety (`check`).** `safety` holds, exhaustive: 36,692,043 states generated, 5,515,752 distinct,
+15m21s (S1 to S6). This is the whole graph of the configuration, so every law above holds in every
 reachable state, with the ghosts.
 
 **Liveness (`live`, 1,976,203 generated, 280,144 distinct states each).**
@@ -243,7 +243,7 @@ next state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `b
 
 | fixture                | module         | nodes  | edges   | size    |
 |------------------------|----------------|--------|---------|---------|
-| `boundary.graph.json`  | `graph`        | 15,470 | 81,122  | 2.65 MB |
+| `boundary.graph.json`  | `graph`        | 15,622 | 81,742  | 2.67 MB |
 | `decrypt.graph.json`   | `graphDecrypt` | 4,462  | 25,050  | 0.71 MB |
 
 (That is more than the replay server's 1 MB: the state space of two concurrent encryptions beside
