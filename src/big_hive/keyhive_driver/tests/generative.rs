@@ -844,6 +844,10 @@ proptest! {
     fn generated_operations_over_the_real_stack_agree_with_a_plain_automerge_document_long_test(
         ops in proptest::collection::vec(op(), 1..24),
     ) {
+        // `RUST_LOG_TEST=warn` shows why keyhive refused an encryption (the `Denied` of a flake)
+        if std::env::var_os("RUST_LOG_TEST").is_some() {
+            utils_rs::testing::setup_tracing_once();
+        }
         // A case runs on a thread of its own so that a blocked one fails the test: a deadlock on
         // this thread is invisible to the deadlines inside `run`, which are awaited on it.
         let (done, finished) = std::sync::mpsc::channel();
