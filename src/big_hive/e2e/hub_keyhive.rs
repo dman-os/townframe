@@ -372,3 +372,38 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
     );
     hive.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_a_restart() {
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    assert!(hive.doc_ids().is_empty());
+
+    let doc = hive.create_doc().await.expect("the hive founds a document");
+    assert_eq!(hive.doc_ids(), [doc]);
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    held.with_document(|tx| tx.put(ROOT, "title", "hello"))
+        .await
+        .unwrap();
+    drop(held);
+    hive.shutdown().await;
+
+    let hive = open(&embedder).await;
+    assert_eq!(
+        hive.doc_ids(),
+        [doc],
+        "the founded document is registered for good"
+    );
+    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let title = held
+        .with_document_read(|doc| {
+            doc.get(ROOT, "title")
+                .expect("a read of a key")
+                .map(|(value, _)| value.into_string().expect("a string value"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(title.as_deref(), Some("hello"));
+    drop(held);
+    hive.shutdown().await;
+}
