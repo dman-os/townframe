@@ -40,7 +40,9 @@ use big_automata_sqlite::SqlitePartStore;
 use super::hub_keyhive::TestEmbedder;
 use crate::BigHive;
 use crate::Config;
+use crate::Embedder as _;
 use crate::PeerRpc;
+use crate::ServingNode;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
@@ -49,11 +51,11 @@ pub(super) struct Client(InProcessClient<SqlitePartStore<Database>, RuntimeTimer
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
     pub(super) fn to(
-        served: &BigHive<Database>,
+        served: &ServingNode<Database>,
         reader: keyhive_crypto::identifier::Identifier,
     ) -> Self {
         Self(InProcessClient::new(
-            Arc::new(InProcessServer::new(served.serving(), RuntimeTimer)),
+            Arc::new(InProcessServer::new(served.part_store(), RuntimeTimer)),
             PeerKey::new(&reader.to_bytes()),
             Arc::new(web_time::Instant::now),
         ))
@@ -116,11 +118,13 @@ pub(super) async fn until(what: &str, mut condition: impl AsyncFnMut() -> bool) 
 }
 
 /// One hive on its own database, which outlives the hive: [`restart`](Self::restart) opens a
-/// new hive on it. Derefs to the running hive.
+/// new hive on it. Derefs to the running hive, and [`node`](Self::node) is the node that serves
+/// it (the hive opened, then served, as production does).
 pub(super) struct Node {
     embedder: TestEmbedder,
     seed: u8,
     hive: Option<Arc<BigHive<Database>>>,
+    node: Option<ServingNode<Database>>,
 }
 
 impl Node {
@@ -128,40 +132,67 @@ impl Node {
     /// on every later open).
     pub(super) async fn open(seed: u8) -> Self {
         let embedder = TestEmbedder::new().await;
-        let hive = Self::boot(&embedder, seed).await;
+        let (hive, node) = Self::boot(&embedder, seed).await;
         Self {
             embedder,
             seed,
             hive: Some(hive),
+            node: Some(node),
         }
     }
 
-    async fn boot(embedder: &TestEmbedder, seed: u8) -> Arc<BigHive<Database>> {
+    pub(super) fn config(seed: u8) -> Config {
         let mut config = Config::new([seed; 32]);
         config.backoff = crate::Backoff {
             min: Duration::from_millis(20),
             max: Duration::from_millis(200),
         };
-        BigHive::open(embedder, config).await
+        config
+    }
+
+    async fn boot(
+        embedder: &TestEmbedder,
+        seed: u8,
+    ) -> (Arc<BigHive<Database>>, ServingNode<Database>) {
+        let hive = BigHive::open(embedder, Self::config(seed)).await;
+        let node = hive.serve().await;
+        (hive, node)
+    }
+
+    /// The node that serves the hive as its own identity.
+    /// The node's database, to look at what the hive stored.
+    pub(super) fn db(&self) -> Database {
+        self.embedder.db()
+    }
+
+    pub(super) fn node(&self) -> &ServingNode<Database> {
+        self.node.as_ref().expect("the node is running")
+    }
+
+    async fn stop(&mut self) {
+        self.node
+            .take()
+            .expect("the node is running")
+            .shutdown()
+            .await;
+        self.hive
+            .take()
+            .expect("the node is running")
+            .shutdown()
+            .await;
     }
 
     /// Shut the hive down and open another on the same database. Its connections are gone: the
     /// peers are linked again by the test.
     pub(super) async fn restart(&mut self) {
-        self.hive
-            .take()
-            .expect("the node is running")
-            .shutdown()
-            .await;
-        self.hive = Some(Self::boot(&self.embedder, self.seed).await);
+        self.stop().await;
+        let (hive, node) = Self::boot(&self.embedder, self.seed).await;
+        self.hive = Some(hive);
+        self.node = Some(node);
     }
 
     pub(super) async fn shutdown(mut self) {
-        self.hive
-            .take()
-            .expect("the node is running")
-            .shutdown()
-            .await;
+        self.stop().await;
     }
 }
 
@@ -198,8 +229,13 @@ where
 {
     introduce(a, b).await;
     let (dialed, accepted) = tokio::join!(
-        a.connect(ours, Client::to(b, a.local_peer_id()), b.local_peer_id()),
-        b.accept(theirs, Client::to(a, b.local_peer_id()))
+        a.node().connect(
+            ours,
+            Client::to(b.node(), a.local_peer_id()),
+            b.local_peer_id()
+        ),
+        b.node()
+            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
     );
     assert_eq!(dialed.expect("a dials b"), b.local_peer_id());
     assert_eq!(accepted.expect("b accepts"), a.local_peer_id());

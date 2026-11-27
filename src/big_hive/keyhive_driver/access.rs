@@ -26,10 +26,15 @@
 //! A subduction [`Session`](subduction_core::peer::session::Session) is `(remote, local)` where
 //! `remote` is the peer's Ed25519 verifying key, and a [`KeyhivePeerId`] is that same key. The
 //! hive derives its keyhive individual *and* its subduction signer from the one
-//! [`Config::node_identity_seed`](crate::Config::node_identity_seed), so for any hive the key that
+//! [`Config::identity_seed`](crate::Config::identity_seed), so for any hive the key that
 //! signs a handshake and a sedimentree commit is the key keyhive knows it by. This access relies
 //! on it twice: a peer's [`KeyhivePeerId`] is the [`Identifier`] of the individual whose events
 //! it may be sent, and a contact card names the session it came from by its individual's id.
+//!
+//! That holds for the node serving as the hive's own identity ([`BigHive::serve`](crate::BigHive::serve)),
+//! which is the only node that uses this access. A serving-only node ([`BigHive::serve_relay`](crate::BigHive::serve_relay))
+//! signs as a key that is no keyhive individual of this hive, holds no keyhive secret, and never
+//! runs a round.
 //!
 //! # Sessions
 //!

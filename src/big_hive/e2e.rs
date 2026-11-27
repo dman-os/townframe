@@ -25,6 +25,7 @@ mod fragments;
 pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
+mod multi_identity;
 mod nodes;
 mod plans;
 mod rounds;

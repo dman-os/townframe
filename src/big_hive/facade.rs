@@ -13,7 +13,7 @@
 //! [`BigHive::open`] builds and starts everything a node's replicated state needs, in this order,
 //! and [`BigHive::shutdown`] stops it in the reverse order, panicking if any loop trapped:
 //!
-//! 1. the identity: the keyhive individual of [`Config::node_identity_seed`], created in the
+//! 1. the identity: the keyhive individual of [`Config::identity_seed`], created in the
 //!    database (its key pairs and prekey operations, in one transaction) if the database has none,
 //!    loaded otherwise;
 //! 2. the keyhive driver, which owns the one keyhive instance;
@@ -22,6 +22,10 @@
 //!    and turns a trapped storage fault into a panic;
 //! 4. the Write coordinator;
 //! 5. the Hub, which starts and stops the Document loops as callers and the change feed want them.
+//!
+//! Opening starts no network. [`BigHive::serve`] and [`BigHive::serve_relay`] start the nodes that
+//! serve the hive, each with its own shutdown (see the `net` module), and every node is shut down
+//! before the hive.
 //!
 //! The Document loops and every other loop are spawned through `n0_future`, so the same code runs
 //! natively and in the browser, and every future is plain `Send`.
@@ -150,11 +154,17 @@ mod net;
 
 use directory::DocDirectory;
 use net::Connections;
-use net::Peers;
+use net::SlotRounds;
 
 pub use content::Backoff;
 pub use content::PeerRpc;
 pub use net::NetError;
+#[cfg(test)]
+pub(crate) use net::NodeSpawn;
+pub use net::RelayNode;
+pub use net::ServingNode;
+#[cfg(test)]
+pub(crate) use net::serving_card;
 mod edit;
 
 pub use edit::DocEdit;
@@ -186,10 +196,12 @@ pub trait Embedder {
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The seed the node's identity is derived from: the Ed25519 key of its keyhive individual,
-    /// which is also what its sedimentree commits are signed with. Generating it once and
+    /// The seed the hive's own identity is derived from: the Ed25519 key of its keyhive individual,
+    /// which is also what its sedimentree commits are signed with, and what a node serving as the
+    /// hive's own identity ([`BigHive::serve`]) signs its handshakes with. Opening a hive needs it
+    /// for the keyhive individual it reads and writes as; it needs no network identity. Generating it once and
     /// keeping it (outside the database) is the embedder's.
-    pub node_identity_seed: [u8; 32],
+    pub identity_seed: [u8; 32],
     pub hub: crate::hub::driver::Config,
     pub coordinator: coordinator::Config,
     pub keyhive: crate::keyhive_driver::Config,
@@ -225,9 +237,9 @@ impl std::fmt::Debug for ActorBase {
 }
 
 impl Config {
-    pub fn new(node_identity_seed: [u8; 32]) -> Self {
+    pub fn new(identity_seed: [u8; 32]) -> Self {
         Self {
-            node_identity_seed,
+            identity_seed,
             hub: Default::default(),
             coordinator: Default::default(),
             keyhive: Default::default(),
@@ -306,7 +318,6 @@ struct Loops {
     plans: JoinHandle<()>,
     hub: JoinHandle<()>,
     documents: Spawner,
-    node: net::NodeTasks,
     keyhive: JoinHandle<()>,
 }
 
@@ -315,7 +326,6 @@ struct Loops {
 struct Pumped {
     notices: async_channel::Receiver<Notice>,
     faults: mpsc::Receiver<Fault>,
-    lost: async_channel::Receiver<subduction_core::peer::session::Session>,
 }
 
 type Backend<D> =
@@ -328,9 +338,21 @@ type Backend<D> =
 pub struct BigHive<D: SqliteDb> {
     hub: HubHandle<Output, Peer, Peer>,
     keyhive: Handle,
-    peers: Peers<D>,
     directory: DocDirectory<D>,
     us: Identifier,
+    /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
+    /// these are the stores a node is built over.
+    identity_seed: [u8; 32],
+    db: D,
+    parts: SqlitePartStore<D>,
+    clock: Clock,
+    backoff: Backoff,
+    trees: crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
+    members: Arc<crate::keyhive_driver::MemberHook<D>>,
+    keyline: SqliteKeyline<(), D>,
+    /// The node serving as the hive's own identity, which the Hub's network and rounds and the
+    /// notice pump reach it through.
+    slot: Arc<net::Slot<D>>,
     /// The running Document loops, which [`BigHive::until_evicted`] watches.
     registry: Arc<Registry<Output>>,
     loops: Loops,
@@ -362,9 +384,7 @@ impl<D: SqliteDb> BigHive<D> {
         let db = embedder.db();
         let clock = embedder.clock();
         let keks = embedder.keks();
-        let signer = KeyhiveSigner(ed25519_dalek::SigningKey::from_bytes(
-            &config.node_identity_seed,
-        ));
+        let signer = KeyhiveSigner(ed25519_dalek::SigningKey::from_bytes(&config.identity_seed));
         let us = ensure_identity(&db, &keks, &signer).await;
 
         let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock))
@@ -420,25 +440,13 @@ impl<D: SqliteDb> BigHive<D> {
             trees.clone(),
             parts.clone(),
             Translator::<Sendable, _, _>::new(
-                SubductionSigner::from_bytes(&config.node_identity_seed),
+                SubductionSigner::from_bytes(&config.identity_seed),
                 directory.clone(),
             ),
             trap,
         ));
         let cipher = Arc::new(keyhive.clone());
-
-        let (peers, rounds, node_tasks, lost) = Peers::start(
-            SubductionSigner::from_bytes(&config.node_identity_seed),
-            db.clone(),
-            parts.clone(),
-            Arc::clone(&clock),
-            config.backoff,
-            trees.clone(),
-            directory.clone(),
-            keyhive.clone(),
-            members,
-        )
-        .await;
+        let slot = net::Slot::empty();
 
         let registry = Arc::new(Registry::default());
         let (plans, plans_loop) = CoordinatorHandle::start(
@@ -472,12 +480,12 @@ impl<D: SqliteDb> BigHive<D> {
         }
         let (hub, hub_loop) = HubHandle::start(
             hub_config,
-            clock,
+            Arc::clone(&clock),
             Arc::clone(&backend),
             cipher,
             catalog,
-            Arc::new(Connections(peers.clone())),
-            Arc::new(rounds),
+            Arc::new(Connections(Arc::clone(&slot))),
+            Arc::new(SlotRounds(Arc::clone(&slot))),
             documents.clone(),
             DocumentHandle::start,
             plans,
@@ -488,19 +496,26 @@ impl<D: SqliteDb> BigHive<D> {
         let (stop_pump, stopped) = oneshot::channel();
         let pump = n0_future::task::spawn(pump(
             hub.clone(),
-            peers.clone(),
+            Arc::clone(&slot),
             notices,
             faults,
-            lost,
             stopped,
         ));
 
         Arc::new(Self {
             hub,
             keyhive,
-            peers,
             directory,
             us,
+            identity_seed: config.identity_seed,
+            parts,
+            clock: Arc::clone(&clock),
+            backoff: config.backoff,
+            trees,
+            members,
+            keyline: SqliteKeyline::new(db.clone()),
+            slot,
+            db,
             registry,
             loops: Loops {
                 stop_pump,
@@ -508,7 +523,6 @@ impl<D: SqliteDb> BigHive<D> {
                 plans: n0_future::task::spawn(plans_loop),
                 hub: n0_future::task::spawn(hub_loop),
                 documents,
-                node: node_tasks,
                 keyhive: keyhive_loop,
             },
             backend,
@@ -530,20 +544,20 @@ impl<D: SqliteDb> BigHive<D> {
     /// A loop that trapped or panicked, and a storage fault that was never reported, is a panic
     /// here.
     ///
-    /// Every [`BigDocHandle`] and every other reference to the hive must have been dropped first:
-    /// a handle keeps its document running, so the hive could not stop under it, and this panics
-    /// naming the number of references left instead of waiting for them.
+    /// Every [`BigDocHandle`] and every [`ServingNode`] or [`RelayNode`] of the hive must have been
+    /// dropped or shut down first: a handle keeps its document running and a node keeps the hive's
+    /// stores in use, so the hive could not stop under them, and this panics naming the number of
+    /// references left instead of waiting for them.
     pub async fn shutdown(self: Arc<Self>) {
         let Self {
             hub,
             keyhive,
-            peers,
             directory,
             loops,
             ..
         } = Arc::try_unwrap(self).unwrap_or_else(|hive| {
             panic!(
-                "the hive shut down with {} other references to it: drop every BigDocHandle first",
+                "the hive shut down with {} other references to it: drop every BigDocHandle and shut down every node first",
                 Arc::strong_count(&hive) - 1
             )
         });
@@ -555,7 +569,6 @@ impl<D: SqliteDb> BigHive<D> {
         let Pumped {
             notices,
             mut faults,
-            lost,
         } = loops.pump.await.expect("the pump ended cleanly");
         // draining stops every Document (nothing demands one now), which ends the loops
         hub.drain().await;
@@ -570,10 +583,7 @@ impl<D: SqliteDb> BigHive<D> {
         while let Some(ended) = std::future::poll_fn(|cx| documents.poll_join_next(cx)).await {
             ended.expect("a document loop ended cleanly");
         }
-        // the node's connections go, which reports each session lost to `lost` (held until now)
-        peers.stop(loops.node).await;
-        drop(lost);
-        // every other holder of the keyhive driver's handle (the cipher, the catalog, the node's
+        // every other holder of the keyhive driver's handle (the cipher, the catalog, the nodes'
         // handlers) went with the loops above, so this is the last, and the driver ends
         drop(keyhive);
         drop(directory);
@@ -583,13 +593,6 @@ impl<D: SqliteDb> BigHive<D> {
             "a storage fault was trapped and not reported"
         );
         drop(notices);
-    }
-
-    /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
-    /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
-    /// parts from.
-    pub fn serving(&self) -> SqlitePartStore<D> {
-        self.peers.serving()
     }
 
     /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
@@ -819,10 +822,9 @@ impl<D: SqliteDb> BigHive<D> {
 /// Ends when told to, handing back what it read from so nothing is dropped before the driver ends.
 async fn pump<D: SqliteDb>(
     hub: HubHandle<Output, Peer, Peer>,
-    peers: Peers<D>,
+    slot: Arc<net::Slot<D>>,
     notices: async_channel::Receiver<Notice>,
     mut faults: mpsc::Receiver<Fault>,
-    lost: async_channel::Receiver<subduction_core::peer::session::Session>,
     stopped: oneshot::Receiver<()>,
 ) -> Pumped {
     let mut stopped = stopped.fuse();
@@ -831,19 +833,16 @@ async fn pump<D: SqliteDb>(
             notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
                 Notice::EpochMoved { docs } => {
                     hub.epoch_moved(docs.clone());
-                    peers.standing(&hub, &docs).await;
+                    slot.tell(net::Event::Standing(docs));
                 }
-                Notice::Notify { session, .. } => peers.notified(&hub, session),
-            },
-            session = lost.recv().fuse() => {
-                peers.lost(&hub, session.expect("the node outlives the pump")).await
+                Notice::Notify { session, .. } => slot.tell(net::Event::Notified(session)),
             },
             fault = faults.recv().fuse() => {
                 panic!("a storage fault was trapped, the hive is torn down: {fault:?}")
             },
             stopped = stopped => {
                 stopped.expect("the hive outlives the pump");
-                return Pumped { notices, faults, lost };
+                return Pumped { notices, faults };
             }
         }
     }
