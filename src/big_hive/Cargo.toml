@@ -48,6 +48,8 @@ futures.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 tokio = { workspace = true, features = ["sync"] }
 web-time.workspace = true
+# The subduction timer: tokio's natively, a browser timer on wasm32-unknown-unknown (ADR 039 section 2).
+n0-future.workspace = true
 
 # `declare_service_protocol!` expands to `irpc::` paths in the caller (see big_automata's manifest):
 # natively the protocol carries irpc's remote half, in the browser only the in-process half.

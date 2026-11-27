@@ -1814,6 +1814,7 @@ dependencies = [
  "keyline_memory",
  "keyline_sqlite",
  "method_core",
+ "n0-future",
  "nonempty",
  "proptest",
  "rand 0.8.8",
