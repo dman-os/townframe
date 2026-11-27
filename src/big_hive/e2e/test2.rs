@@ -5,8 +5,13 @@
 //! a read returning the value) for the outcome. `docs/scratch/test2-coverage.md` says which
 //! test2 test each of these covers and which behaviours are still uncovered.
 
+mod access_matrix;
+mod encryption;
 mod keyhive_rpc;
+mod notifications;
+mod restart;
 mod revocation;
+mod topologies;
 
 use automerge::ROOT;
 use automerge::ReadDoc;
@@ -41,4 +46,57 @@ async fn peek(node: &Node, doc: DocumentId, key: &'static str) -> Option<String>
         })
         .await
         .expect("a read")
+}
+
+/// Whether any byte `node`'s database stores holds `needle`: every column of every table, so
+/// that a plaintext left in a commit, a fragment, a keyhive row or anywhere else is found. The
+/// scan is of the values as SQLite stores them (text and blobs).
+async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
+    use sqlite_rs::SqlValue;
+
+    let db = node.db();
+    let tables = db
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            (),
+        )
+        .await
+        .expect("the database lists its tables");
+    for table in tables.rows {
+        let name = table.get::<String>("name").expect("a table name");
+        let rows = db
+            .query(&format!("SELECT * FROM \"{name}\""), ())
+            .await
+            .expect("the database reads a table");
+        for row in rows.rows {
+            for value in row.into_values() {
+                let found = match value {
+                    SqlValue::Text(text) => text
+                        .as_bytes()
+                        .windows(needle.len())
+                        .any(|window| window == needle),
+                    SqlValue::Blob(bytes) => {
+                        bytes.windows(needle.len()).any(|window| window == needle)
+                    }
+                    SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => false,
+                };
+                if found {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The heads of `node`'s copy of `doc`, sorted, once it reads at all (a read of a document that is
+/// not yet readable here waits for it).
+async fn heads(node: &Node, doc: DocumentId) -> Vec<automerge::ChangeHash> {
+    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let mut heads = handle
+        .with_document_read(|doc| doc.get_heads())
+        .await
+        .expect("the node reads its own copy");
+    heads.sort();
+    heads
 }
