@@ -118,7 +118,8 @@ fn law_2_a_failed_encryption_commits_nothing() {
     let plan = sim.submit(0b011, &[Write, Write]);
     assert_eq!(sim.kinds(), ["encrypt", "encrypt"]);
     assert!(sim.complete_kind("encrypt", 1));
-    assert_eq!(sim.reply(plan), &Err(PlanError::Failed));
+    // (the sim answers a refused encryption as keyhive refusing the writer)
+    assert_eq!(sim.reply(plan), &Err(PlanError::Denied { doc: 0 }));
     // the other encryption is still out: it is cancelled, and settled when it answers
     assert!(sim.complete_kind("encrypt", 0));
     assert!(sim.kinds().is_empty());

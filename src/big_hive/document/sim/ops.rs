@@ -79,13 +79,14 @@ impl Sim {
         let doc = |doc: u8| usize::from(doc) % DOCS;
         match op {
             Op::Write { doc: d, kind } => {
-                let kind = match kind % 12 {
+                let kind = match kind % 14 {
                     0..=4 => WriteKind::Normal,
                     5 => WriteKind::Noop,
                     6 => WriteKind::Bad,
                     7 => WriteKind::Stale,
                     8..=10 => WriteKind::AtOrigin,
-                    _ => WriteKind::AtUnheldHeads,
+                    11 => WriteKind::AtUnheldHeads,
+                    _ => WriteKind::Typed,
                 };
                 self.write(doc(d), kind);
             }

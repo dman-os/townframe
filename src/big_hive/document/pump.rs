@@ -474,7 +474,7 @@ impl<O> Document<O> {
     /// Make the work on the live document: run the closure in a transaction and commit it, or
     /// apply the author's changes, and take the bytes of what changed. The change is in the live
     /// document from here until the write ends, which is why nothing may look at it.
-    fn build(&mut self, work: Work<O>) -> Result<Drafted<O>, Rejected> {
+    fn build(&mut self, work: Work<O>) -> Result<Drafted<O>, Rejected<O>> {
         let Phase::Live(live) = &mut self.phase else {
             unreachable!("a write is made on a live document");
         };
@@ -512,7 +512,19 @@ impl<O> Document<O> {
                     }
                 };
                 // a failed closure leaves `tx` to roll itself back
-                let out = op(&mut tx).map_err(|error| Rejected::Op(error.to_string()))?;
+                let out = match op(&mut tx) {
+                    Ok(out) => out,
+                    Err(error) => {
+                        #[cfg(test)]
+                        if self.plant == Some(Plant::CommitFailedClosure) {
+                            tx.commit();
+                        }
+                        return Err(match error {
+                            OpError::Automerge(error) => Rejected::Op(error.to_string()),
+                            OpError::Typed(typed) => Rejected::Aborted(typed),
+                        });
+                    }
+                };
                 #[cfg(test)]
                 let commit = if self.plant == Some(Plant::DropCommitOptions) {
                     CommitOptions::default()

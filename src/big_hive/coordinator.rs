@@ -154,9 +154,11 @@ impl Default for Config {
 
 /// Why a plan did not commit. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanError {
+pub enum PlanError<O> {
     /// A document could not prepare its part.
-    Refused { doc: DocId, why: Rejected },
+    Refused { doc: DocId, why: Rejected<O> },
+    /// Keyhive refused to encrypt the change of `doc`: the writer may not write it.
+    Denied { doc: DocId },
     /// Encrypting or committing failed.
     Failed,
     /// The key epoch of `doc` kept moving between encryption and commit, past the retry limit.
@@ -165,7 +167,7 @@ pub enum PlanError {
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
-pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError>;
+pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
 
 /// One document's rows of a plan's commit, by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,7 +338,7 @@ impl<O> Coordinator<O> {
         &mut self,
         doc: DocId,
         plan: PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     ) {
         let Some(running) = self.running.get_mut(&plan) else {
             return;
@@ -401,7 +403,7 @@ impl<O> Coordinator<O> {
                 }
             }
             // (an encryption is never stale: only a commit checks an epoch)
-            Outcome::Failed | Outcome::Cancelled | Outcome::Stale { .. } => {
+            Outcome::Failed | Outcome::Denied | Outcome::Cancelled | Outcome::Stale { .. } => {
                 #[cfg(test)]
                 if self.plant == Some(Plant::CommitDespiteFailure) {
                     if all_in && !encrypted.is_empty() {
@@ -409,7 +411,13 @@ impl<O> Coordinator<O> {
                     }
                     return;
                 }
-                self.abort(plan, PlanError::Failed, None);
+                // keyhive saying the writer may not write the document is the plan refused for it
+                let error = if matches!(outcome, Outcome::Denied) {
+                    PlanError::Denied { doc }
+                } else {
+                    PlanError::Failed
+                };
+                self.abort(plan, error, None);
             }
         }
     }
@@ -429,6 +437,7 @@ impl<O> Coordinator<O> {
         match outcome {
             Outcome::Done(landed) => self.release(plan, landed),
             Outcome::Failed | Outcome::Cancelled => self.abort(plan, PlanError::Failed, None),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { doc } => self.stale(plan, doc as DocId),
         }
     }
@@ -716,7 +725,7 @@ impl<O> Coordinator<O> {
     /// The plan did not commit: release every Document that holds something, settle every
     /// encryption, cancel the calls still out and answer the caller. `refused` is the document
     /// that refused, which holds nothing.
-    fn abort(&mut self, plan: PlanId, error: PlanError, refused: Option<DocId>) {
+    fn abort(&mut self, plan: PlanId, error: PlanError<O>, refused: Option<DocId>) {
         let running = self.running.remove(&plan).expect("a plan in flight");
         // (a commit that failed has reported, and an encryption that failed was removed)
         let (calls, encrypted) = match running.stage {

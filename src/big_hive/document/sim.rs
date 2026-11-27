@@ -144,6 +144,9 @@ pub(super) enum WriteKind {
     AtOrigin,
     /// Built at heads that no document holds (law 10).
     AtUnheldHeads,
+    /// The closure changes the document and then fails with a failure of its own, which the
+    /// caller must get back intact, the change rolled back (laws 1 and 12).
+    Typed,
 }
 
 /// A request waiting for its reply, with what the reply is checked against.
@@ -153,6 +156,8 @@ enum Waiting {
         tag: Option<u64>,
         /// The write names heads the document does not hold: it must be refused.
         unheld: bool,
+        /// The closure fails with a typed failure: it must come back as it was.
+        typed: bool,
     },
     /// An external author's changes (none, one or a burst), adding `keys`.
     Ingest { doc: usize, keys: Vec<String> },
@@ -524,11 +529,22 @@ impl Sim {
                 })
                 .at(vec![]),
             ),
+            WriteKind::Typed => (
+                Some(tag),
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("l{tag}"), tag as i64)?;
+                    Err(OpError::Typed(vec![format!("t{tag}")]))
+                }),
+            ),
             WriteKind::Noop => (None, Edit::new(|_| Ok(vec![]))),
             WriteKind::Bad => (
                 None,
                 // an insert into a map is the caller's mistake
-                Edit::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![])),
+                Edit::new(|tx| {
+                    tx.insert(ROOT, 0, 1_i64)
+                        .map(|()| vec![])
+                        .map_err(Into::into)
+                }),
             ),
             // it would change something, if it were made
             WriteKind::AtUnheldHeads => (
@@ -569,7 +585,13 @@ impl Sim {
         };
         let (tag, edit) = self.write_op(doc, &kind);
         let unheld = matches!(kind, WriteKind::AtUnheldHeads);
-        let ticket = self.ticket(Waiting::Write { doc, tag, unheld });
+        let typed = matches!(kind, WriteKind::Typed);
+        let ticket = self.ticket(Waiting::Write {
+            doc,
+            tag,
+            unheld,
+            typed,
+        });
         self.machine(doc).doc.write(ticket, handle, edit);
         self.flush(doc);
         ticket
@@ -726,6 +748,9 @@ impl Sim {
         // A cancelled call that raced the cancel reports its real result; otherwise it reports
         // the cancel. The driver also refuses to read what the node may not.
         let refused = fail || cancelled;
+        // (an encryption keyhive refuses is a denial as often as it is a failure)
+        let denied =
+            matches!(flight.ask, Ask::Encrypt(_)) && refused && !cancelled && self.draw(2) == 1;
         let machine = self.machines[doc]
             .as_mut()
             .expect("a call's machine is there");
@@ -758,6 +783,9 @@ impl Sim {
                 call,
                 if cancelled {
                     Outcome::Cancelled
+                } else if denied {
+                    // keyhive refusing the writer
+                    Outcome::Denied
                 } else {
                     Outcome::Failed
                 },
@@ -929,7 +957,12 @@ impl Sim {
         self.built_after.insert(change.hash(), must);
     }
 
-    fn prepared(&mut self, doc: usize, plan: PlanId, result: Result<PlanPrepared<Out>, Rejected>) {
+    fn prepared(
+        &mut self,
+        doc: usize,
+        plan: PlanId,
+        result: Result<PlanPrepared<Out>, Rejected<Out>>,
+    ) {
         if result.is_ok() {
             // a refusal starts nothing
             self.check_not_held(doc);

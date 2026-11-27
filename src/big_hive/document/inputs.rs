@@ -99,7 +99,7 @@ impl<O> Document<O> {
         }
     }
 
-    pub(super) fn reply(&mut self, ticket: Ticket, result: Result<O, Rejected>) {
+    pub(super) fn reply(&mut self, ticket: Ticket, result: Result<O, Rejected<O>>) {
         self.pending.push(Command::Reply { ticket, result });
     }
 
@@ -109,7 +109,7 @@ impl<O> Document<O> {
         &mut self,
         ticket: Ticket,
         ingest: bool,
-        result: Result<Option<O>, Rejected>,
+        result: Result<Option<O>, Rejected<O>>,
     ) {
         match (ingest, result) {
             (false, Ok(Some(out))) => self.reply(ticket, Ok(out)),
@@ -322,6 +322,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => self.phase = Phase::Cold,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
@@ -383,6 +384,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => live.remote = Remote::Behind,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
@@ -400,11 +402,20 @@ impl<O> Document<O> {
         else {
             unreachable!("matched above");
         };
-        let Outcome::Done(enc) = outcome else {
+        let enc = match outcome {
+            Outcome::Done(enc) => enc,
+            // keyhive refused the writer: nothing was applied, and retrying cannot help
+            Outcome::Denied => {
+                self.forget_write(false);
+                self.end_write(ticket, built, Err(Rejected::Denied));
+                return;
+            }
             // (an encryption is never stale: only a commit checks an epoch)
-            self.forget_write(false);
-            self.end_write(ticket, built, Err(Rejected::Failed));
-            return;
+            Outcome::Failed | Outcome::Cancelled | Outcome::Stale { .. } => {
+                self.forget_write(false);
+                self.end_write(ticket, built, Err(Rejected::Failed));
+                return;
+            }
         };
         let call = self.fresh_call();
         self.pending.push(Command::Commit {
@@ -440,6 +451,7 @@ impl<O> Document<O> {
         };
         match outcome {
             Outcome::Stale { .. } => self.stale(ticket, token, built, attempts),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Done(landed) => {
                 self.pending.push(Command::SettleEncrypt {
                     token,
@@ -505,7 +517,7 @@ impl<O> Document<O> {
     /// ticket; a change that is not the last of a burst, once landed, answers nothing, and the
     /// burst goes on from the front of the queue. A burst that fails ends, the changes after the
     /// failed one being dropped (they depend on it), and is answered with the failure.
-    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected>) {
+    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected<O>>) {
         let ingest = built.out.is_none();
         match result {
             Ok(()) if !built.burst.is_empty() => self.queue.push_front(Queued::Burst {
@@ -551,6 +563,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => self.frontier = Frontier::Stale,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
