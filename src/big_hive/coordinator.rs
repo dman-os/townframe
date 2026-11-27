@@ -175,6 +175,22 @@ pub enum PlanError<O> {
     Stale { doc: DocId },
 }
 
+impl<O> PlanError<O> {
+    /// The same error with the caller's own failure ([`Rejected::Aborted`]) turned into another
+    /// type.
+    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> PlanError<P> {
+        match self {
+            PlanError::Refused { doc, why } => PlanError::Refused {
+                doc,
+                why: why.map_aborted(convert),
+            },
+            PlanError::Denied { doc } => PlanError::Denied { doc },
+            PlanError::Failed => PlanError::Failed,
+            PlanError::Stale { doc } => PlanError::Stale { doc },
+        }
+    }
+}
+
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
 pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;

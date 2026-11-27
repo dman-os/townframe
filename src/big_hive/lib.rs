@@ -46,6 +46,7 @@ pub use facade::Backoff;
 pub use facade::BigDocHandle;
 pub use facade::BigHive;
 pub use facade::Config;
+pub use facade::DocEdit;
 pub use facade::DocHeadState;
 pub use facade::DocLookup;
 pub use facade::Embedder;
