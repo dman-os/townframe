@@ -272,6 +272,7 @@ impl Drop for CancelGuard<'_> {
 
 impl Backend for Faulty {
     type Trees = <TestHive as Backend>::Trees;
+    type Form = Sendable;
 
     fn trees(&self) -> Self::Trees {
         self.inner.trees()

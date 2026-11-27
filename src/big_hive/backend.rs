@@ -115,6 +115,11 @@ pub trait Backend {
     /// latest change, a tombstone for a deleted one.
     type Trees: RevSource<Key = SedimentreeId, Value = (), Selector = ()>;
 
+    /// The future form the hive runs in: `Sendable` when its futures are `Send` (so its loops can
+    /// be `tokio::spawn`ed), `Local` when they are not (the browser's). The Hub driver boxes the
+    /// Document loops in it, and asks the embedder's `Spawn` for it.
+    type Form: FutureForm;
+
     /// The change feed. A clone of the store's own, so every stream shares its commit watch.
     fn trees(&self) -> Self::Trees;
 
@@ -179,6 +184,7 @@ where
     N: Directory,
 {
     type Trees = SedimentreeStore<D, M>;
+    type Form = K;
 
     fn trees(&self) -> Self::Trees {
         self.trees.clone()

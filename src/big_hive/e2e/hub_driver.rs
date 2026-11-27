@@ -10,6 +10,9 @@
 use std::time::Duration;
 
 use big_automata::sessions::interest::Tier;
+use future_form::Local;
+use futures::future::BoxFuture;
+use futures::future::LocalBoxFuture;
 
 use super::fragments::remote_put;
 use super::*;
@@ -87,6 +90,42 @@ impl Rounds<Peer> for FakeRounds {
     }
 }
 
+/// [`Faulty`] in the `Local` future form, as a browser hive runs: its loops need not be `Send`.
+struct LocalForm(Arc<Faulty>);
+
+impl Backend for LocalForm {
+    type Trees = <Faulty as Backend>::Trees;
+    type Form = Local;
+
+    fn trees(&self) -> Self::Trees {
+        self.0.trees()
+    }
+
+    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+        self.0.frontier_revs(docs).await
+    }
+
+    async fn tree_rev(&self, doc: DocId) -> Rev {
+        self.0.tree_rev(doc).await
+    }
+
+    async fn load_cursor(&self) -> Rev {
+        self.0.load_cursor().await
+    }
+
+    async fn save_cursor(&self, rev: Rev) {
+        self.0.save_cursor(rev).await
+    }
+
+    async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
+        self.0.read(doc, seen).await
+    }
+
+    async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
+        self.0.commit(writes).await
+    }
+}
+
 /// Spawns each Document loop onto the test's local set, and keeps its handle so a test can wait
 /// for the loop to end (which is how a stop is observed).
 #[derive(Clone, Default)]
@@ -94,8 +133,8 @@ struct LocalSpawn {
     loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl<F: Future<Output = ()> + 'static> Spawn<F> for LocalSpawn {
-    fn spawn(&self, future: F) {
+impl Spawn<Local> for LocalSpawn {
+    fn spawn(&self, future: LocalBoxFuture<'static, ()>) {
         self.loops
             .lock()
             .unwrap()
@@ -140,22 +179,25 @@ impl HubWorld {
         let (routes_tx, routes) = watch::channel(BTreeSet::new());
         let documents = LocalSpawn::default();
         let registry = Arc::new(Registry::default());
+        // the loops run on the test's local set, in the `Local` future form
+        let local_backend = Arc::new(LocalForm(Arc::clone(&backend)));
         let (plans, plans_loop) = CoordinatorHandle::start(
             coordinator::Config::default(),
             clock(),
-            Arc::clone(&backend),
+            Arc::clone(&local_backend),
             Arc::clone(&cipher),
             Arc::clone(&registry),
         );
         let (hub, hub_loop) = HubHandle::start(
             config.clone(),
             clock(),
-            Arc::clone(&backend),
+            local_backend,
             Arc::clone(&cipher),
             Arc::clone(&catalog),
             Arc::new(FakeNetwork { routes: routes_tx }),
             Arc::new(FakeRounds),
             documents.clone(),
+            DocumentHandle::start,
             plans,
             registry,
         )
@@ -566,8 +608,8 @@ struct TokioSpawn {
     loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl<F: Future<Output = ()> + Send + 'static> Spawn<F> for TokioSpawn {
-    fn spawn(&self, future: F) {
+impl Spawn<Sendable> for TokioSpawn {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
         self.loops.lock().unwrap().push(tokio::spawn(future));
     }
 }
@@ -599,6 +641,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
         Arc::new(FakeNetwork { routes }),
         Arc::new(FakeRounds),
         documents.clone(),
+        DocumentHandle::start,
         plans,
         registry,
     )
