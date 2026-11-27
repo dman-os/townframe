@@ -23,7 +23,6 @@ use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use nonempty::nonempty;
 use rand08::rngs::OsRng;
-use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 
 use crate::cipher::Plain;
@@ -252,14 +251,6 @@ impl Author {
             .0
             .get_last_local_change()
             .expect("the change just made");
-        Plain {
-            head: CommitId::new(change.hash().0),
-            parents: change
-                .deps()
-                .iter()
-                .map(|dep| CommitId::new(dep.0))
-                .collect(),
-            bytes: change.raw_bytes().to_vec(),
-        }
+        super::conformance::plain_of(&change)
     }
 }

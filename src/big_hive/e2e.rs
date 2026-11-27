@@ -61,6 +61,7 @@ use crate::backend::Hive;
 use crate::backend::Read;
 use crate::backend::Seen;
 use crate::cipher::Cipher;
+use crate::cipher::Kind;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
 use crate::cipher::Prepared;
@@ -339,11 +340,22 @@ impl Backend for Faulty {
     }
 }
 
-/// A [`Cipher`] that masks the change's bytes. It reports the document's real key epoch, so the
-/// executor's validation is the real one.
+/// A [`Cipher`] that masks the change's bytes and holds the caller to the contract the real
+/// one (the keyhive driver's `Handle`) enforces or relies on, which [`crate::cipher`]'s module
+/// docs list. It reports the document's real key epoch, so the executor's validation is the real
+/// one, and it reads the keys a commit stored from the keyhive store the executor wrote them to.
+///
+/// What the real cipher refuses, this refuses the same way ([`Refused`]): an encryption naming a
+/// predecessor whose key is not held. What the real one relies on its callers for, this panics
+/// on: a malformed change, a head or parents that are not the change's own, a settle of a token
+/// that is not outstanding (never prepared, or already settled), an apply before the commit
+/// landed ([`audit`](Self::audit)), a sealed item whose id is not its plaintext's. The
+/// conformance suite (`keyhive_driver::tests::conformance`) runs both against the same scenarios.
 pub(crate) struct FakeCipher {
     rig: Arc<Rig<Database>>,
     next_token: AtomicUsize,
+    /// What strictness tracks: the preparations not yet settled and the keys held.
+    strict: Mutex<Strict>,
     /// `(document, token)` of every preparation, in order.
     pub prepared: Mutex<Vec<(DocId, u64)>>,
     /// `(token, applied)` of every settlement, in order.
@@ -362,6 +374,37 @@ pub(crate) struct FakeCipher {
     bump: Mutex<VecDeque<DocId>>,
 }
 
+/// A preparation that was answered and not settled.
+struct Outstanding {
+    doc: DocId,
+    head: CommitId,
+    /// Whether it carries a rotation of this member's leaf.
+    rotates: bool,
+    /// The document's membership changes when it was prepared.
+    membership: u64,
+}
+
+#[derive(Default)]
+struct Strict {
+    /// The preparations that were answered and not settled.
+    outstanding: BTreeMap<u64, Outstanding>,
+    /// Documents whose current CGKA root secret this instance holds, so that a write need not
+    /// rotate its leaf. A write rotates when the document is not here, and an apply of that
+    /// rotation puts it here; a membership change blanks the tree above the changed leaf, so the
+    /// document leaves (keyhive: "rotate whenever we cannot derive the root secret").
+    fresh: BTreeSet<DocId>,
+    /// How many membership changes each document has had, so an apply knows whether one came
+    /// between its preparation and now.
+    membership: BTreeMap<DocId, u64>,
+    /// Tokens that were settled, so a second settle is told from a token never issued.
+    settled: BTreeSet<u64>,
+    /// The content keys this instance holds in memory: those of applied preparations and of
+    /// content it opened. A key a commit stored is held too (see [`FakeCipher::holds`]).
+    keys: BTreeSet<(DocId, CommitId)>,
+    /// Preparations settled as applied whose commit has not been seen in the store yet.
+    unverified: Vec<(DocId, CommitId)>,
+}
+
 pub(crate) const MASK: u8 = 0x5a;
 pub(crate) const MAGIC: &[u8] = b"FAKE";
 
@@ -370,6 +413,7 @@ impl FakeCipher {
         Self {
             rig,
             next_token: AtomicUsize::new(0),
+            strict: Mutex::default(),
             prepared: Mutex::default(),
             settled: Mutex::default(),
             opened: Mutex::default(),
@@ -428,18 +472,101 @@ impl FakeCipher {
     }
 
     /// A membership change of `doc`: the next operation of its CGKA history, as a plan of its own.
-    async fn membership_change(&self, doc: u8) {
+    pub(crate) async fn membership_change(&self, doc: u8) {
+        {
+            let mut strict = self.strict.lock().unwrap();
+            let doc = DocId::from(doc);
+            strict.fresh.remove(&doc);
+            *strict.membership.entry(doc).or_default() += 1;
+        }
         let mut change = plan(vec![]).await;
         change.keyhive.cgka_ops =
             vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
         committed(self.rig.exec.execute(change).await.unwrap());
     }
+
+    /// Panic if a preparation was settled as applied whose commit never landed. Keyhive applies a
+    /// preparation only after the commit that carries its content key, so the key must be in the
+    /// store by the time of the settle; `settle` cannot read the store (it never blocks), so
+    /// this is checked at the next call that is async, and by the tests that settle last.
+    pub(crate) async fn audit(&self) {
+        let unverified = std::mem::take(&mut self.strict.lock().unwrap().unverified);
+        for (doc, head) in unverified {
+            assert!(
+                self.stored(doc, head).await,
+                "a preparation is applied only after its commit landed"
+            );
+        }
+    }
+
+    /// Whether this instance holds the key of `doc`'s content `head`: in memory, or stored by a
+    /// commit that landed (which keyhive reads back when a write names it as a predecessor).
+    async fn holds(&self, doc: DocId, head: CommitId) -> bool {
+        if self.strict.lock().unwrap().keys.contains(&(doc, head)) {
+            return true;
+        }
+        self.stored(doc, head).await
+    }
+
+    async fn stored(&self, doc: DocId, head: CommitId) -> bool {
+        let byte = u8::try_from(doc).expect("a test document is a byte");
+        let reader = self.rig.db.begin_read().await.unwrap();
+        let key = self
+            .rig
+            .keyhive
+            .session(&reader)
+            .get_cached_content_key(doc_key(byte), head.as_bytes())
+            .await
+            .unwrap();
+        <Database as sqlite_rs::SqliteDb>::end_read(reader)
+            .await
+            .unwrap();
+        key.is_some()
+    }
+
+    /// The caller's side of the contract: `bytes` is one automerge change in chunk form, `head`
+    /// is its hash and `parents` are its dependencies.
+    fn check_plain(head: CommitId, parents: &BTreeSet<CommitId>, bytes: &[u8]) {
+        let mut change = automerge::Change::from_bytes(bytes.to_vec())
+            .expect("the bytes are exactly one automerge change");
+        assert_eq!(
+            CommitId::new(change.hash().0),
+            head,
+            "the head is the change's hash"
+        );
+        let deps: BTreeSet<_> = change
+            .deps()
+            .iter()
+            .map(|dep| CommitId::new(dep.0))
+            .collect();
+        assert_eq!(parents, &deps, "the parents are the change's deps");
+        assert_eq!(
+            change.bytes().as_ref(),
+            bytes,
+            "the bytes are the change's chunk form (compressed over 256 bytes)"
+        );
+    }
 }
 
 impl Cipher for FakeCipher {
     async fn prepare_encrypt(&self, doc: DocId, plain: Plain) -> Result<Prepared, Refused> {
+        self.audit().await;
+        Self::check_plain(plain.head, &plain.parents, &plain.bytes);
         let byte = u8::try_from(doc).expect("a test document is a byte");
+        // keyhive finds each predecessor's key among those it holds, and refuses otherwise
+        for parent in &plain.parents {
+            if !self.holds(doc, *parent).await {
+                return Err(Refused);
+            }
+        }
         let epoch = self.rig.epoch(byte).await;
+        let (rotates, membership) = {
+            let strict = self.strict.lock().unwrap();
+            (
+                !strict.fresh.contains(&doc),
+                strict.membership.get(&doc).copied().unwrap_or(0),
+            )
+        };
         let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         self.prepared.lock().unwrap().push((doc, token));
         self.plains.lock().unwrap().push((doc, plain.clone()));
@@ -455,38 +582,91 @@ impl Cipher for FakeCipher {
         if bump {
             self.membership_change(byte).await;
         }
+        self.strict.lock().unwrap().outstanding.insert(
+            token,
+            Outstanding {
+                doc,
+                head: plain.head,
+                rotates,
+                membership,
+            },
+        );
         let mut ciphertext = MAGIC.to_vec();
         ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
         let mut rows = KeyhiveRows::default();
         let content_ref: Ref = *plain.head.as_bytes();
         rows.content_keys = vec![(doc_key(byte), content_ref, content_key(byte, 1))];
+        if rotates {
+            // the write rotates this member's leaf, which is the next operation of the CGKA
+            // history, and moves the epoch when the commit lands
+            rows.cgka_ops = vec![(doc_key(byte), cgka_chain(byte, epoch + 1))];
+        }
+        // never all zero, as the real hash of a PCS update is not
+        let mut pcs_update_hash = [0xA5; 32];
+        pcs_update_hash[..8].copy_from_slice(&epoch.to_le_bytes());
         Ok(Prepared {
             token,
             ciphertext,
             epoch,
-            pcs_update_hash: [token as u8; 32],
+            pcs_update_hash,
             rows,
         })
     }
 
     fn settle(&self, token: u64, applied: bool) {
+        {
+            let mut strict = self.strict.lock().unwrap();
+            let Some(Outstanding {
+                doc,
+                head,
+                rotates,
+                membership,
+            }) = strict.outstanding.remove(&token)
+            else {
+                if strict.settled.contains(&token) {
+                    panic!("a preparation is settled once, after its answer");
+                }
+                panic!("settling a preparation that is held");
+            };
+            strict.settled.insert(token);
+            if applied {
+                strict.keys.insert((doc, head));
+                // the rotation is in memory now; it holds the root secret unless a membership
+                // change blanked the tree since it was prepared
+                if rotates && strict.membership.get(&doc).copied().unwrap_or(0) == membership {
+                    strict.fresh.insert(doc);
+                }
+                strict.unverified.push((doc, head));
+            }
+        }
         self.settled.lock().unwrap().push((token, applied));
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
+        self.audit().await;
         self.opened.lock().unwrap().push((doc, sealed.len()));
         let withheld = self.withheld.lock().unwrap().contains(&doc);
         let withheld_commits = self.withheld_commits.lock().unwrap().clone();
-        Ok(sealed
-            .into_iter()
-            .map(|sealed| {
-                if withheld || withheld_commits.contains(&sealed.head) {
-                    Opened::NoKey
-                } else {
-                    Opened::Plain(Self::unmask(&sealed.blob))
-                }
-            })
-            .collect())
+        let mut opened = Vec::with_capacity(sealed.len());
+        for sealed in sealed {
+            // a blob the cipher did not make is ciphertext keyhive rejects
+            let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
+                return Err(Refused);
+            };
+            if withheld || withheld_commits.contains(&sealed.head) {
+                opened.push(Opened::NoKey);
+                continue;
+            }
+            let plaintext: Vec<u8> = body.iter().map(|byte| byte ^ MASK).collect();
+            if sealed.kind == Kind::Commit {
+                // keyhive keeps the key it opened with under the content reference the blob names,
+                // which is the commit id by the sender's convention; the plaintext may be anything
+                // (a peer can encrypt garbage), so it is not checked
+                self.strict.lock().unwrap().keys.insert((doc, sealed.head));
+            }
+            opened.push(Opened::Plain(plaintext));
+        }
+        Ok(opened)
     }
 }
 
@@ -552,7 +732,9 @@ impl World {
     /// storage fault was trapped, and every encryption was settled exactly once. Every handle the
     /// test made must be dropped first.
     pub(crate) async fn finish(self) {
-        self.finish_loops().await.assert_settled();
+        let cipher = self.finish_loops().await;
+        cipher.audit().await;
+        cipher.assert_settled();
     }
 }
 
