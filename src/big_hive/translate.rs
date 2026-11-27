@@ -9,9 +9,12 @@
 //!
 //! A change becomes the content of one sedimentree commit. Its id (`head`) is the automerge
 //! change's own hash, so the commit and the change are the same name everywhere. Its parents are
-//! the tree's heads when the change is encrypted, which is also what the encryption's envelope
-//! carries keys for, so the parents must be fixed *here*, before encryption, and travel with the
-//! preparation ([`Extras`]) to the commit. The machines carry the ciphertext and the epoch;
+//! the change's own dependencies (`Change::deps`), never the tree's heads: the encryption's
+//! envelope carries the keys of its predecessors, so they must be commits whose keys we hold and the change
+//! causally follows. The tree's heads also hold content the document has not applied (a commit
+//! whose key has not arrived, or one pending in the machine), which the change does not depend on.
+//! The parents are fixed *here*, before encryption, and travel with the preparation ([`Extras`])
+//! to the commit. The machines carry the ciphertext and the epoch;
 //! everything else an encryption leaves is in [`Extras`], which the driver keeps by the
 //! preparation's token until the commit or the settlement.
 //!
@@ -51,7 +54,7 @@
 //!
 //! # Laws
 //!
-//! 1. A change's commit id is its hash, and its parents are the heads it was encrypted against.
+//! 1. A change's commit id is its hash, and its parents are the automerge change's dependencies.
 //! 2. Every commit is signed by the node's signer over its blob, its id and its parents.
 //! 3. A plan's commit carries the epoch of its encryption and the frontier row's `if_prior_rev`
 //!    unchanged.
@@ -73,7 +76,6 @@ use sedimentree_core::loose_commit::id::CommitId;
 use subduction_crypto::signer::Signer;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
-use crate::backend::Backend;
 use crate::backend::CommitFailed;
 use crate::cipher::Cipher;
 use crate::cipher::Kind;
@@ -213,21 +215,27 @@ fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
 
 /// Encrypt the change `change` (the bytes the Document machine made) for `doc`: the machines'
 /// [`EncryptedChange`] and what the commit needs besides. [`Outcome::Failed`] if keyhive refuses
-/// or the tree has more heads than a commit can name parents.
-pub(crate) async fn encrypt<B: Backend, C: Cipher>(
-    backend: &B,
+/// or the change has more dependencies than a commit can name parents.
+pub(crate) async fn encrypt<C: Cipher>(
     cipher: &C,
     doc: DocId,
     change: Vec<u8>,
 ) -> Outcome<(EncryptedChange, Box<Extras>)> {
     let change = Change::from_bytes(change).expect("the machine hands over a change it made");
     let head = CommitId::new(change.hash().0);
-    let parents = backend.heads(doc).await;
+    // The change's own dependencies, not the tree's heads: the heads include commits the
+    // document holds unapplied (no key yet, or pending in the machine), which this change does not
+    // depend on and whose keys the envelope could not carry.
+    let parents: BTreeSet<CommitId> = change
+        .deps()
+        .iter()
+        .map(|dep| CommitId::new(dep.0))
+        .collect();
     if parents.len() > MAX_PARENTS {
         tracing::warn!(
             doc,
-            heads = parents.len(),
-            "a tree has too many heads to parent a commit"
+            deps = parents.len(),
+            "a change has too many dependencies to parent a commit"
         );
         return Outcome::Failed;
     }

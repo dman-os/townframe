@@ -16,16 +16,10 @@ fn value(out: Result<Out, Rejected>) -> Option<String> {
 
 /// A change another node made on a document of its own, encrypted and committed to this hive's
 /// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
-async fn remote_commit(world: &World, doc: u8, key: &'static str, val: &'static str) -> Rev {
-    let change = made_change(key, val);
+async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
     let doc = DocId::from(doc);
-    let Outcome::Done((encrypted, extras)) = translate::encrypt(
-        &*world.backend,
-        &*world.cipher,
-        doc,
-        change.raw_bytes().to_vec(),
-    )
-    .await
+    let Outcome::Done((encrypted, extras)) =
+        translate::encrypt(&*world.cipher, doc, change.raw_bytes().to_vec()).await
     else {
         panic!("the fake cipher encrypts");
     };
@@ -167,7 +161,7 @@ fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
         doc.write(handle, put("local", "1")).await.unwrap();
         let mut heard = doc.subscribe();
 
-        let rev = remote_commit(&world, 0, "remote", "2").await;
+        let rev = remote_commit(&world, 0, &made_change("remote", "2")).await;
         doc.send(Input::Notice(Notice {
             tree: Some(rev),
             ..Notice::default()
@@ -189,6 +183,92 @@ fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
         let (heads, frontier_rev, _) = world.frontier(0).await.unwrap();
         assert_eq!(frontier_rev, rev);
         assert_eq!(heads.len(), 2);
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(handle, put("local", "1")).await.unwrap();
+        let first = world.commits(0).await[0].payload().head();
+        let mut heard = doc.subscribe();
+
+        // a remote commit lands in the tree, but its key has not arrived: the document holds it
+        // unapplied, so the tree has a head the document does not
+        let remote_change = made_change("remote", "2");
+        let remote = CommitId::new(remote_change.hash().0);
+        world.cipher.withheld_commits.lock().unwrap().insert(remote);
+        let rev = remote_commit(&world, 0, &remote_change).await;
+        doc.send(Input::Notice(Notice {
+            tree: Some(rev),
+            ..Notice::default()
+        }));
+        world.caught_up(0, 1).await;
+        assert_eq!(value(doc.read(handle, get("remote")).await), None);
+
+        // a local write depends on the first change only
+        doc.write(handle, put("local2", "3")).await.unwrap();
+        let commits = world.commits(0).await;
+        let second = commits
+            .iter()
+            .map(|commit| commit.payload())
+            .find(|payload| payload.head() != first && payload.head() != remote)
+            .expect("the second local commit");
+        assert_eq!(
+            second.parents(),
+            &BTreeSet::from([first]),
+            "parents are the change's deps; the pending head is not among them"
+        );
+        let (_, plain) = world
+            .cipher
+            .plains
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("the cipher was asked to encrypt");
+        assert_eq!(plain.head, second.head());
+        assert_eq!(
+            plain.parents,
+            BTreeSet::from([first]),
+            "the cipher names the same predecessors"
+        );
+        // the tree now has both heads
+        let all = world.commits(0).await;
+        let named: BTreeSet<_> = all
+            .iter()
+            .flat_map(|commit| commit.payload().parents().iter().copied())
+            .collect();
+        let tips: BTreeSet<_> = all
+            .iter()
+            .map(|commit| commit.payload().head())
+            .filter(|head| !named.contains(head))
+            .collect();
+        assert_eq!(tips, BTreeSet::from([second.head(), remote]));
+
+        // the key arrives: the document converges, and the next write depends on both heads
+        world.cipher.withheld_commits.lock().unwrap().clear();
+        doc.send(Input::Notice(Notice {
+            readable: Some(true),
+            ..Notice::default()
+        }));
+        while value(doc.read(handle, get("remote")).await).as_deref() != Some("2") {
+            heard.recv().await.unwrap();
+        }
+        assert_eq!(
+            value(doc.read(handle, get("local2")).await).as_deref(),
+            Some("3")
+        );
+        doc.write(handle, put("local3", "4")).await.unwrap();
+        let (_, plain) = world.cipher.plains.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(plain.parents, BTreeSet::from([second.head(), remote]));
 
         doc.close(handle);
         drop(doc);
@@ -328,13 +408,8 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         // a plan is translated while the document is in the group...
         let change = made_change("k", "v");
         let did = DocId::from(0_u8);
-        let Outcome::Done((encrypted, extras)) = translate::encrypt(
-            &*world.backend,
-            &*world.cipher,
-            did,
-            change.raw_bytes().to_vec(),
-        )
-        .await
+        let Outcome::Done((encrypted, extras)) =
+            translate::encrypt(&*world.cipher, did, change.raw_bytes().to_vec()).await
         else {
             panic!("the fake cipher encrypts");
         };

@@ -43,7 +43,7 @@ pub struct Refused;
 pub struct Plain {
     /// The commit's id (the automerge change's hash): keyhive's content reference.
     pub head: CommitId,
-    /// The commit's causal parents (the tree's heads when it was made): the predecessors whose
+    /// The commit's causal parents (the automerge change's dependencies): the predecessors whose
     /// keys the content's envelope carries.
     pub parents: BTreeSet<CommitId>,
     /// The automerge change's bytes.
