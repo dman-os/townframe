@@ -5,25 +5,39 @@
 use std::sync::atomic::Ordering;
 
 use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_sqlite::SqliteKeyhiveStore;
 use keyline::power::Power;
+use sqlite_rs::Database;
+use sqlite_rs::SqliteDb;
 
 use super::keys::joined;
 use super::world::DOC;
 use super::world::World;
 use super::world::driven;
 use super::world::introduction;
+use super::world::kek;
 use super::world::peer;
 use super::world::quick;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::Ref;
+
+/// How many secret keys the store holds.
+async fn stored_key_pairs(world: &World<Database>) -> usize {
+    let store = SqliteKeyhiveStore::<Ref, Database>::new(world.db.clone(), kek());
+    let reader = world.db.begin_read().await.unwrap();
+    let held = store.session(&reader).load_key_pairs().await.unwrap().len();
+    Database::end_read(reader).await.unwrap();
+    held
+}
 
 #[tokio::test]
 async fn a_locked_operation_writes_only_the_key_pairs_keyhive_made_during_it() {
-    let world = World::on(fresh_db().await).await;
+    let mut world = World::on(fresh_db().await).await;
     let scene = world.founded().await;
     let third = peer().await;
     let intro = introduction(&third).await;
-    let before = world.hive.prekeys().await;
+    let before = stored_key_pairs(&world).await;
     // a floor above what the hive holds makes every locked operation refill, so each writes a key
     let config = crate::keyhive_boundary::Config {
         prekey_floor: 1000,
@@ -44,11 +58,20 @@ async fn a_locked_operation_writes_only_the_key_pairs_keyhive_made_during_it() {
         }
     })
     .await;
-    // however many keys the identity holds, each locked operation wrote the new ones and no more:
-    // the ones written in all are exactly the prekeys that were added
-    let added = world.hive.prekeys().await - before;
+    // What counts is the store, not the dropped instance: the loop ending can cut a refill off
+    // after keyhive generated its prekey and before it committed, and that prekey was never
+    // published. Every key the store holds the secret of was written by a run that committed,
+    // exactly once, and every prekey the store publishes has its secret.
+    let added = stored_key_pairs(&world).await - before;
     assert!(added > 0, "the refills made keys");
-    assert_eq!(world.hive.key_pairs_put.load(Ordering::SeqCst), added);
+    // none was written twice or for nothing (a run cut off after taking its secret wrote none)
+    assert!(added <= world.hive.key_pairs_put.load(Ordering::SeqCst));
+    world.restart().await;
+    assert_eq!(
+        world.hive.prekeys().await,
+        stored_key_pairs(&world).await,
+        "a published prekey has a stored secret, and the store holds no other secret"
+    );
 }
 
 #[tokio::test]
