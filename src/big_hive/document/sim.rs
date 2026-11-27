@@ -77,6 +77,11 @@ struct Machine {
     interest: u32,
     /// The readability the machine was last told, which law 8 is checked against.
     told_readable: bool,
+    /// The heads of the last notification, or, if a handle opened on a live document later,
+    /// the heads that handle read then: what the holders of handles know (law 9).
+    told_heads: Vec<ChangeHash>,
+    /// How many notifications the machine has sent.
+    notices: usize,
 }
 
 /// What a call in flight asks of the driver.
@@ -95,6 +100,10 @@ struct Flight {
     call: CallId,
     ask: Ask,
     cancelled: bool,
+    /// A read (hydrate or decrypt) answers under the keys it began with, not the ones at the
+    /// end: the changes that had no key when it began, which it must report as blocked even
+    /// if their keys have arrived since.
+    withheld: BTreeSet<ChangeHash>,
 }
 
 #[derive(Debug, Clone)]
@@ -182,6 +191,9 @@ pub(super) struct Sim {
     now: Instant,
     start: Instant,
     rng: u64,
+    /// Whether a read answers under the keys it began with (`Some(true)`) or the ones present
+    /// when it ends (`Some(false)`); `None` leaves it to the seed.
+    pub keys_read_at_start: Option<bool>,
     plant: Option<Plant>,
     trace: bool,
 }
@@ -234,6 +246,7 @@ impl Sim {
             now,
             start: now,
             rng: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            keys_read_at_start: None,
             plant,
             trace: std::env::var_os("SIM_TRACE").is_some(),
         }
@@ -273,6 +286,8 @@ impl Sim {
             handles: vec![],
             interest: 0,
             told_readable: model.readable,
+            told_heads: vec![],
+            notices: 0,
         });
         self.flush(doc);
     }
@@ -340,6 +355,9 @@ impl Sim {
             Command::Reply { ticket, result } => self.replied(ticket, result),
             Command::Ingested { ticket, result } => self.ingested(ticket, result),
             Command::Notify { heads, .. } => {
+                let machine = self.machines[doc].as_mut().expect("a machine notifies");
+                machine.notices += 1;
+                machine.told_heads.clone_from(&heads);
                 // listeners are told of committed heads only (law 1)
                 let known = self.world.committed_hashes(doc);
                 assert!(
@@ -370,11 +388,20 @@ impl Sim {
     }
 
     fn fly(&mut self, doc: usize, call: CallId, ask: Ask) {
+        let withheld = if matches!(ask, Ask::Hydrate | Ask::Decrypt)
+            && self.world.docs[doc].readable
+            && self.keys_read_at_start.unwrap_or_else(|| self.draw(2) == 0)
+        {
+            self.world.docs[doc].keyless_hashes()
+        } else {
+            BTreeSet::new()
+        };
         self.flights.push(Flight {
             doc,
             call,
             ask,
             cancelled: false,
+            withheld,
         });
     }
 
@@ -420,6 +447,10 @@ impl Sim {
         let machine = self.machine(doc);
         let handle = machine.doc.opened();
         machine.handles.push(handle);
+        // a handle opened on a live document learns its heads by reading it
+        if let Phase::Live(live) = &machine.doc.phase {
+            machine.told_heads = live.doc.get_heads();
+        }
         self.flush(doc);
         handle
     }
@@ -663,7 +694,7 @@ impl Sim {
                 },
             ),
             Ask::Hydrate => {
-                let found = self.world.materialize(doc);
+                let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.hydrated(call, Outcome::Done(found));
             }
             Ask::Decrypt if refused || !readable => machine.doc.decrypted(
@@ -675,7 +706,7 @@ impl Sim {
                 },
             ),
             Ask::Decrypt => {
-                let found = self.world.materialize(doc);
+                let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.decrypted(call, Outcome::Done(found));
             }
             Ask::Encrypt(_) if refused => machine.doc.encrypted(

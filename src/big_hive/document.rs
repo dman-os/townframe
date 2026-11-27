@@ -180,12 +180,24 @@
 //!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
 //!    A frontier is never ahead of what was applied.
 //! 6. **Parked means blocked.** A parked document lacks keys for some content, and leaves
-//!    `Parked` on `epoch_moved` by trying again.
+//!    `Parked` on `epoch_moved` by trying again. No
+//!    key arrival is lost: an `epoch_moved` that finds a read in flight (a hydration or a
+//!    decryption, which began under the old keys and may answer `blocked` for what the move
+//!    unlocked) cancels it and asks again, so a document is never left parked or blocked with all
+//!    its keys present and nothing to wake it.
 //! 7. **Eviction.** [`Document::evictable`] holds only with no handles, no interest, nothing in
 //!    flight and nothing held, and no catch-up work left. Evicting loses nothing, because
 //!    everything live is committed (no write is in flight to leave an uncommitted change).
 //! 8. **Unreadable documents are never hydrated.** No `Hydrate` or `Decrypt` is issued while
 //!    the machine has been told the document is unreadable.
+//! 9. **Subscribers hear every move of the heads.** A holder of a handle is told, by
+//!    [`Command::Notify`], every time the document's heads move after it subscribed, whatever
+//!    the cause: a local commit ([`Origin::Local`]), remote content applied to the live
+//!    document, or a hydration (after a park, a failed write or an eviction) that ends on heads
+//!    other than the ones last announced ([`Origin::Remote`]: the content came from the tree).
+//!    The machine keeps the heads it last announced for this. It does not announce while a write
+//!    is in flight (law 1; the write's end or the hydration after its failure tells), a
+//!    hydration with no handle open (nobody to tell), or a hydration that changed nothing.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -671,9 +683,9 @@ pub struct Document<O> {
     retry: Retry,
     /// A call out for a fresh actor: nothing is hydrated until it is answered.
     awaiting_actor: Option<CallId>,
-    /// A failed write threw away the live document, and remote changes applied since the last
-    /// notification may have gone with it: the next hydration notifies.
-    renotify: bool,
+    /// The heads the last [`Command::Notify`] named: what the handles were last told, empty
+    /// before the first. A hydration that ends on other heads notifies (law 9).
+    told: Vec<ChangeHash>,
     #[cfg(test)]
     plant: Option<Plant>,
 }
@@ -709,7 +721,7 @@ impl<O> Document<O> {
             pending: Vec::new(),
             retry: Retry::default(),
             awaiting_actor: None,
-            renotify: false,
+            told: Vec::new(),
             #[cfg(test)]
             plant: None,
         }

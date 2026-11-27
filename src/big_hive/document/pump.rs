@@ -205,10 +205,10 @@ impl<O> Document<O> {
         }
     }
 
-    /// A write ended without a commit: forget its change by throwing the live document away, and
-    /// tell the listeners again once the new one is there.
+    /// A write ended without a commit: forget its change by throwing the live document away.
+    /// Remote changes applied during the write were not announced, so the hydration that
+    /// replaces the document tells the listeners (law 9).
     pub(super) fn forget_write(&mut self, undecided: bool) {
-        self.renotify = true;
         self.go_cold();
         #[cfg(test)]
         let ask = undecided && self.plant != Some(Plant::ReuseActor);
@@ -455,7 +455,8 @@ impl<O> Document<O> {
                 let change = live
                     .doc
                     .get_last_local_change()
-                    .expect("the change just made");
+                    .expect("the change just made")
+                    ;
                 (change.raw_bytes().to_vec(), Some(out))
             }
             Work::Changes(changes) => {

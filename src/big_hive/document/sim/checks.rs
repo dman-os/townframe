@@ -247,8 +247,8 @@ impl Sim {
             let model = &self.world.docs[doc];
             let machine = self.machines[doc].as_ref();
             let parked = machine.is_some_and(|m| matches!(m.doc.phase, Phase::Parked { .. }));
-            if let Some(machine) = machine {
-                let machine = &machine.doc;
+            if let Some(machine_sim) = machine {
+                let machine = &machine_sim.doc;
                 assert!(machine.stopping.is_empty() && machine.pending.is_empty());
                 assert!(matches!(machine.writes, Writes::Idle) || self.held.contains_key(&doc));
                 assert!(!matches!(machine.phase, Phase::Hydrating { .. }));
@@ -266,6 +266,19 @@ impl Sim {
                     assert!(
                         !matches!(live.remote, Remote::Behind | Remote::Applying { .. }),
                         "doc {doc}: still behind"
+                    );
+                    // law 6: a block waits for keys, and a document whose keys are all present
+                    // has nothing to wait for
+                    assert!(
+                        !matches!(live.remote, Remote::Blocked { .. })
+                            || !model.keyless().is_empty(),
+                        "doc {doc}: blocked with every key present (law 6)"
+                    );
+                    // law 9: whoever holds a handle was told where the heads are
+                    assert!(
+                        machine_sim.handles.is_empty()
+                            || live.doc.get_heads() == machine_sim.told_heads,
+                        "doc {doc}: the heads moved and the handles were not told (law 9)"
                     );
                 }
                 if parked && model.readable {

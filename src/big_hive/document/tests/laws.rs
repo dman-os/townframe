@@ -490,3 +490,112 @@ fn a_write_whose_epoch_keeps_moving_is_answered_stale() {
     assert!(sim.complete_kind(0, "hydrate", false));
     assert_eq!(sim.live(0), Some(keys(&[])));
 }
+
+/// A hydration after a park is a document appearing under handles that were open all along:
+/// they are told, though no live document ever notified of the content (law 9).
+#[test]
+fn law_9_a_hydration_after_a_park_tells_the_handles() {
+    let mut sim = Sim::new(1, None);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).starts_with("parked"), "{}", sim.describe(0));
+    assert_eq!(sim.notices(0), 0);
+    sim.grant_keys(0);
+    sim.deliver_all();
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    assert_eq!(sim.notices(0), 1, "the heads moved from nothing");
+    assert!(sim.told_the_heads(0));
+}
+
+/// A hydration nobody holds a handle for tells nobody, and one that ends on the heads the
+/// handles were last told has nothing to say (law 9).
+#[test]
+fn law_9_a_hydration_that_moved_nothing_or_that_nobody_holds_is_quiet() {
+    // only an interest: no handle to tell
+    let mut sim = Sim::new(1, None);
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    sim.interest(0, true);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    assert_eq!(sim.notices(0), 0);
+
+    // a failed write is forgotten and the document hydrated again, to the heads it had
+    let mut sim = live();
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    assert_eq!(sim.notices(0), 1, "the write's own");
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "encrypt", true));
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.notices(0), 1, "the same heads as were told");
+    assert!(sim.told_the_heads(0));
+}
+
+/// A remote change applied while a write is in flight is not announced, and survives the
+/// write's failure: the hydration that replaces the document announces it (law 9).
+#[test]
+fn law_9_a_failed_write_that_hid_a_remote_change_announces_it_on_hydration() {
+    let mut sim = live();
+    sim.write(0, WriteKind::Normal);
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    assert!(sim.complete_kind(0, "decrypt", false));
+    assert_eq!(sim.notices(0), 0, "quiet while the write is in flight");
+    assert!(sim.complete_kind(0, "encrypt", true));
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.notices(0), 1);
+    assert!(sim.told_the_heads(0));
+}
+
+/// The keys arrive while a decryption that began without them is in flight, and it answers
+/// `blocked`: the epoch move it overlapped must not be lost (law 6).
+#[test]
+fn law_6_keys_that_arrive_during_a_decryption_wake_the_document() {
+    let mut sim = live();
+    sim.keys_read_at_start = Some(true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    assert_eq!(sim.in_flight(0), ["decrypt"]);
+    // the keys arrive and the machine hears of it, while that decryption is out
+    sim.grant_keys(0);
+    sim.deliver_all();
+    // the decryption read under the old keys: it answers blocked
+    assert!(sim.complete_kind(0, "decrypt", false));
+    assert_eq!(
+        sim.in_flight(0),
+        ["decrypt"],
+        "asked again, not left blocked: {}",
+        sim.describe(0)
+    );
+    sim.quiesce();
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    assert!(sim.told_the_heads(0));
+}
+
+/// The same for a hydration, which would park with nothing left to wake it (law 6).
+#[test]
+fn law_6_keys_that_arrive_during_a_hydration_wake_the_document() {
+    let mut sim = Sim::new(1, None);
+    sim.keys_read_at_start = Some(true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.open(0);
+    assert_eq!(sim.in_flight(0), ["hydrate"]);
+    sim.grant_keys(0);
+    sim.deliver_all();
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(
+        sim.in_flight(0),
+        ["hydrate"],
+        "asked again, not parked: {}",
+        sim.describe(0)
+    );
+    sim.quiesce();
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    assert!(sim.told_the_heads(0));
+}
