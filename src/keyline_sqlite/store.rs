@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use future_form::FutureForm;
 use future_form::Local;
@@ -25,6 +26,8 @@ use keyline::delegation::Delegation;
 use keyline::power::Power;
 use keyline::revocation::RevocationId;
 use sqlite_rs::Executor;
+use sqlite_rs::Reader;
+use sqlite_rs::SharedTx;
 
 use crate::closure;
 use crate::error::Error;
@@ -46,6 +49,25 @@ use sqlite_rs::SqliteDb;
 pub struct SqliteKeyline<W, D: SqliteDb> {
     db: D,
     memo: Arc<Memo<W>>,
+    /// Set on a handle made by [`routed`](Self::routed): the transaction its calls run under while
+    /// one is open.
+    route: Option<Route<W, D>>,
+}
+
+/// What a routed handle shares with whoever opens the transaction: the slot, and the inserts the
+/// open transaction has staged, for [`SqliteKeyline::committed_routed`].
+struct Route<W, D: SqliteDb> {
+    tx: SharedTx<D::Write>,
+    staged: Arc<Mutex<Vec<Staged<W>>>>,
+}
+
+impl<W, D: SqliteDb> Clone for Route<W, D> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            staged: Arc::clone(&self.staged),
+        }
+    }
 }
 
 impl<W, D: SqliteDb> Clone for SqliteKeyline<W, D> {
@@ -53,13 +75,14 @@ impl<W, D: SqliteDb> Clone for SqliteKeyline<W, D> {
         Self {
             db: self.db.clone(),
             memo: Arc::clone(&self.memo),
+            route: self.route.clone(),
         }
     }
 }
 
-/// A read snapshot and the version it was read at.
+/// A read snapshot, or the shared transaction of a routed handle, and the version it was read at.
 struct Snapshot<D: SqliteDb> {
-    tx: D::Read,
+    tx: Reader<D>,
     version: i64,
 }
 
@@ -67,7 +90,7 @@ impl<D: SqliteDb> Snapshot<D> {
     /// End the snapshot, and return the version its answers carry. An error before this drops
     /// the snapshot, which releases it.
     async fn finish(self) -> Result<Version, Error> {
-        D::end_read(self.tx).await?;
+        self.tx.end().await?;
         Ok(version_from_sql(self.version))
     }
 }
@@ -83,7 +106,50 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Self {
             db,
             memo: Arc::default(),
+            route: None,
         }
+    }
+
+    /// A handle to the same set whose calls run inside the transaction opened on `tx`, while one
+    /// is open: inserts are written into it and every read sees them. While none is open it
+    /// behaves as `self`. `self` and its other clones are unaffected and keep reading committed
+    /// snapshots.
+    ///
+    /// This is how a library that owns a `Keyline` and inserts through it as a side effect of a
+    /// call (keyhive's membership operations) is made to write into the caller's transaction: hand
+    /// the library the routed handle, [`open`](SharedTx::open) a transaction around its call,
+    /// [`close`](SharedTx::close) it, and commit or roll back the transaction with the caller's
+    /// other rows. After a commit call [`committed_routed`](Self::committed_routed); after a
+    /// rollback, [`rolled_back_routed`](Self::rolled_back_routed).
+    pub fn routed(&self, tx: SharedTx<D::Write>) -> Self {
+        Self {
+            db: self.db.clone(),
+            memo: Arc::clone(&self.memo),
+            route: Some(Route {
+                tx,
+                staged: Arc::default(),
+            }),
+        }
+    }
+
+    /// The commit half for a routed handle: warm the verification memo with everything its calls
+    /// inserted since the last commit or rollback. Only a memo, so skipping it is safe.
+    pub fn committed_routed(&self) {
+        let route = self.route.as_ref().expect("a routed handle");
+        let staged = std::mem::take(&mut *route.staged.lock().expect("never held across a panic"));
+        for staged in staged {
+            self.committed(staged);
+        }
+    }
+
+    /// The rollback half for a routed handle: forget what its calls inserted.
+    pub fn rolled_back_routed(&self) {
+        let route = self.route.as_ref().expect("a routed handle");
+        route
+            .staged
+            .lock()
+            .expect("never held across a panic")
+            .clear();
     }
 
     /// Add `batch` through `tx`, a write transaction the caller owns and shares with other
@@ -143,7 +209,10 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
     }
 
     async fn snapshot(&self) -> Result<Snapshot<D>, Error> {
-        let tx = self.db.begin_read().await?;
+        let tx = match &self.route {
+            Some(route) => route.tx.reader(&self.db).await?,
+            None => Reader::snapshot(&self.db).await?,
+        };
         let version = queries::meta_version(&tx).await?;
         Ok(Snapshot { tx, version })
     }
@@ -187,6 +256,20 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
 
     fn insert(&self, batch: Vec<VerifiedCertificate<W>>) -> F::Future<'_, Result<Version, Error>> {
         F::from_future(async move {
+            if let Some(route) = &self.route
+                && let Some(tx) = route.tx.current()
+            {
+                // The caller owns this transaction and commits it: stage, and report the version
+                // the set will have then.
+                let staged = self.insert_in(&*tx, batch).await?;
+                let version = staged.version();
+                route
+                    .staged
+                    .lock()
+                    .expect("never held across a panic")
+                    .push(staged);
+                return Ok(version);
+            }
             // An error before the commit drops `tx`, which rolls it back.
             let tx = self.db.begin_write().await?;
             let staged = self.insert_in(&tx, batch).await?;
