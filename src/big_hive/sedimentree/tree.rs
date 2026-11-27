@@ -36,6 +36,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use big_automata::rev::Rev;
 use future_form::FutureForm;
 use future_form::Local;
 use future_form::Sendable;
@@ -55,6 +56,7 @@ use super::SedimentreeStore;
 use super::write::Plant;
 use super::write::Stored;
 use super::write::planted;
+use super::write::rev_from_sql;
 use crate::sqlite::queries;
 
 /// A tree's state as a [`MinimizedTreeStore`] miss saw it: its `rev` (0 for a tree never
@@ -171,6 +173,12 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             return self.shared.cache.latest(id);
         }
         self.shared.cache.at(id, rev)
+    }
+
+    /// The revision of tree `id`'s latest change (0 if it was never written): the `rev` its
+    /// entry in the change feed carries.
+    pub async fn rev(&self, id: SedimentreeId) -> Result<Rev, Error> {
+        Ok(rev_from_sql(self.rev_of(id).await?))
     }
 
     /// The tree's `rev`, 0 if never written.

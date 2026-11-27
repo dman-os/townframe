@@ -131,6 +131,23 @@ impl<D: SqliteDb> Rig<D> {
         }
     }
 
+    /// A second rig over the very same stores (their clones share caches and the change feed's
+    /// commit watch), with an executor of its own. What one commits, the other's feed moves for.
+    pub(crate) fn sharing(&self) -> Self {
+        Self {
+            exec: Executor::new(
+                self.trees.clone(),
+                SqliteKeyline::<(), D>::new(self.db.clone()),
+                self.keyhive.clone(),
+                self.parts.clone(),
+            ),
+            db: self.db.clone(),
+            trees: self.trees.clone(),
+            keyhive: self.keyhive.clone(),
+            parts: self.parts.clone(),
+        }
+    }
+
     pub(crate) async fn run(&self, docs: Vec<Doc>) -> Executed {
         committed(self.exec.execute(plan(docs).await).await.unwrap())
     }
