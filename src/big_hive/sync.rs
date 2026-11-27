@@ -1,0 +1,114 @@
+//! The hive's sync backend: what `big_automata`'s two drivers run against, over the hive's
+//! database and the hive's sedimentrees.
+//!
+//! The design keeps `big_automata`'s sync unchanged (part replay, heads comparison, a pull per
+//! sedimentree, a durable outbox and held wants). This module is the hive's half of it: the
+//! backends those drivers are generic over, and nothing else. There is no new machine here.
+//!
+//! # What `big_automata` asks of a backend
+//!
+//! | Trait | Driver | Methods | Meaning |
+//! | --- | --- | --- | --- |
+//! | `driver::SyncBackend` | `PeerDriver`, one per (peer connection, backend) | `record(ObjJob) -> Settle`, `fetch(ObjJob)` | `record` is short and never waits on bytes: `Done` lets the replay cursor pass the job, `Fetch` asks for `fetch` first. A job's `add`/`remove` parts are a notification that the object changed there, never membership. |
+//! | `driver::PeerCursors` | the same driver | `read`, `write` | per (peer, backend, part) replay cursors, a small table beside the part store. Implemented by `big_automata_sqlite::SqlitePeerCursors`. |
+//! | `driver::BigSyncRpcClient` | the same driver | summaries, buckets, replay session | the transport to the peer. Implemented by `big_automata_iroh`; the tests here call the real responders in process. |
+//! | `durable_outbox::OutboxBackend` | `OutboxHandle`, one per hive | `fetch(&Job) -> Fetched`, `land(obj, version) -> bool` | `fetch` makes the want's content durable and may be long, cancel-safe (the future is dropped) and idempotent; an `Err` is a network error and the outbox tries the next provider and backs off. `land` deletes the want row if it still holds the fetched version, in a transaction the backend begins. |
+//! | `okv::OkvStore` | `OutboxHandle`, `WantsTable`, `HeldTable` | rev-stamped rows in the caller's transaction | the wants and held tables. Implemented by `big_automata_sqlite::SqliteOkv`. |
+//! | `part_store::{PartStoreWrite, PartStoreRead, PartStoreServe}` and `rev::RevSource` | the responders, the drivers' bucket walks, the group-part worker | | the part store: parts, memberships, payloads, grants. Implemented by `big_automata_sqlite::SqlitePartStore`, in the same database and the same transactions as the hive's sedimentrees, keyhive and Keyline rows. |
+//!
+//! `SqlitePartStore` is `big_automata`'s own store with `big_automata`'s semantics (the laws in
+//! `big_automata::part_store::laws` run against it), so the hive does not implement the
+//! part-store side: it opens one on its database (`SqlitePartStore::open`) and writes frontier
+//! objects and memberships through it (`executor`). A [`SqlitePartTx`] is one SQLite write
+//! transaction that also carries okv batches, which is what lets a membership, a held want's
+//! release and a recorded fetch want commit together.
+//!
+//! # What the hive adds: [`HiveSync`]
+//!
+//! One [`HiveSync`] per hive, shared by every peer connection. It owns the wants table and the
+//! held table (two okv tables of the hive's database) and is both backends.
+//!
+//! ## The notification side: [`PeerBackend`] (`SyncBackend`)
+//!
+//! A peer's replay of a part names a **frontier object**: the object whose payload is a
+//! document's published heads (`executor::Frontier`). `record` decides, in one transaction:
+//!
+//! 1. A removal-only job changes nothing: `Done`.
+//! 2. The frontier names a document through [`Documents`], which also names the document's own
+//!    object (`DocNames::object`). Membership is that object's: the frontier row joins the parts
+//!    its document's object is in (`executor::FrontierWrite::like`), so the frontier object
+//!    itself has no parts of ours until we have written one, while the document's object has
+//!    them as soon as the group-part worker has added it. The notification is a member
+//!    notification when the document is known and its object is in one of the job's `add` parts
+//!    (pending memberships count, as for `obj_states`).
+//! 3. A member notification is recorded into the **wants table** (`WantsTable::record`, law 1: in
+//!    the same transaction as the admission), keyed by the frontier object, advertised by the
+//!    peer, with the identity [`identity_of`] the payload's heads. `Done`.
+//! 4. A notification of an object we are not a member of is **held** (`HeldTable::hold`, naming
+//!    its parts) and answered `Done`: the cursor passes it and the held want waits for the
+//!    membership. It never fails (a failure would stop the part's cursor), and a membership that
+//!    lands between the check and the hold is caught by looking again after holding.
+//! 5. [`HiveSync::release_in`] is the membership source's hook. Called in the transaction that
+//!    adds `(object, part)`, it releases the held want and records its providers into the wants
+//!    table (law 19), so a crash keeps both the membership and the want or neither.
+//!
+//! `fetch` of the `SyncBackend` is never reached: `record` always settles.
+//!
+//! ## The content side: [`HiveSync`] (`OutboxBackend`)
+//!
+//! The outbox follows the wants table, picks a connected provider and calls `fetch(job)`. The
+//! hive resolves the job's frontier object to its document's sedimentree and **pulls the tree
+//! from the provider** ([`Pull`]); the pulled commits and fragments are stored by the pull
+//! itself, through subduction's `Storage` over [`SedimentreeStore`](crate::sedimentree), which
+//! minimizes them and bumps the tree's `rev` in its own transaction. Nothing here copies
+//! content: the sedimentree change feed carries the new `rev` to the Document drivers, which
+//! materialize it. The fetch answers `Fetched::Durable` (the content and the want are in the
+//! same database but not the same transaction, since subduction writes the tree), and the
+//! outbox then calls `land`, a transaction that deletes the want row if it still holds the
+//! version fetched. A crash between the two is one idempotent re-pull.
+//!
+//! A want's identity is its frontier's heads, so a newer frontier from the same peer is a new
+//! version: it cancels a pull that may have started before the heads existed, and the next pull
+//! gets them. The frontier's `rev` is the advertiser's own revision of its tree and is not part
+//! of the identity.
+//!
+//! # Subduction at the pinned fork revision
+//!
+//! A pull of one sedimentree from one peer is `Subduction::sync_with_peer(&Session, SedimentreeId,
+//! subscribe, CallTimeout)`: it sends the tree's fingerprint summary over the session's
+//! connection(s), receives the commits and fragments we lack, ingests them through the node's
+//! `Storage`, and answers `(succeeded, SyncStats, per-connection errors)`. `succeeded = false`
+//! with no errors is no connection of that session, local policy denying disclosure, or the peer
+//! answering `NotFound`/`Unauthorized`; the pull is bidirectional (the response lists what the
+//! peer wants back, which `sync_with_peer` sends). `full_sync_with_peer` does the same for every
+//! known tree and is not what a want asks for. A **session** is `(remote PeerId, local
+//! PeerId)`: the connection's remote and the principal the handshake authenticated us as, so
+//! "pull from peer P" is a pull over the session whose remote is P ([`SubductionPull`] takes a
+//! resolver from `PeerKey` to `Session`).
+//!
+//! Subduction ships its own in-process harness behind `subduction_core`'s `test_utils` feature
+//! (`test_utils::{spawn_node, dial, ChannelConn}`, `ChannelTransport::pair`, `InstantTimeout`,
+//! `TokioSpawn`, `OpenPolicy`); the tests here build their nodes with `SubductionBuilder` over
+//! the hive's `SedimentreeStore` as both `Storage` and `MinimizedTreeStore`, and connect them
+//! with `ChannelTransport`, so the real subduction pull runs over real SQLite.
+//!
+//! # Not here
+//!
+//! The Hub (which sessions exist, which peers are connected to the outbox, when to open a
+//! `PeerDriver`), the group-part worker that calls [`HiveSync::release_in`], and the registry
+//! that implements [`Documents`] are other lanes'. Content jobs (object-route events with no
+//! parts) are not served: the hive opens no object routes yet.
+//!
+//! [`SqlitePartTx`]: big_automata_sqlite::SqlitePartTx
+
+mod backend;
+mod pull;
+#[cfg(test)]
+mod tests;
+
+pub use backend::Documents;
+pub use backend::HiveSync;
+pub use backend::PeerBackend;
+pub use backend::identity_of;
+pub use pull::Pull;
+pub use pull::SubductionPull;
