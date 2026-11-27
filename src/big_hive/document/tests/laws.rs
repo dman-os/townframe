@@ -599,3 +599,36 @@ fn law_6_keys_that_arrive_during_a_hydration_wake_the_document() {
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
     assert!(sim.told_the_heads(0));
 }
+
+/// A write at heads that the live document does not hold is refused, nothing is made, and the
+/// pipeline is free for the next write.
+#[test]
+fn law_10_a_write_at_heads_the_document_does_not_hold_is_refused() {
+    let mut sim = live();
+    sim.write(0, WriteKind::AtUnheldHeads);
+    // answered at once: no encryption, no commit, no actor to replace (the rig checks that the
+    // reply is `UnknownHeads`)
+    assert_eq!(sim.unanswered(), 0);
+    assert!(sim.in_flight(0).is_empty());
+    assert_eq!(sim.live(0), Some(keys(&[])));
+    sim.write(0, WriteKind::Normal);
+    sim.quiesce();
+    assert_eq!(sim.world.visible(0), keys(&["l2"]));
+}
+
+/// A write on the empty history is a branch: it lands beside what the document holds, and both
+/// are visible.
+#[test]
+fn law_10_a_write_at_heads_is_built_on_them_and_lands_beside_what_came_after() {
+    let mut sim = live();
+    sim.write(0, WriteKind::Normal);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    sim.write(0, WriteKind::AtOrigin);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    assert_eq!(sim.unanswered(), 0);
+    assert_eq!(sim.live(0), Some(keys(&["l1", "l2"])));
+    assert_eq!(sim.world.visible(0), keys(&["l1", "l2"]));
+    sim.quiesce();
+}

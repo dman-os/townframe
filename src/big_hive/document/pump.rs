@@ -1,6 +1,8 @@
 //! [`Document::flush`]: where queued work starts, the clock is read, and the machine's pending
 //! commands leave.
 
+use automerge::ReadDoc;
+
 use super::*;
 
 impl<O> Document<O> {
@@ -477,25 +479,56 @@ impl<O> Document<O> {
             unreachable!("a write is made on a live document");
         };
         let (bytes, out) = match work {
-            Work::Op(op) => {
-                let mut tx = live.doc.transaction();
+            Work::Op(Edit { op, at }) => {
+                let mut tx = match at {
+                    None => live.doc.transaction(),
+                    Some(heads) => {
+                        let unheld: Vec<ChangeHash> = heads
+                            .iter()
+                            .filter(|head| live.doc.get_change_meta_by_hash(head).is_none())
+                            .copied()
+                            .collect();
+                        #[cfg(test)]
+                        let ignore = self.plant == Some(Plant::WriteAtUnheldHeads);
+                        #[cfg(not(test))]
+                        let ignore = false;
+                        if !unheld.is_empty() && !ignore {
+                            return Err(Rejected::UnknownHeads(unheld));
+                        }
+                        let mut current = live.doc.get_heads();
+                        current.sort();
+                        let mut wanted = heads.clone();
+                        wanted.sort();
+                        wanted.dedup();
+                        // At the current heads a plain transaction is the same write, and
+                        // automerge answers a transaction scoped to a clock with slower reads.
+                        if wanted == current || !unheld.is_empty() {
+                            live.doc.transaction()
+                        } else {
+                            live.doc
+                                .transaction_at(PatchLog::null(), &heads)
+                                .expect("a null patch log matches any document")
+                        }
+                    }
+                };
                 // a failed closure leaves `tx` to roll itself back
                 let out = op(&mut tx).map_err(|error| Rejected::Op(error.to_string()))?;
                 let (hash, _) = tx.commit();
-                if hash.is_none() {
+                let Some(hash) = hash else {
                     return Ok(Drafted {
                         bytes: None,
                         frontier: None,
                         out: Some(out),
                     });
-                }
-                // the chunk form: automerge DEFLATEs a change over 256 bytes, and ciphertext cannot
+                };
+                // The change is looked up by the hash the commit returned: a write at heads is made
+                // under an actor automerge derives from ours, so it is not our last local change.
+                // The chunk form: automerge DEFLATEs a change over 256 bytes, and ciphertext cannot
                 // be compressed afterwards. Its hash (the commit id) covers the uncompressed form.
                 let mut change = live
                     .doc
-                    .get_last_local_change()
-                    .expect("the change just made")
-                    .clone();
+                    .get_change_by_hash(&hash)
+                    .expect("the change just made");
                 (change.bytes().into_owned(), Some(out))
             }
             Work::Change(mut change) => {

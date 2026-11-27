@@ -138,6 +138,11 @@ pub(super) enum WriteKind {
     Bad,
     /// The handle belongs to a machine that is gone.
     Stale,
+    /// Built on the empty history, a branch off the start that every change of the document is
+    /// concurrent with (law 10).
+    AtOrigin,
+    /// Built at heads that no document holds (law 10).
+    AtUnheldHeads,
 }
 
 /// A request waiting for its reply, with what the reply is checked against.
@@ -145,12 +150,11 @@ enum Waiting {
     Write {
         doc: usize,
         tag: Option<u64>,
+        /// The write names heads the document does not hold: it must be refused.
+        unheld: bool,
     },
     /// An external author's changes (none, one or a burst), adding `keys`.
-    Ingest {
-        doc: usize,
-        keys: Vec<String>,
-    },
+    Ingest { doc: usize, keys: Vec<String> },
     Read {
         doc: usize,
         must_see: BTreeSet<String>,
@@ -500,22 +504,39 @@ impl Sim {
     }
 
     /// The tag of the next write of `doc`, and the closure that writes it.
-    fn write_op(&mut self, doc: usize, kind: &WriteKind) -> (Option<u64>, WriteOp<Out>) {
+    fn write_op(&mut self, doc: usize, kind: &WriteKind) -> (Option<u64>, Edit<Out>) {
         self.next_tag[doc] += 1;
         let tag = self.next_tag[doc];
         match kind {
             WriteKind::Normal | WriteKind::Stale => (
                 Some(tag),
-                Box::new(move |tx| {
+                Edit::new(move |tx| {
                     tx.put(ROOT, format!("l{tag}"), tag as i64)?;
                     Ok(vec![format!("l{tag}")])
                 }),
             ),
-            WriteKind::Noop => (None, Box::new(|_| Ok(vec![]))),
+            WriteKind::AtOrigin => (
+                Some(tag),
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("l{tag}"), tag as i64)?;
+                    Ok(vec![format!("l{tag}")])
+                })
+                .at(vec![]),
+            ),
+            WriteKind::Noop => (None, Edit::new(|_| Ok(vec![]))),
             WriteKind::Bad => (
                 None,
                 // an insert into a map is the caller's mistake
-                Box::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![])),
+                Edit::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![])),
+            ),
+            // it would change something, if it were made
+            WriteKind::AtUnheldHeads => (
+                None,
+                Edit::new(move |tx| {
+                    tx.put(ROOT, format!("u{tag}"), tag as i64)?;
+                    Ok(vec![format!("u{tag}")])
+                })
+                .at(vec![ChangeHash([0xee; 32])]),
             ),
         }
     }
@@ -540,9 +561,10 @@ impl Sim {
                 }
             }
         };
-        let (tag, op) = self.write_op(doc, &kind);
-        let ticket = self.ticket(Waiting::Write { doc, tag });
-        self.machine(doc).doc.write(ticket, handle, op);
+        let (tag, edit) = self.write_op(doc, &kind);
+        let unheld = matches!(kind, WriteKind::AtUnheldHeads);
+        let ticket = self.ticket(Waiting::Write { doc, tag, unheld });
+        self.machine(doc).doc.write(ticket, handle, edit);
         self.flush(doc);
         ticket
     }
@@ -884,9 +906,16 @@ impl Sim {
 
     /// A machine made a change: remember which local writes had landed.
     fn made(&mut self, doc: usize, bytes: &[u8]) {
-        let hash = Change::from_bytes(bytes.to_vec()).expect("a change").hash();
-        self.built_after
-            .insert(hash, self.landed_local[doc].clone());
+        let change = Change::from_bytes(bytes.to_vec()).expect("a change");
+        // A change with no dependencies was written on the empty history (`WriteKind::AtOrigin`)
+        // and is built on nothing by design (law 10). A write at the current heads of a document
+        // that has landed writes always depends on them, so this exempts no ordinary write.
+        let must = if change.deps().is_empty() {
+            BTreeSet::new()
+        } else {
+            self.landed_local[doc].clone()
+        };
+        self.built_after.insert(change.hash(), must);
     }
 
     fn prepared(&mut self, doc: usize, plan: PlanId, result: Result<PlanPrepared<Out>, Rejected>) {

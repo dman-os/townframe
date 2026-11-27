@@ -62,6 +62,7 @@ use crate::coordinator;
 use crate::coordinator::Coordinator;
 use crate::document;
 use crate::document::Document;
+use crate::document::Edit;
 use crate::document::EncryptedChange;
 use crate::document::Landed;
 use crate::document::Outcome;
@@ -666,7 +667,7 @@ impl Sim {
     pub(super) fn plan_work(&mut self) -> Work<Out> {
         self.next_key += 1;
         let key = format!("l{}", self.next_key);
-        Work::Op(Box::new(move |tx| {
+        Work::Op(Edit::new(move |tx| {
             tx.put(ROOT, key, 0_i64)?;
             Ok(0)
         }))
