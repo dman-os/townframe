@@ -664,11 +664,21 @@ impl Cipher for FakeCipher {
         let withheld_commits = self.withheld_commits.lock().unwrap().clone();
         let mut opened = Vec::with_capacity(sealed.len());
         for sealed in sealed {
+            // a write's rotation is a CGKA operation this instance holds only once the
+            // preparation is applied; until then keyhive cannot derive the root secret the
+            // content was encrypted under, even once the commit that carries it landed
+            let rotation_pending = self
+                .strict
+                .lock()
+                .unwrap()
+                .outstanding
+                .values()
+                .any(|held| held.doc == doc && held.head == sealed.head && held.rotates);
             // a blob the cipher did not make is ciphertext keyhive rejects
             let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
                 return Err(Refused);
             };
-            if withheld || withheld_commits.contains(&sealed.head) {
+            if withheld || rotation_pending || withheld_commits.contains(&sealed.head) {
                 opened.push(Opened::NoKey);
                 continue;
             }
