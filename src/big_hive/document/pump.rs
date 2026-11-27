@@ -452,12 +452,14 @@ impl<O> Document<O> {
                         out: Some(out),
                     });
                 }
-                let change = live
+                // the chunk form: automerge DEFLATEs a change over 256 bytes, and ciphertext cannot
+                // be compressed afterwards. Its hash (the commit id) covers the uncompressed form.
+                let mut change = live
                     .doc
                     .get_last_local_change()
                     .expect("the change just made")
-                    ;
-                (change.raw_bytes().to_vec(), Some(out))
+                    .clone();
+                (change.bytes().into_owned(), Some(out))
             }
             Work::Changes(changes) => {
                 let new: Vec<Change> = changes

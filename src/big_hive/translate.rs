@@ -221,7 +221,7 @@ pub(crate) async fn encrypt<C: Cipher>(
     doc: DocId,
     change: Vec<u8>,
 ) -> Outcome<(EncryptedChange, Box<Extras>)> {
-    let change = Change::from_bytes(change).expect("the machine hands over a change it made");
+    let mut change = Change::from_bytes(change).expect("the machine hands over a change it made");
     let head = CommitId::new(change.hash().0);
     // The change's own dependencies, not the tree's heads: the heads include commits the
     // document holds unapplied (no key yet, or pending in the machine), which this change does not
@@ -242,7 +242,7 @@ pub(crate) async fn encrypt<C: Cipher>(
     let plain = Plain {
         head,
         parents: parents.clone(),
-        bytes: change.raw_bytes().to_vec(),
+        bytes: change.bytes().into_owned(),
     };
     match cipher.prepare_encrypt(doc, plain).await {
         Err(Refused) => Outcome::Failed,
