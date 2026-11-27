@@ -107,6 +107,17 @@ impl<D: SqliteDb> SqlitePartStore<D> {
         })
     }
 
+    /// The objects' states as `tx` sees them: its own earlier writes included, the writer held. For
+    /// a decision that must be made against what this transaction commits, such as which parts an
+    /// object joins because another object is in them.
+    pub async fn obj_states_in(
+        &self,
+        tx: &SqlitePartTx<D>,
+        objs: &[ObjKey],
+    ) -> Res<Vec<Option<ObjState>>> {
+        read::obj_states(&tx.tx, None, objs).await
+    }
+
     /// One read snapshot for the duration of `D::end_read`.
     async fn snapshot(&self) -> Res<D::Read> {
         Ok(self.db.begin_read().await?)

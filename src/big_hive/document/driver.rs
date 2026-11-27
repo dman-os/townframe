@@ -47,6 +47,22 @@
 //! take it. A commit that was opened but never applied is the only way this goes wrong, and the
 //! machine's own rule (a failed or undecided write hydrates again) is what repairs it.
 //!
+//! The set holds loose commits and fragments apart (a fragment and the commit at its head may share
+//! an id).
+//!
+//! # Fragments and items that are not what they say
+//!
+//! A tree from a remote peer holds fragments as well as loose commits. A fragment's plaintext is
+//! the automerge bundle of the changes it covers (as `big_repo` stored it), so a read returns the
+//! changes of the loose commits and the bundles of the fragments, and the machine applies the
+//! bundles first with `load_incremental`. An item that opens but is not what its kind says (a
+//! commit that is not a change, a fragment that is not a loadable bundle) is external input from
+//! a member with a key. It is skipped, never retried and never crashed on. It is warned about
+//! once, and counted once per document however often the tree is read: [`DocumentHandle::skipped_items`]
+//! is that count. A bundle whose dependencies are all absent while the document is still empty
+//! cannot start it, and is dropped from that hydration (open question: the content is not here
+//! yet, and `seen` already has it).
+//!
 //! # Encryptions waiting for their commit
 //!
 //! The machine carries an encryption's ciphertext and epoch; the rest of what the encryption
@@ -68,7 +84,7 @@
 //!
 //! # Mailboxes
 //!
-//! The input channel is unbounded, as the outbox driver's is. The machines' windows (how many
+//! The input channel is unbounded, as the outbox driver's is, until the windows are measured. The machines' windows (how many
 //! writes a document accepts, how many plans the coordinator starts) bound it in practice; sizing
 //! it from them is open (runtime doc, open question 3).
 
@@ -76,6 +92,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use automerge::ActorId;
 use automerge::Change;
@@ -106,7 +124,10 @@ use super::Ticket;
 use super::Work;
 use super::WriteOp;
 use crate::backend::Backend;
+use crate::backend::Seen;
 use crate::cipher::Cipher;
+use crate::cipher::Kind as ItemKind;
+use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::document::FrontierRow;
@@ -187,6 +208,7 @@ pub type Reports = async_channel::Sender<(DocId, u64, Report)>;
 pub struct DocumentHandle<O> {
     inputs: async_channel::Sender<Input<O>>,
     notified: broadcast::Sender<Notified>,
+    skipped: Arc<AtomicUsize>,
 }
 
 impl<O> Clone for DocumentHandle<O> {
@@ -194,6 +216,7 @@ impl<O> Clone for DocumentHandle<O> {
         Self {
             inputs: self.inputs.clone(),
             notified: self.notified.clone(),
+            skipped: Arc::clone(&self.skipped),
         }
     }
 }
@@ -214,6 +237,7 @@ impl<O> DocumentHandle<O> {
     ) -> (Self, impl Future<Output = ()> + use<B, C, O>) {
         let (inputs, receiver) = async_channel::unbounded();
         let (notified, _) = broadcast::channel(config.notifications);
+        let skipped = Arc::new(AtomicUsize::new(0));
         let driver = Driver {
             doc,
             generation: start.generation,
@@ -225,6 +249,8 @@ impl<O> DocumentHandle<O> {
             cancelled: BTreeSet::new(),
             encryptions: BTreeMap::new(),
             seen: Arc::default(),
+            skipped: BTreeSet::new(),
+            skipped_count: Arc::clone(&skipped),
             plan_heads: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_ticket: 0,
@@ -235,7 +261,14 @@ impl<O> DocumentHandle<O> {
             last_status: None,
             stopped: false,
         };
-        (Self { inputs, notified }, driver.run(receiver))
+        (
+            Self {
+                inputs,
+                notified,
+                skipped,
+            },
+            driver.run(receiver),
+        )
     }
 
     /// Hand the loop an input. The loop outlives every handle, so a closed channel is a bug.
@@ -278,6 +311,13 @@ impl<O> DocumentHandle<O> {
         answer.await.expect("the loop answers every request")
     }
 
+    /// How many of the document's stored items opened but were not what their kind says (not a
+    /// change, not a loadable bundle) and were skipped. Each such item is counted once however many
+    /// times the tree is read, and warned about once.
+    pub fn skipped_items(&self) -> usize {
+        self.skipped.load(Ordering::SeqCst)
+    }
+
     /// Be told when the live document's heads move.
     pub fn subscribe(&self) -> broadcast::Receiver<Notified> {
         self.notified.subscribe()
@@ -308,7 +348,8 @@ enum Done {
         call: CallId,
         hydrate: bool,
         outcome: Outcome<Materialized>,
-        delivered: Vec<CommitId>,
+        delivered: Vec<SealedId>,
+        skipped: Vec<SealedId>,
     },
     Encrypted {
         call: CallId,
@@ -334,7 +375,7 @@ async fn run_call<B: Backend, C: Cipher>(
     backend: Arc<B>,
     cipher: Arc<C>,
     doc: DocId,
-    seen: Arc<BTreeSet<CommitId>>,
+    seen: Arc<Seen>,
     call: CallId,
     what: Call,
 ) -> Done {
@@ -380,20 +421,20 @@ async fn read<B: Backend, C: Cipher>(
     backend: &B,
     cipher: &C,
     doc: DocId,
-    seen: Arc<BTreeSet<CommitId>>,
+    seen: Arc<Seen>,
     call: CallId,
     hydrate: bool,
 ) -> Done {
     let crate::backend::Read {
         rev,
         frontier_rev,
-        commits,
+        sealed,
     } = backend.read(doc, seen).await;
-    let heads: Vec<_> = commits.iter().map(|sealed| sealed.head).collect();
-    let opened = if commits.is_empty() {
+    let ids: Vec<_> = sealed.iter().map(crate::cipher::Sealed::id).collect();
+    let opened = if sealed.is_empty() {
         Ok(Vec::new())
     } else {
-        cipher.decrypt(doc, commits).await
+        cipher.decrypt(doc, sealed).await
     };
     match opened {
         Err(crate::cipher::Refused) => Done::Read {
@@ -401,15 +442,16 @@ async fn read<B: Backend, C: Cipher>(
             hydrate,
             outcome: Outcome::Failed,
             delivered: Vec::new(),
+            skipped: Vec::new(),
         },
         Ok(opened) => {
-            let (materialized, delivered) =
-                translate::materialize(rev, frontier_rev, &heads, opened);
+            let found = translate::materialize(rev, frontier_rev, &ids, opened);
             Done::Read {
                 call,
                 hydrate,
-                outcome: Outcome::Done(materialized),
-                delivered,
+                outcome: Outcome::Done(found.materialized),
+                delivered: found.delivered,
+                skipped: found.skipped,
             }
         }
     }
@@ -434,7 +476,10 @@ struct Driver<B, C, O> {
     /// What encryptions left for their commits, by preparation token.
     encryptions: BTreeMap<u64, Box<Extras>>,
     /// The commits given to the machine since the last hydration.
-    seen: Arc<BTreeSet<CommitId>>,
+    seen: Arc<Seen>,
+    /// Items that opened but were not what their kind says, each counted once.
+    skipped: BTreeSet<SealedId>,
+    skipped_count: Arc<AtomicUsize>,
     /// The commit id of the change a plan prepared on this document, until it is decided.
     plan_heads: BTreeMap<PlanId, CommitId>,
     tickets: BTreeMap<Ticket, Answer<O>>,
@@ -545,7 +590,10 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             Input::Prepare { plan, work } => self.machine.prepare_work(plan, work),
             Input::Apply { plan, landed } => {
                 if let Some(head) = self.plan_heads.remove(&plan) {
-                    Arc::make_mut(&mut self.seen).insert(head);
+                    Arc::make_mut(&mut self.seen).insert(SealedId {
+                        kind: ItemKind::Commit,
+                        head,
+                    });
                 }
                 self.machine.apply(plan, landed);
             }
@@ -574,12 +622,25 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 hydrate,
                 outcome,
                 delivered,
+                skipped,
             } => {
                 self.aborts.finish(&call);
+                for id in skipped {
+                    if self.skipped.insert(id) {
+                        tracing::warn!(
+                            doc = self.doc,
+                            kind = ?id.kind,
+                            head = %id.head,
+                            "a stored item opened but is not what its kind says; skipped"
+                        );
+                        self.skipped_count
+                            .store(self.skipped.len(), Ordering::SeqCst);
+                    }
+                }
                 // law 4: an outcome the machine cancelled is not one it took
                 if !self.cancelled.remove(&call) && matches!(outcome, Outcome::Done(_)) {
                     if hydrate {
-                        self.seen = Arc::new(delivered.into_iter().collect());
+                        self.seen = Arc::new(delivered.into_iter().collect::<Seen>());
                     } else {
                         Arc::make_mut(&mut self.seen).extend(delivered);
                     }
@@ -612,7 +673,10 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 self.aborts.finish(&call);
                 self.cancelled.remove(&call);
                 if let (Outcome::Done(_), Some(head)) = (&outcome, head) {
-                    Arc::make_mut(&mut self.seen).insert(head);
+                    Arc::make_mut(&mut self.seen).insert(SealedId {
+                        kind: ItemKind::Commit,
+                        head,
+                    });
                 }
                 self.machine.committed(call, outcome);
             }

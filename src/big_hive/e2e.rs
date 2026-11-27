@@ -19,6 +19,7 @@
 //! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
+mod fragments;
 mod laws;
 mod plans;
 mod writes;
@@ -54,6 +55,7 @@ use crate::backend::Backend;
 use crate::backend::CommitFailed;
 use crate::backend::Hive;
 use crate::backend::Read;
+use crate::backend::Seen;
 use crate::cipher::Cipher;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
@@ -79,6 +81,7 @@ use crate::executor::suite::cgka_chain;
 use crate::executor::suite::committed;
 use crate::executor::suite::content_key;
 use crate::executor::suite::doc_key;
+use crate::executor::suite::doc_obj;
 use crate::executor::suite::fresh_db;
 use crate::executor::suite::frontier_obj;
 use crate::executor::suite::group;
@@ -123,6 +126,18 @@ pub(crate) fn get(key: &'static str) -> ReadOp<Out> {
     })
 }
 
+/// A change a node made on a document of its own: one `key = val` put on a fresh document.
+pub(crate) fn made_change(key: &'static str, val: &'static str) -> automerge::Change {
+    let mut other = automerge::Automerge::new();
+    other
+        .transact::<_, _, automerge::AutomergeError>(|tx| {
+            tx.put(ROOT, key, val)?;
+            Ok(())
+        })
+        .expect("an author writes");
+    other.get_last_local_change().expect("it wrote").clone()
+}
+
 /// The hub's name for test document `doc` is `doc` itself.
 pub(crate) struct TestDirectory;
 
@@ -133,11 +148,8 @@ impl Directory for TestDirectory {
             tree: tree(doc),
             keyhive: doc_key(doc),
             frontier: frontier_obj(doc),
+            object: doc_obj(doc),
         }
-    }
-
-    async fn frontier_parts(&self, _doc: DocId) -> Vec<big_automata::PartKey> {
-        vec![group()]
     }
 }
 
@@ -189,7 +201,7 @@ impl Drop for CancelGuard<'_> {
 }
 
 impl Backend for Faulty {
-    async fn read(&self, doc: DocId, seen: Arc<BTreeSet<CommitId>>) -> Read {
+    async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.lock().unwrap().take();
         if let Some(gate) = gate {
@@ -239,8 +251,8 @@ pub(crate) struct FakeCipher {
     bump: Mutex<VecDeque<DocId>>,
 }
 
-const MASK: u8 = 0x5a;
-const MAGIC: &[u8] = b"FAKE";
+pub(crate) const MASK: u8 = 0x5a;
+pub(crate) const MAGIC: &[u8] = b"FAKE";
 
 impl FakeCipher {
     pub(crate) fn bump_epoch_after_next_encryption(&self, doc: DocId) {
@@ -463,6 +475,10 @@ impl World {
             .frontier(doc)
             .await
             .map_or(0, |(frontier, _)| frontier.rev);
+        // the document's own object is in the group, which its frontier joins
+        let mut join = plan(vec![]).await;
+        join.parts.add = vec![(doc_obj(doc), group())];
+        committed(self.rig.exec.execute(join).await.unwrap());
         self.generation += 1;
         let (handle, document_loop) = DocumentHandle::start(
             crate::document::driver::Config::default(),

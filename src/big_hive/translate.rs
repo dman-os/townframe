@@ -26,8 +26,10 @@
 //! - **The names** come from the [`Directory`]: the machine's [`DocId`] is the hub's, and the
 //!   store needs the sedimentree id (the tree), the keyhive document id (whose key epoch is
 //!   checked) and the frontier object's key.
-//! - **The frontier row** keeps its `if_prior_rev` and is given the group parts the frontier
-//!   object belongs to, so the executor adds its membership in the same transaction.
+//! - **The frontier row** keeps its `if_prior_rev` and names the document's own object, whose
+//!   parts the frontier joins. The parts themselves are resolved by the executor *inside* its
+//!   transaction (after the plan's own membership rows), so a membership change that lands between
+//!   translating a plan and running it is followed, not raced.
 //! - **The epoch** the content was encrypted under is carried as [`DocCommit::if_epoch`].
 //! - **The keyhive rows** of every encryption (content keys, rotations) are merged into the one
 //!   plan-wide set.
@@ -37,12 +39,15 @@
 //!
 //! # Reading back ([`materialize`])
 //!
-//! The Document machine hydrates from automerge changes. [`materialize`] turns a read of the
-//! stored commits and the boundary's answers into a [`Materialized`]: every opened commit that
-//! parses is a change; every commit whose key has not arrived is a blocked [`ContentRef`]. A
-//! commit that opens but is not an automerge change was written by a member with a key and is
-//! skipped with a warning (it is never retried, so it cannot wedge the document); author
-//! filtering at read time is the hook for refusing such writers properly.
+//! The Document machine hydrates from automerge changes and bundles. [`materialize`] turns a read
+//! of the stored commits and fragments, and the boundary's answers, into a [`Materialized`]: an
+//! opened commit that parses is a change, an opened fragment that loads is a bundle (the plaintext
+//! of a fragment is `Automerge::bundle_fragments`' output, as `big_repo` stored it), and every
+//! item whose key has not arrived is a blocked [`ContentRef`]. An item that opens but is not what
+//! its kind says was written by a member with a key and is *skipped*, never retried (so it cannot
+//! wedge the document) and never crashed on, and it is reported in [`Found::skipped`] for the
+//! driver to count; author filtering at read time is the hook for refusing such writers
+//! properly.
 //!
 //! # Laws
 //!
@@ -53,9 +58,9 @@
 
 use std::collections::BTreeSet;
 
+use automerge::Automerge;
 use automerge::Change;
 use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::rev::Rev;
 use future_form::Local;
 use keyhive_core::principal::document::id::DocumentId;
@@ -71,10 +76,12 @@ use subduction_crypto::verified_meta::VerifiedMeta;
 use crate::backend::Backend;
 use crate::backend::CommitFailed;
 use crate::cipher::Cipher;
+use crate::cipher::Kind;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
 use crate::cipher::Ref;
 use crate::cipher::Refused;
+use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::document::ContentRef;
 use crate::document::EncryptedChange;
@@ -98,16 +105,14 @@ pub struct DocNames {
     pub keyhive: DocumentId,
     /// The frontier object in the part store.
     pub frontier: ObjKey,
+    /// The document's own object in the part store. Its frontier joins the parts it is in.
+    pub object: ObjKey,
 }
 
 /// The hub's naming of its documents. Implemented by whatever owns the registry of documents.
 pub trait Directory {
     /// The store's names for `doc`.
     fn names(&self, doc: DocId) -> DocNames;
-
-    /// The group parts `doc`'s frontier object is a member of now. Read at commit time, because
-    /// the executor writes the frontier's membership with the row.
-    fn frontier_parts(&self, doc: DocId) -> impl Future<Output = Vec<PartKey>>;
 }
 
 /// What an encryption leaves for its commit, besides the ciphertext and the epoch the machines
@@ -167,15 +172,12 @@ impl<S: Signer<Local>, N: Directory> Translator<S, N> {
                 });
                 absorb(&mut keyhive, extras.rows);
             }
-            let frontier = match write.frontier {
-                None => None,
-                Some(row) => Some(FrontierWrite {
-                    obj: names.frontier,
-                    parts: self.directory.frontier_parts(write.doc).await,
-                    heads: row.heads,
-                    if_prior_rev: row.if_prior_rev,
-                }),
-            };
+            let frontier = write.frontier.map(|row| FrontierWrite {
+                obj: names.frontier,
+                like: names.object,
+                heads: row.heads,
+                if_prior_rev: row.if_prior_rev,
+            });
             docs.push(DocCommit {
                 doc: write.doc,
                 tree: names.tree,
@@ -261,45 +263,70 @@ pub(crate) fn landed(verdict: Result<Verdict, CommitFailed>) -> Outcome<Vec<(Doc
     }
 }
 
-/// The Document machine's [`Materialized`] from what a read found (`heads` are its commits' ids, in order) and the boundary's answers to it, and the
-/// ids of the commits the machine has now been given (or will never be, if they do not parse).
+/// What [`materialize`] made of a read.
+pub(crate) struct Found {
+    pub materialized: Materialized,
+    /// The items the machine has now been given, or never will be (see `skipped`): the driver does
+    /// not read them again.
+    pub delivered: Vec<SealedId>,
+    /// The items that opened but are not what their kind says (not a change, not a loadable
+    /// bundle). They are external input from a member with a key, so they are skipped, not
+    /// crashed on; the driver counts and reports them.
+    pub skipped: Vec<SealedId>,
+}
+
+/// The Document machine's [`Materialized`] from what a read found (`ids` are the items', in
+/// order) and the boundary's answers to it.
+///
+/// A commit's plaintext is one change. A fragment's is a bundle, which the machine loads with
+/// `load_incremental` (a bundle names changes outside itself, so it cannot be turned into
+/// changes here); it is checked to be loadable on a scratch document first, so a malformed one is
+/// skipped instead of crashing the machine.
 pub(crate) fn materialize(
     rev: Rev,
     frontier_rev: Rev,
-    heads: &[CommitId],
+    ids: &[SealedId],
     opened: Vec<Opened>,
-) -> (Materialized, Vec<CommitId>) {
+) -> Found {
     assert_eq!(
-        heads.len(),
+        ids.len(),
         opened.len(),
-        "the boundary answers one result per commit"
+        "the boundary answers one result per item"
     );
     let mut changes = Vec::new();
+    let mut bundles = Vec::new();
     let mut blocked = Vec::new();
     let mut delivered = Vec::new();
-    for (head, opened) in heads.iter().zip(opened) {
-        match opened {
-            Opened::NoKey => blocked.push(ContentRef(*head.as_bytes())),
-            Opened::Plain(bytes) => {
-                delivered.push(*head);
-                match Change::from_bytes(bytes) {
-                    Ok(change) => changes.push(change),
-                    Err(error) => tracing::warn!(
-                        head = %head,
-                        %error,
-                        "a commit opened but is not an automerge change; skipped"
-                    ),
+    let mut skipped = Vec::new();
+    for (id, opened) in ids.iter().zip(opened) {
+        let Opened::Plain(bytes) = opened else {
+            blocked.push(ContentRef(*id.head.as_bytes()));
+            continue;
+        };
+        delivered.push(*id);
+        match id.kind {
+            Kind::Commit => match Change::from_bytes(bytes) {
+                Ok(change) => changes.push(change),
+                Err(_) => skipped.push(*id),
+            },
+            Kind::Fragment => {
+                if Automerge::new().load_incremental(&bytes).is_ok() {
+                    bundles.push(bytes);
+                } else {
+                    skipped.push(*id);
                 }
             }
         }
     }
-    (
-        Materialized {
+    Found {
+        materialized: Materialized {
             changes,
+            bundles,
             rev,
             frontier_rev,
             blocked,
         },
         delivered,
-    )
+        skipped,
+    }
 }

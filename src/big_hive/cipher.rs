@@ -14,7 +14,7 @@
 //!   when one was due). The caller commits those rows with the commit, in one transaction.
 //! - **[`settle`](Cipher::settle)** says whether that commit landed (`applied`: keyhive applies the
 //!   preparation) or will not (dropped). Every preparation is settled exactly once.
-//! - **[`decrypt`](Cipher::decrypt)** opens a batch of stored commits of one document. A commit
+//! - **[`decrypt`](Cipher::decrypt)** opens a batch of stored commits and fragments of one document. A commit
 //!   whose key has not arrived is not an error: it comes back [`Opened::NoKey`], which is how a
 //!   Document learns that it must park.
 //!
@@ -66,19 +66,50 @@ pub struct Prepared {
     pub rows: KeyhiveRows<Ref>,
 }
 
-/// A stored commit to open.
+/// What a stored item is. A fragment and the loose commit at its head may share an id, so the
+/// kind is part of an item's identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A loose commit: its plaintext is one automerge change.
+    Commit,
+    /// A fragment: its plaintext is the automerge bundle of the changes it covers (the bytes of
+    /// `Automerge::bundle_fragments`; for a fragment of one change, that change's own bytes).
+    Fragment,
+}
+
+/// A stored item's identity: its kind and its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SealedId {
+    pub kind: Kind,
+    pub head: CommitId,
+}
+
+/// A stored item to open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
+    pub kind: Kind,
     pub head: CommitId,
+    /// A commit's causal parents, or a fragment's boundary: the predecessors whose keys the
+    /// content's envelope carries.
     pub parents: BTreeSet<CommitId>,
-    /// The stored blob, as [`Prepared::ciphertext`] made it.
+    /// The stored blob, as [`Prepared::ciphertext`] made it (for a fragment, as the fragment's
+    /// encryption made it: its nonce context differs, which is the boundary's concern).
     pub blob: Vec<u8>,
 }
 
-/// One commit, opened.
+impl Sealed {
+    pub fn id(&self) -> SealedId {
+        SealedId {
+            kind: self.kind,
+            head: self.head,
+        }
+    }
+}
+
+/// One stored item, opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
-    /// The automerge change's bytes.
+    /// The plaintext: a change's bytes for a commit, a bundle's for a fragment.
     Plain(Vec<u8>),
     /// The key for this content has not arrived.
     NoKey,

@@ -4,8 +4,8 @@
 //! and the drivers themselves hold no store.
 //!
 //! - **[`Backend::read`]** reads what a Document lacks of its tree: the tree's `rev`, the
-//!   revision its published frontier reflects, and the stored commits whose ids the caller has
-//!   not seen. It is the "reads committed commits" half of hydration; opening them is the
+//!   revision its published frontier reflects, and the stored commits and fragments the caller
+//!   has not seen. It is the "reads committed commits" half of hydration; opening them is the
 //!   [`Cipher`](crate::cipher::Cipher)'s.
 //! - **[`Backend::heads`]** is the tree's heads, which are the parents of a new commit.
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
@@ -30,8 +30,10 @@ use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 use subduction_crypto::signer::Signer;
 
+use crate::cipher::Kind;
 use crate::cipher::Ref;
 use crate::cipher::Sealed;
+use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::executor::CommitPlan;
 use crate::executor::Executor;
@@ -50,6 +52,41 @@ use crate::translate::Write;
 #[error("the commit failed")]
 pub struct CommitFailed;
 
+/// The items of a tree that a Document has been given, by kind. A fragment and the loose commit
+/// at its head may share an id, so they are kept apart.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    pub commits: BTreeSet<CommitId>,
+    pub fragments: BTreeSet<CommitId>,
+}
+
+impl Seen {
+    pub fn insert(&mut self, id: SealedId) {
+        match id.kind {
+            Kind::Commit => self.commits.insert(id.head),
+            Kind::Fragment => self.fragments.insert(id.head),
+        };
+    }
+}
+
+impl FromIterator<SealedId> for Seen {
+    fn from_iter<I: IntoIterator<Item = SealedId>>(ids: I) -> Self {
+        let mut seen = Self::default();
+        for id in ids {
+            seen.insert(id);
+        }
+        seen
+    }
+}
+
+impl Extend<SealedId> for Seen {
+    fn extend<I: IntoIterator<Item = SealedId>>(&mut self, ids: I) {
+        for id in ids {
+            self.insert(id);
+        }
+    }
+}
+
 /// What [`Backend::read`] found.
 #[derive(Debug)]
 pub struct Read {
@@ -58,15 +95,15 @@ pub struct Read {
     /// The revision the document's published frontier reflects. Read before the tree, so it can
     /// only be older than the tree, never ahead of it.
     pub frontier_rev: Rev,
-    /// The stored commits the caller had not seen.
-    pub commits: Vec<Sealed>,
+    /// The stored commits and fragments the caller had not seen.
+    pub sealed: Vec<Sealed>,
 }
 
 /// The hive's storage, as the drivers use it. No `Send` bound on the futures, as for the other
 /// drivers' backends.
 pub trait Backend {
-    /// The commits of `doc`'s tree that are not in `seen`.
-    fn read(&self, doc: DocId, seen: Arc<BTreeSet<CommitId>>) -> impl Future<Output = Read>;
+    /// The commits and fragments of `doc`'s tree that are not in `seen`.
+    fn read(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = Read>;
 
     /// The heads of `doc`'s tree: empty for a tree that does not exist yet.
     fn heads(&self, doc: DocId) -> impl Future<Output = BTreeSet<CommitId>>;
@@ -111,7 +148,7 @@ where
     S: Signer<Local>,
     N: Directory,
 {
-    async fn read(&self, doc: DocId, seen: Arc<BTreeSet<CommitId>>) -> Read {
+    async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         let names = self.translator.names(doc);
         let frontier_rev = self
             .parts
@@ -123,27 +160,25 @@ where
             .map_or(0, |(payload, _)| Frontier::from_payload(&payload).rev);
         let unseen = self
             .trees
-            .unseen_commits(names.tree, &seen)
+            .unseen(names.tree, &seen.commits, &seen.fragments)
             .await
             .expect("the sedimentree store failed a read");
-        if unseen.fragments {
-            unimplemented!(
-                "hydrating a tree that holds fragments: nothing writes them yet, and the plaintext \
-                 of a fragment (a bundle of changes) is the checkpoint machine's to define"
-            );
-        }
+        let commits = unseen.commits.into_iter().map(|commit| Sealed {
+            kind: Kind::Commit,
+            head: commit.payload().head(),
+            parents: commit.payload().parents().clone(),
+            blob: commit.blob().as_slice().to_vec(),
+        });
+        let fragments = unseen.fragments.into_iter().map(|fragment| Sealed {
+            kind: Kind::Fragment,
+            head: fragment.payload().head(),
+            parents: fragment.payload().boundary().clone(),
+            blob: fragment.blob().as_slice().to_vec(),
+        });
         Read {
             rev: unseen.rev,
             frontier_rev,
-            commits: unseen
-                .commits
-                .into_iter()
-                .map(|commit| Sealed {
-                    head: commit.payload().head(),
-                    parents: commit.payload().parents().clone(),
-                    blob: commit.blob().as_slice().to_vec(),
-                })
-                .collect(),
+            sealed: commits.chain(fragments).collect(),
         }
     }
 
