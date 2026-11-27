@@ -743,3 +743,51 @@ fn law_3_serves_run_beside_encryptions() {
     sim.settle(0, 1);
     sim.quiesce();
 }
+
+#[test]
+fn law_12_a_session_holds_a_card_only_once_its_card_operation_committed() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    assert!(!sim.m.has_card(a));
+    let ticket = sim.card(0).unwrap();
+    for kind in ["lock", "begin", "run"] {
+        assert!(sim.complete_kind(kind, 0));
+    }
+    assert!(!sim.m.has_card(a), "not before the commit");
+    assert!(sim.complete_kind("commit", 0));
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert!(sim.m.has_card(a));
+    // a closed session's card is forgotten, and a reconnect starts without one
+    sim.disconnect(0);
+    assert!(!sim.m.has_card(a));
+    let b = sim.connect(0).unwrap();
+    assert!(!sim.m.has_card(b));
+    sim.quiesce();
+}
+
+#[test]
+fn law_12_a_refused_card_operation_leaves_the_session_without_one() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    let ticket = sim.card(0).unwrap();
+    for kind in ["lock", "begin"] {
+        assert!(sim.complete_kind(kind, 0));
+    }
+    assert!(sim.complete_kind("run", 1));
+    sim.complete_all("rollback");
+    sim.complete_all("reopen");
+    assert_eq!(sim.reply(ticket), Some(&Err(Refused)));
+    assert!(!sim.m.has_card(a));
+    sim.quiesce();
+}
+
+#[test]
+fn a_card_whose_session_closed_while_it_waited_is_taken_but_not_held() {
+    let mut sim = Sim::new(1, None);
+    let a = sim.connect(0).unwrap();
+    sim.locked(None);
+    sim.card(0).unwrap();
+    sim.disconnect(0);
+    sim.quiesce();
+    assert!(!sim.m.has_card(a));
+}

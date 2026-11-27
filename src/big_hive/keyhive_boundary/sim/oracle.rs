@@ -11,6 +11,8 @@ use super::*;
 /// The operation whose transaction is open.
 struct Tx {
     ticket: Option<Ticket>,
+    /// The session whose contact card the operation takes.
+    card: Option<SessionId>,
     events: Vec<(EventId, Option<SessionId>)>,
     prekeys: usize,
 }
@@ -53,6 +55,8 @@ pub(super) struct Oracle {
     /// Sessions that were connected when an event committed and still owe an answer for it.
     owed: BTreeSet<(SessionId, EventId)>,
     committed_tickets: BTreeSet<Ticket>,
+    /// Sessions whose contact card committed while they were open (law 12).
+    cards: BTreeSet<SessionId>,
 }
 
 impl Oracle {
@@ -83,7 +87,13 @@ impl Oracle {
             delivered: BTreeSet::new(),
             owed: BTreeSet::new(),
             committed_tickets: BTreeSet::new(),
+            cards: BTreeSet::new(),
         }
+    }
+
+    /// Whether the session's contact card committed while it was open.
+    pub fn has_card(&self, session: SessionId) -> bool {
+        self.cards.contains(&session)
     }
 
     pub fn level(&self) -> usize {
@@ -104,6 +114,7 @@ impl Oracle {
 
     pub fn session_closed(&mut self, session: SessionId) {
         self.connected.remove(&session);
+        self.cards.remove(&session);
         self.owed.retain(|(s, _)| *s != session);
     }
 
@@ -280,8 +291,11 @@ impl Oracle {
                 granted.contains(event),
                 "session {session} is told of event {event}, which Keyline did not grant it (law 4)"
             );
+            let source = self.source.get(event).unwrap_or_else(|| {
+                panic!("event {event} is told though no commit made it durable (law 1)")
+            });
             assert!(
-                self.source[event] != Some(session),
+                *source != Some(session),
                 "event {event} is sent back to its source, session {session} (law 4)"
             );
             assert!(
@@ -351,13 +365,20 @@ impl Oracle {
     pub fn began(&mut self, _ended: &Ended<()>) {
         self.tx = Some(Tx {
             ticket: None,
+            card: None,
             events: vec![],
             prekeys: self.level,
         });
         self.ran_ok = false;
     }
 
-    pub fn ran(&mut self, ticket: Option<Ticket>, refill: bool, ended: &Ended<Report>) {
+    pub fn ran(
+        &mut self,
+        ticket: Option<Ticket>,
+        card: Option<SessionId>,
+        refill: bool,
+        ended: &Ended<Report>,
+    ) {
         match ended {
             Ended::Done(report) => {
                 // keyhive's memory holds the operation now, and the database does not yet
@@ -372,6 +393,7 @@ impl Oracle {
                 }
                 self.tx = Some(Tx {
                     ticket,
+                    card,
                     events: report.events.clone(),
                     prekeys: report.prekeys,
                 });
@@ -391,6 +413,11 @@ impl Oracle {
             self.level = tx.prekeys;
             if let Some(ticket) = tx.ticket {
                 self.committed_tickets.insert(ticket);
+            }
+            if let Some(session) = tx.card
+                && self.connected.contains(&session)
+            {
+                self.cards.insert(session);
             }
             self.commit_events(tx.events);
         }

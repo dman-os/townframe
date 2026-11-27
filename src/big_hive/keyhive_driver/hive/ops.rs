@@ -1,0 +1,368 @@
+//! The keyhive operations a run performs and the reads a serve makes, as functions of the keyhive
+//! instance alone: they hold no state of their own and know nothing of transactions, locks or
+//! names. [`Hive`](super::Hive) calls them under the right lock and writes what keyhive reports.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use beekem::operation::CgkaChange;
+use beekem::operation::CgkaOperation;
+use future_form::Sendable;
+use keyhive_core::contact_card::ContactCard;
+use keyhive_core::event::Event;
+use keyhive_core::event::static_event::StaticEvent;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_crypto::digest::Digest;
+use keyhive_crypto::identifier::Identifier;
+use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyline::delegation::Delegation;
+use sqlite_rs::SqliteDb;
+use subduction_keyhive::access::KeyhiveAccess;
+
+use super::Fail;
+use super::Kh;
+use super::Membership;
+use super::Ref;
+use super::codec;
+use super::fault;
+use super::hydrate_fault;
+use super::read_fault;
+use crate::coordinator::DocId;
+use crate::keyhive_boundary::AgentEvents;
+use crate::keyhive_boundary::LockedOp;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
+use crate::keyhive_boundary::SessionId;
+
+pub(super) async fn membership<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    change: Membership,
+) -> Result<(), Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    use keyhive_core::principal::document::AddMemberError;
+    use keyhive_core::principal::group::RevokeMemberError;
+    let (Membership::Add { who, resource, .. } | Membership::Revoke { who, resource, .. }) = change;
+    // A keyhive opened from the store holds neither the prekeys of the individual it is about
+    // to add nor the document it changes, until told to load them.
+    keyhive
+        .hydrate_individuals(&[IndividualId::from(who)])
+        .await
+        .map_err(hydrate_fault)?;
+    if let MemberedId::DocumentId(doc) = resource {
+        keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+    }
+    match change {
+        Membership::Add { who, resource, can } => keyhive
+            .add_member(who, resource, can)
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                AddMemberError::Hydrate(error) => hydrate_fault(error),
+                AddMemberError::KeylineStorage(error) => fault(error),
+                _ => Fail::Refused,
+            }),
+        Membership::Revoke {
+            who,
+            resource,
+            retain_others,
+        } => keyhive
+            .revoke_member(who, retain_others, resource)
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                RevokeMemberError::Hydrate(error) => hydrate_fault(error),
+                RevokeMemberError::KeylineStorage(error) => fault(error),
+                _ => Fail::Refused,
+            }),
+    }
+}
+
+/// Take a peer's contact card: keyhive registers the individual (or merges the prekey
+/// operation into the one it holds) and announces the operation, which the run then writes
+/// like any prekey operation. The card's signature was checked when it was decoded; keyhive
+/// refuses one that conflicts with what it holds.
+pub(super) async fn receive_card<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    card: &ContactCard,
+) -> Result<(), Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    // a keyhive opened from the store does not hold the prekeys of an individual it knew
+    keyhive
+        .hydrate_individuals(&[card.id()])
+        .await
+        .map_err(hydrate_fault)?;
+    keyhive
+        .receive_contact_card(card)
+        .await
+        .map(|_| ())
+        .map_err(|_| Fail::Refused)
+}
+
+/// Hydrate what the events and the waiting ones concern, then ingest. The prekey and CGKA
+/// events that applied, those not left waiting, come back, for the caller to persist.
+/// (Certificates land in Keyline as keyhive receives them, inside the open transaction.)
+pub(super) async fn ingest<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    events: Vec<StaticEvent<Ref>>,
+) -> Result<(Vec<Event<Ref>>, HashSet<Digest<Event<Ref>>>), Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
+    let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
+    for event in &events {
+        match event {
+            StaticEvent::PrekeysExpanded(signed) => {
+                individuals.insert(IndividualId::from(signed.issuer()));
+            }
+            StaticEvent::PrekeyRotated(signed) => {
+                individuals.insert(IndividualId::from(signed.issuer()));
+            }
+            StaticEvent::CgkaOperation(signed) => {
+                let payload: CgkaOperation = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in CGKA operation decodes");
+                docs.insert(DocumentId::from(payload.doc_id));
+                individuals.insert(IndividualId::from(signed.issuer()));
+                if let CgkaChange::Add { added_id, .. } = &payload.change {
+                    individuals.insert(IndividualId::from(added_id.id()));
+                }
+            }
+            StaticEvent::Delegated(signed) => {
+                let delegation: Delegation = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in delegation decodes");
+                individuals.insert(IndividualId::from(signed.issuer()));
+                individuals.insert(IndividualId::from(delegation.audience));
+            }
+            StaticEvent::Revoked(signed) => {
+                individuals.insert(IndividualId::from(signed.issuer()));
+            }
+        }
+    }
+    // What an operation about these individuals needs is their prekeys, which a keyhive opened
+    // from the store does not hold until it is told to load them.
+    keyhive
+        .hydrate_individuals(&individuals.into_iter().collect::<Vec<_>>())
+        .await
+        .map_err(hydrate_fault)?;
+    for doc in docs {
+        keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+    }
+    let handed: Vec<(Digest<StaticEvent<Ref>>, StaticEvent<Ref>)> = events
+        .iter()
+        .map(|event| (event.digest(), event.clone()))
+        .collect();
+    let digests = handed.iter().map(|(digest, _)| digest.coerce()).collect();
+    keyhive.ingest_unsorted_static_events(events).await;
+    let waiting = keyhive.pending_event_hashes().await;
+    let mut applied = Vec::new();
+    for (digest, event) in handed {
+        if waiting.contains(&digest) {
+            continue;
+        }
+        match event {
+            StaticEvent::PrekeysExpanded(signed) => {
+                applied.push(Event::PrekeysExpanded(Arc::new(signed)));
+            }
+            StaticEvent::PrekeyRotated(signed) => {
+                applied.push(Event::PrekeyRotated(Arc::new(signed)));
+            }
+            // one that does not verify was dropped by the ingest, and is not ours to keep
+            StaticEvent::CgkaOperation(signed) => {
+                if let Ok(op) = signed.verify() {
+                    applied.push(Event::CgkaOperation(Arc::new(op)));
+                }
+            }
+            StaticEvent::Delegated(_) | StaticEvent::Revoked(_) => {}
+        }
+    }
+    Ok((applied, digests))
+}
+
+/// Serve one read of a peer's keyhive round. The reads are the ones `subduction_keyhive`'s
+/// `KeyhiveAccess` makes of a [`Keyhive`], so what a round receives is what the protocol
+/// would have read itself, and they come from the store's rows without loading any document
+/// (the machine does not track what this loads, so it must load nothing it would evict).
+/// `IsKnownAgent` is the one read the trait implementation makes by loading the agent as a
+/// document too; here a document is known by Keyline's subjects, which cover every one the
+/// store holds.
+pub(super) async fn serve<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    request: ServeRequest,
+) -> Result<Served, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let agent = |id: [u8; 32]| {
+        Identifier::from_bytes(id).expect("a served agent is an identifier the protocol decoded")
+    };
+    Ok(match request {
+        ServeRequest::TotalOps => Served::TotalOps(
+            KeyhiveAccess::<Sendable>::total_ops(keyhive)
+                .await
+                .map_err(read_fault)?,
+        ),
+        ServeRequest::PendingEventHashes => Served::PendingEventHashes(
+            KeyhiveAccess::<Sendable>::pending_event_hashes(keyhive)
+                .await
+                .map_err(read_fault)?,
+        ),
+        ServeRequest::IsKnownAgent(id) => {
+            let id = agent(id);
+            keyhive
+                .hydrate_individuals(&[IndividualId::from(id)])
+                .await
+                .map_err(hydrate_fault)?;
+            Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
+        }
+        ServeRequest::EventsForAgent { agent: id, within } => Served::EventsForAgent(
+            KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
+                .await
+                .map_err(read_fault)?,
+        ),
+        ServeRequest::EventHashesForAgent(id) => Served::EventHashesForAgent(
+            KeyhiveAccess::<Sendable>::event_hashes_for_agent(keyhive, agent(id))
+                .await
+                .map_err(read_fault)?,
+        ),
+        ServeRequest::AllAgentEvents { skip } => {
+            let index = KeyhiveAccess::<Sendable>::all_agent_events(keyhive, &skip)
+                .await
+                .map_err(read_fault)?;
+            Served::AllAgentEvents(AgentEvents {
+                events: index.events,
+                agent_hashes: index.agent_hashes,
+            })
+        }
+        ServeRequest::SignBytes(payload) => Served::SignBytes(
+            KeyhiveAccess::<Sendable>::sign_bytes(keyhive, payload)
+                .await
+                .map_err(read_fault)?,
+        ),
+        ServeRequest::ContactCard => {
+            Served::ContactCard(keyhive.get_existing_contact_card().await.to_bytes())
+        }
+    })
+}
+
+/// The documents of the CGKA operations among `events`: the ones whose key epoch the inserts
+/// bump (a trigger, so an operation already held does not count). The transaction holds the
+/// epoch as it was at the last commit until `write_events` inserts them: keyhive writes
+/// certificates into it, never CGKA operations.
+pub(super) fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTreeSet<DocumentId> {
+    events
+        .filter_map(|event| match event {
+            Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The named documents a run moved: the ones whose epoch differs after the operations were
+/// inserted, and the ones whose readers changed (that moves what this node may read of a
+/// document whether or not an operation came with it; the diff is the one the group-part rows
+/// are written from). A document keyhive learns of before it is named has no hub identity
+/// yet, is not listed, and the hub reads where it stands when it starts it.
+pub(super) fn moved_docs(
+    named: &BTreeMap<DocId, DocumentId>,
+    [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
+    [readers_before, readers_after]: [&BTreeMap<DocumentId, BTreeSet<Identifier>>; 2],
+) -> Vec<DocId> {
+    named
+        .iter()
+        .filter(|(_, doc)| {
+            epochs_before.get(*doc) != epochs_after.get(*doc)
+                || readers_before.get(*doc) != readers_after.get(*doc)
+        })
+        .map(|(doc, _)| *doc)
+        .collect()
+}
+
+/// A locked operation, decoded from the bytes the machine carried it in: both ends are this
+/// crate, so a payload that does not decode is a bug.
+pub(super) enum Operation {
+    /// A refill alone.
+    None,
+    Membership(Membership),
+    Ingest {
+        from: SessionId,
+        events: Vec<StaticEvent<Ref>>,
+    },
+    Card {
+        from: SessionId,
+        card: ContactCard,
+    },
+}
+
+impl Operation {
+    pub(super) fn decode(op: Option<LockedOp>) -> Self {
+        match op {
+            None => Self::None,
+            Some(LockedOp::Membership(bytes)) => Self::Membership(Membership::decode(&bytes)),
+            Some(LockedOp::Ingest { from, events }) => Self::Ingest {
+                from,
+                events: codec::decode_events(&events),
+            },
+            Some(LockedOp::ContactCard { from, card }) => Self::Card {
+                from,
+                card: ContactCard::from_bytes(&card)
+                    .expect("a card payload is a card the handle encoded"),
+            },
+        }
+    }
+}
+
+/// What an operation handed to keyhive that applied, and where it came from.
+pub(super) struct Applied {
+    /// The session whose events or card the operation took.
+    pub source: Option<SessionId>,
+    /// The events of an ingest that applied (to persist), and the digests of all it was handed.
+    pub handed: Vec<Event<Ref>>,
+    pub handed_digests: HashSet<Digest<Event<Ref>>>,
+}
+
+/// Run the operation against keyhive. What keyhive reports of it is the caller's to collect.
+pub(super) async fn apply<D, S, R>(keyhive: &Kh<D, S, R>, op: Operation) -> Result<Applied, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let mut applied = Applied {
+        source: None,
+        handed: Vec::new(),
+        handed_digests: HashSet::new(),
+    };
+    match op {
+        Operation::None => {}
+        Operation::Membership(change) => membership(keyhive, change).await?,
+        Operation::Ingest { from, events } => {
+            (applied.handed, applied.handed_digests) = ingest(keyhive, events).await?;
+            applied.source = Some(from);
+        }
+        Operation::Card { from, card } => {
+            receive_card(keyhive, &card).await?;
+            applied.source = Some(from);
+        }
+    }
+    Ok(applied)
+}

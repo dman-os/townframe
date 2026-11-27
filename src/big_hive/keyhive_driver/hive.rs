@@ -17,7 +17,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use beekem::operation::CgkaChange;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
 use big_automata::PartKey;
@@ -48,7 +47,6 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
 use keyhive_core::principal::individual::op::add_key::AddKeyOp;
 use keyhive_core::principal::individual::op::rotate_key::RotateKeyOp;
-use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_core::store::HydrateError;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -68,7 +66,6 @@ use sqlite_rs::SharedTx;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use subduction_keyhive::NativeKeyhiveError;
-use subduction_keyhive::access::KeyhiveAccess;
 
 use super::Ref;
 use super::codec;
@@ -77,7 +74,6 @@ use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
 use crate::executor::PartRows;
-use crate::keyhive_boundary::AgentEvents;
 use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
@@ -85,6 +81,10 @@ use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::ServeRequest;
 use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
+
+mod ops;
+use ops::Applied;
+use ops::Operation;
 
 type Kh<D, S, R> = Keyhive<
     Sendable,
@@ -597,68 +597,11 @@ where
         Ok(Decrypted::Plain(envelope.plaintext))
     }
 
-    /// Serve one read of a peer's keyhive round. The reads are the ones `subduction_keyhive`'s
-    /// `KeyhiveAccess` makes of a [`Keyhive`], so what a round receives is what the protocol
-    /// would have read itself, and they come from the store's rows without loading any document
-    /// (the machine does not track what this loads, so it must load nothing it would evict).
-    /// `IsKnownAgent` is the one read the trait implementation makes by loading the agent as a
-    /// document too; here a document is known by Keyline's subjects, which cover every one the
-    /// store holds.
+    /// Serve one read of a peer's keyhive round (see [`ops::serve`]), under the shared lock.
     pub(crate) async fn serve(&self, request: ServeRequest) -> Result<Served, Fail> {
         let _call = self.shared();
         self.note("serve");
-        let keyhive = self.keyhive();
-        let agent = |id: [u8; 32]| {
-            Identifier::from_bytes(id)
-                .expect("a served agent is an identifier the protocol decoded")
-        };
-        Ok(match request {
-            ServeRequest::TotalOps => Served::TotalOps(
-                KeyhiveAccess::<Sendable>::total_ops(&keyhive)
-                    .await
-                    .map_err(read_fault)?,
-            ),
-            ServeRequest::PendingEventHashes => Served::PendingEventHashes(
-                KeyhiveAccess::<Sendable>::pending_event_hashes(&keyhive)
-                    .await
-                    .map_err(read_fault)?,
-            ),
-            ServeRequest::IsKnownAgent(id) => {
-                let id = agent(id);
-                keyhive
-                    .hydrate_individuals(&[IndividualId::from(id)])
-                    .await
-                    .map_err(hydrate_fault)?;
-                Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
-            }
-            ServeRequest::EventsForAgent { agent: id, within } => Served::EventsForAgent(
-                KeyhiveAccess::<Sendable>::events_for_agent(&keyhive, agent(id), within.as_ref())
-                    .await
-                    .map_err(read_fault)?,
-            ),
-            ServeRequest::EventHashesForAgent(id) => Served::EventHashesForAgent(
-                KeyhiveAccess::<Sendable>::event_hashes_for_agent(&keyhive, agent(id))
-                    .await
-                    .map_err(read_fault)?,
-            ),
-            ServeRequest::AllAgentEvents { skip } => {
-                let index = KeyhiveAccess::<Sendable>::all_agent_events(&keyhive, &skip)
-                    .await
-                    .map_err(read_fault)?;
-                Served::AllAgentEvents(AgentEvents {
-                    events: index.events,
-                    agent_hashes: index.agent_hashes,
-                })
-            }
-            ServeRequest::SignBytes(payload) => Served::SignBytes(
-                KeyhiveAccess::<Sendable>::sign_bytes(&keyhive, payload)
-                    .await
-                    .map_err(read_fault)?,
-            ),
-            ServeRequest::ContactCard => {
-                Served::ContactCard(keyhive.get_existing_contact_card().await.to_bytes())
-            }
-        })
+        ops::serve(&self.keyhive(), request).await
     }
 
     /// Whether the instance holds `doc` loaded.
@@ -813,14 +756,7 @@ where
         let version_before = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
-        let membership = match &op {
-            Some(LockedOp::Membership(bytes)) => Some(Membership::decode(bytes)),
-            _ => None,
-        };
-        let ingest = match &op {
-            Some(LockedOp::Ingest { from, events }) => Some((*from, codec::decode_events(events))),
-            _ => None,
-        };
+        let op = Operation::decode(op);
 
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
@@ -829,31 +765,27 @@ where
         // with a new delegation whose subject already has that standing, so the subjects of what
         // the operation brings, and of the events waiting that it may release, are enough.
         let mut subjects: BTreeSet<Identifier> = BTreeSet::new();
-        if let Some(change) = membership {
-            let (Membership::Add { resource, .. } | Membership::Revoke { resource, .. }) = change;
-            subjects.insert(resource.into());
-        }
-        if let Some((_, events)) = &ingest {
-            for event in events.iter().chain(&keyhive.pending_events().await) {
-                subjects.extend(self.event_subject(event).await?);
+        match &op {
+            Operation::Membership(
+                Membership::Add { resource, .. } | Membership::Revoke { resource, .. },
+            ) => {
+                subjects.insert((*resource).into());
             }
+            Operation::Ingest { events, .. } => {
+                for event in events.iter().chain(&keyhive.pending_events().await) {
+                    subjects.extend(self.event_subject(event).await?);
+                }
+            }
+            Operation::Card { .. } | Operation::None => {}
         }
         let affected = self.affected(named, subjects).await?;
         let readers_before = self.readers(affected.iter().copied()).await?;
 
-        let mut handed: Vec<Event<Ref>> = Vec::new();
-        let mut handed_digests: HashSet<Digest<Event<Ref>>> = HashSet::new();
-        let source = match (membership, ingest) {
-            (Some(change), _) => {
-                self.membership(&keyhive, change).await?;
-                None
-            }
-            (None, Some((from, events))) => {
-                (handed, handed_digests) = self.ingest(&keyhive, events).await?;
-                Some(from)
-            }
-            (None, None) => None,
-        };
+        let Applied {
+            source,
+            handed,
+            handed_digests,
+        } = ops::apply(&keyhive, op).await?;
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
@@ -889,7 +821,7 @@ where
         // writes through it.
         let tx = self.shared.close();
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
-        let cgka_docs = Self::cgka_docs(reported.iter().chain(&handed));
+        let cgka_docs = ops::cgka_docs(reported.iter().chain(&handed));
         let (durable, epochs_before, epochs_after) = {
             let session = self.store.session(tx.executor());
             let epochs_before = self.epochs(&session, &cgka_docs).await?;
@@ -930,7 +862,7 @@ where
             tx,
             pending: pending_now,
         });
-        let moved = Self::moved_docs(
+        let moved = ops::moved_docs(
             named,
             [&epochs_before, &epochs_after],
             [&readers_before, &readers_after],
@@ -945,19 +877,6 @@ where
         ))
     }
 
-    /// The documents of the CGKA operations among `events`: the ones whose key epoch the inserts
-    /// bump (a trigger, so an operation already held does not count). The transaction holds the
-    /// epoch as it was at the last commit until `write_events` inserts them: keyhive writes
-    /// certificates into it, never CGKA operations.
-    fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTreeSet<DocumentId> {
-        events
-            .filter_map(|event| match event {
-                Event::CgkaOperation(op) => Some(DocumentId::from(op.payload().doc_id)),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The key epoch of each of `docs` as `session`'s transaction sees it.
     async fn epochs(
         &self,
@@ -969,26 +888,6 @@ where
             epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
         }
         Ok(epochs)
-    }
-
-    /// The named documents a run moved: the ones whose epoch differs after the operations were
-    /// inserted, and the ones whose readers changed (that moves what this node may read of a
-    /// document whether or not an operation came with it; the diff is the one the group-part rows
-    /// are written from). A document keyhive learns of before it is named has no hub identity
-    /// yet, is not listed, and the hub reads where it stands when it starts it.
-    fn moved_docs(
-        named: &BTreeMap<DocId, DocumentId>,
-        [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
-        [readers_before, readers_after]: [&BTreeMap<DocumentId, BTreeSet<Identifier>>; 2],
-    ) -> Vec<DocId> {
-        named
-            .iter()
-            .filter(|(_, doc)| {
-                epochs_before.get(*doc) != epochs_after.get(*doc)
-                    || readers_before.get(*doc) != readers_after.get(*doc)
-            })
-            .map(|(doc, _)| *doc)
-            .collect()
     }
 
     /// Write the prekey and CGKA operations among `events`, the ones keyhive reported and the ones
@@ -1122,128 +1021,6 @@ where
 
     fn persisted<T>(&self, read: impl FnOnce(&State<D, S, R>) -> T) -> T {
         read(&self.state.lock().expect("never held across a panic"))
-    }
-
-    async fn membership(&self, keyhive: &Kh<D, S, R>, change: Membership) -> Result<(), Fail> {
-        use keyhive_core::principal::document::AddMemberError;
-        use keyhive_core::principal::group::RevokeMemberError;
-        let (Membership::Add { who, resource, .. } | Membership::Revoke { who, resource, .. }) =
-            change;
-        // A keyhive opened from the store holds neither the prekeys of the individual it is about
-        // to add nor the document it changes, until told to load them.
-        keyhive
-            .hydrate_individuals(&[IndividualId::from(who)])
-            .await
-            .map_err(hydrate_fault)?;
-        if let MemberedId::DocumentId(doc) = resource {
-            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
-        }
-        match change {
-            Membership::Add { who, resource, can } => keyhive
-                .add_member(who, resource, can)
-                .await
-                .map(|_| ())
-                .map_err(|error| match error {
-                    AddMemberError::Hydrate(error) => hydrate_fault(error),
-                    AddMemberError::KeylineStorage(error) => fault(error),
-                    _ => Fail::Refused,
-                }),
-            Membership::Revoke {
-                who,
-                resource,
-                retain_others,
-            } => keyhive
-                .revoke_member(who, retain_others, resource)
-                .await
-                .map(|_| ())
-                .map_err(|error| match error {
-                    RevokeMemberError::Hydrate(error) => hydrate_fault(error),
-                    RevokeMemberError::KeylineStorage(error) => fault(error),
-                    _ => Fail::Refused,
-                }),
-        }
-    }
-
-    /// Hydrate what the events and the waiting ones concern, then ingest. The prekey and CGKA
-    /// events that applied, those not left waiting, come back, for the caller to persist.
-    /// (Certificates land in Keyline as keyhive receives them, inside the open transaction.)
-    async fn ingest(
-        &self,
-        keyhive: &Kh<D, S, R>,
-        events: Vec<StaticEvent<Ref>>,
-    ) -> Result<(Vec<Event<Ref>>, HashSet<Digest<Event<Ref>>>), Fail> {
-        let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
-        let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
-        for event in &events {
-            match event {
-                StaticEvent::PrekeysExpanded(signed) => {
-                    individuals.insert(IndividualId::from(signed.issuer()));
-                }
-                StaticEvent::PrekeyRotated(signed) => {
-                    individuals.insert(IndividualId::from(signed.issuer()));
-                }
-                StaticEvent::CgkaOperation(signed) => {
-                    let payload: CgkaOperation = signed
-                        .encoded()
-                        .decode()
-                        .expect("a handed-in CGKA operation decodes");
-                    docs.insert(DocumentId::from(payload.doc_id));
-                    individuals.insert(IndividualId::from(signed.issuer()));
-                    if let CgkaChange::Add { added_id, .. } = &payload.change {
-                        individuals.insert(IndividualId::from(added_id.id()));
-                    }
-                }
-                StaticEvent::Delegated(signed) => {
-                    let delegation: Delegation = signed
-                        .encoded()
-                        .decode()
-                        .expect("a handed-in delegation decodes");
-                    individuals.insert(IndividualId::from(signed.issuer()));
-                    individuals.insert(IndividualId::from(delegation.audience));
-                }
-                StaticEvent::Revoked(signed) => {
-                    individuals.insert(IndividualId::from(signed.issuer()));
-                }
-            }
-        }
-        // What an operation about these individuals needs is their prekeys, which a keyhive opened
-        // from the store does not hold until it is told to load them.
-        keyhive
-            .hydrate_individuals(&individuals.into_iter().collect::<Vec<_>>())
-            .await
-            .map_err(hydrate_fault)?;
-        for doc in docs {
-            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
-        }
-        let handed: Vec<(Digest<StaticEvent<Ref>>, StaticEvent<Ref>)> = events
-            .iter()
-            .map(|event| (event.digest(), event.clone()))
-            .collect();
-        let digests = handed.iter().map(|(digest, _)| digest.coerce()).collect();
-        keyhive.ingest_unsorted_static_events(events).await;
-        let waiting = keyhive.pending_event_hashes().await;
-        let mut applied = Vec::new();
-        for (digest, event) in handed {
-            if waiting.contains(&digest) {
-                continue;
-            }
-            match event {
-                StaticEvent::PrekeysExpanded(signed) => {
-                    applied.push(Event::PrekeysExpanded(Arc::new(signed)));
-                }
-                StaticEvent::PrekeyRotated(signed) => {
-                    applied.push(Event::PrekeyRotated(Arc::new(signed)));
-                }
-                // one that does not verify was dropped by the ingest, and is not ours to keep
-                StaticEvent::CgkaOperation(signed) => {
-                    if let Ok(op) = signed.verify() {
-                        applied.push(Event::CgkaOperation(Arc::new(op)));
-                    }
-                }
-                StaticEvent::Delegated(_) | StaticEvent::Revoked(_) => {}
-            }
-        }
-        Ok((applied, digests))
     }
 
     /// The resource a delegation or revocation concerns, as keyline will see it: a delegation's

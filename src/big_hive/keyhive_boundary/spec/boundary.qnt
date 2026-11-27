@@ -63,6 +63,13 @@ module boundary {
   // Whether a queued or running locked operation holds a serve back. false is a mutant that shows
   // `s3NoCallDuringLocked` is sensitive to it.
   const SERVE_WAITS_LOCK: bool
+  // Whether locked operations may be a peer's contact card (law 12). The model has one session,
+  // open from the start; the machine holds its card (`has_card`) once a card operation commits.
+  const CARD: bool
+  // Whether the card is recorded when its operation commits. false is a mutant that records it
+  // when the run ends, so a refused commit leaves a card the store does not hold, which
+  // `s7CardOnlyCommitted` catches.
+  const CARD_ON_COMMIT: bool
 
   pure def moved(e: int): int = if (EPOCH_WRAP > 0) (e + 1) % EPOCH_WRAP else e + 1
 
@@ -88,6 +95,11 @@ module boundary {
     // The serve slot: free, held (asked for, not issued) or out.
     srv: str,
     queued: int,
+    // The queued operation is a contact card; the operation in flight is one; the session's
+    // card is held.
+    qcard: bool,
+    acard: bool,
+    card: bool,
     act: str,
   }
   type Env = {
@@ -109,6 +121,8 @@ module boundary {
     dirty: Set[int],
     s2Land: bool,
     s2Apply: bool,
+    // Ghost: a card operation committed (the store holds the card).
+    cardLanded: bool,
   }
   type R = { m: M, env: Env, cmds: Set[Cmd] }
 
@@ -130,6 +144,9 @@ module boundary {
     dec: FREE_DEC,
     srv: "free",
     queued: 0,
+    qcard: false,
+    acard: false,
+    card: false,
     act: "none",
   }
   pure def initEnv: Env = {
@@ -145,6 +162,7 @@ module boundary {
     dirty: Set(),
     s2Land: false,
     s2Apply: false,
+    cardLanded: false,
   }
 
   // ---- the machine's policy: `policy.rs` ----
@@ -224,7 +242,8 @@ module boundary {
     val srvIssued = i._1.srv == "held" and (not(exclusivePending) or not(SERVE_WAITS_LOCK))
     val m2 = { ...i._1, srv: if (srvIssued) "out" else i._1.srv }
     val startsLocked = m2.act == "none" and m2.queued > 0 and shared(m2) == 0
-    val m3 = if (startsLocked) { ...m2, act: "locking", queued: m2.queued - 1 } else m2
+    val m3 = if (startsLocked) { ...m2, act: "locking", queued: m2.queued - 1,
+                                  qcard: false, acard: m2.qcard } else m2
     (m3, e._2.union(i._2).union(if (srvIssued) Set(cmd("Serve")) else Set())
           .union(if (startsLocked) Set(cmd("AcquireLock")) else Set()))
   }
@@ -255,6 +274,7 @@ module boundary {
     SLOTS.map(r => DOCS.map(d => { ...event("req_enc"), slot: r, doc: d })).flatten()
       .union(if (DECRYPT) DOCS.map(d => { ...event("req_dec"), doc: d }) else Set())
       .union(Set(event("req_locked")))
+      .union(if (CARD) Set(event("req_card")) else Set())
       .union(DOCS.map(d => Set("done", "fail").map(x => { ...event("hydrate"), doc: d, res: x })).flatten())
       .union(SLOTS.map(r => ANSWERS.map(x => { ...event("encrypt"), slot: r, res: x })).flatten())
       .union(if (DECRYPT) ANSWERS.map(x => { ...event("decrypt"), res: x }) else Set())
@@ -279,10 +299,12 @@ module boundary {
   pure def isEnabled(m: M, env: Env, e: Event): bool =
     if (m.trapped) {
       e.kind == "req_enc" or e.kind == "req_dec" or e.kind == "req_srv" or e.kind == "req_locked"
+        or e.kind == "req_card"
     } else if (e.kind == "req_enc") { m.enc.get(e.slot).phase == "free" }
     else if (e.kind == "req_dec") { m.dec.phase == "free" }
     else if (e.kind == "req_srv") { m.srv == "free" }
     else if (e.kind == "req_locked") { env.left > 0 and m.queued == 0 }
+    else if (e.kind == "req_card") { env.left > 0 and m.queued == 0 }
     else if (e.kind == "hydrate") { m.docs.get(e.doc) == "loading" }
     else if (e.kind == "encrypt") { m.enc.get(e.slot).phase == "encrypting" }
     else if (e.kind == "decrypt") { m.dec.phase == "out" }
@@ -332,6 +354,9 @@ module boundary {
     } else if (k == "req_srv") {
       val a = advance({ ...m, srv: "held" })
       { m: a._1, env: env, cmds: a._2 }
+    } else if (k == "req_card") {
+      val a = advance({ ...m, queued: m.queued + 1, qcard: true })
+      { m: a._1, env: { ...env, left: env.left - 1 }, cmds: a._2 }
     } else if (k == "req_locked") {
       val a = advance({ ...m, queued: m.queued + 1 })
       { m: a._1, env: { ...env, left: env.left - 1 }, cmds: a._2 }
@@ -402,6 +427,7 @@ module boundary {
       else if (e.res == "refused") rollBack(m, env)
       else {
         { m: { ...m, act: "committing",
+               card: m.card or (m.acard and not(CARD_ON_COMMIT)),
                docs: DOCS.mapBy(d => if (e.hyd.contains(d)) "loaded" else m.docs.get(d)) },
           env: { ...env, pendBump: e.bump }, cmds: Set(cmd("Commit")) }
       }
@@ -409,9 +435,10 @@ module boundary {
       if (e.res == "fail") trapped("Commit")
       else if (e.res == "refused") rollBack(m, env)
       else {
-        val a = advance({ ...m, act: "none" })
+        val a = advance({ ...m, act: "none", acard: false, card: m.card or m.acard })
         { m: a._1,
           env: { ...env,
+                 cardLanded: env.cardLanded or (GHOSTS and m.acard),
                  epoch: DOCS.mapBy(d => if (env.pendBump.contains(d)) moved(env.epoch.get(d)) else env.epoch.get(d)),
                  pendBump: Set(),
                  underiv: env.underiv.union(env.pendBump),
@@ -436,7 +463,7 @@ module boundary {
           else if (t.phase == "applyWanted") FREE_TOK
           else t
         })
-        val a = advance({ ...m, act: "none", enc: enc1, docs: DOCS.mapBy(_ => "none"),
+        val a = advance({ ...m, act: "none", acard: false, enc: enc1, docs: DOCS.mapBy(_ => "none"),
                           evictWanted: Set() })
         { m: a._1,
           env: { ...env,
@@ -601,8 +628,13 @@ module boundary {
   val s5 = s5AfterTrap
   temporal s5Forever = always(mach.trapped implies always(mach.trapped))
 
+  // S7 (law 12): the session's card is held only if a card operation committed (ghost
+  // `cardLanded`).
+  val s7CardOnlyCommitted = not(GHOSTS) or (mach.card implies envr.cardLanded)
+  val s7 = s7CardOnlyCommitted
+
   // Safety, all of the above.
-  val safety = and { s1, s2, s3, s4, s5, s6 }
+  val safety = and { s1, s2, s3, s4, s5, s6, s7 }
 
   // ---- fairness and liveness ----
 
@@ -679,7 +711,8 @@ module boundary {
 module check {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = true,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // The liveness configuration: one locked operation and one encryption slot more than it needs
@@ -687,7 +720,8 @@ module check {
 module live {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = true,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // The conformance graphs' configurations, exported by `boundary.py`: two encryptions at once
@@ -695,7 +729,8 @@ module live {
 module graph {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // Mutants: each turns off one thing the model assumes of its environment, to show the
@@ -703,25 +738,29 @@ module graph {
 module mutantNoEpochCheck {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 module mutantApplyAfterRevoke {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 module graphDecrypt {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = true,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 module mutantQueuedDoesNotBlock {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // The rotation liveness run: `live` with the ghosts, which `lastStale` needs.
@@ -729,14 +768,16 @@ module liveStale {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 module mutantRotationNeverClears {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4, ENCRYPT_WAITS_APPLY = true,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // Law 10's mutant: an encryption is issued while an apply of its document is pending or out.
@@ -745,7 +786,8 @@ module mutantEncryptBeforeApply {
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
                   ENCRYPT_WAITS_APPLY = false,
-                  SERVE = false, SERVE_WAITS_LOCK = true).*
+                  SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // Serves (law 3, law 11): a peer round's read of our keyhive is a shared-lock call of its own. `checkServe` is the
@@ -755,14 +797,16 @@ module checkServe {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
-                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 module graphServe {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
-                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // The serve liveness run: every serve is answered.
@@ -770,7 +814,8 @@ module liveServe {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
-                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true,
+                  CARD = false, CARD_ON_COMMIT = true).*
 }
 
 // Law 3's serve mutant: a serve is issued while a locked operation is queued or running.
@@ -778,5 +823,33 @@ module mutantServeDuringLocked {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
-                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = false).*
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = false,
+                  CARD = false, CARD_ON_COMMIT = true).*
+}
+
+// Contact cards (law 12): `checkCard` is the safety run with card operations and the ghosts;
+// `graphLocked` is the conformance graph of the locked operations' kinds, `locked.graph.json`.
+module checkCard {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = true, CARD_ON_COMMIT = true).*
+}
+
+module graphLocked {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = true, CARD_ON_COMMIT = true).*
+}
+
+// Law 12's mutant: the card is recorded when the run ends, not when the commit lands.
+module mutantCardBeforeCommit {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = false, SERVE_WAITS_LOCK = true,
+                  CARD = true, CARD_ON_COMMIT = false).*
 }

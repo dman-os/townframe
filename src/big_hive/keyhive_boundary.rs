@@ -51,8 +51,8 @@
 //! reads come from the store's rows through keyhive's lazy hydrate, so it issues no
 //! [`Command::Hydrate`] and loads nothing the machine would have to track.
 //!
-//! **The locked path** (exclusive lock), for membership changes and for keyhive events that
-//! arrive from a peer. In this order:
+//! **The locked path** (exclusive lock), for membership changes, for keyhive events that
+//! arrive from a peer and for a peer's contact card ([`LockedOp::ContactCard`]). In this order:
 //! 1. [`Command::AcquireLock`]: lock first, then the transaction. The reverse can deadlock
 //!    against a task that holds the lock and waits to begin.
 //! 2. [`Command::Begin`]: open the write transaction. Keyline inserts are routed into it.
@@ -69,6 +69,18 @@
 //!
 //! Locked operations run one at a time in submission order. A queued one stops new shared work
 //! from starting (so it cannot starve) and starts when the shared work in flight has settled.
+//!
+//! # Contact cards
+//!
+//! A peer's contact card (one of its prekey operations, signed) is what lets us encrypt to it and
+//! name it in a membership change, and ours is what lets it do the same for us. A keyhive round
+//! cannot complete if the peer lacks our card, because the events we send it are unusable
+//! there until it holds the prekeys they name. So **the Hub exchanges cards at session open,
+//! before the session's first keyhive round**: it asks [`ServeRequest::ContactCard`] for ours and
+//! sends it, takes the peer's with [`LockedOp::ContactCard`], and starts the round only when
+//! [`KeyhiveBoundary::has_card`] holds for the session. The machine only makes the card a locked
+//! operation like any other (its prekey operation commits with the transaction, durably) and
+//! remembers which sessions' cards committed; the Hub wiring is not here.
 //!
 //! # Hydration and eviction
 //!
@@ -156,6 +168,11 @@
 //!     asker's call, which is all the answer is routed by, and every serve gets exactly one. (A serve is
 //!     also a keyhive call for law 3: it is issued only with no locked operation queued or running,
 //!     and holds a locked operation off while out.)
+//! 12. **A session's card is held exactly when its card operation committed.**
+//!     [`KeyhiveBoundary::has_card`] is true for a session only after a
+//!     [`LockedOp::ContactCard`] from it committed while it was open: not when the run ends, and
+//!     never for a refused operation. A closed session holds none. The Hub's gate on the first round
+//!     reads it, so a card that did not land never lets a round start.
 //!
 //! # Where its neighbours come in
 //!
@@ -272,7 +289,16 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockedOp {
     Membership(Vec<u8>),
-    Ingest { from: SessionId, events: Vec<u8> },
+    Ingest {
+        from: SessionId,
+        events: Vec<u8>,
+    },
+    /// The contact card (a prekey operation in keyhive's `KH` frame) the peer on `from` sent, taken
+    /// durably. Once it commits the machine holds the session's card ([`KeyhiveBoundary::has_card`]).
+    ContactCard {
+        from: SessionId,
+        card: Vec<u8>,
+    },
 }
 
 /// A locked operation was refused by keyhive or failed to commit. Nothing changed.
@@ -417,6 +443,8 @@ pub(crate) enum Plant {
     LockWithServeInFlight,
     /// A serve's answer carries the machine's call id, not the asker's (law 11).
     ServeAnswersWrongCall,
+    /// A refused contact card is recorded all the same (law 12).
+    CardRecordedOnRefusal,
 }
 
 /// What the machine knows of a document in the keyhive instance. Absent means not loaded.
@@ -476,6 +504,8 @@ struct Active {
     op: Option<LockedOp>,
     /// The run carried the prekey refill.
     refill: bool,
+    /// The session whose contact card this operation takes, if it is one.
+    card: Option<SessionId>,
     phase: Phase,
 }
 
@@ -518,6 +548,8 @@ pub struct KeyhiveBoundary {
     refill_stamp: bool,
     refill_due: Option<Instant>,
     peers: BTreeMap<SessionId, Peer>,
+    /// The sessions whose contact card committed, while they are open (law 12).
+    cards: BTreeSet<SessionId>,
     /// Eligibility queries of sessions that closed: their answers are ignored.
     cancelled: BTreeSet<CallId>,
     pending: Vec<Command>,
@@ -546,6 +578,7 @@ impl KeyhiveBoundary {
             refill_stamp: false,
             refill_due: None,
             peers: BTreeMap::new(),
+            cards: BTreeSet::new(),
             cancelled: BTreeSet::new(),
             pending: Vec::new(),
             #[cfg(test)]
@@ -625,6 +658,13 @@ impl KeyhiveBoundary {
         });
     }
 
+    /// Whether the contact card of the peer on `session` was taken: a [`LockedOp::ContactCard`] from
+    /// it committed while it was open. The Hub starts the session's first keyhive round only once
+    /// this holds (see the module docs).
+    pub fn has_card(&self, session: SessionId) -> bool {
+        self.cards.contains(&session)
+    }
+
     /// The hub saw another process move the document's version row: whatever keyhive holds of it
     /// may be stale.
     pub fn evict(&mut self, doc: DocId) {
@@ -651,6 +691,7 @@ impl KeyhiveBoundary {
             return;
         }
         let peer = self.peers.remove(&session).expect("a connected session");
+        self.cards.remove(&session);
         if let Some((call, _)) = peer.query {
             self.cancelled.insert(call);
             self.pending.push(Command::Cancel { call });

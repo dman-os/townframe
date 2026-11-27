@@ -4,6 +4,7 @@
 
     python3 boundary.py regen          # rewrite boundary.graph.json (run inside `nix develop`)
     python3 boundary.py regen --check  # fail if the checked-in fixture is stale
+    python3 boundary.py regen graphLocked  # rewrite only that module's fixture
 
 How: `quint compile --target=tlaplus` turns the model into TLA+; TLC (bundled in Apalache's jar,
 which ships with quint) enumerates it with `VIEW <<mach, envr>>`, so a node is the machine and
@@ -27,6 +28,7 @@ GRAPHS = [
     ("graph", "boundary.graph.json", {"docs": 2, "slots": 2, "max_locked": 1, "decrypt": False}),
     ("graphDecrypt", "decrypt.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": True}),
     ("graphServe", "serve.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "serve": True}),
+    ("graphLocked", "locked.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "card": True}),
 ]
 
 
@@ -182,8 +184,11 @@ def node(m, env, config) -> str:
     dec = "free" if dec["phase"] == "free" else f"{dec['phase']}@{dec['doc']}"
     # the serve slot is part of the node only where the configuration has one
     srv = f" srv={m['srv']}" if config.get("serve") else ""
+    # the kinds of the locked operations are part of the node only where the configuration has them
+    kinds = (f" qc={int(m['qcard'])} ac={int(m['acard'])} card={int(m['card'])}"
+             if config.get("card") else "")
     digits = lambda xs: "".join(str(x) for x in xs)
-    return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec}{srv} "
+    return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec}{srv}{kinds} "
             f"q={m['queued']} act={m['act']} epoch={digits(env['epoch'])} und={digits(env['underiv'])} "
             f"left={env['left']} "
             f"bump={digits(env['pendBump'])}")
@@ -192,7 +197,7 @@ def node(m, env, config) -> str:
 
 # The fields of an event and of a command that mean something for its kind.
 EVENT_FIELDS = {
-    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_srv": (), "req_locked": (),
+    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_srv": (), "req_card": (), "req_locked": (),
     "hydrate": ("doc", "res"), "encrypt": ("slot", "res"), "decrypt": ("res",), "srv": ("res",),
     "apply": ("slot", "res"), "lock": (), "begin": ("res",), "run": ("res",),
     "commit": ("res",), "rollback": ("res",), "reopen": ("res",), "land": ("slot",),
@@ -275,7 +280,11 @@ def main():
     args = sys.argv[1:]
     if not args or args[0] != "regen":
         sys.exit(__doc__)
+    # `regen graphLocked` rewrites only the named modules' fixtures, for a model under development
+    only = [a for a in args[1:] if not a.startswith("--")]
     for module, fixture, config in GRAPHS:
+        if only and module not in only:
+            continue
         graph = build(module, config)
         text = dump(graph)
         n_edges = sum(len(row) // 3 for row in graph["edges"])

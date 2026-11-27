@@ -31,7 +31,7 @@
 //! | `DropEncrypt`, `Evict` | forget a preparation, or a document's keyhive state; no answer |
 //! | `AcquireLock` | take the exclusive lock |
 //! | `Begin` | open the write transaction and route keyhive's stores into it |
-//! | `Run` | run the operation, write what it reports |
+//! | `Run` | run the operation (a membership change, an ingest, a peer's contact card, or a refill alone), write what it reports |
 //! | `Commit`, `Rollback`, `Reopen` | end the transaction; open a new instance |
 //! | `ReleaseLock` | release the exclusive lock |
 //! | `Eligible` | ask Keyline which of a session's events its principal may see |
@@ -453,6 +453,22 @@ impl Handle {
         self.locked(LockedOp::Ingest {
             from,
             events: codec::encode_events(events),
+        })
+        .await
+    }
+
+    /// Take the contact card a peer sent, durably, under the exclusive lock and one transaction.
+    /// A session's card must be taken before its first keyhive round: a round cannot complete
+    /// if the peer lacks ours, and ours is no use to us until we hold the peer's (the Hub drives
+    /// both at session open; see the machine's docs).
+    pub async fn receive_contact_card(
+        &self,
+        from: SessionId,
+        card: &keyhive_core::contact_card::ContactCard,
+    ) -> Result<(), LockedError> {
+        self.locked(LockedOp::ContactCard {
+            from,
+            card: card.to_bytes(),
         })
         .await
     }

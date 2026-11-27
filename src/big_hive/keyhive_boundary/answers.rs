@@ -211,6 +211,11 @@ impl KeyhiveBoundary {
                 } else {
                     self.refill_restored();
                 }
+                if let Some(session) = active.card
+                    && self.peers.contains_key(&session)
+                {
+                    self.cards.insert(session);
+                }
                 self.pending.push(Command::ReleaseLock);
                 if let Some(ticket) = active.ticket {
                     self.pending.push(Command::Reply {

@@ -174,6 +174,17 @@ impl Sim {
             self.o.on_command(&command);
             self.act(command);
         }
+        // a trapped machine ignores every input while the oracle still hears the sim's answers
+        for session in self.slots.iter().flatten().filter(|_| !self.m.is_trapped()) {
+            let session = *session;
+            {
+                assert_eq!(
+                    self.m.has_card(session),
+                    self.o.has_card(session),
+                    "session {session}'s card is held exactly when its card operation committed (law 12)"
+                );
+            }
+        }
     }
 
     fn fly(&mut self, call: CallId, ask: Ask) {
@@ -278,6 +289,17 @@ impl Sim {
         self.m.locked(self.next_ticket, op);
         self.pump();
         self.next_ticket
+    }
+
+    /// The contact card of `slot's session, if it is connected.
+    pub fn card(&mut self, slot: usize) -> Option<Ticket> {
+        let from = self.slots[slot]?;
+        self.next_ticket += 1;
+        let card = self.next_ticket.to_be_bytes().to_vec();
+        self.m
+            .locked(self.next_ticket, LockedOp::ContactCard { from, card });
+        self.pump();
+        Some(self.next_ticket)
     }
 
     pub fn connect(&mut self, slot: usize) -> Option<SessionId> {
@@ -433,11 +455,13 @@ impl Sim {
             }
             Ask::Run { op, refill } => {
                 let ticket = match &op {
-                    Some(LockedOp::Membership(bytes) | LockedOp::Ingest { events: bytes, .. }) => {
-                        Some(u64::from_be_bytes(
-                            bytes.clone().try_into().expect("ticket"),
-                        ))
-                    }
+                    Some(
+                        LockedOp::Membership(bytes)
+                        | LockedOp::Ingest { events: bytes, .. }
+                        | LockedOp::ContactCard { card: bytes, .. },
+                    ) => Some(u64::from_be_bytes(
+                        bytes.clone().try_into().expect("ticket"),
+                    )),
                     None => None,
                 };
                 let ended = if refuse && !cancelled {
@@ -446,7 +470,11 @@ impl Sim {
                     let report = self.report(&op, refill);
                     ended!(Ended::Done(report))
                 };
-                self.o.ran(ticket, refill, &ended);
+                let card = match &op {
+                    Some(LockedOp::ContactCard { from, .. }) => Some(*from),
+                    _ => None,
+                };
+                self.o.ran(ticket, card, refill, &ended);
                 self.m.ran(call, ended);
             }
             Ask::Commit => {
