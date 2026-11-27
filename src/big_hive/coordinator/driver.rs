@@ -12,7 +12,7 @@
 //! - **To the Keyhive boundary**: `PrepareEncrypt` and `SettleEncrypt`, as calls on the
 //!   [`Cipher`], through the same translation as the Document driver's
 //!   ([`translate::encrypt`]).
-//! - **To storage**: `Commit` carries every document's encrypted change, and the driver runs the
+//! - **To storage**: `Commit` carries every document's encrypted batch, and the driver runs the
 //!   whole plan as one [`Backend::commit`], so its rows land together or not at all.
 //!
 //! The input channel is unbounded, as the Document driver's is, until the machines' windows are
@@ -54,7 +54,7 @@ use super::DocRows;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
 use crate::document::Draft;
-use crate::document::EncryptedChange;
+use crate::document::EncryptedBatch;
 use crate::document::Landed;
 use crate::document::Outcome;
 use crate::document::PlanPrepared;
@@ -156,14 +156,14 @@ enum Kind {
 }
 
 enum Call {
-    Encrypt { doc: DocId, change: Draft },
+    Encrypt { doc: DocId, changes: Vec<Draft> },
     Commit { writes: Vec<Write> },
 }
 
 enum Done {
     Encrypted {
         call: CallId,
-        outcome: Outcome<(EncryptedChange, Box<Extras>)>,
+        outcome: Outcome<(EncryptedBatch, Box<Extras>)>,
     },
     Committed {
         call: CallId,
@@ -183,9 +183,9 @@ async fn run_call<B: Backend, C: Cipher>(
     what: Call,
 ) -> Done {
     match what {
-        Call::Encrypt { doc, change } => Done::Encrypted {
+        Call::Encrypt { doc, changes } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*cipher, doc, change).await,
+            outcome: translate::encrypt(&*cipher, doc, changes).await,
         },
         Call::Commit { writes } => Done::Committed {
             call,
@@ -296,26 +296,26 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                         .send(doc, DocumentInput::Prepare { plan, work });
                 }
                 Command::PrepareEncrypt {
-                    call, doc, change, ..
-                } => issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, change })),
+                    call, doc, changes, ..
+                } => issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { doc, changes })),
                 Command::Commit { call, rows, .. } => {
                     let writes = rows
                         .into_iter()
                         .map(
                             |DocRows {
                                  doc,
-                                 change,
+                                 batch,
                                  frontier,
                                  if_epoch,
                              }| {
                                 let extras = self
                                     .encryptions
-                                    .get(&change.token)
+                                    .get(&batch.token)
                                     .expect("a commit names an encryption this driver holds")
                                     .clone();
                                 Write {
                                     doc,
-                                    change: Some((change, extras)),
+                                    changes: Some((batch, extras)),
                                     frontier,
                                     if_epoch,
                                 }

@@ -178,6 +178,86 @@ fn law_1_an_ingested_change_is_visible_only_once_committed() {
     assert_eq!(sim.unanswered(), 0);
 }
 
+/// A burst of `count` changes is one write: one encryption of the whole batch, one commit (one
+/// revision of the tree), one answer. Zero changes is no write at all.
+#[test]
+fn law_13_a_burst_is_one_encryption_and_one_commit_whatever_its_size() {
+    for count in [1u64, 2, 5] {
+        let mut sim = live();
+        let before = sim.world.tree_rev(0);
+        sim.ingest(0, false, count);
+        assert_eq!(
+            sim.in_flight(0),
+            ["encrypt"],
+            "{count} changes, one encryption"
+        );
+        assert!(sim.complete_kind(0, "encrypt", false));
+        assert_eq!(sim.in_flight(0), ["commit"], "{count} changes, one commit");
+        assert_eq!(sim.unanswered(), 1, "not answered before the commit");
+        assert!(sim.complete_kind(0, "commit", false));
+        assert_eq!(sim.unanswered(), 0);
+        assert!(sim.in_flight(0).is_empty());
+        assert_eq!(
+            sim.world.tree_rev(0),
+            before + 1,
+            "{count} changes landed at one revision"
+        );
+        let all: Vec<String> = (1..=count).map(|key| format!("e{key}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        assert_eq!(sim.live(0), Some(keys(&all)));
+    }
+}
+
+#[test]
+fn law_13_a_burst_of_none_makes_no_call() {
+    let mut sim = live();
+    let before = sim.world.tree_rev(0);
+    sim.ingest(0, false, 0);
+    assert!(sim.in_flight(0).is_empty());
+    assert_eq!(sim.unanswered(), 0, "answered at once");
+    assert_eq!(sim.world.tree_rev(0), before);
+}
+
+/// A failed batch lands none of it, and the burst sent again lands whole.
+#[test]
+fn law_13_a_burst_whose_commit_fails_lands_none_of_it() {
+    let mut sim = live();
+    sim.ingest(0, false, 3);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", true));
+    assert_eq!(sim.world.visible(0), keys(&[]), "no prefix landed");
+    assert!(sim.complete_kind(0, "actor", false));
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert_eq!(sim.live(0), Some(keys(&[])));
+    sim.ingest(0, true, 3);
+    assert!(sim.complete_kind(0, "encrypt", false));
+    assert!(sim.complete_kind(0, "commit", false));
+    assert_eq!(sim.world.visible(0), keys(&["e1", "e2", "e3"]));
+}
+
+/// The process dies with the batch's commit in flight: the store holds all of the burst or none
+/// of it, whichever way the transaction went, and the rig checks it after every step.
+#[test]
+fn law_13_a_crash_mid_batch_leaves_the_burst_whole_or_absent() {
+    for landed in [0, 1] {
+        let mut sim = live();
+        sim.ingest(0, false, 3);
+        assert!(sim.complete_kind(0, "encrypt", false));
+        assert_eq!(sim.in_flight(0), ["commit"]);
+        sim.crash(landed);
+        let expected = if landed == 1 {
+            keys(&["e1", "e2", "e3"])
+        } else {
+            keys(&[])
+        };
+        assert_eq!(sim.world.visible(0), expected);
+        // whatever landed, the author sending the burst again ends with all of it
+        sim.ingest(0, true, 3);
+        sim.quiesce();
+        assert_eq!(sim.world.visible(0), keys(&["e1", "e2", "e3"]));
+    }
+}
+
 /// automerge is a CRDT: remote changes are applied while a write is in flight. If the write
 /// then fails, the new document has the durable remote change and not the local one.
 #[test]

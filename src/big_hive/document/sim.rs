@@ -89,14 +89,40 @@ struct Machine {
     unsettled: BTreeSet<u64>,
 }
 
+/// One document's part of a commit in the simulated world: its changes, each with whether it
+/// landed with its fragment, and the frontier row.
+type Landing = (usize, Vec<(Change, bool)>, Option<FrontierRow>);
+
+/// The changes of a batch's ciphertexts (the simulation's cipher leaves them as they are), each
+/// with whether it landed with its fragment, in order.
+pub(super) fn parsed(
+    bytes: &[Vec<u8>],
+    fragments: impl IntoIterator<Item = bool>,
+) -> Vec<(Change, bool)> {
+    bytes
+        .iter()
+        .zip(fragments)
+        .map(|(bytes, fragment)| {
+            (
+                Change::from_bytes(bytes.clone()).expect("a change"),
+                fragment,
+            )
+        })
+        .collect()
+}
+
 /// What a call in flight asks of the driver.
 #[derive(Debug, Clone)]
 enum Ask {
     Hydrate,
     Decrypt,
-    Encrypt(Draft),
+    /// The changes of one batch, in order, each with the bundle of the fragment it heads.
+    Encrypt(Vec<Draft>),
     Commit(Plan),
-    Publish { heads: Vec<ChangeHash>, rev: Rev },
+    Publish {
+        heads: Vec<ChangeHash>,
+        rev: Rev,
+    },
     Actor,
 }
 
@@ -197,10 +223,14 @@ pub(super) struct Sim {
     /// behind the store's until it hydrates.
     undecided: BTreeMap<usize, Rev>,
     /// Commits reported failed whose transactions have not run yet.
-    zombies: Vec<(usize, Change, bool)>,
+    /// Each change a commit lost the answer of (`zombies`), with whether it landed with a fragment.
+    zombies: Vec<(usize, Vec<(Change, bool)>)>,
     /// The machines' configuration: a depth metric that makes boundaries common, so the
     /// simulation reaches them (the real metric makes one change in 256 a boundary).
     config: Config,
+    /// Every burst an external author sent, whole: a burst is all or nothing in the world
+    /// (law 14).
+    bursts: Vec<(usize, Vec<ChangeHash>)>,
     settled: BTreeSet<u64>,
     next_token: u64,
     next_actor: u64,
@@ -260,6 +290,7 @@ impl Sim {
                 depth: |id| Depth(u32::from(id.as_bytes()[0] < 32)),
                 ..Config::default()
             },
+            bursts: vec![],
             settled: BTreeSet::new(),
             next_token: 0,
             next_actor: 0,
@@ -361,14 +392,17 @@ impl Sim {
                 );
                 self.fly(doc, call, Ask::Decrypt);
             }
-            Command::PrepareEncrypt { call, change } => {
+            Command::PrepareEncrypt { call, changes } => {
                 self.check_not_held(doc);
                 assert!(
                     self.machine(doc).unsettled.is_empty(),
-                    "doc {doc}: a change is prepared before the one before it was settled"
+                    "doc {doc}: a batch is prepared before the one before it was settled"
                 );
-                self.made(doc, &change);
-                self.fly(doc, call, Ask::Encrypt(change));
+                assert!(!changes.is_empty(), "a batch has a change");
+                for change in &changes {
+                    self.made(doc, change);
+                }
+                self.fly(doc, call, Ask::Encrypt(changes));
             }
             Command::Commit { call, plan } => {
                 self.check_not_held(doc);
@@ -617,6 +651,8 @@ impl Sim {
                     (n..n + count).map(|key| format!("e{key}")).collect(),
                 );
                 self.last_ingest[doc] = Some(sent.clone());
+                self.bursts
+                    .push((doc, sent.0.iter().map(Change::hash).collect()));
                 sent
             }
         };
@@ -734,14 +770,16 @@ impl Sim {
             return;
         }
         if let (Some(now), Ask::Commit(plan)) = (undecided, &flight.ask) {
-            let change = Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
-            let fragment = plan.change.fragment.is_some();
+            let changes = parsed(
+                &plan.batch.ciphertexts,
+                plan.batch.fragments.iter().map(Option::is_some),
+            );
             if now {
                 let before = self.world.frontier_rev(doc);
-                self.land(vec![(doc, change, plan.frontier.clone(), fragment)]);
+                self.land(vec![(doc, changes, plan.frontier.clone())]);
                 self.undecided.insert(doc, before);
             } else {
-                self.zombies.push((doc, change, fragment));
+                self.zombies.push((doc, changes));
             }
             let machine = self.machines[doc]
                 .as_mut()
@@ -798,16 +836,19 @@ impl Sim {
                     Outcome::Failed
                 },
             ),
-            Ask::Encrypt(change) => {
+            Ask::Encrypt(drafts) => {
                 self.next_token += 1;
                 let token = self.next_token;
                 machine.doc.encrypted(
                     call,
-                    Outcome::Done(EncryptedChange {
+                    Outcome::Done(EncryptedBatch {
                         token,
-                        ciphertext: change.bytes,
+                        ciphertexts: drafts.iter().map(|draft| draft.bytes.clone()).collect(),
+                        fragments: drafts
+                            .into_iter()
+                            .map(|draft| draft.fragment.map(|bundle| bundle.bytes))
+                            .collect(),
                         epoch: self.world.docs[doc].epoch,
-                        fragment: change.fragment.map(|bundle| bundle.bytes),
                     }),
                 );
                 // (an answer to a call the machine dropped is ignored, and is not a preparation)
@@ -824,9 +865,14 @@ impl Sim {
                 },
             ),
             Ask::Commit(plan) => {
-                let change = Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
-                let fragment = plan.change.fragment.is_some();
-                let landed = self.land(vec![(doc, change, plan.frontier, fragment)]);
+                let landed = self.land(vec![(
+                    doc,
+                    parsed(
+                        &plan.batch.ciphertexts,
+                        plan.batch.fragments.iter().map(Option::is_some),
+                    ),
+                    plan.frontier,
+                )]);
                 self.machines[doc]
                     .as_mut()
                     .expect("a call's machine is there")
@@ -858,13 +904,17 @@ impl Sim {
 
     /// Commit changes of several documents in one transaction of the world, checking the order
     /// of the writes (law 2) as they land.
-    fn land(&mut self, batch: Vec<(usize, Change, Option<FrontierRow>, bool)>) -> Vec<Landed> {
-        for (doc, change, _, fragment) in &batch {
+    fn land(&mut self, batch: Vec<Landing>) -> Vec<Landed> {
+        for (doc, change, fragment) in batch.iter().flat_map(|(doc, changes, _)| {
+            changes
+                .iter()
+                .map(move |(change, fragment)| (doc, change, *fragment))
+        }) {
             // law 13: a boundary change lands with its fragment, in the same commit, and no other
             // does (one that lands again, an author's change sent twice, stores the same fragment
-            // row again)
+            // row again), whichever place in a burst it has
             assert_eq!(
-                *fragment,
+                fragment,
                 (self.config.depth)(CommitId::new(change.hash().0)).is_boundary(),
                 "doc {doc}: a change landed without exactly the fragment it heads (law 13)"
             );
@@ -901,7 +951,13 @@ impl Sim {
         let landed = self.world.commit(
             batch
                 .into_iter()
-                .map(|(doc, change, row, _)| (doc, change, row))
+                .map(|(doc, changes, row)| {
+                    (
+                        doc,
+                        changes.into_iter().map(|(change, _)| change).collect(),
+                        row,
+                    )
+                })
                 .collect(),
         );
         for (doc, landed) in docs.into_iter().zip(&landed) {
@@ -916,13 +972,19 @@ impl Sim {
         if self.zombies.is_empty() {
             return;
         }
-        let (doc, change, fragment) = self.zombies.remove(pick % self.zombies.len());
-        assert_eq!(
-            fragment,
-            (self.config.depth)(CommitId::new(change.hash().0)).is_boundary(),
-            "doc {doc}: a change landed without exactly the fragment it heads (law 13)"
-        );
-        let landed = self.world.commit(vec![(doc, change, None)]);
+        let (doc, changes) = self.zombies.remove(pick % self.zombies.len());
+        for (change, fragment) in &changes {
+            assert_eq!(
+                *fragment,
+                (self.config.depth)(CommitId::new(change.hash().0)).is_boundary(),
+                "doc {doc}: a change landed without exactly the fragment it heads (law 13)"
+            );
+        }
+        let landed = self.world.commit(vec![(
+            doc,
+            changes.into_iter().map(|(change, _)| change).collect(),
+            None,
+        )]);
         self.mail.push(Mail::Tree(doc, landed[0].rev));
     }
 
@@ -955,14 +1017,14 @@ impl Sim {
                 break;
             }
             if ingest.unwrap_or_else(|| self.draw(3) == 0) {
-                // (a plan carries one change of an author per document)
-                self.next_author[doc] += 1;
-                let change = self
-                    .world
-                    .author_changes(doc, self.next_author[doc], 1)
-                    .pop()
-                    .expect("one change");
-                self.machine(doc).doc.prepare_ingest(plan, change);
+                // (a plan carries one burst of an author per document, of one change or several)
+                let count = 1 + self.draw(3) as u64;
+                let n = self.next_author[doc] + 1;
+                self.next_author[doc] += count;
+                let burst = self.world.author_changes(doc, n, count);
+                self.bursts
+                    .push((doc, burst.iter().map(Change::hash).collect()));
+                self.machine(doc).doc.prepare_ingest(plan, burst);
             } else {
                 let (_, op) = self.write_op(doc, &WriteKind::Normal);
                 self.machine(doc).doc.prepare(plan, op);
@@ -1002,12 +1064,10 @@ impl Sim {
             // a refusal starts nothing
             self.check_not_held(doc);
         }
-        if let Ok(PlanPrepared {
-            change: Some(change),
-            ..
-        }) = &result
-        {
-            self.made(doc, change);
+        if let Ok(PlanPrepared { changes, .. }) = &result {
+            for change in changes {
+                self.made(doc, change);
+            }
         }
         let state = self
             .plans
@@ -1047,12 +1107,21 @@ impl Sim {
                 .iter()
                 .map(|doc| {
                     let prepared = &state.prepared[doc];
-                    let draft = prepared.change.clone().expect("a plan writes");
+                    assert!(!prepared.changes.is_empty(), "a plan writes");
                     (
                         *doc,
-                        Change::from_bytes(draft.bytes).expect("a change"),
+                        parsed(
+                            &prepared
+                                .changes
+                                .iter()
+                                .map(|draft| draft.bytes.clone())
+                                .collect::<Vec<_>>(),
+                            prepared
+                                .changes
+                                .iter()
+                                .map(|draft| draft.fragment.is_some()),
+                        ),
                         prepared.frontier.clone(),
-                        draft.fragment.is_some(),
                     )
                 })
                 .collect()
@@ -1111,14 +1180,14 @@ impl Sim {
                     {
                         continue;
                     }
-                    let change =
-                        Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
-                    batch.push((
-                        flight.doc,
-                        change,
-                        plan.frontier.clone(),
-                        plan.change.fragment.is_some(),
-                    ));
+                    let mut changes = parsed(
+                        &plan.batch.ciphertexts,
+                        plan.batch.fragments.iter().map(Option::is_some),
+                    );
+                    if self.plant == Some(Plant::PartialBurstLanding) {
+                        changes.truncate(1);
+                    }
+                    batch.push((flight.doc, changes, plan.frontier.clone()));
                 }
                 Ask::Publish { heads, rev } => publishes.push((flight.doc, heads.clone(), *rev)),
                 _ => unreachable!("filtered"),

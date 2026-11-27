@@ -7,13 +7,15 @@
 //! The trait is shaped by what a Document needs, not by what keyhive offers, so the boundary can
 //! change how it reaches keyhive without touching the drivers:
 //!
-//! - **[`prepare_encrypt`](Cipher::prepare_encrypt)** encrypts one change as the content of one
-//!   sedimentree commit and changes no keyhive memory. It answers the ciphertext, the key epoch
-//!   it was made under, the PCS update hash the stored blob is indexed by, and the keyhive rows
-//!   the commit must carry for it (the content key, and a rotation's CGKA operation and secret
-//!   when one was due). The caller commits those rows with the commit, in one transaction.
+//! - **[`prepare_encrypt`](Cipher::prepare_encrypt)** encrypts a batch of changes, each as the
+//!   content of one sedimentree commit, as ONE preparation, and changes no keyhive memory. It
+//!   answers a ciphertext and a PCS update hash (the hash the stored blob is indexed by) per
+//!   change, the key epoch the batch was made under, and the keyhive rows the commits must carry
+//!   for it (the content keys, and a rotation's CGKA operation and secret when one was due).
+//!   The caller commits those rows with the commits, in one transaction.
 //! - **[`settle`](Cipher::settle)** says whether that commit landed (`applied`: keyhive applies the
-//!   preparation) or will not (dropped). Every preparation is settled exactly once.
+//!   preparation, every change of the batch in order) or will not (dropped). Every preparation is
+//!   settled exactly once.
 //! - **[`decrypt`](Cipher::decrypt)** opens a batch of stored commits and fragments of one document. A commit
 //!   whose key has not arrived is not an error: it comes back [`Opened::NoKey`], which is how a
 //!   Document learns that it must park.
@@ -34,32 +36,37 @@
 //!
 //! **Encrypting** ([`prepare_encrypt`](Cipher::prepare_encrypt)):
 //!
-//! 1. *The bytes are one change.* [`Plain::bytes`] is exactly one automerge change in chunk form
+//! 1. *Each item's bytes are one change.* [`Plain::bytes`] is exactly one automerge change in chunk form
 //!    (`Change::bytes`, which DEFLATEs a change over 256 bytes: ciphertext cannot be compressed
 //!    afterwards, so the compression is done before). Concatenated changes are not a change and
 //!    crash a reader (`LeftoverData`). The cipher does not look inside the bytes; the fake does.
 //! 2. *`head` and `parents` are the change's own.* `head` is the change's hash and `parents` its
 //!    dependencies, because keyhive stores the content's key under `head`, and a later write finds
 //!    it by naming `head` among its predecessors.
-//! 3. *Every predecessor's key is held.* keyhive's `prepare_encrypt_content` takes each parent's
-//!    key from the keys it holds: those of content it applied, opened, or finds stored for the
-//!    document (`get_cached_content_key`, which a commit's [`KeyhiveRows::content_keys`] row
-//!    puts there). A parent whose key is not held is refused (`NoKeyForPredecessor`), which is
-//!    [`Refused`]. A key is held once the parent's commit landed (the row is stored) or it was
-//!    applied; a preparation that is only prepared holds nothing. So a change is prepared only
-//!    after its in-hive predecessors have landed: the Document machine keeps one change of a
-//!    document between preparation and settle, and the Keyhive boundary holds a document's next
-//!    preparation until the apply of the one before has ended (its law 10).
+//! 3. *Every predecessor's key is held, or is an earlier item of the batch.* keyhive's
+//!    `prepare_encrypt_content` takes each parent's key from the earlier items of the same batch
+//!    (items are prepared in order, each with the earlier ones handed to keyhive as `earlier`, so
+//!    a parent that one of them wrote is found though nothing of it is stored yet) or else from
+//!    the keys it holds: those of content it applied, opened, or finds stored for the document
+//!    (`get_cached_content_key`, which a commit's [`KeyhiveRows::content_keys`] row puts there).
+//!    A parent that is neither is refused (`NoKeyForPredecessor`), which is [`Refused`]. A
+//!    key is held once the parent's commit landed (the row is stored) or it was applied; a
+//!    preparation that is only prepared holds nothing, except for the items of its own batch. So
+//!    a batch is prepared only after the in-hive predecessors outside it have landed: the Document
+//!    machine keeps one batch of a document between preparation and settle, and the Keyhive
+//!    boundary holds a document's next preparation until the apply of the one before has ended
+//!    (its law 10). A rotation by an earlier item of the batch does not make a later one stale:
+//!    they are applied in order, as one.
 //! 4. *Preparing changes no keyhive memory*, so it can be dropped without a trace; only the
 //!    keyhive's CGKA catch-up that a write needs (replayed operations, a refreshed prekey) is
 //!    reported in the rows (`rows.cgka_ops`, `rows.key_pairs`) for the commit to carry.
 //!
 //! **4a.** *A fragment is a second encryption of the same content.* When [`Plain::fragment`] is set
-//!    the change heads a fragment, and the preparation also answers [`Prepared::fragment`]: the
+//!    the change heads a fragment, and the preparation also answers its slot of [`Prepared::fragments`]: the
 //!    bundle encrypted under the change's own application secret (same content reference, same
 //!    predecessors, hence the same key), with the change's predecessors' keys in its envelope.
 //!    Keyhive derives a block's key from its content reference and predecessors alone, so no new
-//!    key is made and no row is added; the blob is indexed by the change's PCS update hash.
+//!    key is made and no row is added; the blob is indexed by the change's PCS update hash. In a batch every item may carry a fragment, built from the live document after that item's change and encrypted under that item's own key in the batch's one call.
 //!    Encrypting under the head's key (and not under a fresh key for the fragment's boundary) is
 //!    what lets a reader who only ever sees the fragment learn the head's key, which a later
 //!    write needs to name the head as a predecessor once the head's loose commit is minimized
@@ -99,7 +106,7 @@
 //!
 //! **Decrypting** ([`decrypt`](Cipher::decrypt)):
 //!
-//! 8. *Items are stored items.* [`Sealed::blob`] is what [`Prepared::ciphertext`] made (or what
+//! 8. *Items are stored items.* [`Sealed::blob`] is what [`Prepared::ciphertexts`] made (or what
 //!    another node's keyhive made for the same document), with `head` and `parents` of its
 //!    commit. A blob that is not keyhive's encoding is [`Refused`]; a store error is a trap.
 //!    A fragment's blob is opened exactly as a commit's: it is encrypted under its head's content
@@ -138,7 +145,8 @@ pub type Ref = [u8; 32];
 #[error("keyhive refused")]
 pub struct Refused;
 
-/// One change to encrypt, as the content of the sedimentree commit `head`.
+/// One change to encrypt, as the content of the sedimentree commit `head`. In a batch, the
+/// changes are in causal order: a parent may be the head of an earlier one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plain {
     /// The commit's id (the automerge change's hash): keyhive's content reference.
@@ -155,24 +163,25 @@ pub struct Plain {
     pub fragment: Option<Vec<u8>>,
 }
 
-/// What an encryption made, not yet applied in keyhive.
+/// What an encryption of a batch made, not yet applied in keyhive.
 #[derive(Clone)]
 pub struct Prepared {
     /// Names the preparation for [`Cipher::settle`]. Unique for the boundary's lifetime.
     pub token: u64,
-    /// The encoded encrypted blob: what the commit stores.
-    pub ciphertext: Vec<u8>,
+    /// The encoded encrypted blob of each change, in order: what the commits store.
+    pub ciphertexts: Vec<Vec<u8>>,
     /// The document's key epoch the content was encrypted under. The commit is refused as stale
     /// if the document's epoch has moved.
     pub epoch: Epoch,
-    /// The hash of the PCS update the blob was encrypted under.
-    pub pcs_update_hash: [u8; 32],
-    /// The keyhive rows that go in the commit's transaction.
+    /// The hash of the PCS update each blob was encrypted under, in order.
+    pub pcs_update_hashes: Vec<[u8; 32]>,
+    /// The keyhive rows that go in the commit's transaction, for the whole batch.
     pub rows: KeyhiveRows<Ref>,
-    /// The encoded blob of [`Plain::fragment`], present exactly when the request carried one.
-    /// It is stored as the fragment headed by the change's commit, indexed by the same
-    /// [`pcs_update_hash`](Self::pcs_update_hash), and adds no row: its key is the change's.
-    pub fragment: Option<Vec<u8>>,
+    /// The encoded blob of each [`Plain::fragment`], in order: `Some` exactly where the request
+    /// carried one. It is stored as the fragment headed by that change's commit, indexed by the
+    /// same entry of [`pcs_update_hashes`](Self::pcs_update_hashes), and adds no row: its key is
+    /// the change's.
+    pub fragments: Vec<Option<Vec<u8>>>,
 }
 
 /// What a stored item is. A fragment and the loose commit at its head may share an id, so the
@@ -201,7 +210,7 @@ pub struct Sealed {
     /// A commit's causal parents, or a fragment's boundary: the predecessors whose keys the
     /// content's envelope carries.
     pub parents: BTreeSet<CommitId>,
-    /// The stored blob, as [`Prepared::ciphertext`] made it (for a fragment, as the fragment's
+    /// The stored blob, as [`Prepared::ciphertexts`] made it (for a fragment, as the fragment's
     /// encryption made it: its nonce context differs, which is the boundary's concern).
     pub blob: Vec<u8>,
 }
@@ -227,11 +236,11 @@ pub enum Opened {
 /// The Keyhive boundary, as the drivers use it. No `Send` bound on the futures, as for the other
 /// drivers' backends: the loop is `Send` exactly when the implementation's futures are.
 pub trait Cipher {
-    /// Encrypt `plain` for `doc`. Changes no keyhive memory.
+    /// Encrypt `plains` for `doc` as one preparation, in order. Changes no keyhive memory.
     fn prepare_encrypt(
         &self,
         doc: DocId,
-        plain: Plain,
+        plains: Vec<Plain>,
     ) -> impl Future<Output = Result<Prepared, Refused>>;
 
     /// The preparation `token` was committed (`applied`) or will not be. Never blocks: the

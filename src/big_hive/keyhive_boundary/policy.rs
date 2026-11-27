@@ -108,7 +108,7 @@ impl KeyhiveBoundary {
             if ready {
                 let call = self.fresh_call();
                 match request.work {
-                    Work::Encrypt(change) => {
+                    Work::Encrypt(changes) => {
                         self.tokens.insert(
                             call,
                             Token {
@@ -120,7 +120,7 @@ impl KeyhiveBoundary {
                         self.pending.push(Command::Encrypt {
                             call,
                             doc: request.doc,
-                            change,
+                            changes,
                         });
                     }
                     Work::Decrypt(payload) => {

@@ -253,7 +253,8 @@ impl Sim {
     /// An encryption of document `doc`.
     pub fn encrypt(&mut self, doc: u64) -> CallId {
         self.next_ask += 1;
-        self.m.prepare_encrypt(self.next_ask, doc, vec![1, 2, 3]);
+        self.m
+            .prepare_encrypt(self.next_ask, doc, vec![vec![1, 2, 3]]);
         self.pump();
         self.next_ask
     }
@@ -426,7 +427,7 @@ impl Sim {
                     Ended::Refused
                 } else {
                     ended!(Ended::Done(Prepared {
-                        ciphertext: vec![9],
+                        ciphertexts: vec![vec![9]],
                         events: events.clone(),
                         epoch,
                     }))

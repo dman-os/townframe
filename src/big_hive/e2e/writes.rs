@@ -23,10 +23,10 @@ async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
     let Outcome::Done((encrypted, extras)) = translate::encrypt(
         &*world.cipher,
         doc,
-        Draft {
+        vec![Draft {
             bytes: change.raw_bytes().to_vec(),
             fragment: None,
-        },
+        }],
     )
     .await
     else {
@@ -36,7 +36,7 @@ async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
         .backend
         .commit(vec![Write {
             doc,
-            change: Some((encrypted.clone(), extras)),
+            changes: Some((encrypted.clone(), extras)),
             frontier: None,
             if_epoch: Some(encrypted.epoch),
         }])
@@ -422,10 +422,10 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let Outcome::Done((encrypted, extras)) = translate::encrypt(
             &*world.cipher,
             did,
-            Draft {
+            vec![Draft {
                 bytes: change.raw_bytes().to_vec(),
                 fragment: None,
-            },
+            }],
         )
         .await
         else {
@@ -438,7 +438,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let (docs, keyhive) = translator
             .plan(vec![Write {
                 doc: did,
-                change: Some((encrypted.clone(), extras)),
+                changes: Some((encrypted.clone(), extras)),
                 frontier: Some(FrontierRow {
                     heads: vec![change.hash()],
                     if_prior_rev: 0,

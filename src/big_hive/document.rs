@@ -77,27 +77,37 @@
 //!   and waits for [`Document::apply`] or [`Document::abort`]. Nothing else is prepared or
 //!   committed on the document until then.
 //!
-//! **One change per write, and why a burst is a queue.** A write is exactly one automerge change
-//! and so exactly one sedimentree commit. A change's encryption names the changes it depends on
-//! as predecessors, and keyhive finds each predecessor's content key among the keys it has
-//! *stored*: a key exists there only once the predecessor's commit landed and keyhive applied
-//! its preparation (a preparation that is only prepared is not stored, and a change encrypted
-//! against it is refused with `NoKeyForPredecessor`). The invariant is therefore: **a change's
-//! encryption is prepared only after every in-hive predecessor's key is applied**, which the
-//! machine keeps by never having two changes of one document between preparation and apply: the
-//! pipeline is `Encrypting`, `Committing`, then the [`Command::SettleEncrypt`] that has keyhive
-//! apply the key, and only then the next change's [`Command::PrepareEncrypt`] (the machine
-//! issues it after the settle, and the Keyhive boundary holds it until that apply has ended: its
-//! law 10). Several changes of an external author arriving together ([`Document::ingest`]) are
-//! a *burst*: they wait in the queue as one item, in causal order, and each is made, encrypted
-//! and committed (one transaction each) before the next is made, the ticket being answered
-//! after the last. Batching them into one preparation instead cannot work, since the second's
-//! predecessor, the first, is not stored yet, and a rotation of the group key that the first's
-//! preparation made would leave the second's preparation stale. A failure ends the burst: the
-//! changes that landed stay landed (each is a commit of its own), the failed one and those
-//! after it, which depend on it, are dropped, and the ticket is answered with the failure. A
-//! plan carries at most one change per document for the same reason (all its encryptions are
-//! prepared before any commits).
+//! **A write is a batch of changes, prepared in order and committed once.** A closure makes
+//! exactly one automerge change. A burst of an external author's changes
+//! ([`Document::ingest`]) is every change of the author for the document, in causal order, and
+//! it is one write: all of them are applied to the live document (those the document already
+//! holds are skipped), and the batch goes to the Keyhive boundary as ONE
+//! [`Command::PrepareEncrypt`], is committed as ONE [`Command::Commit`] (one executor
+//! transaction, one revision of the tree, one sedimentree commit per change), and is applied
+//! with ONE [`Command::SettleEncrypt`]. The ticket is answered once, after that commit.
+//!
+//! What makes this possible is how keyhive prepares a change. A change's encryption names the
+//! changes it depends on as predecessors and takes each one's content key from the keys keyhive
+//! has *stored*, which a preparation that has not been applied is not; and a preparation that
+//! rotates the group key makes a second preparation made beside it stale. Keyhive's prepare
+//! therefore takes the earlier preparations of the same batch (`earlier`): a predecessor that one
+//! of them wrote gets its key from there, and the rotation of an earlier one is accounted for, so
+//! the batch applies in order without going stale. The batch is the unit the machine keeps: the
+//! invariant is **a change's encryption is prepared only after every in-hive predecessor's key is
+//! applied, or is in the same batch, earlier**. Between batches it is the old rule: the machine
+//! never has two batches of one document between preparation and apply (the pipeline is
+//! `Encrypting`, `Committing`, then the [`Command::SettleEncrypt`] that has keyhive apply the
+//! keys, and only then the next batch's [`Command::PrepareEncrypt`]; the Keyhive boundary holds
+//! it until that apply has ended: its law 10, which therefore stays as it was, a batch being one
+//! preparation to it).
+//!
+//! A burst is all or nothing. A failure at any step (the encryption, the commit) fails the whole
+//! batch: nothing was committed, the live document is thrown away with the changes in it, and
+//! the ticket is answered with the failure. (A burst used to be one commit per change, so a
+//! failure left a prefix landed; a caller that retries the burst now finds it either all there
+//! or all absent.) A plan carries a batch per document, for the same reason: the batch is
+//! prepared together, and a second batch of one document in the same plan is still not allowed,
+//! since a plan prepares all its documents before any commits.
 //!
 //! **Remote materialization** (`Remote`, inside `Live`): content other nodes committed. The
 //! Hub reports the newest tree revision it knows ([`Document::tree_changed`]); the machine asks
@@ -280,11 +290,18 @@
 //!     whose hash has a boundary depth under [`Config::depth`] is encrypted with its fragment's
 //!     bundle ([`Draft::fragment`]) and committed in the same [`Plan`], exactly once (a
 //!     re-encryption after a stale epoch repeats the same bundle, never a second one), and a
-//!     change that is not a boundary carries none. A commit that landed therefore leaves the
+//!     change that is not a boundary carries none. In a burst every change is tested alike: the
+//!     fragment of a later change is built from the document after that change, in order, so it
+//!     may cover earlier changes of the same burst. A commit that landed therefore leaves the
 //!     tree equal to the minimized sedimentree of the document's changes with their fragments,
 //!     and a reader that hydrates from the tree gets the same document. The bundle is verified
 //!     when it is built (decoded, it holds exactly the fragment's members) and a mismatch
 //!     panics: a fragment covering the wrong set would let minimization delete history.
+//! 14. **A burst is all or nothing.** The changes of one [`Document::ingest`] are committed by one
+//!     commit (every change's commit and fragment in one transaction), so after any failure,
+//!     cancellation or crash the store holds all of them or none. (A burst of one commit per
+//!     change would leave a prefix.) The machine, for its part, never answers a burst before
+//!     that one commit has landed.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -472,17 +489,18 @@ pub struct Materialized {
     pub blocked: Vec<ContentRef>,
 }
 
-/// A change after the Keyhive boundary encrypted it, not yet applied there. The machine does
-/// not look inside; `token` names the preparation for [`Command::SettleEncrypt`].
+/// The changes of one write after the Keyhive boundary encrypted them, not yet applied there: one
+/// ciphertext (and its fragment's, where it heads one) per change, in the order the changes were handed over. The machine does not look
+/// inside; `token` names the one preparation of the whole batch for [`Command::SettleEncrypt`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EncryptedChange {
+pub struct EncryptedBatch {
     pub token: u64,
-    pub ciphertext: Vec<u8>,
+    pub ciphertexts: Vec<Vec<u8>>,
     /// The document's key epoch the content was encrypted under.
     pub epoch: Epoch,
-    /// The ciphertext of the [`Draft::fragment`] bundle: present exactly when the request
-    /// carried one. It commits with the change.
-    pub fragment: Option<Vec<u8>>,
+    /// The ciphertext of each change's [`Draft::fragment`] bundle, in order: `Some` exactly where
+    /// the request carried one. Each commits with its change.
+    pub fragments: Vec<Option<Vec<u8>>>,
 }
 
 /// What a commit's transaction reports for this document's tree.
@@ -507,7 +525,7 @@ pub struct FrontierRow {
 /// and outbox rows) in one transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    pub change: EncryptedChange,
+    pub batch: EncryptedBatch,
     pub frontier: Option<FrontierRow>,
     /// The commit is refused ([`Outcome::Stale`]) if the document's epoch is no longer this.
     /// Only the plan's own documents are checked.
@@ -517,8 +535,9 @@ pub struct Plan {
 /// What the Write coordinator gets back from [`Document::prepare`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanPrepared<O> {
-    /// The change made, or `None` if nothing changed.
-    pub change: Option<Draft>,
+    /// The changes the work made, in the order they were made, each with the fragment it heads
+    /// if its hash is a boundary; empty if nothing changed.
+    pub changes: Vec<Draft>,
     pub frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest.
     pub out: Option<O>,
@@ -571,9 +590,11 @@ pub enum Command<O> {
         heads: Vec<ChangeHash>,
         rev: Rev,
     },
+    /// Encrypt the changes of one write as one preparation, in order: each is prepared with the
+    /// earlier ones as its predecessors' keys, so a change may name another of the batch.
     PrepareEncrypt {
         call: CallId,
-        change: Draft,
+        changes: Vec<Draft>,
     },
     Commit {
         call: CallId,
@@ -660,42 +681,38 @@ enum Frontier {
     },
 }
 
-/// What a write is: a caller's closure, or one change an external author built. (Several
-/// changes of an author are [`Document::ingest`]'s, which commits them one after another: see
-/// the module docs on bursts.)
+/// What a write is: a caller's closure, which makes one change, or the changes an external author
+/// built (a burst, in causal order), which are made, encrypted and committed together: see the
+/// module docs on bursts.
 pub enum Work<O> {
     Op(Edit<O>),
-    Change(Box<Change>),
+    Changes(Vec<Change>),
 }
 
 impl<O> std::fmt::Debug for Work<O> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Work::Op(_) => write!(f, "Op(..)"),
-            Work::Change(_) => write!(f, "Change(..)"),
+            Work::Changes(changes) => write!(f, "Changes({})", changes.len()),
         }
     }
 }
 
 /// A change made on the live document, waiting for its commit.
 struct Built<O> {
-    /// The change and its fragment, which an encryption that has to be repeated is made from
+    /// The changes and their fragments, which an encryption that has to be repeated is made from
     /// again.
-    draft: Draft,
+    drafts: Vec<Draft>,
     /// The frontier row the commit carries, if the document was in a state to publish.
     frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest, which has no closure.
     out: Option<O>,
-    /// The changes of the same [`Queued::Burst`] that follow this one, which the ticket still
-    /// waits on: landing this change puts them back at the front of the queue, and only the
-    /// last one answers. Empty for a closure.
-    burst: VecDeque<Change>,
 }
 
 /// What a write did to the live document.
 struct Drafted<O> {
-    /// The change to commit; `None` if nothing changed.
-    draft: Option<Draft>,
+    /// Each change to commit with its fragment, in order; empty if nothing changed.
+    drafts: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
 }
@@ -727,22 +744,8 @@ enum Writes<O> {
 }
 
 enum Queued<O> {
-    Write {
-        ticket: Ticket,
-        work: Work<O>,
-    },
-    /// An external author's changes, in causal order, of which the front one is made next. What
-    /// follows the one made goes with it into the write in flight and, once that has landed,
-    /// back to the front of the queue, so nothing is queued between the changes of a burst and
-    /// its ticket is held by exactly one place and answered once.
-    Burst {
-        ticket: Ticket,
-        changes: VecDeque<Change>,
-    },
-    Plan {
-        plan: PlanId,
-        work: Work<O>,
-    },
+    Write { ticket: Ticket, work: Work<O> },
+    Plan { plan: PlanId, work: Work<O> },
 }
 
 /// The idle deadline: armed while the machine is evictable.
@@ -808,6 +811,10 @@ pub(crate) enum Plant {
     DropFragment,
     /// A fragment's bundle is built one member short (law 13).
     ShortFragment,
+    /// The store lands only the first change of a burst when the process dies with its commit in
+    /// flight, as a commit per change would (law 14). The fault is in the simulation's store, not
+    /// the machine: it shows the law's check is live.
+    PartialBurstLanding,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.

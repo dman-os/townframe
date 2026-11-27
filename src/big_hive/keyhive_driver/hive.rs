@@ -75,6 +75,7 @@ use super::Ref;
 use super::codec;
 use super::codec::Founded;
 use super::codec::Membership;
+use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
@@ -235,9 +236,9 @@ impl MembershipListener<Sendable, Ref> for Capture {
     }
 }
 
-/// A preparation that has not settled.
+/// A preparation that has not settled: the prepared writes of one batch, in the order they apply.
 struct Preparation {
-    content: PreparedContent<Ref>,
+    contents: Vec<PreparedContent<Ref>>,
 }
 
 /// What a locked run reports to the loop.
@@ -254,13 +255,14 @@ pub(crate) struct Ran {
 }
 
 /// What an encryption leaves for the commit that carries it, beside the machine's [`Prepared`]:
-/// the keyhive rows, and the hash of the PCS update (the CGKA operation that generated the group
-/// secret the content was encrypted under), which indexes the stored blob.
+/// the keyhive rows of the whole batch, and for each change the hash of the PCS update (the CGKA
+/// operation that generated the group secret the content was encrypted under), which indexes the
+/// stored blob.
 pub(crate) struct Held {
     pub rows: KeyhiveRows<Ref>,
-    pub pcs_update_hash: [u8; 32],
-    /// The encoded blob of the fragment the change heads, if it does.
-    pub fragment: Option<Vec<u8>>,
+    pub pcs_update_hashes: Vec<[u8; 32]>,
+    /// The encoded blob of the fragment each change heads, where it heads one.
+    pub fragments: Vec<Option<Vec<u8>>>,
 }
 
 /// A decryption keyhive answered. A key that has not arrived is an answer, not a failure: it is
@@ -479,108 +481,139 @@ where
         self.keyhive().hydrate(doc).await.map_err(hydrate_fault)
     }
 
-    /// Prepare `bytes` as the content of `doc` under the content reference `head`, with
-    /// `parents` as its predecessors. The caller chooses both (they are the sedimentree commit's
-    /// id and causal parents), so a later write that names this content as a predecessor finds
-    /// the key stored for exactly that reference.
+    /// Prepare `items` (each a content reference `head`, its `parents` as predecessors, and the
+    /// bytes) as the content of `doc`, in order, as one preparation. The caller chooses the
+    /// references (they are the sedimentree commits' ids and causal parents), so a later write
+    /// that names this content as a predecessor finds the key stored for exactly that reference.
+    ///
+    /// Each item is prepared with the earlier ones handed to keyhive: nothing of the batch is
+    /// stored yet, so a parent that is an earlier item takes its key from there, and an earlier
+    /// item's rotation is accounted for so that the items apply in order without going stale.
     pub(crate) async fn encrypt(
         &self,
         token: u64,
         doc: DocumentId,
-        head: Ref,
-        parents: &[Ref],
-        bytes: &[u8],
-        fragment: Option<&[u8]>,
+        items: &[Plain],
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
         let keyhive = self.keyhive();
-        let content = keyhive
-            .prepare_encrypt_content(doc, &head, parents, bytes)
-            .await
-            .map_err(|error| match error {
-                EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                error => {
-                    tracing::warn!(?error, "keyhive refused an encryption");
-                    Fail::Refused
-                }
-            })?;
+        let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
+        for Plain {
+            head,
+            parents,
+            bytes,
+            ..
+        } in items
+        {
+            let (head, parents) = (
+                *head.as_bytes(),
+                parents
+                    .iter()
+                    .map(|parent| *parent.as_bytes())
+                    .collect::<Vec<Ref>>(),
+            );
+            let earlier: Vec<&PreparedContent<Ref>> = contents.iter().collect();
+            let content = keyhive
+                .prepare_encrypt_content(doc, &head, &parents, bytes, &earlier)
+                .await
+                .map_err(|error| match error {
+                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                    error => {
+                        tracing::warn!(?error, "keyhive refused an encryption");
+                        Fail::Refused
+                    }
+                })?;
+            contents.push(content);
+        }
         // Read here, still under the shared lock and before any row of this preparation is
         // written: the epoch is what the store holds of the document's CGKA operations, which is
         // what the memory this encryption used was built from.
         let epoch = self.epoch(doc).await?;
-        let encrypted = content.encrypted_content();
-        let ciphertext = encrypted.encode().into_bytes();
-        let fragment = fragment.map(|bundle| {
-            // The bundle is a second encryption of the same block: same reference and
-            // predecessors, so the key keyhive derived for the change is the fragment's too, and
-            // the envelope carries the same predecessors' keys, read back out of the change's
-            // own (a nonce is synthetic over the plaintext, so one key over two plaintexts is
-            // safe). A reader of the fragment alone learns the head's key from it.
-            let key = content.application_secret_key();
-            let doc_id: Identifier = doc.into();
-            let (envelope, _): (Envelope<Ref, Vec<u8>>, _) =
-                Envelope::open(encrypted, &key, doc_id)
-                    .expect("a ciphertext just made opens under its own key");
-            let ancestors: Vec<AncestorKey<Ref>> = envelope
-                .ancestors
-                .into_iter()
-                .map(|(content_ref, key)| {
-                    AncestorKey::from_trusted_storage(content_ref, doc_id, key)
-                })
-                .collect();
-            let secret = ApplicationSecret::new(
-                key,
-                encrypted.group_secret_hash,
-                encrypted.group_secret_origin_hash,
-                encrypted.content_ref,
-                encrypted.pred_refs,
-            );
-            let (sealed, _) = secret
-                .try_encrypt::<Vec<u8>>(doc_id, &ancestors, bundle)
-                .expect("the change's own predecessors are the secret's predecessors");
-            sealed.encode().into_bytes()
-        });
-        let pcs_update_hash = *encrypted.group_secret_origin_hash.raw.as_bytes();
-        let mut ops: Vec<&Verified<CgkaOperation>> = Vec::new();
-        ops.extend(content.preliminary().cgka_ops.iter().map(|op| op.as_ref()));
-        ops.extend(content.rotation().map(|(op, _)| op));
-        // The rows the commit carries for the encryption: the content key, and what the
-        // preparation issued before it (a rotation's leaf key and operation, the operations it
-        // had to catch up on).
-        let mut rows = KeyhiveRows::default();
-        rows.key_pairs
-            .extend(content.preliminary().key_pairs.iter().cloned());
-        let mut cgka: Vec<Arc<Verified<CgkaOperation>>> = content.preliminary().cgka_ops.clone();
-        if let Some((op, key_pair)) = content.rotation() {
-            rows.key_pairs.push(key_pair);
-            cgka.push(Arc::new(op.clone()));
+        let mut ciphertexts = Vec::with_capacity(contents.len());
+        let mut pcs_update_hashes = Vec::with_capacity(contents.len());
+        let mut fragments = Vec::with_capacity(contents.len());
+        for (content, item) in contents.iter().zip(items) {
+            let encrypted = content.encrypted_content();
+            ciphertexts.push(encrypted.encode().into_bytes());
+            pcs_update_hashes.push(*encrypted.group_secret_origin_hash.raw.as_bytes());
+            fragments.push(item.fragment.as_deref().map(|bundle| {
+                // The bundle is a second encryption of the same block: same reference and
+                // predecessors, so the key keyhive derived for the change is the fragment's too,
+                // and the envelope carries the same predecessors' keys, read back out of the
+                // change's own (a nonce is synthetic over the plaintext, so one key over two
+                // plaintexts is safe). A reader of the fragment alone learns the head's key from
+                // it. In a batch each item that heads a fragment is sealed so, under its own key.
+                let key = content.application_secret_key();
+                let doc_id: Identifier = doc.into();
+                let (envelope, _): (Envelope<Ref, Vec<u8>>, _) =
+                    Envelope::open(encrypted, &key, doc_id)
+                        .expect("a ciphertext just made opens under its own key");
+                let ancestors: Vec<AncestorKey<Ref>> = envelope
+                    .ancestors
+                    .into_iter()
+                    .map(|(content_ref, key)| {
+                        AncestorKey::from_trusted_storage(content_ref, doc_id, key)
+                    })
+                    .collect();
+                let secret = ApplicationSecret::new(
+                    key,
+                    encrypted.group_secret_hash,
+                    encrypted.group_secret_origin_hash,
+                    encrypted.content_ref,
+                    encrypted.pred_refs,
+                );
+                let (sealed, _) = secret
+                    .try_encrypt::<Vec<u8>>(doc_id, &ancestors, bundle)
+                    .expect("the change's own predecessors are the secret's predecessors");
+                sealed.encode().into_bytes()
+            }));
         }
+        // The rows the commit carries for the encryption: each content's key, and what the
+        // preparation issued before it (a rotation's leaf key and operation, the operations it
+        // had to catch up on). What a preparation brought the document up to date with is kept
+        // until a write applies, so the last one of the batch carries all of it, and only a
+        // write's own rotation is that write's: at most the first one of the batch makes one.
+        let mut rows = KeyhiveRows::default();
+        let mut cgka: Vec<Arc<Verified<CgkaOperation>>> = Vec::new();
+        if let Some(last) = contents.last() {
+            rows.key_pairs
+                .extend(last.preliminary().key_pairs.iter().cloned());
+            cgka.extend(last.preliminary().cgka_ops.iter().cloned());
+        }
+        for content in &contents {
+            if let Some((op, key_pair)) = content.rotation() {
+                rows.key_pairs.push(key_pair);
+                cgka.push(Arc::new(op.clone()));
+            }
+        }
+        let ops: Vec<DocumentId> = cgka
+            .iter()
+            .map(|op| DocumentId::from(op.payload().doc_id))
+            .collect();
         if !cgka.is_empty() {
             rows.cgka_ops.push((doc, cgka));
         }
-        rows.content_keys
-            .push((doc, head, content.application_secret_key()));
+        for (item, content) in items.iter().zip(&contents) {
+            rows.content_keys
+                .push((doc, *item.head.as_bytes(), content.application_secret_key()));
+        }
         let mut state = self.state.lock().expect("never held across a panic");
         let events = ops
             .into_iter()
-            .map(|op| {
-                state
-                    .events
-                    .register(DocumentId::from(op.payload().doc_id).into())
-            })
+            .map(|op_doc| state.events.register(op_doc.into()))
             .collect();
-        state.prepared.insert(token, Preparation { content });
+        state.prepared.insert(token, Preparation { contents });
         Ok((
             Prepared {
-                ciphertext,
+                ciphertexts,
                 events,
                 epoch,
             },
             Held {
                 rows,
-                pcs_update_hash,
-                fragment,
+                pcs_update_hashes,
+                fragments,
             },
         ))
     }
@@ -590,21 +623,26 @@ where
     pub(crate) async fn apply(&self, token: u64) -> Result<(), Fail> {
         let _call = self.shared();
         self.note("apply");
-        let Preparation { content, .. } = self
+        let Preparation { contents } = self
             .state
             .lock()
             .expect("never held across a panic")
             .prepared
             .remove(&token)
             .expect("an apply is issued for a preparation that is held");
-        self.keyhive()
-            .apply_prepared_encryption(content)
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                _ => Fail::Refused,
-            })
+        let keyhive = self.keyhive();
+        // In the order they were prepared: each was prepared as if the ones before it were applied.
+        for content in contents {
+            keyhive
+                .apply_prepared_encryption(content)
+                .await
+                .map(|_| ())
+                .map_err(|error| match error {
+                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                    _ => Fail::Refused,
+                })?;
+        }
+        Ok(())
     }
 
     pub(crate) fn drop_prepared(&self, token: u64) {

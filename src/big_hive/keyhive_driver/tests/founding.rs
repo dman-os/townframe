@@ -72,7 +72,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
 
         // named, so usable with no further step
         let change = handle
-            .prepare_encrypt(DOC, Author::new().change("a"))
+            .prepare_encrypt(DOC, vec![Author::new().change("a")])
             .await
             .unwrap();
         assert_eq!(change.epoch, epoch(&world, id).await);
@@ -115,7 +115,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
             .unwrap();
         assert_eq!(again, Founded::Document { id, created: false });
         let change = handle
-            .prepare_encrypt(DOC, Author::new().change("b"))
+            .prepare_encrypt(DOC, vec![Author::new().change("b")])
             .await
             .unwrap();
         handle.settle(change.token, false);
