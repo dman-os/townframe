@@ -488,8 +488,17 @@ pub enum Command<O> {
     Evictable,
 }
 
+/// Content given to an empty document that could not start it yet (see `apply_found`).
+#[derive(Default)]
+struct Stuck {
+    bundles: Vec<Vec<u8>>,
+    changes: Vec<Change>,
+}
+
 struct Live {
     doc: Automerge,
+    /// Retried with every later read's content, until the document has some.
+    stuck: Stuck,
     applied_rev: Rev,
     remote: Remote,
 }

@@ -84,28 +84,87 @@ async fn arrive(
     committed(world.rig.exec.execute(arriving).await.unwrap());
 }
 
-/// A document whose history has a fragment: changes are added until one has a hash with a leading
-/// zero byte (which is what makes a head of depth 1 under the tree's metric and a fragment head in
-/// automerge's), and then a few more, which stay loose.
-fn fragmented() -> Automerge {
+/// A document whose history has `fragments` fragments: changes are added until that many have a
+/// hash with a leading zero byte (which is what makes a head of depth 1 under the tree's metric
+/// and a fragment head in automerge's), and then a few more, which stay loose.
+fn fragmented(fragments: usize) -> Automerge {
     let mut doc = Automerge::new();
-    let mut after = None;
-    for n in 0_i64..20_000 {
+    let mut found = 0;
+    let mut tail = 0;
+    for n in 0_i64..50_000 {
         doc.transact::<_, _, automerge::AutomergeError>(|tx| {
             tx.put(ROOT, "n", n)?;
             Ok(())
         })
         .expect("a put");
-        let head = doc.get_heads()[0];
-        if head.0[0] == 0 && after.is_none() {
-            after = Some(n);
+        if doc.get_heads()[0].0[0] == 0 && found < fragments {
+            found += 1;
+        } else if found == fragments {
+            tail += 1;
         }
-        if after.is_some_and(|at| n >= at + 3) {
-            assert!(!doc.fragments(1..).is_empty(), "the history has a fragment");
+        if tail == 3 {
+            assert!(
+                doc.fragments(1..).len() >= fragments,
+                "the history has its fragments"
+            );
             return doc;
         }
     }
-    panic!("no change hashed to a fragment head");
+    panic!("not enough changes hashed to a fragment head");
+}
+
+/// A document's history as a remote peer's tree holds it, staged the way `big_repo` did: the cached
+/// fragments as bundles (oldest first), the rest as loose commits that carry their own change.
+struct Staged {
+    fragments: Vec<Save<Fragment>>,
+    commits: Vec<Save<LooseCommit>>,
+    changes: usize,
+    last: i64,
+}
+
+async fn stage(source: &Automerge) -> Staged {
+    let cached = source.fragments(1..);
+    let bundles = source.bundle_fragments(cached.iter().cloned());
+    let mut fragments = Vec::new();
+    for (fragment, bundle) in cached.iter().zip(&bundles) {
+        fragments.push(
+            sealed_fragment(
+                tree(0),
+                commit_id(fragment.head),
+                fragment.boundary.iter().copied().map(commit_id).collect(),
+                fragment
+                    .checkpoints
+                    .iter()
+                    .copied()
+                    .map(commit_id)
+                    .collect(),
+                bundle,
+            )
+            .await,
+        );
+    }
+    let mut commits = Vec::new();
+    for loose in source.fragments(0..=0) {
+        let change = source
+            .get_change_by_hash(&loose.head)
+            .expect("a loose head is a change");
+        commits.push(
+            sealed_commit(
+                tree(0),
+                commit_id(loose.head),
+                loose.boundary.iter().copied().map(commit_id).collect(),
+                change.raw_bytes(),
+            )
+            .await,
+        );
+    }
+    assert!(!fragments.is_empty() && !commits.is_empty());
+    Staged {
+        fragments,
+        commits,
+        changes: source.get_changes(&[]).len(),
+        last: source.get(ROOT, "n").unwrap().unwrap().0.as_i64().unwrap(),
+    }
 }
 
 fn count(key: &'static str) -> ReadOp<Out> {
@@ -122,53 +181,17 @@ fn count(key: &'static str) -> ReadOp<Out> {
     })
 }
 
+fn changes() -> ReadOp<Out> {
+    Box::new(|doc| Some(doc.get_changes(&[]).len().to_string()))
+}
+
 #[test]
 fn a_tree_with_fragments_hydrates_from_their_bundles_and_the_loose_commits_above_them() {
     local(async {
         let mut world = World::new().await;
-        let source = fragmented();
-        let total = source.get_changes(&[]).len();
-        let last = source.get(ROOT, "n").unwrap().unwrap().0.as_i64().unwrap();
-
-        // staged the way `big_repo` did: the cached fragments as bundles, the rest as loose
-        // commits that carry their own change
-        let cached = source.fragments(1..);
-        let bundles = source.bundle_fragments(cached.iter().cloned());
-        let mut fragments = Vec::new();
-        for (fragment, bundle) in cached.iter().zip(&bundles) {
-            fragments.push(
-                sealed_fragment(
-                    tree(0),
-                    commit_id(fragment.head),
-                    fragment.boundary.iter().copied().map(commit_id).collect(),
-                    fragment
-                        .checkpoints
-                        .iter()
-                        .copied()
-                        .map(commit_id)
-                        .collect(),
-                    bundle,
-                )
-                .await,
-            );
-        }
-        let mut commits = Vec::new();
-        for loose in source.fragments(0..=0) {
-            let change = source
-                .get_change_by_hash(&loose.head)
-                .expect("a loose head is a change");
-            commits.push(
-                sealed_commit(
-                    tree(0),
-                    commit_id(loose.head),
-                    loose.boundary.iter().copied().map(commit_id).collect(),
-                    change.raw_bytes(),
-                )
-                .await,
-            );
-        }
-        assert!(!fragments.is_empty() && !commits.is_empty());
-        arrive(&world, 0, commits, fragments).await;
+        let staged = stage(&fragmented(1)).await;
+        let (total, last) = (staged.changes, staged.last);
+        arrive(&world, 0, staged.commits, staged.fragments).await;
 
         let doc = world.start(0).await;
         let handle = doc.open().await;
@@ -250,4 +273,74 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
 
 fn value(out: Result<Out, crate::document::Rejected>) -> Option<String> {
     out.expect("the read is answered")
+}
+
+/// Round one of a sync: the tree holds what `first` picks from the history, and the document is
+/// hydrated from it. Round two: the rest arrives, the Hub reports the tree moved, and the document
+/// must end up holding every change, with no restart. Answers what the document held after round
+/// one and after round two.
+async fn two_rounds(
+    fragments: usize,
+    first: impl FnOnce(&mut Staged) -> (Vec<Save<LooseCommit>>, Vec<Save<Fragment>>),
+) -> (String, String, usize) {
+    let mut world = World::new().await;
+    let mut staged = stage(&fragmented(fragments)).await;
+    let total = staged.changes;
+    let (commits, frags) = first(&mut staged);
+    arrive(&world, 0, commits, frags).await;
+
+    let doc = world.start(0).await;
+    let handle = doc.open().await;
+    let after_one = doc.read(handle, changes()).await.unwrap().unwrap();
+
+    let mut heard = doc.subscribe();
+    arrive(&world, 0, staged.commits, staged.fragments).await;
+    let rev = world.tree_rev(0).await;
+    doc.send(Input::Notice(crate::hub::Notice {
+        tree: Some(rev),
+        ..Default::default()
+    }));
+    assert_eq!(
+        heard.recv().await.unwrap().origin,
+        crate::document::Origin::Remote
+    );
+    world.caught_up(0, 1).await;
+    let after_two = doc.read(handle, changes()).await.unwrap().unwrap();
+
+    doc.close(handle);
+    drop(doc);
+    world.finish().await;
+    (after_one, after_two, total)
+}
+
+#[test]
+fn a_bundle_whose_dependencies_arrive_in_a_later_round_is_applied_without_a_restart() {
+    local(async {
+        // round one: every fragment but the oldest, which the later ones depend on, and the loose
+        // commits above them; round two: the oldest fragment
+        let (one, two, total) = two_rounds(2, |staged| {
+            let newer = staged.fragments.split_off(1);
+            (std::mem::take(&mut staged.commits), newer)
+        })
+        .await;
+        assert_eq!(one, "0", "nothing can be applied yet");
+        assert_eq!(
+            two,
+            total.to_string(),
+            "the waiting bundle and commits applied"
+        );
+    });
+}
+
+#[test]
+fn loose_commits_whose_parents_arrive_in_a_later_round_are_applied_without_a_restart() {
+    local(async {
+        // round one: only the loose commits above the fragments; round two: the fragments
+        let (one, two, total) = two_rounds(1, |staged| {
+            (std::mem::take(&mut staged.commits), Vec::new())
+        })
+        .await;
+        assert_eq!(one, "0");
+        assert_eq!(two, total.to_string());
+    });
 }
