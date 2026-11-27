@@ -420,6 +420,11 @@ struct Strict {
     keys: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
+    /// The content of rotating preparations that were dropped. If their commit landed anyway the
+    /// rotation is in the store but not in this instance's memory, which keeps keyhive from
+    /// deriving the root secret the content was encrypted under (it answers no key) until an apply
+    /// of a preparation of the same content or a reload, which the fake does not model.
+    unapplied: BTreeSet<(DocId, CommitId)>,
 }
 
 pub(crate) const MASK: u8 = 0x5a;
@@ -680,7 +685,15 @@ impl Cipher for FakeCipher {
                 panic!("settling a preparation that is held");
             };
             strict.settled.insert(token);
+            if !applied && rotates {
+                strict
+                    .unapplied
+                    .extend(heads.iter().map(|head| (doc, *head)));
+            }
             if applied {
+                for head in &heads {
+                    strict.unapplied.remove(&(doc, *head));
+                }
                 strict.keys.extend(heads.iter().map(|head| (doc, *head)));
                 // the rotation is in memory now; it holds the root secret unless a membership
                 // change blanked the tree since it was prepared
@@ -705,13 +718,12 @@ impl Cipher for FakeCipher {
             // a write's rotation is a CGKA operation this instance holds only once the
             // preparation is applied; until then keyhive cannot derive the root secret the
             // content was encrypted under, even once the commit that carries it landed
-            let rotation_pending = self
-                .strict
-                .lock()
-                .unwrap()
-                .outstanding
-                .values()
-                .any(|held| held.doc == doc && held.heads.contains(&sealed.head) && held.rotates);
+            let rotation_pending = {
+                let strict = self.strict.lock().unwrap();
+                strict.outstanding.values().any(|held| {
+                    held.doc == doc && held.heads.contains(&sealed.head) && held.rotates
+                }) || strict.unapplied.contains(&(doc, sealed.head))
+            };
             // a blob the cipher did not make is ciphertext keyhive rejects
             let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
                 return Err(Refused);
