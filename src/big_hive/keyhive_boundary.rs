@@ -703,7 +703,11 @@ impl KeyhiveBoundary {
             // not land the reload finds nothing new and the notice sends a round that does
             // too.
             if !events.is_empty() {
-                if self.docs.contains_key(&doc) && !self.planted_drop_keeps_memory() {
+                #[cfg(test)]
+                let keeps = self.plant == Some(Plant::DropKeepsMemory);
+                #[cfg(not(test))]
+                let keeps = false;
+                if self.docs.contains_key(&doc) && !keeps {
                     self.evict_wanted.insert(doc);
                 }
                 self.publish(events.into_iter().map(|event| (event, None)));
