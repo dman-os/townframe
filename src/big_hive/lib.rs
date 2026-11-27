@@ -15,6 +15,7 @@ pub mod coordinator;
 pub mod document;
 pub mod ephemeral;
 pub mod executor;
+pub mod facade;
 pub mod hub;
 pub mod keyhive_boundary;
 pub mod keyhive_driver;
@@ -33,6 +34,12 @@ mod sqlite {
 
 use sqlite_rs as sqlite_rs_alias;
 
+pub use facade::BigDocHandle;
+pub use facade::BigHive;
+pub use facade::Config;
+pub use facade::DocHeadState;
+pub use facade::DocLookup;
+pub use facade::Embedder;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
 
