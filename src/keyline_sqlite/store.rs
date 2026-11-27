@@ -203,6 +203,27 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         }
     }
 
+    /// `audience`'s effective power over each of `subjects`, in the order given, all read in one
+    /// snapshot: one read transaction however many subjects, so every answer is of the same
+    /// version of the set. For a caller that asks one audience about a batch of subjects, which
+    /// through [`effective_power`](Keyline::effective_power) is a snapshot each.
+    pub async fn effective_powers(
+        &self,
+        audience: Identifier,
+        subjects: &[Identifier],
+    ) -> Result<Vec<Option<Power>>, Error> {
+        let snapshot = self.snapshot().await?;
+        let mut powers = Vec::with_capacity(subjects.len());
+        for subject in subjects {
+            match read::ask(&snapshot.tx, &Question::EffectivePower(*subject, audience)).await? {
+                Reply::Power(power) => powers.push(power),
+                other => unreachable!("effective_power answered with {other:?}"),
+            }
+        }
+        snapshot.finish().await?;
+        Ok(powers)
+    }
+
     /// Answer `question` through `tx`: the answer is a read, and sees what `tx` sees.
     async fn ask_in(&self, tx: &impl Executor, question: Question) -> Result<Reply, Error> {
         read::ask(tx, &question).await

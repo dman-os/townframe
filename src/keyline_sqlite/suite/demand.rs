@@ -488,3 +488,27 @@ fn the_checks_fail_when_the_evaluation_is_wrong() {
     assert_ne!(facts, 0, "an ungrounded evaluation derived nothing from a gift");
 }
 
+
+/// A batch of subjects is answered as the questions one at a time are, from one read transaction
+/// instead of one each.
+#[test]
+fn a_batch_of_effective_powers_is_the_questions_one_at_a_time_in_one_read() {
+    let (store, recording) = store_with(small_doc());
+    let subjects = [id(DOC), id(OWNERS), id(77), id(3), id(DOC)];
+    let mut each = Vec::new();
+    for subject in subjects {
+        each.push(
+            block_on(Keyline::<Local>::effective_power(&store, subject, id(3)))
+                .unwrap()
+                .value,
+        );
+    }
+    let one_by_one = recording.counts.take();
+    let batch = block_on(store.effective_powers(id(3), &subjects)).unwrap();
+    let batched = recording.counts.take();
+    assert_eq!(batch, each);
+    assert!(
+        batched.0 < one_by_one.0,
+        "a batch asks the database less than the questions one at a time: {batched:?} against {one_by_one:?}"
+    );
+}
