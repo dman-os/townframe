@@ -2,6 +2,8 @@
 //! native lanes too, where there is no page to report to, so the native binary is empty.
 
 #[cfg(target_arch = "wasm32")]
+mod embedder;
+#[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
 mod worker;

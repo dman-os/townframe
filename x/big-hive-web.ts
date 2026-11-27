@@ -6,7 +6,8 @@
 //   deno run --allow-all x/big-hive-web.ts --build    build only
 //
 // The page opens in-memory SQLite databases (SQLite compiled from Rust, linked into the wasm
-// module) and runs the hive's stores on them; it needs nothing but static files.
+// module) and runs the hive's stores on them; its worker runs a real BigHive on OPFS. It needs
+// nothing but static files.
 
 import { $ } from "./utils.ts";
 
@@ -67,10 +68,12 @@ await site.join("index.html").writeText(`<!doctype html>
       <ul id="steps"></ul>
     </section>
     <section aria-labelledby="persistent">
-      <h2 id="persistent">Persistent databases (OPFS, in a worker)</h2>
+      <h2 id="persistent">Hive (OPFS, in a worker)</h2>
       <p>worker: <span id="worker-status">starting</span></p>
+      <button type="button" id="create" disabled>Create document</button>
+      <ul id="documents" aria-label="Documents"></ul>
       <form id="kv">
-        <label>Database <input id="db" value="hive-a"></label>
+        <label>Document <input id="doc"></label>
         <label>Key <input id="key"></label>
         <label>Value <input id="value"></label>
         <button type="button" id="write" disabled>Write</button>
@@ -85,7 +88,8 @@ await site.join("index.html").writeText(`<!doctype html>
     <script type="module">
       const workerStatus = document.getElementById("worker-status");
       const result = document.getElementById("result");
-      const buttons = [document.getElementById("write"), document.getElementById("read")];
+      const buttons = ["create", "write", "read"].map((id) => document.getElementById(id));
+      const documents = document.getElementById("documents");
       const worker = new Worker("./worker.js", { type: "module" });
       worker.onerror = (event) => {
         workerStatus.textContent = "failed: " + event.message;
@@ -98,6 +102,7 @@ await site.join("index.html").writeText(`<!doctype html>
         if (message.ready) {
           workerStatus.textContent = "ready";
           for (const button of buttons) button.disabled = false;
+          refresh();
         } else {
           pending.get(message.id)(message);
           pending.delete(message.id);
@@ -110,12 +115,26 @@ await site.join("index.html").writeText(`<!doctype html>
           worker.postMessage(JSON.stringify({ id, ...request }));
         });
       const field = (id) => document.getElementById(id).value;
+      const refresh = async () => {
+        const reply = await ask({ op: "list" });
+        documents.replaceChildren(...reply.docs.map((doc) => {
+          const item = document.createElement("li");
+          item.textContent = doc;
+          return item;
+        }));
+      };
+      document.getElementById("create").onclick = async () => {
+        const reply = await ask({ op: "create_doc" });
+        result.textContent = "created: " + reply.doc;
+        document.getElementById("doc").value = reply.doc;
+        await refresh();
+      };
       document.getElementById("write").onclick = async () => {
-        const reply = await ask({ op: "write", db: field("db"), key: field("key"), value: field("value") });
+        const reply = await ask({ op: "write", doc: field("doc"), key: field("key"), value: field("value") });
         result.textContent = reply.error ?? "written";
       };
       document.getElementById("read").onclick = async () => {
-        const reply = await ask({ op: "read", db: field("db"), key: field("key") });
+        const reply = await ask({ op: "read", doc: field("doc"), key: field("key") });
         result.textContent = reply.error ?? (reply.value === null ? "not found" : "value: " + reply.value);
       };
     </script>

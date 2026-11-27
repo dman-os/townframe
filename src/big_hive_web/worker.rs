@@ -1,38 +1,50 @@
-//! The node's dedicated worker: OPFS-backed databases, answered by message.
+//! The node's dedicated worker: a real [`BigHive`] on OPFS, answered by message.
 //!
-//! OPFS's synchronous access handles exist only in a dedicated worker, so the databases live here
-//! and the page (see `host`) talks to them with `postMessage` (ADR 039 decisions 4 and 5). This is
-//! the smoke's protocol, small on purpose: JSON text in both directions.
+//! OPFS's synchronous access handles exist only in a dedicated worker, so the hive lives here and
+//! the page (see `host`) talks to it with `postMessage` (ADR 039 decisions 4 and 5). This is a
+//! small protocol on purpose, JSON text in both directions, which the hive's real API replaces
+//! when a surface talks to the node:
 //!
 //! ```text
-//! page -> worker   {"id": 1, "op": "write", "db": "hive-a", "key": "k", "value": "v"}
-//!                  {"id": 2, "op": "read",  "db": "hive-a", "key": "k"}
-//! worker -> page   {"ready": true}                       once the pool is installed
-//!                  {"id": 1, "value": null}              a write; a read answers its value
-//!                  {"id": 2, "error": "..."}             a request that cannot be served
+//! page -> worker   {"id": 1, "op": "create_doc"}
+//!                  {"id": 2, "op": "write", "doc": "<hex>", "key": "k", "value": "v"}
+//!                  {"id": 3, "op": "read",  "doc": "<hex>", "key": "k"}
+//!                  {"id": 4, "op": "list"}
+//! worker -> page   {"ready": true}                       once the hive is open
+//!                  {"id": 1, "doc": "<hex>"}             a founded document's identity
+//!                  {"id": 2, "value": null}              a write; a read answers its value
+//!                  {"id": 4, "docs": ["<hex>", ...]}     the documents the hive holds
+//!                  {"id": 3, "error": "..."}             a request that cannot be served
 //! ```
 //!
-//! One pool holds every database; a database is opened (and migrated to the schema of the hive's
-//! four stores) the first time a message names it. Requests are served one at a time, in arrival
-//! order, so a name is never opened twice. A storage fault is a bug or a dead disk and panics the
-//! worker; only a request the page got wrong (an empty name) is answered with an error.
+//! A document is named by its keyhive identity in lower-case hex; a key is a property of the
+//! document's root map and a value is text. Requests are served one at a time, in arrival order.
+//! A storage fault or a refusal of the hive is a bug or a dead disk and panics the worker; only a
+//! request the page got wrong (a document that is not hex, or that the hive does not hold) is
+//! answered with an error.
 
-use std::collections::HashMap;
+use std::fmt::Write as _;
 
+use automerge::ROOT;
+use automerge::ReadDoc as _;
+use automerge::transaction::Transactable as _;
+use big_hive::BigHive;
+use big_hive::Config;
+use big_hive::DocLookup;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlite_rs::Executor;
-use sqlite_rs::QueryExecutor;
-use sqlite_rs::SqlError;
-use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::DedicatedWorkerGlobalScope;
 use web_sys::MessageEvent;
 
+use crate::embedder::BrowserEmbedder;
+
 /// The pool's folder under the OPFS root, and the files it holds: a database and its journal
-/// each take one, so this is room for several databases.
+/// each take one (the hive's and the secrets'), so this is room for both with a few to spare.
 const POOL_DIRECTORY: &str = "big-hive-web";
 const POOL_CAPACITY: usize = 16;
 
@@ -44,22 +56,32 @@ struct Request {
     id: u64,
     #[serde(flatten)]
     op: Op,
-    db: String,
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
-    Write { key: String, value: String },
-    Read { key: String },
+    CreateDoc,
+    Write {
+        doc: String,
+        key: String,
+        value: String,
+    },
+    Read {
+        doc: String,
+        key: String,
+    },
+    List,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply {
     Ready { ready: bool },
-    Done { id: u64, value: Option<String> },
-    Refused { id: u64, error: &'static str },
+    Created { id: u64, doc: String },
+    Value { id: u64, value: Option<String> },
+    Docs { id: u64, docs: Vec<String> },
+    Refused { id: u64, error: String },
 }
 
 fn post(scope: &DedicatedWorkerGlobalScope, reply: &Reply) {
@@ -72,21 +94,26 @@ fn post(scope: &DedicatedWorkerGlobalScope, reply: &Reply) {
         .expect("the page takes a message");
 }
 
-/// Open `name` in the pool, bring it to the hive's schema and give it the smoke's table.
-async fn open(name: &str) -> WebDb {
-    let db = WebDb::open_opfs(name).expect("the database opens");
-    crate::host::migrate(&db).await;
-    db.write(|tx| {
-        Box::pin(async move {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
-            )?;
-            Ok::<_, SqlError>(())
-        })
+fn to_hex(doc: DocumentId) -> String {
+    doc.to_bytes().iter().fold(String::new(), |mut out, byte| {
+        write!(out, "{byte:02x}").expect("a string takes text");
+        out
     })
-    .await
-    .expect("the table is created");
-    db
+}
+
+/// A document identity as the page sent it, or what is wrong with it.
+fn from_hex(text: &str) -> Result<DocumentId, String> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("a document is 64 hex digits".to_owned());
+    }
+    let mut bytes = [0u8; 32];
+    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte =
+            u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII"), 16).expect("hex digits");
+    }
+    Identifier::from_bytes(bytes)
+        .map(DocumentId::from)
+        .map_err(|_| "a document is a valid public key".to_owned())
 }
 
 /// Wait until this worker is the one that owns the pool. A reload starts a new worker while the old
@@ -114,12 +141,67 @@ async fn lead(scope: &DedicatedWorkerGlobalScope) {
     turn.recv().await.expect("the lock is granted");
 }
 
+async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply {
+    match op {
+        Op::CreateDoc => {
+            let doc = hive.create_doc().await.expect("the hive founds a document");
+            Reply::Created {
+                id,
+                doc: to_hex(doc),
+            }
+        }
+        Op::List => Reply::Docs {
+            id,
+            docs: hive.doc_ids().into_iter().map(to_hex).collect(),
+        },
+        Op::Write { doc, key, value } => {
+            let doc = match from_hex(&doc) {
+                Ok(doc) => doc,
+                Err(error) => return Reply::Refused { id, error },
+            };
+            let DocLookup::Ready(held) = hive.get_doc(&doc).await.expect("the hive runs") else {
+                return Reply::Refused {
+                    id,
+                    error: "the hive does not hold that document".to_owned(),
+                };
+            };
+            held.with_document(move |tx| tx.put(ROOT, key, value))
+                .await
+                .expect("the write commits");
+            Reply::Value { id, value: None }
+        }
+        Op::Read { doc, key } => {
+            let doc = match from_hex(&doc) {
+                Ok(doc) => doc,
+                Err(error) => return Reply::Refused { id, error },
+            };
+            let DocLookup::Ready(held) = hive.get_doc(&doc).await.expect("the hive runs") else {
+                return Reply::Refused {
+                    id,
+                    error: "the hive does not hold that document".to_owned(),
+                };
+            };
+            let value = held
+                .with_document_read(move |doc| {
+                    doc.get(ROOT, key)
+                        .expect("a read of a key")
+                        .map(|(value, _)| value.into_string().expect("a text value"))
+                })
+                .await
+                .expect("the document reads");
+            Reply::Value { id, value }
+        }
+    }
+}
+
 pub async fn serve() {
     let scope = js_sys::global().unchecked_into::<DedicatedWorkerGlobalScope>();
     lead(&scope).await;
     sqlite_rs::install_opfs_pool(POOL_DIRECTORY, POOL_CAPACITY)
         .await
         .expect("the OPFS pool installs");
+    let (embedder, seed) = BrowserEmbedder::open().await;
+    let hive = BigHive::open(&embedder, Config::new(seed)).await;
 
     let (inbox, requests) = async_channel::unbounded::<String>();
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
@@ -132,54 +214,8 @@ pub async fn serve() {
     on_message.forget();
     post(&scope, &Reply::Ready { ready: true });
 
-    let mut databases = HashMap::<String, WebDb>::new();
     while let Ok(text) = requests.recv().await {
         let request: Request = serde_json::from_str(&text).expect("a request the page built");
-        let reply = if request.db.is_empty() {
-            Reply::Refused {
-                id: request.id,
-                error: "a database has a name",
-            }
-        } else {
-            if !databases.contains_key(&request.db) {
-                let db = open(&request.db).await;
-                databases.insert(request.db.clone(), db);
-            }
-            let db = &databases[&request.db];
-            let value = match request.op {
-                Op::Write { key, value } => {
-                    db.write(|tx| {
-                        Box::pin(async move {
-                            tx.execute(
-                                "INSERT INTO kv (k, v) VALUES (?1, ?2) \
-                                 ON CONFLICT (k) DO UPDATE SET v = excluded.v",
-                                (key, value),
-                            )
-                            .await?;
-                            Ok::<_, SqlError>(())
-                        })
-                    })
-                    .await
-                    .expect("the write commits");
-                    None
-                }
-                Op::Read { key } => {
-                    let snapshot = db.begin_read().await.expect("a snapshot opens");
-                    let rows = snapshot
-                        .query("SELECT v FROM kv WHERE k = ?1", (key,))
-                        .await
-                        .expect("the snapshot reads");
-                    WebDb::end_read(snapshot).await.expect("the snapshot ends");
-                    rows.rows
-                        .first()
-                        .map(|row| row.get::<String>("v").expect("a text value"))
-                }
-            };
-            Reply::Done {
-                id: request.id,
-                value,
-            }
-        };
-        post(&scope, &reply);
+        post(&scope, &answer(&hive, request.id, request.op).await);
     }
 }
