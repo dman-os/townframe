@@ -132,7 +132,11 @@
 //! the hub reads in answer is committed state. The writer's own rotation is committed by the
 //! executor with the plan and is not reported here. A document must be named
 //! ([`Handle::name_doc`]) to be listed; one keyhive learns of before is not, and the hub reads its
-//! readability when it starts it.
+//! readability when it starts it. Naming is a request the loop answers once it holds the name, and a
+//! locked operation takes the names when its run is issued, so a name that arrives while one is
+//! running is held until its commit (or rollback) lands and is answered after the commit's notice.
+//! A caller that names a document and then reads committed state has therefore missed no move: a
+//! commit that lands later was run knowing the name, and one that landed earlier is in what it reads.
 //!
 //! # Limits
 //!
@@ -270,6 +274,8 @@ enum Input {
     Name {
         doc: DocId,
         keyhive_doc: DocumentId,
+        /// Answered once the loop holds the name.
+        reply: oneshot::Sender<()>,
     },
     PrepareEncrypt {
         doc: DocId,
@@ -369,6 +375,8 @@ impl Handle {
             waiters: BTreeMap::new(),
             held: BTreeMap::new(),
             moved: Vec::new(),
+            running: false,
+            deferred: Vec::new(),
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -390,10 +398,19 @@ impl Handle {
             .expect("the keyhive driver outlives its handles");
     }
 
-    /// Tell the driver which keyhive document the machines' name `doc` stands for. Before the
-    /// first request about it.
-    pub fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
-        self.send(Input::Name { doc, keyhive_doc });
+    /// Tell the driver which keyhive document the machines' name `doc` stands for, and wait until
+    /// the loop holds it. Before the first request about it, and before anyone reads committed
+    /// state to learn whether the document moved: from the answer on, every locked operation that
+    /// commits and moves `doc` reports it ([`Notice::EpochMoved`]). The answer waits for a locked
+    /// operation in flight to end, because that one was run without the name.
+    pub async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
+        let (reply, held) = oneshot::channel();
+        self.send(Input::Name {
+            doc,
+            keyhive_doc,
+            reply,
+        });
+        held.await.expect("the keyhive driver outlives its handles");
     }
 
     /// Change who holds what, under the exclusive lock and one transaction.
@@ -642,6 +659,12 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// The documents the locked operation that is committing moved (see [`Notice::EpochMoved`]),
     /// from its run until its commit lands or fails.
     moved: Vec<DocId>,
+    /// A locked operation's run has been issued and its commit or rollback has not landed.
+    running: bool,
+    /// The namings that arrived while it ran, held until it ends: its run took the names when it was
+    /// issued, so it did not consider these documents, and a name taken now would be acknowledged
+    /// to a caller that then reads state this commit has yet to change.
+    deferred: Vec<(DocId, DocumentId, oneshot::Sender<()>)>,
     /// The names the loop gives the callers' requests and tickets. The machine's own call ids
     /// are a separate space.
     next_ask: u64,
@@ -703,14 +726,35 @@ where
         self.next_ask
     }
 
+    fn name(&mut self, doc: DocId, keyhive_doc: DocumentId, reply: oneshot::Sender<()>) {
+        let old = self.names.by_id.insert(doc, keyhive_doc);
+        assert!(
+            old.is_none_or(|old| old == keyhive_doc),
+            "a document keeps its keyhive identity"
+        );
+        if reply.send(()).is_err() {
+            tracing::debug!(doc, "the namer dropped its wait");
+        }
+    }
+
+    fn apply_deferred_names(&mut self) {
+        for (doc, keyhive_doc, reply) in std::mem::take(&mut self.deferred) {
+            self.name(doc, keyhive_doc, reply);
+        }
+    }
+
     fn input(&mut self, input: Input) {
         match input {
-            Input::Name { doc, keyhive_doc } => {
-                let old = self.names.by_id.insert(doc, keyhive_doc);
-                assert!(
-                    old.is_none_or(|old| old == keyhive_doc),
-                    "a document keeps its keyhive identity"
-                );
+            Input::Name {
+                doc,
+                keyhive_doc,
+                reply,
+            } => {
+                if self.running {
+                    self.deferred.push((doc, keyhive_doc, reply));
+                } else {
+                    self.name(doc, keyhive_doc, reply);
+                }
             }
             Input::PrepareEncrypt { doc, plain, reply } => {
                 let call = self.ask();
@@ -786,6 +830,7 @@ where
                 self.machine.ran(call, ended);
             }
             Answer::Commit(result) => {
+                self.running = false;
                 let moved = std::mem::take(&mut self.moved);
                 if result.is_ok() && !moved.is_empty() {
                     // the hub outlives the driver, so a closed channel is a bug
@@ -793,10 +838,13 @@ where
                         .try_send(Notice::EpochMoved { docs: moved })
                         .expect("the hub outlives the keyhive driver");
                 }
+                self.apply_deferred_names();
                 let ended = self.ended(result);
                 self.machine.committed(call, ended);
             }
             Answer::Rollback(result) => {
+                self.running = false;
+                self.apply_deferred_names();
                 let ended = self.ended(result);
                 self.machine.rolled_back(call, ended);
             }
@@ -876,14 +924,17 @@ where
                         continue;
                     }
                     Command::Begin { call } => (call, Call::Begin),
-                    Command::Run { call, op, refill } => (
-                        call,
-                        Call::Run {
-                            op,
-                            refill,
-                            named: self.names.by_id.clone(),
-                        },
-                    ),
+                    Command::Run { call, op, refill } => {
+                        self.running = true;
+                        (
+                            call,
+                            Call::Run {
+                                op,
+                                refill,
+                                named: self.names.by_id.clone(),
+                            },
+                        )
+                    }
                     Command::Commit { call } => (call, Call::Commit),
                     Command::Rollback { call } => (call, Call::Rollback),
                     Command::Reopen { call } => (call, Call::Reopen),

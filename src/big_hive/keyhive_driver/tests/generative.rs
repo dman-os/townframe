@@ -779,7 +779,7 @@ async fn run(ops: Vec<Op>) {
             let scene = &model.keys.scene;
             handle.ingest(SOURCE, &scene.events).await.unwrap();
             for doc in 0..DOCS {
-                handle.name_doc(DOC + doc as DocId, scene.doc);
+                handle.name_doc(DOC + doc as DocId, scene.doc).await;
             }
             // the peers the previous instance was told of are known to the database, but the
             // membership of each document is as the keyhive has it

@@ -74,7 +74,7 @@ pub(super) fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, Conten
 /// Ingest what the founder sent and name the document.
 pub(crate) async fn joined(handle: &Handle, scene: &Scene) {
     handle.ingest(SOURCE, &scene.events).await.unwrap();
-    handle.name_doc(DOC, scene.doc);
+    handle.name_doc(DOC, scene.doc).await;
 }
 
 #[tokio::test]
@@ -239,7 +239,7 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
 
     world.restart().await;
     let (opened, garbage, trace) = driven(&world, quick(), async |handle, _| {
-        handle.name_doc(DOC, scene.doc);
+        handle.name_doc(DOC, scene.doc).await;
         // a batch is answered in order
         let opened = handle
             .decrypt(DOC, vec![second_sealed.clone(), first_sealed.clone()])
