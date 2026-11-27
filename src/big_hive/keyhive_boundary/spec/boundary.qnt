@@ -57,6 +57,12 @@ module boundary {
   // Whether an encryption waits for the applies of its document (law 10). false is a mutant that
   // shows `s6EncryptAfterApply` is sensitive to it.
   const ENCRYPT_WAITS_APPLY: bool
+  // Whether there is a serve slot: a peer round's read of our keyhive, a shared-lock call that names
+  // no document (law 3, law 11).
+  const SERVE: bool
+  // Whether a queued or running locked operation holds a serve back. false is a mutant that shows
+  // `s3NoCallDuringLocked` is sensitive to it.
+  const SERVE_WAITS_LOCK: bool
 
   pure def moved(e: int): int = if (EPOCH_WRAP > 0) (e + 1) % EPOCH_WRAP else e + 1
 
@@ -79,6 +85,8 @@ module boundary {
     evictWanted: Set[int],
     enc: int -> Tok,
     dec: Dec,
+    // The serve slot: free, held (asked for, not issued) or out.
+    srv: str,
     queued: int,
     act: str,
   }
@@ -120,6 +128,7 @@ module boundary {
     evictWanted: Set(),
     enc: SLOTS.mapBy(_ => FREE_TOK),
     dec: FREE_DEC,
+    srv: "free",
     queued: 0,
     act: "none",
   }
@@ -145,6 +154,7 @@ module boundary {
   pure def shared(m: M): int =
     SLOTS.filter(r => m.enc.get(r).phase == "encrypting" or m.enc.get(r).phase == "applying").size()
       + (if (m.dec.phase == "out") 1 else 0)
+      + (if (m.srv == "out") 1 else 0)
       + DOCS.filter(d => m.docs.get(d) == "loading").size()
 
   // Law 10: a preparation of the document is settled as applied and its apply has not ended
@@ -209,10 +219,14 @@ module boundary {
     val m1 = e._1
     val exclusivePending = m1.act != "none" or (QUEUED_BLOCKS_SHARED and m1.queued > 0)
     val i = if (not(exclusivePending)) issueShared(m1) else (m1, Set())
-    val m2 = i._1
+    // `issue_serving`: a held serve goes out, naming no document, unless a locked operation is queued
+    // or running.
+    val srvIssued = i._1.srv == "held" and (not(exclusivePending) or not(SERVE_WAITS_LOCK))
+    val m2 = { ...i._1, srv: if (srvIssued) "out" else i._1.srv }
     val startsLocked = m2.act == "none" and m2.queued > 0 and shared(m2) == 0
     val m3 = if (startsLocked) { ...m2, act: "locking", queued: m2.queued - 1 } else m2
-    (m3, e._2.union(i._2).union(if (startsLocked) Set(cmd("AcquireLock")) else Set()))
+    (m3, e._2.union(i._2).union(if (srvIssued) Set(cmd("Serve")) else Set())
+          .union(if (startsLocked) Set(cmd("AcquireLock")) else Set()))
   }
 
   // A trap clears what was pending, leaves a machine that emits nothing and ignores every
@@ -244,6 +258,8 @@ module boundary {
       .union(DOCS.map(d => Set("done", "fail").map(x => { ...event("hydrate"), doc: d, res: x })).flatten())
       .union(SLOTS.map(r => ANSWERS.map(x => { ...event("encrypt"), slot: r, res: x })).flatten())
       .union(if (DECRYPT) ANSWERS.map(x => { ...event("decrypt"), res: x }) else Set())
+      .union(if (SERVE) Set(event("req_srv")) else Set())
+      .union(if (SERVE) ANSWERS.map(x => { ...event("srv"), res: x }) else Set())
       .union(SLOTS.map(r => ANSWERS.map(x => { ...event("apply"), slot: r, res: x })).flatten())
       .union(Set(event("lock")))
       .union(Set("done", "fail").map(x => { ...event("begin"), res: x }))
@@ -262,13 +278,15 @@ module boundary {
   // answers and only ignores requests.
   pure def isEnabled(m: M, env: Env, e: Event): bool =
     if (m.trapped) {
-      e.kind == "req_enc" or e.kind == "req_dec" or e.kind == "req_locked"
+      e.kind == "req_enc" or e.kind == "req_dec" or e.kind == "req_srv" or e.kind == "req_locked"
     } else if (e.kind == "req_enc") { m.enc.get(e.slot).phase == "free" }
     else if (e.kind == "req_dec") { m.dec.phase == "free" }
+    else if (e.kind == "req_srv") { m.srv == "free" }
     else if (e.kind == "req_locked") { env.left > 0 and m.queued == 0 }
     else if (e.kind == "hydrate") { m.docs.get(e.doc) == "loading" }
     else if (e.kind == "encrypt") { m.enc.get(e.slot).phase == "encrypting" }
     else if (e.kind == "decrypt") { m.dec.phase == "out" }
+    else if (e.kind == "srv") { m.srv == "out" }
     else if (e.kind == "apply") {
       m.enc.get(e.slot).phase == "applying"
         and (e.res != "done" or not(APPLY_REFUSES_STALE) or not(env.stale.get(e.slot)))
@@ -311,6 +329,9 @@ module boundary {
     } else if (k == "req_dec") {
       val a = advance({ ...m, dec: { phase: "held", doc: e.doc } })
       { m: a._1, env: env, cmds: a._2 }
+    } else if (k == "req_srv") {
+      val a = advance({ ...m, srv: "held" })
+      { m: a._1, env: env, cmds: a._2 }
     } else if (k == "req_locked") {
       val a = advance({ ...m, queued: m.queued + 1 })
       { m: a._1, env: { ...env, left: env.left - 1 }, cmds: a._2 }
@@ -346,6 +367,13 @@ module boundary {
         val a = advance({ ...m, dec: FREE_DEC })
         { m: a._1, env: env,
           cmds: a._2.union(Set({ ...cmd("Decrypted"), arg: if (e.res == "done") "done" else "failed" })) }
+      }
+    } else if (k == "srv") {
+      if (e.res == "fail") trapped("Serve")
+      else {
+        val a = advance({ ...m, srv: "free" })
+        { m: a._1, env: env,
+          cmds: a._2.union(Set({ ...cmd("Served"), arg: if (e.res == "done") "done" else "failed" })) }
       }
     } else if (k == "apply") {
       if (e.res == "fail") trapped("Apply")
@@ -535,7 +563,8 @@ module boundary {
   val s3NoCallDuringLocked = mach.act != "none" implies shared(mach) == 0
   val s3LockStartsIdle = lastCmds.forall(c => c.kind == "AcquireLock" implies shared(mach) == 0)
   val s3NoCallWhileQueued = lastCmds.forall(c =>
-    (c.kind == "Hydrate" or c.kind == "Encrypt" or c.kind == "Decrypt" or c.kind == "ApplyEncrypt")
+    (c.kind == "Hydrate" or c.kind == "Encrypt" or c.kind == "Decrypt" or c.kind == "Serve"
+      or c.kind == "ApplyEncrypt")
       implies (mach.act == "none" and mach.queued == 0))
   // Locked operations run one at a time, in a phase their commands name.
   val s3 = and { s3NoCallDuringLocked, s3LockStartsIdle, s3NoCallWhileQueued }
@@ -588,6 +617,7 @@ module boundary {
                        or e.kind == "settle")))
       .union(DOCS.map(d => EVENTS.filter(e => e.kind == "hydrate" and e.doc == d)))
       .union(Set(ofKinds(Set("decrypt"))))
+      .union(Set(ofKinds(Set("srv"))))
       .union(Set(ofKinds(Set("lock", "begin", "run", "commit", "rollback", "reopen"))))
   }
   // The hub eventually stops evicting. Without this the hub can evict a document each time it
@@ -610,6 +640,9 @@ module boundary {
   temporal liveDecryptHolds =
     always((mach.dec.phase == "held" or mach.dec.phase == "out") implies
       eventually(mach.trapped or mach.dec.phase == "free"))
+  temporal liveServeHolds =
+    always((mach.srv == "held" or mach.srv == "out") implies
+      eventually(mach.trapped or mach.srv == "free"))
   temporal liveLockedRepliedHolds =
     always((mach.queued > 0 or mach.act != "none") implies
       eventually(mach.trapped or (mach.queued == 0 and mach.act == "none")))
@@ -629,6 +662,7 @@ module boundary {
   // Each property under the fairness assumption: what a TLC run is asked to check.
   temporal liveEncrypt = fairness implies liveEncryptHolds
   temporal liveDecrypt = fairness implies liveDecryptHolds
+  temporal liveServe = fairness implies liveServeHolds
   temporal liveLockedReplied = fairness implies liveLockedRepliedHolds
   temporal liveLockedStarts = fairness implies liveLockedStartsHolds
   temporal liveTokensEnd = fairness implies liveTokensEndHolds
@@ -644,56 +678,65 @@ module boundary {
 // runs; `graph` is the conformance graph's, without ghosts.
 module check {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 // The liveness configuration: one locked operation and one encryption slot more than it needs
 // to show an encryption racing it, so the liveness runs finish.
 module live {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 // The conformance graphs' configurations, exported by `boundary.py`: two encryptions at once
 // (no decryption), and one encryption beside a decryption.
 module graph {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 // Mutants: each turns off one thing the model assumes of its environment, to show the
 // property that depends on it fails without it.
 module mutantNoEpochCheck {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 module mutantApplyAfterRevoke {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 module graphDecrypt {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 module mutantQueuedDoesNotBlock {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
-                  QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 // The rotation liveness run: `live` with the ghosts, which `lastStale` needs.
 module liveStale {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
-                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true).*
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 module mutantRotationNeverClears {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
-                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4, ENCRYPT_WAITS_APPLY = true).*
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4, ENCRYPT_WAITS_APPLY = true,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
 }
 
 // Law 10's mutant: an encryption is issued while an apply of its document is pending or out.
@@ -701,5 +744,39 @@ module mutantEncryptBeforeApply {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
                   QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
-                  ENCRYPT_WAITS_APPLY = false).*
+                  ENCRYPT_WAITS_APPLY = false,
+                  SERVE = false, SERVE_WAITS_LOCK = true).*
+}
+
+// Serves (law 3, law 11): a peer round's read of our keyhive is a shared-lock call of its own. `checkServe` is the
+// safety run with a serve slot and the ghosts; `graphServe` is its conformance graph, an
+// encryption beside a serve and a locked operation, exported as `serve.graph.json`.
+module checkServe {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+}
+
+module graphServe {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+}
+
+// The serve liveness run: every serve is answered.
+module liveServe {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = true).*
+}
+
+// Law 3's serve mutant: a serve is issued while a locked operation is queued or running.
+module mutantServeDuringLocked {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0,
+                  ENCRYPT_WAITS_APPLY = true, SERVE = true, SERVE_WAITS_LOCK = false).*
 }

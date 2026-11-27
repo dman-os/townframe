@@ -48,6 +48,7 @@ enum Ask {
     Hydrate(DocId),
     Encrypt(DocId),
     Decrypt,
+    Serve,
     Apply(u64),
     Lock,
     Begin,
@@ -188,6 +189,7 @@ impl Sim {
             Command::Hydrate { call, doc } => self.fly(call, Ask::Hydrate(doc)),
             Command::Encrypt { call, doc, .. } => self.fly(call, Ask::Encrypt(doc)),
             Command::Decrypt { call, .. } => self.fly(call, Ask::Decrypt),
+            Command::Serve { call, .. } => self.fly(call, Ask::Serve),
             Command::ApplyEncrypt { call, token } => self.fly(call, Ask::Apply(token)),
             Command::AcquireLock { call } => self.fly(call, Ask::Lock),
             Command::Begin { call } => self.fly(call, Ask::Begin),
@@ -228,6 +230,7 @@ impl Sim {
             }
             Command::DropEncrypt { .. }
             | Command::Decrypted { .. }
+            | Command::Served { .. }
             | Command::Evict { .. }
             | Command::ReleaseLock
             | Command::Trap { .. } => {}
@@ -248,6 +251,15 @@ impl Sim {
     pub fn decrypt(&mut self, doc: u64) -> CallId {
         self.next_ask += 1;
         self.m.decrypt(self.next_ask, doc, vec![4, 5, 6]);
+        self.pump();
+        self.next_ask
+    }
+
+    /// A serve of a peer round's read.
+    pub fn serve(&mut self) -> CallId {
+        self.next_ask += 1;
+        self.o.serve_asked(self.next_ask);
+        self.m.serve(self.next_ask, ServeRequest::TotalOps);
         self.pump();
         self.next_ask
     }
@@ -393,6 +405,15 @@ impl Sim {
                 };
                 self.o.decrypted(call, &ended);
                 self.m.decrypted(call, ended);
+            }
+            Ask::Serve => {
+                let ended = if refuse && !cancelled {
+                    Ended::Refused
+                } else {
+                    ended!(Ended::Done(Served::TotalOps(0)))
+                };
+                self.o.served(call, &ended);
+                self.m.served(call, ended);
             }
             Ask::Apply(token) => {
                 // a locked operation ran since the commit: keyhive's preparation is stale
@@ -575,6 +596,7 @@ impl Sim {
                 Ask::Hydrate(_) => "hydrate",
                 Ask::Encrypt(_) => "encrypt",
                 Ask::Decrypt => "decrypt",
+                Ask::Serve => "serve",
                 Ask::Apply(_) => "apply",
                 Ask::Lock => "lock",
                 Ask::Begin => "begin",

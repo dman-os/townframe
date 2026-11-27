@@ -677,3 +677,69 @@ fn law_2_a_preparation_made_before_a_reopen_is_not_applied_after_it() {
     assert!(!sim.log.iter().any(|c| c.starts_with("ApplyEncrypt")));
     sim.quiesce();
 }
+
+#[test]
+fn a_serve_needs_no_hydration_and_is_answered_to_its_asker() {
+    let mut sim = Sim::new(1, None);
+    let ask = sim.serve();
+    assert_eq!(sim.kinds(), ["serve"], "a serve names no document");
+    assert!(sim.complete_kind("serve", 0));
+    assert!(sim.m.docs.is_empty(), "serving loads nothing");
+    assert!(
+        sim.log
+            .iter()
+            .any(|c| c.starts_with(&format!("Served {{ call: {ask}, outcome: Done"))),
+        "{:?}",
+        sim.log
+    );
+    sim.quiesce();
+}
+
+#[test]
+fn a_refused_serve_is_answered_failed_and_a_store_failure_traps() {
+    let mut sim = Sim::new(1, None);
+    sim.serve();
+    assert!(sim.complete_kind("serve", 1));
+    assert!(
+        sim.log
+            .iter()
+            .any(|c| c.starts_with("Served") && c.contains("Failed"))
+    );
+    sim.serve();
+    assert!(sim.complete_kind("serve", 2));
+    assert!(sim.m.is_trapped());
+}
+
+#[test]
+fn law_3_a_serve_in_flight_holds_the_lock_off_and_a_locked_operation_holds_serves_back() {
+    let mut sim = Sim::new(1, None);
+    sim.serve();
+    let ticket = sim.locked(None);
+    assert_eq!(sim.kinds(), ["serve"], "the lock waits for the serve");
+    assert!(sim.complete_kind("serve", 0));
+    assert_eq!(sim.kinds(), ["lock"]);
+    // a serve asked for meanwhile waits for the operation
+    sim.serve();
+    assert_eq!(sim.kinds(), ["lock"]);
+    for kind in ["lock", "begin", "run", "commit"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert_eq!(
+        sim.kinds(),
+        ["serve"],
+        "the held serve goes out after the release"
+    );
+    sim.quiesce();
+}
+
+#[test]
+fn law_3_serves_run_beside_encryptions() {
+    let mut sim = Sim::new(1, None);
+    prepared(&mut sim, 0);
+    sim.serve();
+    sim.serve();
+    assert_eq!(sim.kinds(), ["serve", "serve"]);
+    sim.settle(0, 1);
+    sim.quiesce();
+}
