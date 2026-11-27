@@ -81,8 +81,8 @@ use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
 use crate::coordinator::DocId;
-use crate::document::driver::DocumentHandle;
 use crate::document::Handle as Open;
+use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input;
 use crate::document::driver::Notified;
 use crate::e2e::Out;
@@ -435,7 +435,10 @@ impl Run<'_> {
 
     /// Settle if a handle is open.
     async fn settled(&mut self, doc: usize) {
-        if self.live[doc].as_ref().is_some_and(|live| !live.open.is_empty()) {
+        if self.live[doc]
+            .as_ref()
+            .is_some_and(|live| !live.open.is_empty())
+        {
             self.settle(doc, 0).await;
         }
     }
@@ -483,15 +486,18 @@ impl Run<'_> {
                     .read(
                         handle,
                         Box::new(move |doc| {
-                            *sink.lock().unwrap() =
-                                doc.get_changes(&since).into_iter().collect();
+                            *sink.lock().unwrap() = doc.get_changes(&since).into_iter().collect();
                             None
                         }),
                     )
                     .await
                     .expect("the read is answered");
                 let made = std::mem::take(&mut *made.lock().unwrap());
-                assert!(made.len() <= 1, "doc {doc}: one write made {} changes", made.len());
+                assert!(
+                    made.len() <= 1,
+                    "doc {doc}: one write made {} changes",
+                    made.len()
+                );
                 for change in &made {
                     // automerge also names the actor's own previous change, which may be an ancestor of
                     // the heads: so every head is a dependency, and nothing else but a known change is
@@ -508,7 +514,9 @@ impl Run<'_> {
                         );
                     }
                 }
-                oracle.apply_changes(made.clone()).expect("the oracle applies");
+                oracle
+                    .apply_changes(made.clone())
+                    .expect("the oracle applies");
                 assert_eq!(
                     dump(oracle).rsplit_once(" heads=").unwrap().0,
                     dump(&fork).rsplit_once(" heads=").unwrap().0,
@@ -538,10 +546,7 @@ impl Run<'_> {
                         .transact::<_, _, automerge::AutomergeError>(|tx| edit.apply(tx))
                         .expect("the author edits");
                 }
-                let changes: Vec<_> = author
-                    .get_changes(&before)
-                    .into_iter()
-                    .collect();
+                let changes: Vec<_> = author.get_changes(&before).into_iter().collect();
                 oracle
                     .doc
                     .apply_changes(changes.clone())
@@ -642,7 +647,13 @@ impl Run<'_> {
                     .doc
                     .apply_changes([change.clone()])
                     .expect("the oracle applies");
-                let rev = remote_commit(&self.hive.backend, hive_id(doc) as DocId, &self.model.keys.scene, &change).await;
+                let rev = remote_commit(
+                    &self.hive.backend,
+                    hive_id(doc) as DocId,
+                    &self.model.keys.scene,
+                    &change,
+                )
+                .await;
                 // the founder's write left keyhive events we have not been sent; they arrive after
                 // the notice that the tree moved, so the document may be parked on them
                 let events: Vec<StaticEvent<_>> = self
@@ -696,7 +707,8 @@ impl Run<'_> {
                 let stored = commit.blob().as_slice().len();
                 let expected = stored_len(chunk, change.deps().len());
                 assert_eq!(
-                    stored, expected,
+                    stored,
+                    expected,
                     "doc {doc}: {stored} bytes stored for a change of {} raw and {chunk} chunk bytes and {} parents, which should be {expected}",
                     change.raw_bytes().len(),
                     change.deps().len()
@@ -789,7 +801,9 @@ async fn run(ops: Vec<Op>) {
             for doc in 0..DOCS {
                 tokio::time::timeout(DEADLINE * 2, run.stop(doc))
                     .await
-                    .unwrap_or_else(|_| panic!("document {doc} did not stop at the end of the run"));
+                    .unwrap_or_else(|_| {
+                        panic!("document {doc} did not stop at the end of the run")
+                    });
             }
             let Run { hive, .. } = run;
             tokio::time::timeout(DEADLINE * 2, hive.finish_loops())
@@ -838,4 +852,3 @@ proptest! {
         }
     }
 }
-
