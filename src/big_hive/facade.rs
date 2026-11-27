@@ -95,6 +95,7 @@ use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::keyhive::Keyhive;
 use keyhive_core::listener::no_listener::NoListener;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
@@ -597,8 +598,9 @@ impl<D: SqliteDb> BigHive<D> {
     }
 
     /// The hashes of the keyhive events this hive would send `agent` (what a round carries to it).
-    #[cfg(test)]
-    pub(crate) async fn keyhive_events_for(
+    /// A public observable of keyhive convergence: a peer has learned all that we would tell it
+    /// when the events we would send it are among those it would send itself.
+    pub async fn keyhive_events_for(
         &self,
         agent: Identifier,
     ) -> std::collections::BTreeSet<[u8; 32]> {
@@ -629,6 +631,17 @@ impl<D: SqliteDb> BigHive<D> {
     /// The founding runs to its end even if this future is dropped, so a caller that gives up
     /// cannot leave the directory out of step with a founding that committed anyway.
     pub async fn create_doc(&self) -> Result<DocumentId, LockedError> {
+        self.create_doc_with_parents(Vec::new()).await
+    }
+
+    /// [`create_doc`](Self::create_doc) with `parents` (principals: agents, groups or documents)
+    /// made admins of the document at its founding, by root edges signed in the founding itself,
+    /// so they hold it without a later grant. A group among them governs the document: its
+    /// members reach it. (`big_repo`'s `create_doc_with_parents`.)
+    pub async fn create_doc_with_parents(
+        &self,
+        parents: Vec<Identifier>,
+    ) -> Result<DocumentId, LockedError> {
         let mut seed = [0u8; 32];
         OsRng.fill_bytes(&mut seed);
         let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
@@ -637,7 +650,14 @@ impl<D: SqliteDb> BigHive<D> {
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
         n0_future::task::spawn(async move {
             match keyhive
-                .found_document(doc, Some(reserved), &Founding::default())
+                .found_document(
+                    doc,
+                    Some(reserved),
+                    &Founding {
+                        coparents: parents,
+                        members: Vec::new(),
+                    },
+                )
                 .await
             {
                 Ok(Founded::Document { id: made, created }) => {
@@ -739,6 +759,56 @@ impl<D: SqliteDb> BigHive<D> {
             .membership(Membership::Revoke {
                 who: principal,
                 resource: MemberedId::DocumentId(doc_id),
+                retain_others: true,
+            })
+            .await
+    }
+
+    /// Found a group, with `parents` (principals) made admins of it by root edges signed in the
+    /// founding, in one transaction. A group made a member of another group, or a coparent of a
+    /// document, passes its members' access on. (`big_repo`'s `create_group_with_parents`.)
+    pub async fn create_group_with_parents(
+        &self,
+        parents: Vec<Identifier>,
+    ) -> Result<GroupId, LockedError> {
+        self.keyhive
+            .found_group(&Founding {
+                coparents: parents,
+                members: Vec::new(),
+            })
+            .await
+    }
+
+    /// Make `member` (an agent or another group) a member of `group` with the power `access`.
+    /// Committed on return, like [`grant_doc_access`](Self::grant_doc_access). (`big_repo`'s
+    /// `add_member_to_group`.)
+    pub async fn add_member_to_group(
+        &self,
+        member: Identifier,
+        group: GroupId,
+        access: Power,
+    ) -> Result<(), LockedError> {
+        self.keyhive
+            .membership(Membership::Add {
+                who: member,
+                resource: MemberedId::GroupId(group),
+                can: access,
+            })
+            .await
+    }
+
+    /// Take `member`'s membership of `group` away, re-issuing what it granted to others. A
+    /// member the group does not list is an empty update, not an error. (`big_repo`'s
+    /// `remove_member_from_group`.)
+    pub async fn remove_member_from_group(
+        &self,
+        member: Identifier,
+        group: GroupId,
+    ) -> Result<(), LockedError> {
+        self.keyhive
+            .membership(Membership::Revoke {
+                who: member,
+                resource: MemberedId::GroupId(group),
                 retain_others: true,
             })
             .await
