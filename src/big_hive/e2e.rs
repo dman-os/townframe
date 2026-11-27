@@ -39,6 +39,7 @@ use automerge::transaction::Transactable;
 use big_automata::kit::Clock;
 use big_automata::rev::Rev;
 use future_form::Sendable;
+use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::loose_commit::LooseCommit;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -138,15 +139,19 @@ pub(crate) fn made_change(key: &'static str, val: &'static str) -> automerge::Ch
     other.get_last_local_change().expect("it wrote").clone()
 }
 
-/// The hub's name for test document `doc` is `doc` itself.
-pub(crate) struct TestDirectory;
+/// The hub's name for test document `doc` is `doc` itself. Its keyhive document is the test's own
+/// stand-in, unless the test runs on a real keyhive, whose one document is `keyhive`.
+#[derive(Default)]
+pub(crate) struct TestDirectory {
+    pub keyhive: Option<DocumentId>,
+}
 
 impl Directory for TestDirectory {
     fn names(&self, doc: DocId) -> DocNames {
         let doc = u8::try_from(doc).expect("a test document is a byte");
         DocNames {
             tree: tree(doc),
-            keyhive: doc_key(doc),
+            keyhive: self.keyhive.unwrap_or_else(|| doc_key(doc)),
             frontier: frontier_obj(doc),
             object: doc_obj(doc),
         }
@@ -361,12 +366,14 @@ impl Documents<Out> for Registry {
     }
 }
 
-pub(crate) struct World {
+/// The hive's loops and stand-ins around one [`Cipher`]: the fake one, unless a test brings its own
+/// ([`World::with`]).
+pub(crate) struct World<C = FakeCipher> {
     pub db: Database,
     /// For reading the stores and making membership changes; the hive has executor of its own.
     pub rig: Arc<Rig<Database>>,
     pub backend: Arc<Faulty>,
-    pub cipher: Arc<FakeCipher>,
+    pub cipher: Arc<C>,
     pub coordinator: CoordinatorHandle<Out>,
     registry: Arc<Registry>,
     reports: async_channel::Sender<(DocId, u64, Report)>,
@@ -385,22 +392,6 @@ impl World {
     pub(crate) async fn new() -> Self {
         let db = fresh_db().await;
         let rig = Arc::new(Rig::on(db.clone()).await);
-        let hive_rig = Rig::on(db.clone()).await;
-        let (trap, faults) = Trap::new();
-        let backend = Arc::new(Faulty {
-            inner: Hive::new(
-                hive_rig.exec,
-                hive_rig.trees,
-                hive_rig.parts,
-                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), TestDirectory),
-                trap,
-            ),
-            failures: Mutex::default(),
-            gate: Mutex::default(),
-            reads: AtomicUsize::new(0),
-            commits: AtomicUsize::new(0),
-            cancelled: Arc::new(Notify::new()),
-        });
         let cipher = Arc::new(FakeCipher {
             rig: Arc::clone(&rig),
             next_token: AtomicUsize::new(0),
@@ -411,6 +402,71 @@ impl World {
             withheld_commits: Mutex::default(),
             plains: Mutex::default(),
             bump: Mutex::default(),
+        });
+        Self::with(db, rig, cipher, TestDirectory::default()).await
+    }
+
+    /// The verifying key the node's commits are signed by.
+    pub(crate) fn signer_key() -> ed25519_dalek::VerifyingKey {
+        MemorySigner::from_bytes(&SIGNER_SEED).verifying_key()
+    }
+
+    /// Wind the hive down and check what every test owes: every loop ended without a panic, no
+    /// storage fault was trapped, and every encryption was settled exactly once. Every handle the
+    /// test made must be dropped first.
+    pub(crate) async fn finish(self) {
+        let cipher = self.finish_loops().await;
+        let prepared: BTreeSet<_> = cipher
+            .prepared
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, token)| *token)
+            .collect();
+        let settled: Vec<_> = cipher
+            .settled
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(token, _)| *token)
+            .collect();
+        assert_eq!(
+            settled.iter().copied().collect::<BTreeSet<_>>(),
+            prepared,
+            "every encryption is settled"
+        );
+        assert_eq!(
+            settled.len(),
+            prepared.len(),
+            "and exactly once: {settled:?}"
+        );
+    }
+}
+
+impl<C: Cipher + 'static> World<C> {
+    /// A hive whose Documents and Write coordinator use `cipher`, over the database `db` that
+    /// `rig` reads.
+    pub(crate) async fn with(
+        db: Database,
+        rig: Arc<Rig<Database>>,
+        cipher: Arc<C>,
+        directory: TestDirectory,
+    ) -> Self {
+        let hive_rig = Rig::on(db.clone()).await;
+        let (trap, faults) = Trap::new();
+        let backend = Arc::new(Faulty {
+            inner: Hive::new(
+                hive_rig.exec,
+                hive_rig.trees,
+                hive_rig.parts,
+                Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), directory),
+                trap,
+            ),
+            failures: Mutex::default(),
+            gate: Mutex::default(),
+            reads: AtomicUsize::new(0),
+            commits: AtomicUsize::new(0),
+            cancelled: Arc::new(Notify::new()),
         });
         let registry = Arc::new(Registry::default());
         let (coordinator, coordinator_loop) = CoordinatorHandle::start(
@@ -567,15 +623,10 @@ impl World {
             .map(|(frontier, parts)| (frontier.heads, frontier.rev, parts))
     }
 
-    /// The verifying key the node's commits are signed by.
-    pub(crate) fn signer_key() -> ed25519_dalek::VerifyingKey {
-        MemorySigner::from_bytes(&SIGNER_SEED).verifying_key()
-    }
-
-    /// Wind the hive down and check what every test owes: every loop ended without a panic, no
-    /// storage fault was trapped, and every encryption was settled exactly once. Every handle the
-    /// test made must be dropped first.
-    pub(crate) async fn finish(mut self) {
+    /// Wind the loops down and check that every loop ended without a panic and that no storage
+    /// fault was trapped. Every handle the test made must be dropped first. Answers the cipher,
+    /// which the caller may owe checks of its own.
+    pub(crate) async fn finish_loops(mut self) -> Arc<C> {
         drop(self.reports);
         self.registry.docs.lock().unwrap().clear();
         drop(self.coordinator);
@@ -589,31 +640,6 @@ impl World {
             self.faults.try_recv().is_err(),
             "a storage fault was trapped"
         );
-        let prepared: BTreeSet<_> = self
-            .cipher
-            .prepared
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, token)| *token)
-            .collect();
-        let settled: Vec<_> = self
-            .cipher
-            .settled
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(token, _)| *token)
-            .collect();
-        assert_eq!(
-            settled.iter().copied().collect::<BTreeSet<_>>(),
-            prepared,
-            "every encryption is settled"
-        );
-        assert_eq!(
-            settled.len(),
-            prepared.len(),
-            "and exactly once: {settled:?}"
-        );
+        self.cipher
     }
 }
