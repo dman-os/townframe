@@ -1839,12 +1839,16 @@ dependencies = [
 name = "big_hive_web"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "big_automata",
  "big_automata_sqlite",
  "big_hive",
  "console_error_panic_hook",
+ "js-sys",
  "keyhive_sqlite",
  "keyline_sqlite",
+ "serde",
+ "serde_json",
  "sqlite_rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4243,7 +4247,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -4472,7 +4476,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -15876,6 +15880,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-wasm-vfs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11859fbd5ce417c37e9e8c1993b55b9dc21ea7dd6452ba9097115f06e54a7e4a"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "rsqlite-vfs",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "sqlite_rs"
 version = "0.1.0"
 dependencies = [
@@ -15887,6 +15905,7 @@ dependencies = [
  "serde_json",
  "sqlite-vec",
  "sqlite-wasm-rs",
+ "sqlite-wasm-vfs",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

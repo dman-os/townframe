@@ -46,6 +46,13 @@ await Deno.mkdir(site.toString(), { recursive: true });
 await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${
   target.join("wasm32-unknown-unknown/wasm-release/big_hive_web.wasm")
 }`;
+await site.join("worker.js").writeText(
+  `// The node's dedicated worker: the same wasm module, which serves messages when it finds
+// itself without a window (OPFS's synchronous access handles exist only here).
+import init from "./big_hive_web.js";
+await init();
+`,
+);
 await site.join("index.html").writeText(`<!doctype html>
 <html lang="en">
   <head>
@@ -53,11 +60,64 @@ await site.join("index.html").writeText(`<!doctype html>
     <title>big_hive web host</title>
   </head>
   <body>
-    <p>status: <span id="status">running</span></p>
-    <ul id="steps"></ul>
+    <h1>big_hive web host</h1>
+    <section aria-labelledby="memory">
+      <h2 id="memory">In-memory databases</h2>
+      <p>status: <span id="status">running</span></p>
+      <ul id="steps"></ul>
+    </section>
+    <section aria-labelledby="persistent">
+      <h2 id="persistent">Persistent databases (OPFS, in a worker)</h2>
+      <p>worker: <span id="worker-status">starting</span></p>
+      <form id="kv">
+        <label>Database <input id="db" value="hive-a"></label>
+        <label>Key <input id="key"></label>
+        <label>Value <input id="value"></label>
+        <button type="button" id="write" disabled>Write</button>
+        <button type="button" id="read" disabled>Read</button>
+      </form>
+      <p>result: <output id="result"></output></p>
+    </section>
     <script type="module">
       import init from "./big_hive_web.js";
       await init();
+    </script>
+    <script type="module">
+      const workerStatus = document.getElementById("worker-status");
+      const result = document.getElementById("result");
+      const buttons = [document.getElementById("write"), document.getElementById("read")];
+      const worker = new Worker("./worker.js", { type: "module" });
+      worker.onerror = (event) => {
+        workerStatus.textContent = "failed: " + event.message;
+        console.error("worker failed", event.message);
+      };
+      let next = 0;
+      const pending = new Map();
+      worker.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.ready) {
+          workerStatus.textContent = "ready";
+          for (const button of buttons) button.disabled = false;
+        } else {
+          pending.get(message.id)(message);
+          pending.delete(message.id);
+        }
+      };
+      const ask = (request) =>
+        new Promise((resolve) => {
+          const id = next++;
+          pending.set(id, resolve);
+          worker.postMessage(JSON.stringify({ id, ...request }));
+        });
+      const field = (id) => document.getElementById(id).value;
+      document.getElementById("write").onclick = async () => {
+        const reply = await ask({ op: "write", db: field("db"), key: field("key"), value: field("value") });
+        result.textContent = reply.error ?? "written";
+      };
+      document.getElementById("read").onclick = async () => {
+        const reply = await ask({ op: "read", db: field("db"), key: field("key") });
+        result.textContent = reply.error ?? (reply.value === null ? "not found" : "value: " + reply.value);
+      };
     </script>
   </body>
 </html>

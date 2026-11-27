@@ -102,6 +102,16 @@ Rust already. The design has N databases per node, so the backend opens any numb
 independent databases. The first cut uses the in-memory VFS; OPFS (the sahpool VFS, in the
 dedicated worker) is the next step, unchanged from the paragraph above.
 
+**Built (2026-11-27): the worker and the pool.** `sqlite_rs::install_opfs_pool` installs one
+sahpool VFS in the dedicated worker and `WebDb::open_opfs(name)` opens any number of databases in
+it (the pool's capacity counts each database and each rollback journal). The worker takes the
+Web Lock before installing the pool, which is the leader election of decision 4: a reloaded page
+starts a new worker while the old one is torn down, and the lock is granted only once its
+predecessor has gone (without it the new worker fails to open the pool's files). The page and the
+worker speak by `postMessage`; `big_hive_web` carries a small JSON request protocol for its smoke,
+the hive facade replaces it later. Not diverging from this ADR: the shared-memory WAL is not
+available under sahpool, so databases use the rollback journal.
+
 ### 6. Every crate states its browser build
 
 Every crate a browser node links declares `[builds.wasm32-unknown-unknown]` in its

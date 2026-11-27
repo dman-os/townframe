@@ -386,6 +386,8 @@ n0-future = "0.3.2"
 # The browser SQLite backend: the SQLite C amalgamation built for wasm32-unknown-unknown. Its
 # `wasm-bindgen` feature supplies the host hooks (clock, entropy, local time) from the page.
 sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen"] }
+# The OPFS pool VFS (synchronous access handles; a dedicated worker only).
+sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
 # Wraps a browser handle so a shared future stays `Send` (ADR 039 decision 1).
 send_wrapper = "0.6"
 

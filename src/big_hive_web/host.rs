@@ -21,7 +21,7 @@ use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
 
 /// Every store of a hive's database: the migration table and the migrations it holds.
-const SCHEMAS: [(&str, &[Migration<'static>]); 4] = [
+pub(crate) const SCHEMAS: [(&str, &[Migration<'static>]); 4] = [
     (big_hive::MIGRATION_TABLE, big_hive::MIGRATIONS),
     (keyline_sqlite::MIGRATION_TABLE, keyline_sqlite::MIGRATIONS),
     (keyhive_sqlite::MIGRATION_TABLE, keyhive_sqlite::MIGRATIONS),
@@ -57,16 +57,21 @@ fn passed(step: &str) {
         .expect("the list takes an item");
 }
 
+/// Bring `db` to the schema of all four stores. Applying again finds everything applied.
+pub(crate) async fn migrate(db: &WebDb) {
+    for (table, migrations) in SCHEMAS {
+        db.apply_migrations(table, migrations)
+            .await
+            .expect("the schema applies");
+    }
+}
+
 /// Open the database `name` and bring it to the schema of all four stores, twice (the second
 /// run finds everything applied), then check the history says so.
 async fn migrated(name: &str) -> WebDb {
     let db = WebDb::open_memory(name).expect("the database opens");
     for _ in 0..2 {
-        for (table, migrations) in SCHEMAS {
-            db.apply_migrations(table, migrations)
-                .await
-                .expect("the schema applies");
-        }
+        migrate(&db).await;
     }
     for (table, migrations) in SCHEMAS {
         let status = db
@@ -166,7 +171,12 @@ async fn run() {
     status("ok");
 }
 
+/// The same module runs in the page and in its worker: a window means the page.
 pub fn main() {
     console_error_panic_hook::set_once();
-    wasm_bindgen_futures::spawn_local(run());
+    if web_sys::window().is_some() {
+        wasm_bindgen_futures::spawn_local(run());
+    } else {
+        wasm_bindgen_futures::spawn_local(crate::worker::serve());
+    }
 }
