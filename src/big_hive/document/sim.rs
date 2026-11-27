@@ -53,6 +53,7 @@ use std::collections::BTreeSet;
 
 use automerge::ROOT;
 use automerge::ReadDoc;
+use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
 
 use super::tests::oracle::World;
@@ -507,7 +508,7 @@ impl Sim {
     fn write_op(&mut self, doc: usize, kind: &WriteKind) -> (Option<u64>, Edit<Out>) {
         self.next_tag[doc] += 1;
         let tag = self.next_tag[doc];
-        match kind {
+        let (tagged, edit) = match kind {
             WriteKind::Normal | WriteKind::Stale => (
                 Some(tag),
                 Edit::new(move |tx| {
@@ -538,7 +539,12 @@ impl Sim {
                 })
                 .at(vec![ChangeHash([0xee; 32])]),
             ),
-        }
+        };
+        // every write carries a message that names it (law 11)
+        (
+            tagged,
+            edit.commit_with(CommitOptions::default().with_message(format!("w{tag}"))),
+        )
     }
 
     pub fn write(&mut self, doc: usize, kind: WriteKind) -> Ticket {
@@ -826,6 +832,11 @@ impl Sim {
                     "doc {doc}: write {tag} landed after write {last}: submission order broken"
                 );
             }
+            assert_eq!(
+                change.message(),
+                Some(format!("w{tag}").as_str()),
+                "doc {doc}: write {tag} landed without the message it was given (law 11)"
+            );
             // Built on every write that had landed through the machine when it was made. (A commit
             // that was reported failed and runs later is not one of them: nobody could build on
             // it.)

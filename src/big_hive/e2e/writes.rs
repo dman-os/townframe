@@ -2,6 +2,7 @@
 //! failed or stale commit leaves behind.
 
 use automerge::Change;
+use automerge::transaction::CommitOptions;
 
 use super::*;
 use crate::document::Origin;
@@ -577,6 +578,43 @@ fn a_write_at_heads_is_a_commit_whose_parents_are_those_heads_and_unheld_heads_a
         assert!(value(doc.read(handle, get("d")).await).is_none());
         doc.write(handle, put("e", "5")).await.unwrap();
         assert_eq!(world.commits(0).await.len(), 4);
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_write_carries_its_commit_message_into_the_stored_change() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        doc.write(
+            handle,
+            put("a", "1").commit_with(CommitOptions::default().with_message("cmd-17")),
+        )
+        .await
+        .unwrap();
+        doc.write(handle, put("b", "2")).await.unwrap();
+
+        let messages: BTreeSet<Option<String>> = world
+            .commits(0)
+            .await
+            .iter()
+            .map(|commit| {
+                Change::from_bytes(FakeCipher::unmask(commit.blob().as_slice()))
+                    .expect("the blob holds a change")
+                    .message()
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            messages,
+            BTreeSet::from([Some("cmd-17".to_owned()), None]),
+            "the message is in the stored change, and only on the write that gave it"
+        );
 
         doc.close(handle);
         drop(doc);

@@ -228,6 +228,10 @@
 //!     so a silent fallback would commit a change on state it never saw. The machine does not
 //!     wait for the heads either: whether they will arrive is the caller's to judge, and waiting
 //!     would hold the pipeline for content that may never come.
+//! 11. **A write is committed with the options it carries.** The message and time of an
+//!     [`Edit`]'s commit options are the change's own, so they are in its hash and in what is
+//!     stored. (A caller that must recognise its change after a crash, when it does not know
+//!     whether the commit landed, looks for the message it gave.)
 //!
 //! # How a local commit and remote content meet
 //!
@@ -284,6 +288,7 @@ use automerge::AutomergeError;
 use automerge::Change;
 use automerge::ChangeHash;
 use automerge::PatchLog;
+use automerge::transaction::CommitOptions;
 use automerge::transaction::Transaction;
 use big_automata::rev::Rev;
 
@@ -312,6 +317,9 @@ pub struct Edit<O> {
     /// live document does not hold every one of them; the machine does not wait for them (see
     /// law 10).
     at: Option<Vec<ChangeHash>>,
+    /// The commit's message and time, which are part of the change (and so of its hash). A caller
+    /// that must find its change again after a crash looks for the message it gave here.
+    commit: CommitOptions,
 }
 
 impl<O> Edit<O> {
@@ -321,12 +329,19 @@ impl<O> Edit<O> {
         Self {
             op: Box::new(op),
             at: None,
+            commit: CommitOptions::default(),
         }
     }
 
     /// Build the change at `heads` instead of the document's current heads.
     pub fn at(mut self, heads: Vec<ChangeHash>) -> Self {
         self.at = Some(heads);
+        self
+    }
+
+    /// Commit the change with these options (its message and time) instead of the defaults.
+    pub fn commit_with(mut self, options: CommitOptions) -> Self {
+        self.commit = options;
         self
     }
 }
@@ -739,6 +754,8 @@ pub(crate) enum Plant {
     WriteWhilePublishing,
     /// A write at heads the live document does not hold is made at the current heads (law 10).
     WriteAtUnheldHeads,
+    /// A write's commit options are dropped: its change has the default message (law 11).
+    DropCommitOptions,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.
