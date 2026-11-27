@@ -326,3 +326,16 @@ larger `check` for the laws).
   (it read stale rows), and `hubSettles` (the hub eventually stops moving a document) is the
   assumption liveness needs. In one hive only another process writing the same database moves the
   hub.
+
+## Batches of changes
+
+A burst of an author's changes for one document is prepared as one batch (see the Document
+machine's notes on batches): one `prepare_encrypt`, one token, one `Command::Encrypt`, one apply.
+The model abstracts what an encryption carries, so a batch of N changes is the same step as a
+batch of one, and nothing here changed for it: law 10 (no `Encrypt` while an apply of the same
+document is pending, `s6`) orders batches, and the changes of one batch chain *inside* the one call,
+through keyhive's `prepare_encrypt_content(.., earlier)`. That chain is covered where it happens:
+the fork's `prepared_encryption` tests and BeeKEM's `prepared_write` law 5, and in big_hive the
+cipher conformance tests `a_batch_chains_in_the_fake` and `a_batch_chains_in_the_real_cipher`.
+The TLC runs and the exported graphs are therefore unchanged; `regen --check` confirms the graphs
+are still the model's.

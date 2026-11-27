@@ -83,9 +83,9 @@ struct Machine {
     told_heads: Vec<ChangeHash>,
     /// How many notifications the machine has sent.
     notices: usize,
-    /// The preparations it accepted and has not settled: a change is prepared only after the
-    /// one before it has been settled, which is what has its key applied (see the module docs of
-    /// the machine on one change per write).
+    /// The preparations it accepted and has not settled: a batch is prepared only after the one
+    /// before it has been settled, which is what has its keys applied (see the module docs of the
+    /// machine on batches).
     unsettled: BTreeSet<u64>,
 }
 
