@@ -67,6 +67,8 @@ use keyline_sqlite::SqliteKeyline;
 use sqlite_rs::SharedTx;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
+use subduction_keyhive::NativeKeyhiveError;
+use subduction_keyhive::access::KeyhiveAccess;
 
 use super::Ref;
 use super::codec;
@@ -75,10 +77,13 @@ use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
 use crate::executor::PartRows;
+use crate::keyhive_boundary::AgentEvents;
 use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 
 type Kh<D, S, R> = Keyhive<
@@ -117,6 +122,15 @@ pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
         link = link_error.source();
     }
     Fail::Store(error)
+}
+
+/// A signature that cannot be made is keyhive saying no; any other failure of a served read is the
+/// store's.
+fn read_fault<E: Error + Send + Sync + 'static>(error: NativeKeyhiveError<E>) -> Fail {
+    match error {
+        NativeKeyhiveError::Sign(_) => Fail::Refused,
+        error => fault(error),
+    }
 }
 
 fn hydrate_fault(error: HydrateError) -> Fail {
@@ -328,7 +342,7 @@ impl<D, S, R> Hive<D, S, R>
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
-    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     /// Open the instance over `db`, which holds the hive's identity.
     pub(crate) async fn open(
@@ -581,6 +595,76 @@ where
             self.store_key(doc, &encrypted.content_ref, &key).await?;
         }
         Ok(Decrypted::Plain(envelope.plaintext))
+    }
+
+    /// Serve one read of a peer's keyhive round. The reads are the ones `subduction_keyhive`'s
+    /// `KeyhiveAccess` makes of a [`Keyhive`], so what a round receives is what the protocol
+    /// would have read itself, and they come from the store's rows without loading any document
+    /// (the machine does not track what this loads, so it must load nothing it would evict).
+    /// `IsKnownAgent` is the one read the trait implementation makes by loading the agent as a
+    /// document too; here a document is known by Keyline's subjects, which cover every one the
+    /// store holds.
+    pub(crate) async fn serve(&self, request: ServeRequest) -> Result<Served, Fail> {
+        let _call = self.shared();
+        self.note("serve");
+        let keyhive = self.keyhive();
+        let agent = |id: [u8; 32]| {
+            Identifier::from_bytes(id)
+                .expect("a served agent is an identifier the protocol decoded")
+        };
+        Ok(match request {
+            ServeRequest::TotalOps => Served::TotalOps(
+                KeyhiveAccess::<Sendable>::total_ops(&keyhive)
+                    .await
+                    .map_err(read_fault)?,
+            ),
+            ServeRequest::PendingEventHashes => Served::PendingEventHashes(
+                KeyhiveAccess::<Sendable>::pending_event_hashes(&keyhive)
+                    .await
+                    .map_err(read_fault)?,
+            ),
+            ServeRequest::IsKnownAgent(id) => {
+                let id = agent(id);
+                keyhive
+                    .hydrate_individuals(&[IndividualId::from(id)])
+                    .await
+                    .map_err(hydrate_fault)?;
+                Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
+            }
+            ServeRequest::EventsForAgent { agent: id, within } => Served::EventsForAgent(
+                KeyhiveAccess::<Sendable>::events_for_agent(&keyhive, agent(id), within.as_ref())
+                    .await
+                    .map_err(read_fault)?,
+            ),
+            ServeRequest::EventHashesForAgent(id) => Served::EventHashesForAgent(
+                KeyhiveAccess::<Sendable>::event_hashes_for_agent(&keyhive, agent(id))
+                    .await
+                    .map_err(read_fault)?,
+            ),
+            ServeRequest::AllAgentEvents { skip } => {
+                let index = KeyhiveAccess::<Sendable>::all_agent_events(&keyhive, &skip)
+                    .await
+                    .map_err(read_fault)?;
+                Served::AllAgentEvents(AgentEvents {
+                    events: index.events,
+                    agent_hashes: index.agent_hashes,
+                })
+            }
+            ServeRequest::SignBytes(payload) => Served::SignBytes(
+                KeyhiveAccess::<Sendable>::sign_bytes(&keyhive, payload)
+                    .await
+                    .map_err(read_fault)?,
+            ),
+            ServeRequest::ContactCard => {
+                Served::ContactCard(keyhive.get_existing_contact_card().await.to_bytes())
+            }
+        })
+    }
+
+    /// Whether the instance holds `doc` loaded.
+    #[cfg(test)]
+    pub(crate) async fn holds(&self, doc: DocumentId) -> bool {
+        self.keyhive().has_document(doc).await
     }
 
     pub(crate) async fn evict(&self, doc: DocumentId) {

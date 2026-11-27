@@ -42,6 +42,15 @@
 //! [`Command::Decrypted`]. It holds the shared lock only while the call is out, because it
 //! prepares nothing that a later commit settles.
 //!
+//! **Serving** (shared lock) is how a peer's keyhive round reads our keyhive: [`KeyhiveBoundary::serve`]
+//! carries a typed [`ServeRequest`] (one variant per read of `subduction_keyhive`'s `KeyhiveAccess`:
+//! the events an agent is sent, whether an agent is known, the counts, our signature, our contact
+//! card), issues [`Command::Serve`] and answers [`Command::Served`]. It is a keyhive call like a
+//! decryption: it holds the shared lock only while out, waits behind a queued or running locked
+//! operation, and a locked operation waits for the serves in flight. It names no document and the
+//! reads come from the store's rows through keyhive's lazy hydrate, so it issues no
+//! [`Command::Hydrate`] and loads nothing the machine would have to track.
+//!
 //! **The locked path** (exclusive lock), for membership changes and for keyhive events that
 //! arrive from a peer. In this order:
 //! 1. [`Command::AcquireLock`]: lock first, then the transaction. The reverse can deadlock
@@ -114,7 +123,7 @@
 //!    the instance has been reopened.
 //! 3. **The lock is exclusive.** No keyhive call runs during a locked operation, and
 //!    [`Command::AcquireLock`] is issued only when no keyhive call (hydration, encryption,
-//!    decryption, apply) is in flight. A preparation waiting for its commit is not a call.
+//!    decryption, apply, serve) is in flight. A preparation waiting for its commit is not a call.
 //! 4. **Notifications are targeted and once.** A [`Command::Notify`] goes only to a connected
 //!    session, only with events the latest Keyline answer granted it, never with an event from
 //!    that session, and no event goes to a session twice.
@@ -143,6 +152,10 @@
 //!     change at a time, and so does a plan, which holds its documents until it has settled.
 //!     The Quint model of this machine (`keyhive_boundary/spec`) states the first part as `s6` and
 //!     its mutant `mutantEncryptBeforeApply` shows TLC catches an encryption issued during an apply.
+//! 11. **A serve is answered once, to the call that asked it.** [`Command::Served`] echoes the
+//!     asker's call, which is all the answer is routed by, and every serve gets exactly one. (A serve is
+//!     also a keyhive call for law 3: it is issued only with no locked operation queued or running,
+//!     and holds a locked operation off while out.)
 //!
 //! # Where its neighbours come in
 //!
@@ -173,6 +186,13 @@ use crate::document::Ticket;
 
 mod answers;
 mod policy;
+mod serve;
+
+pub use serve::AgentEvents;
+pub use serve::AgentId;
+pub use serve::EventHash;
+pub use serve::ServeRequest;
+pub use serve::Served;
 
 #[cfg(test)]
 mod conformance;
@@ -265,6 +285,7 @@ pub enum Step {
     Hydrate,
     Encrypt,
     Decrypt,
+    Serve,
     Apply,
     Begin,
     Run,
@@ -292,6 +313,9 @@ pub enum Command {
         doc: DocId,
         payload: Vec<u8>,
     },
+    /// Serve a read of a peer's round. Holds the shared lock while out. Answer:
+    /// [`KeyhiveBoundary::served`].
+    Serve { call: CallId, request: ServeRequest },
     /// Apply a preparation whose commit landed. Answer: [`KeyhiveBoundary::applied`].
     ApplyEncrypt { call: CallId, token: u64 },
     /// Forget a preparation whose commit did not land. No answer.
@@ -341,6 +365,11 @@ pub enum Command {
         call: CallId,
         outcome: Outcome<Vec<u8>>,
     },
+    /// The answer to a [`KeyhiveBoundary::serve`].
+    Served {
+        call: CallId,
+        outcome: Outcome<Served>,
+    },
     /// The answer to a [`KeyhiveBoundary::locked`].
     Reply {
         ticket: Ticket,
@@ -382,6 +411,12 @@ pub(crate) enum Plant {
     NoRefillRetry,
     /// An encryption starts while an apply of the same document is out (law 10).
     EncryptBeforeApply,
+    /// Serves are issued while a locked operation runs (law 3).
+    ServeDuringLocked,
+    /// A locked operation starts with a serve in flight (law 3).
+    LockWithServeInFlight,
+    /// A serve's answer carries the machine's call id, not the asker's (law 11).
+    ServeAnswersWrongCall,
 }
 
 /// What the machine knows of a document in the keyhive instance. Absent means not loaded.
@@ -468,6 +503,10 @@ pub struct KeyhiveBoundary {
     /// Decryptions out, by their call: the request's call (which the answer echoes) and the
     /// document.
     decrypting: BTreeMap<CallId, (CallId, DocId)>,
+    /// Serves asked for and not yet issued, with the asker's call.
+    serving_held: VecDeque<(CallId, ServeRequest)>,
+    /// Serves out, by their call: the asker's call, which the answer echoes.
+    serving: BTreeMap<CallId, CallId>,
     queue: VecDeque<Queued>,
     active: Option<Active>,
     /// Our prekeys left, as last reported.
@@ -498,6 +537,8 @@ impl KeyhiveBoundary {
             tokens: BTreeMap::new(),
             held: VecDeque::new(),
             decrypting: BTreeMap::new(),
+            serving_held: VecDeque::new(),
+            serving: BTreeMap::new(),
             queue: VecDeque::new(),
             active: None,
             refill_wanted: false,
@@ -660,6 +701,8 @@ impl KeyhiveBoundary {
             && self.active.is_none()
             && self.tokens.is_empty()
             && self.decrypting.is_empty()
+            && self.serving_held.is_empty()
+            && self.serving.is_empty()
             && self.refill_due.is_none()
             && !self
                 .docs

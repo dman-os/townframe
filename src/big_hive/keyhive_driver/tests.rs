@@ -11,4 +11,5 @@ mod laws;
 mod locked;
 mod readers;
 mod remote_parents;
+mod serve;
 pub(crate) mod world;

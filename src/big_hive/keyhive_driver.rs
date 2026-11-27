@@ -27,7 +27,7 @@
 //!
 //! | command | what the loop does |
 //! |---|---|
-//! | `Hydrate`, `Decrypt`, `Encrypt`, `ApplyEncrypt` | the keyhive call, under the shared lock |
+//! | `Hydrate`, `Decrypt`, `Encrypt`, `ApplyEncrypt`, `Serve` | the keyhive call, under the shared lock |
 //! | `DropEncrypt`, `Evict` | forget a preparation, or a document's keyhive state; no answer |
 //! | `AcquireLock` | take the exclusive lock |
 //! | `Begin` | open the write transaction and route keyhive's stores into it |
@@ -35,7 +35,7 @@
 //! | `Commit`, `Rollback`, `Reopen` | end the transaction; open a new instance |
 //! | `ReleaseLock` | release the exclusive lock |
 //! | `Eligible` | ask Keyline which of a session's events its principal may see |
-//! | `Notify`, `Encrypted`, `Decrypted`, `Reply` | answer the caller or the hub; no call |
+//! | `Notify`, `Encrypted`, `Decrypted`, `Served`, `Reply` | answer the caller or the hub; no call |
 //! | `Trap` | end the loop, reporting the cause |
 //!
 //! # The shared lock and the exclusive lock
@@ -110,6 +110,19 @@
 //! (content from before we could read, which arrived inside a later commit's envelope) is kept in
 //! the store as it is read, because a later write can name that content as a predecessor only if
 //! its key is there.
+//!
+//! # Serving a peer's round
+//!
+//! [`Handle::serve`] takes a [`ServeRequest`], one variant per read of `subduction_keyhive`'s `KeyhiveAccess`
+//! (the events an agent is sent, whether an agent is known, the counts, our signature, our contact
+//! card), and answers the [`Served`] variant that names it. The reads are `KeyhiveAccess`'s own over the
+//! one keyhive instance, so what a round receives is what the protocol would have read itself, and
+//! they come from the store's rows through keyhive's lazy hydrate: a serve loads no document, which
+//! is what lets the machine run it without hydrating and without tracking what it loaded. (The one
+//! read the trait makes by loading is `is_known_agent`, which loads the id as a document too; here
+//! a document is known by Keyline's subjects, which cover every one the store holds, and only the
+//! individual is loaded.) A refusal is keyhive unable to sign; the archive reads are not served
+//! (see the machine's `serve` module).
 //!
 //! # Telling peers
 //!
@@ -202,14 +215,16 @@ use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Refused;
 use crate::keyhive_boundary::Report;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_boundary::Step;
 
 mod codec;
 mod hive;
-mod wire;
 #[cfg(test)]
 pub(crate) mod tests;
+mod wire;
 
 use hive::Decrypted;
 use hive::Fail;
@@ -294,6 +309,10 @@ enum Input {
         payload: Vec<u8>,
         reply: oneshot::Sender<Result<Opened, crate::cipher::Refused>>,
     },
+    Serve {
+        request: ServeRequest,
+        reply: oneshot::Sender<Result<Served, crate::cipher::Refused>>,
+    },
     Settle {
         token: u64,
         applied: bool,
@@ -339,7 +358,7 @@ impl Handle {
     where
         D: SqliteDb,
         S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
-        R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
     {
         let hive = Hive::open(
             db,
@@ -368,7 +387,7 @@ impl Handle {
     where
         D: SqliteDb,
         S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
-        R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
     {
         let (inputs, receiver) = async_channel::unbounded();
         let (notices, notified) = async_channel::unbounded();
@@ -524,6 +543,13 @@ impl Handle {
         Ok(opened)
     }
 
+    /// Serve one read of a peer's keyhive round, under the shared lock: the answer is the
+    /// [`Served`] variant that names the request. Refused only if keyhive could not do what was
+    /// asked (signing). Like a [`Cipher`] call it is never answered after a trap.
+    pub async fn serve(&self, request: ServeRequest) -> Result<Served, crate::cipher::Refused> {
+        self.ask(|reply| Input::Serve { request, reply }).await
+    }
+
     /// Whether the preparation `token` was committed. A loop that has trapped has nothing left to
     /// settle, and tearing the hive down is the supervisor's job, so a closed channel is the
     /// signal to stop here and not a lifecycle bug.
@@ -561,6 +587,7 @@ impl Cipher for Handle {
 enum Waiter {
     Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
     Decrypt(oneshot::Sender<Result<Opened, crate::cipher::Refused>>),
+    Serve(oneshot::Sender<Result<Served, crate::cipher::Refused>>),
     Locked(oneshot::Sender<Result<(), Refused>>),
 }
 
@@ -591,6 +618,7 @@ enum Call {
         payload: Vec<u8>,
     },
     Apply(u64),
+    Serve(ServeRequest),
     Begin,
     Run {
         op: Option<LockedOp>,
@@ -610,6 +638,7 @@ enum Answer {
     Hydrate(Result<(), Fail>),
     Encrypt(Result<(Prepared, Held), Fail>),
     Decrypt(Result<Decrypted, Fail>),
+    Serve(Result<Served, Fail>),
     Apply(Result<(), Fail>),
     Begin(Result<(), Fail>),
     Run(Result<(Report, Vec<DocId>), Fail>),
@@ -629,7 +658,7 @@ async fn call_hive<D, S, R>(hive: Arc<Hive<D, S, R>>, id: CallId, call: Call) ->
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
-    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     let answer = match call {
         Call::Hydrate(doc) => Answer::Hydrate(hive.hydrate(doc).await),
@@ -639,6 +668,7 @@ where
             Answer::Encrypt(hive.encrypt(id, doc, head, &parents, &bytes).await)
         }
         Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
+        Call::Serve(request) => Answer::Serve(hive.serve(request).await),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Begin => Answer::Begin(hive.begin().await),
         Call::Run { op, refill, named } => Answer::Run(hive.run(op, refill, &named).await),
@@ -684,7 +714,7 @@ impl<D, S, R> Driver<D, S, R>
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
-    R: rand08::CryptoRng + rand08::RngCore + Send + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     async fn run(mut self, inputs: async_channel::Receiver<Input>) -> Exit {
         self.machine.prekeys_remaining(self.hive.prekeys().await);
@@ -779,6 +809,11 @@ where
                 self.waiters.insert(call, Waiter::Decrypt(reply));
                 self.machine.decrypt(call, doc, payload);
             }
+            Input::Serve { request, reply } => {
+                let call = self.ask();
+                self.waiters.insert(call, Waiter::Serve(reply));
+                self.machine.serve(call, request);
+            }
             Input::Settle { token, applied } => self.machine.settle_encrypt(token, applied),
             Input::Locked { op, reply } => {
                 let ticket = self.ask();
@@ -819,6 +854,10 @@ where
                 // inside it
                 let ended = self.ended(result.map(codec::encode_decrypted));
                 self.machine.decrypted(call, ended);
+            }
+            Answer::Serve(result) => {
+                let ended = self.ended(result);
+                self.machine.served(call, ended);
             }
             Answer::Apply(result) => {
                 let ended = self.ended(result);
@@ -882,6 +921,78 @@ where
         }
     }
 
+    /// Answer the caller or asker a command that ends a request of theirs.
+    fn answer(&mut self, command: Command) {
+        match command {
+            Command::Encrypted { call, outcome, .. } => {
+                let Some(Waiter::Encrypt(reply)) = self.waiters.remove(&call) else {
+                    panic!("an encryption is answered to its asker");
+                };
+                let answer = match outcome {
+                    Outcome::Done(change) => {
+                        let held = self
+                            .held
+                            .remove(&change.token)
+                            .expect("an encryption that is done left its rows");
+                        Ok(crate::cipher::Prepared {
+                            token: change.token,
+                            ciphertext: change.ciphertext,
+                            epoch: change.epoch,
+                            pcs_update_hash: held.pcs_update_hash,
+                            rows: held.rows,
+                        })
+                    }
+                    Outcome::Failed => Err(crate::cipher::Refused),
+                    other => panic!("an encryption is done or failed: {other:?}"),
+                };
+                // The asker dropped its future (it was cancelled): a preparation nobody
+                // will commit is dropped, and nothing else is owed.
+                if let Err(Ok(prepared)) = reply.send(answer) {
+                    self.machine.settle_encrypt(prepared.token, false);
+                }
+            }
+            Command::Decrypted { call, outcome, .. } => {
+                let Some(Waiter::Decrypt(reply)) = self.waiters.remove(&call) else {
+                    panic!("a decryption is answered to its asker");
+                };
+                let answer = match outcome {
+                    Outcome::Done(payload) => Ok(codec::decode_decrypted(payload)),
+                    Outcome::Failed => Err(crate::cipher::Refused),
+                    other => panic!("a decryption is done or failed: {other:?}"),
+                };
+                // a dropped asker has no use for the plaintext
+                if reply.send(answer).is_err() {
+                    tracing::debug!(call, "the asker dropped its decryption");
+                }
+            }
+            Command::Served { call, outcome } => {
+                let Some(Waiter::Serve(reply)) = self.waiters.remove(&call) else {
+                    panic!("a serve is answered to its asker");
+                };
+                let answer = match outcome {
+                    Outcome::Done(served) => Ok(served),
+                    Outcome::Failed => Err(crate::cipher::Refused),
+                    other => panic!("a serve is done or failed: {other:?}"),
+                };
+                // a dropped asker has no use for the answer
+                if reply.send(answer).is_err() {
+                    tracing::debug!(call, "the asker dropped its serve");
+                }
+            }
+            Command::Reply { ticket, result } => {
+                let Some(Waiter::Locked(reply)) = self.waiters.remove(&ticket) else {
+                    panic!("a locked operation is answered to its caller");
+                };
+                // a dropped caller has no use for the verdict
+                if reply.send(result).is_err() {
+                    tracing::debug!(ticket, "the caller dropped its locked operation");
+                }
+            }
+
+            other => unreachable!("not an answer: {other:?}"),
+        }
+    }
+
     /// Take the machine's commands until it owes none: the answers to callers and the hub go
     /// out now, a document to evict goes into `evictions` (the loop runs those before any call
     /// of the batch is polled, which keeps a hydration after an eviction after it), and the
@@ -916,6 +1027,7 @@ where
                             payload,
                         },
                     ),
+                    Command::Serve { call, request } => (call, Call::Serve(request)),
                     Command::ApplyEncrypt { call, token } => (call, Call::Apply(token)),
                     Command::DropEncrypt { token } => {
                         self.hive.drop_prepared(token);
@@ -984,57 +1096,11 @@ where
                         self.aborts.cancel(&call);
                         continue;
                     }
-                    Command::Encrypted { call, outcome, .. } => {
-                        let Some(Waiter::Encrypt(reply)) = self.waiters.remove(&call) else {
-                            panic!("an encryption is answered to its asker");
-                        };
-                        let answer = match outcome {
-                            Outcome::Done(change) => {
-                                let held = self
-                                    .held
-                                    .remove(&change.token)
-                                    .expect("an encryption that is done left its rows");
-                                Ok(crate::cipher::Prepared {
-                                    token: change.token,
-                                    ciphertext: change.ciphertext,
-                                    epoch: change.epoch,
-                                    pcs_update_hash: held.pcs_update_hash,
-                                    rows: held.rows,
-                                })
-                            }
-                            Outcome::Failed => Err(crate::cipher::Refused),
-                            other => panic!("an encryption is done or failed: {other:?}"),
-                        };
-                        // The asker dropped its future (it was cancelled): a preparation nobody
-                        // will commit is dropped, and nothing else is owed.
-                        if let Err(Ok(prepared)) = reply.send(answer) {
-                            self.machine.settle_encrypt(prepared.token, false);
-                        }
-                        continue;
-                    }
-                    Command::Decrypted { call, outcome, .. } => {
-                        let Some(Waiter::Decrypt(reply)) = self.waiters.remove(&call) else {
-                            panic!("a decryption is answered to its asker");
-                        };
-                        let answer = match outcome {
-                            Outcome::Done(payload) => Ok(codec::decode_decrypted(payload)),
-                            Outcome::Failed => Err(crate::cipher::Refused),
-                            other => panic!("a decryption is done or failed: {other:?}"),
-                        };
-                        // a dropped asker has no use for the plaintext
-                        if reply.send(answer).is_err() {
-                            tracing::debug!(call, "the asker dropped its decryption");
-                        }
-                        continue;
-                    }
-                    Command::Reply { ticket, result } => {
-                        let Some(Waiter::Locked(reply)) = self.waiters.remove(&ticket) else {
-                            panic!("a locked operation is answered to its caller");
-                        };
-                        // a dropped caller has no use for the verdict
-                        if reply.send(result).is_err() {
-                            tracing::debug!(ticket, "the caller dropped its locked operation");
-                        }
+                    answer @ (Command::Encrypted { .. }
+                    | Command::Decrypted { .. }
+                    | Command::Served { .. }
+                    | Command::Reply { .. }) => {
+                        self.answer(answer);
                         continue;
                     }
                     Command::Trap { during } => return (issued, Some(during)),

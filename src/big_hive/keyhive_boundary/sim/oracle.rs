@@ -35,6 +35,10 @@ pub(super) struct Oracle {
     /// Keyhive calls out (encrypt, decrypt, apply) with their document: they hold the shared
     /// lock while out, and nothing else does.
     dec: BTreeMap<u64, DocId>,
+    /// Serves out, which hold the shared lock like the calls above.
+    serving: BTreeSet<u64>,
+    /// The calls the sim asked a serve with, answered once each (law 11).
+    serve_asks: BTreeSet<u64>,
     /// Applies out, with their document (law 10).
     applying: BTreeMap<u64, DocId>,
     /// Preparations settled as applied, whose apply has not been issued.
@@ -66,6 +70,8 @@ impl Oracle {
             hydrating: BTreeSet::new(),
             enc: BTreeMap::new(),
             dec: BTreeMap::new(),
+            serving: BTreeSet::new(),
+            serve_asks: BTreeSet::new(),
             applying: BTreeMap::new(),
             apply_pending: BTreeSet::new(),
             token_epoch: BTreeMap::new(),
@@ -144,6 +150,16 @@ impl Oracle {
                 );
                 self.dec.insert(*call, *doc);
             }
+            Command::Serve { call, .. } => {
+                keyhive_call(self, "a serve");
+                self.serving.insert(*call);
+            }
+            Command::Served { call, .. } => {
+                assert!(
+                    self.serve_asks.remove(call),
+                    "a serve is answered to the call that asked it, once (law 11)"
+                );
+            }
             Command::ApplyEncrypt { call, token } => {
                 keyhive_call(self, "an apply");
                 assert!(
@@ -179,7 +195,7 @@ impl Oracle {
             Command::AcquireLock { .. } => {
                 assert!(!self.exclusive, "a lock taken twice");
                 assert!(
-                    self.dec.is_empty() && self.hydrating.is_empty(),
+                    self.dec.is_empty() && self.serving.is_empty() && self.hydrating.is_empty(),
                     "the lock is taken exclusively with a keyhive call in flight (law 3)"
                 );
                 self.exclusive = true;
@@ -315,6 +331,14 @@ impl Oracle {
         self.dec.remove(&call);
     }
 
+    pub fn serve_asked(&mut self, call: u64) {
+        self.serve_asks.insert(call);
+    }
+
+    pub fn served(&mut self, call: u64, _ended: &Ended<Served>) {
+        self.serving.remove(&call);
+    }
+
     pub fn applied(&mut self, call: u64, token: u64, ended: &Ended<()>) {
         self.dec.remove(&call);
         self.applying.remove(&call);
@@ -438,6 +462,8 @@ impl Oracle {
         );
         assert!(
             self.enc.is_empty()
+                && self.serving.is_empty()
+                && self.serve_asks.is_empty()
                 && self.dec.is_empty()
                 && self.apply_pending.is_empty()
                 && self.hydrating.is_empty()
