@@ -317,9 +317,8 @@ fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running
         let held = world.hub.open(0).await.unwrap();
         let running = held.document();
         let handle = running.open().await;
-        // a read is answered once the document hydrated: a change that arrived before that would
-        // be part of the hydration, which tells no subscriber
-        assert_eq!(running.read(handle, get("remote")).await.unwrap(), None);
+        // no read first: the document may still be hydrating when the change arrives, and law 9
+        // tells every handle each move of the heads, hydration included
         let mut notified = running.subscribe();
         remote_put(&world.rig, 0, "remote", "a").await;
         remote_put(&world.rig, 1, "remote", "b").await;
