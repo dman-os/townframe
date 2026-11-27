@@ -55,6 +55,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::coordinator::DocId;
+use crate::translate::Directory as _;
+use big_automata::PartKey;
+use big_automata::sessions::interest::Tier;
+use big_automata_sqlite::SqlitePartStore;
 use dupe::Dupe;
 use future_form::Sendable;
 use futures::FutureExt;
@@ -98,6 +103,9 @@ use subduction_keyhive::handler::OutcomeObserver;
 use tokio::sync::watch;
 
 use super::BigHive;
+use super::content::Backoff;
+use super::content::Content;
+use super::content::PeerRpc;
 use super::directory::DocDirectory;
 use crate::document::Outcome;
 use crate::hub::driver::HubHandle;
@@ -108,6 +116,7 @@ use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MemberHook;
 use crate::keyhive_driver::Sessions;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
@@ -262,7 +271,8 @@ type Composed<D> = WireHandler<
     Ignore<EphemeralMessage>,
 >;
 type Stack<D> = Hooked<Composed<D>>;
-type Node<D> = Subduction<'static, Sendable, Effects<D>, Conn, Stack<D>, CountLeadingZeroBytes>;
+pub(super) type Node<D> =
+    Subduction<'static, Sendable, Effects<D>, Conn, Stack<D>, CountLeadingZeroBytes>;
 
 /// The handler stack with a report of each session subduction drops, to the notice pump.
 pub(super) struct Hooked<H> {
@@ -439,7 +449,7 @@ impl Rounds<PeerId> for NetRounds {
 /// The Hub's network over the node's connections. The embedder makes them ([`BigHive::connect`]), so
 /// a session the Hub dials is open when its connection is, and one the Hub closes is only the Hub
 /// letting go of it: the connection is the embedder's, carries the keyhive protocol, and ends when
-/// the peer is lost or the hive stops. No route exists until documents sync.
+/// the peer is lost or the hive stops. Routes are subsumed by the part route the connection starts.
 pub(super) struct Connections<D: SqliteDb>(pub(super) Peers<D>);
 
 impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
@@ -453,13 +463,10 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 
     fn close(&self, _: PeerId, _: PeerId) {}
 
-    fn add_route(&self, _: crate::coordinator::DocId, _: PeerId, _: PeerId) {
-        unreachable!("no document is synced yet: no route exists")
-    }
+    /// A document's route is the part route a connection starts (see the content module docs).
+    fn add_route(&self, _: DocId, _: PeerId, _: PeerId) {}
 
-    fn remove_route(&self, _: crate::coordinator::DocId, _: PeerId, _: PeerId) {
-        unreachable!("no route was added")
-    }
+    fn remove_route(&self, _: DocId, _: PeerId, _: PeerId) {}
 }
 
 /// What the hive keeps of its node: enough to make a connection a session, and to follow one
@@ -471,6 +478,11 @@ pub(super) struct Peers<D: SqliteDb> {
     keyhive: Handle,
     access: Access,
     signer: SubductionSigner,
+    members: Arc<MemberHook<D>>,
+    content: Arc<Content<D>>,
+    keyline: keyline_sqlite::SqliteKeyline<(), D>,
+    directory: DocDirectory<D>,
+    parts: SqlitePartStore<D>,
 }
 
 impl<D: SqliteDb> Clone for Peers<D> {
@@ -482,6 +494,11 @@ impl<D: SqliteDb> Clone for Peers<D> {
             keyhive: self.keyhive.clone(),
             access: self.access.dupe(),
             signer: self.signer.clone(),
+            members: Arc::clone(&self.members),
+            content: Arc::clone(&self.content),
+            keyline: self.keyline.clone(),
+            directory: self.directory.clone(),
+            parts: self.parts.clone(),
         }
     }
 }
@@ -495,12 +512,17 @@ pub(super) struct NodeTasks {
 impl<D: SqliteDb> Peers<D> {
     /// Build the node over the hive's stores and the keyhive driver, and start its tasks.
     /// Returns the Hub's rounds, and the receiver of the sessions the node drops.
+    #[expect(clippy::too_many_arguments, reason = "the pieces of one node")]
     pub(super) async fn start(
         signer: SubductionSigner,
+        db: D,
+        parts: SqlitePartStore<D>,
+        clock: big_automata::kit::Clock,
+        backoff: Backoff,
         trees: Trees<D>,
-        keyline: keyline_sqlite::SqliteKeyline<(), D>,
         directory: DocDirectory<D>,
         keyhive: Handle,
+        members: Arc<MemberHook<D>>,
     ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Session>) {
         let sessions = Sessions::default();
         let access = Access::new(keyhive.clone(), sessions.clone());
@@ -517,7 +539,10 @@ impl<D: SqliteDb> Peers<D> {
             .signer(signer.clone())
             .storage(
                 trees.clone(),
-                Arc::new(KeylinePolicy::new(keyline, directory)),
+                Arc::new(KeylinePolicy::new(
+                    keyline_sqlite::SqliteKeyline::new(db.clone()),
+                    directory.clone(),
+                )),
             )
             .minimized_tree_store(trees)
             .spawner(NodeSpawn)
@@ -545,6 +570,18 @@ impl<D: SqliteDb> Peers<D> {
                 manager.await.expect("the node's manager ended cleanly");
             }),
         };
+        let (content, release) = Content::start(
+            db.clone(),
+            parts.clone(),
+            clock,
+            directory.clone(),
+            Arc::clone(&node),
+            us,
+            PartKey::new(us.as_bytes()),
+            backoff,
+        )
+        .await;
+        members.bind(release);
         let rounds = NetRounds {
             handler: handler.clone(),
             access: access.dupe(),
@@ -558,11 +595,21 @@ impl<D: SqliteDb> Peers<D> {
                 keyhive,
                 access,
                 signer,
+                members,
+                content: Arc::new(content),
+                keyline: keyline_sqlite::SqliteKeyline::new(db),
+                directory,
+                parts,
             },
             rounds,
             tasks,
             lost_rx,
         )
+    }
+
+    /// The part store a peer pulls from.
+    pub(super) fn serving(&self) -> SqlitePartStore<D> {
+        self.parts.clone()
     }
 
     /// Our own contact card, as a peer would take it.
@@ -578,6 +625,7 @@ impl<D: SqliteDb> Peers<D> {
         &self,
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         authenticated: Authenticated<Conn, Sendable>,
+        rpc: Arc<dyn PeerRpc>,
     ) -> Result<PeerId, NetError> {
         let peer = authenticated.peer_id();
         let session = authenticated.session();
@@ -593,10 +641,18 @@ impl<D: SqliteDb> Peers<D> {
             .add_peer(session)
             .await
             .expect("the keyhive handler speaks for the node's principal");
+        self.content.attach(peer, rpc).await;
         hub.peering(Peering::Connected {
             peer,
             default_principal: ours,
         });
+        let docs: Vec<DocId> = self
+            .directory
+            .documents()
+            .into_iter()
+            .filter_map(|doc| self.directory.lookup(doc))
+            .collect();
+        self.standing(hub, &docs).await;
         hub.keyhive_changed(peer);
         Ok(peer)
     }
@@ -617,7 +673,46 @@ impl<D: SqliteDb> Peers<D> {
             .sessions
             .close(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
         if closed.is_some() {
+            self.content.detach(peer);
             hub.peering(Peering::Disconnected(peer));
+        }
+    }
+
+    /// Tell the Hub which connected peers may serve each of `docs`: those whose current standing
+    /// in our Keyline is [`serves`](crate::sync::serves)-level, the floor the serving policy uses.
+    /// It is the full replacement the Hub asks for, so a peer that lost its standing is absent.
+    pub(super) async fn standing(
+        &self,
+        hub: &HubHandle<super::Output, PeerId, PeerId>,
+        docs: &[DocId],
+    ) {
+        if docs.is_empty() {
+            return;
+        }
+        let subjects: Vec<Identifier> = docs
+            .iter()
+            .map(|doc| self.directory.names(*doc).keyhive.into())
+            .collect();
+        let us = PeerId::from(self.signer.verifying_key());
+        let mut eligible: Vec<BTreeMap<(PeerId, PeerId), Tier>> = vec![BTreeMap::new(); docs.len()];
+        for key in self.sessions.peers() {
+            let audience = Identifier::from_bytes(key).expect("a peer's identity is a valid key");
+            let powers = self
+                .keyline
+                .effective_powers(audience, &subjects)
+                .await
+                .expect("Keyline answers an effective power");
+            for (power, eligible) in powers.into_iter().zip(&mut eligible) {
+                if crate::sync::serves(power) {
+                    eligible.insert((PeerId::new(key), us), Tier::Default);
+                }
+            }
+        }
+        for (doc, eligible) in docs.iter().zip(eligible) {
+            hub.peering(Peering::Standing {
+                doc: *doc,
+                eligible,
+            });
         }
     }
 
@@ -635,6 +730,11 @@ impl<D: SqliteDb> Peers<D> {
 
     /// Disconnect every peer and stop the node's tasks, waiting for them to end.
     pub(super) async fn stop(self, tasks: NodeTasks) {
+        self.members.unbind();
+        Arc::try_unwrap(self.content)
+            .unwrap_or_else(|_| panic!("the content path outlived the hive's other holders"))
+            .stop()
+            .await;
         if let Err(error) = self.node.disconnect_all().await {
             tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
         }
@@ -670,7 +770,12 @@ impl<D: SqliteDb> BigHive<D> {
     /// and, if `peer` is who answers, make the connection a session. Returns the peer. The Hub
     /// then runs the keyhive round with it, which needs its contact card
     /// ([`receive_keyhive_contact_card`](Self::receive_keyhive_contact_card)).
-    pub async fn connect<T>(&self, transport: T, peer: Identifier) -> Result<Identifier, NetError>
+    pub async fn connect<T>(
+        &self,
+        transport: T,
+        rpc: impl PeerRpc,
+        peer: Identifier,
+    ) -> Result<Identifier, NetError>
     where
         T: Transport<Sendable> + Send + Sync + 'static,
     {
@@ -686,13 +791,16 @@ impl<D: SqliteDb> BigHive<D> {
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
-        let peer = self.peers.established(&self.hub, authenticated).await?;
+        let peer = self
+            .peers
+            .established(&self.hub, authenticated, Arc::new(rpc))
+            .await?;
         Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
     }
 
     /// Accept a peer that dialed over `transport`: verify its signed handshake and make the
     /// connection a session. Returns the peer, which is whoever signed.
-    pub async fn accept<T>(&self, transport: T) -> Result<Identifier, NetError>
+    pub async fn accept<T>(&self, transport: T, rpc: impl PeerRpc) -> Result<Identifier, NetError>
     where
         T: Transport<Sendable> + Send + Sync + 'static,
     {
@@ -710,7 +818,10 @@ impl<D: SqliteDb> BigHive<D> {
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
-        let peer = self.peers.established(&self.hub, authenticated).await?;
+        let peer = self
+            .peers
+            .established(&self.hub, authenticated, Arc::new(rpc))
+            .await?;
         Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
     }
 }

@@ -1,0 +1,194 @@
+//! The content path end to end: two hives opened the production way and driven through the facade
+//! only. What one wrote before it granted the other is read by the other once it connects, with no
+//! step of the test between the connection and the read: the keyhive round learns the grant, the
+//! part pull learns the frontier, the tree pull brings the commits, and the commits decrypt
+//! through the predecessor chain that the keyhive events carry.
+
+use std::time::Duration;
+
+use automerge::ROOT;
+use automerge::ReadDoc;
+use automerge::transaction::Transactable;
+use keyline::power::Power;
+use subduction_core::connection::test_utils::ChannelTransport;
+
+use super::hub_keyhive::TestEmbedder;
+use super::rounds::Pair;
+
+/// Read the string at `key` of `hive`'s copy of `doc`, waiting for the document to arrive and
+/// for its content to decrypt.
+async fn read(
+    hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>>,
+    doc: &keyhive_core::principal::document::id::DocumentId,
+    key: &'static str,
+) -> Option<String> {
+    let waited = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let crate::DocLookup::Ready(handle) =
+                hive.get_doc(doc).await.expect("the hive is not draining")
+            {
+                let value = handle
+                    .with_document_read(move |doc| {
+                        doc.get(ROOT, key)
+                            .expect("a read of a key")
+                            .map(|(value, _)| value.into_string().expect("a string value"))
+                    })
+                    .await
+                    .expect("a read");
+                if value.is_some() {
+                    return value;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_| panic!("the hive never read {key}"))
+}
+
+#[tokio::test]
+async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
+    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
+    let pair = Pair::open(&embedders).await;
+    let (a, b) = (&pair.a, &pair.b);
+
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "before", "the grant")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes");
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+    // a second write, after the grant: the key it is encrypted under is a later epoch
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "after", "the grant")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes again");
+
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    assert_eq!(read(b, &doc, "before").await.as_deref(), Some("the grant"));
+    assert_eq!(read(b, &doc, "after").await.as_deref(), Some("the grant"));
+
+    drop(handle);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follows_live() {
+    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
+    let pair = Pair::open(&embedders).await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    // a document of a that b has no standing over is not b's to hold
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "first", "write")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        b.doc_ids().is_empty(),
+        "b is not told of a document it may not read"
+    );
+    assert!(matches!(
+        b.get_doc(&doc).await.unwrap(),
+        crate::DocLookup::Missing
+    ));
+
+    // the grant reaches b over the connection that is already up, and so does the document
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+    assert_eq!(read(b, &doc, "first").await.as_deref(), Some("write"));
+
+    // a moves the document's key epoch (another member joins) and writes under the new one: b,
+    // which holds the document, follows
+    let third = crate::keyhive_driver::tests::world::peer().await;
+    a.receive_keyhive_contact_card(&third.get_existing_contact_card().await)
+        .await
+        .expect("a takes the third party's card");
+    a.grant_doc_access(doc, third.id().into(), Power::Read)
+        .await
+        .expect("a grants the third party");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "rotated", "write")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes under the new epoch");
+    assert_eq!(read(b, &doc, "rotated").await.as_deref(), Some("write"));
+
+    drop(handle);
+    pair.close().await;
+}
+
+#[tokio::test]
+async fn a_revocation_stops_what_b_may_pull() {
+    let embedders = (TestEmbedder::new().await, TestEmbedder::new().await);
+    let pair = Pair::open(&embedders).await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "granted", "write")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes");
+    assert_eq!(read(b, &doc, "granted").await.as_deref(), Some("write"));
+
+    // the revocation takes b's standing, and with it the access to its part, in one transaction
+    // at a: the part store no longer answers b the document's rows
+    a.revoke_doc_access(doc, b.local_peer_id())
+        .await
+        .expect("a revokes b");
+    let part = big_automata::PartKey::new(&b.local_peer_id().to_bytes());
+    use big_automata::part_store::PartStoreRead as _;
+    assert_eq!(
+        a.serving().member_count(&part).await.unwrap(),
+        0,
+        "b's part holds nothing of the document after the revocation"
+    );
+
+    drop(handle);
+    pair.close().await;
+}

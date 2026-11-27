@@ -137,6 +137,7 @@ use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
 use crate::translate::Translator;
 
+mod content;
 mod directory;
 mod net;
 
@@ -144,6 +145,8 @@ use directory::DocDirectory;
 use net::Connections;
 use net::Peers;
 
+pub use content::Backoff;
+pub use content::PeerRpc;
 pub use net::NetError;
 
 pub use crate::document::driver::Notified;
@@ -180,6 +183,8 @@ pub struct Config {
     pub hub: crate::hub::driver::Config,
     pub coordinator: coordinator::Config,
     pub keyhive: crate::keyhive_driver::Config,
+    /// How fast the content path retries a part pull or a tree pull that failed.
+    pub backoff: Backoff,
 }
 
 impl Config {
@@ -189,6 +194,7 @@ impl Config {
             hub: Default::default(),
             coordinator: Default::default(),
             keyhive: Default::default(),
+            backoff: Backoff::default(),
         }
     }
 }
@@ -287,13 +293,8 @@ pub struct BigHive<D: SqliteDb> {
     peers: Peers<D>,
     directory: DocDirectory<D>,
     us: Identifier,
-    #[cfg(test)]
-    db: D,
     loops: Loops,
     backend: Arc<Backend<D>>,
-    /// What the test stand-in reads our introduction with.
-    #[cfg(test)]
-    keyhive_store: SqliteKeyhiveStore<Ref, D>,
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -331,6 +332,7 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
+        let members = crate::keyhive_driver::MemberHook::new();
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
@@ -341,8 +343,11 @@ impl<D: SqliteDb> BigHive<D> {
             Arc::new(|| OsRng),
             Partitions {
                 object: directory::object_key,
+                frontier: directory::frontier_key,
                 part: |who| PartKey::new(&who.to_bytes()),
+                peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
             },
+            Arc::clone(&members),
         )
         .await;
         let keyhive_loop = n0_future::task::spawn(async move {
@@ -373,7 +378,7 @@ impl<D: SqliteDb> BigHive<D> {
             db.clone(),
             executor,
             trees.clone(),
-            parts,
+            parts.clone(),
             Translator::<Sendable, _, _>::new(
                 SubductionSigner::from_bytes(&config.node_identity_seed),
                 directory.clone(),
@@ -384,10 +389,14 @@ impl<D: SqliteDb> BigHive<D> {
 
         let (peers, rounds, node_tasks, lost) = Peers::start(
             SubductionSigner::from_bytes(&config.node_identity_seed),
+            db.clone(),
+            parts.clone(),
+            Arc::clone(&clock),
+            config.backoff,
             trees.clone(),
-            SqliteKeyline::new(db.clone()),
             directory.clone(),
             keyhive.clone(),
+            members,
         )
         .await;
 
@@ -437,8 +446,6 @@ impl<D: SqliteDb> BigHive<D> {
             peers,
             directory,
             us,
-            #[cfg(test)]
-            db,
             loops: Loops {
                 stop_pump,
                 pump,
@@ -449,8 +456,6 @@ impl<D: SqliteDb> BigHive<D> {
                 keyhive: keyhive_loop,
             },
             backend,
-            #[cfg(test)]
-            keyhive_store,
         })
     }
 
@@ -511,6 +516,13 @@ impl<D: SqliteDb> BigHive<D> {
             "a storage fault was trapped and not reported"
         );
         drop(notices);
+    }
+
+    /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
+    /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
+    /// parts from.
+    pub fn serving(&self) -> SqlitePartStore<D> {
+        self.peers.serving()
     }
 
     /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
@@ -681,7 +693,10 @@ async fn pump<D: SqliteDb>(
     loop {
         futures::select! {
             notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
-                Notice::EpochMoved { docs } => hub.epoch_moved(docs),
+                Notice::EpochMoved { docs } => {
+                    hub.epoch_moved(docs.clone());
+                    peers.standing(&hub, &docs).await;
+                }
                 Notice::Notify { session, .. } => peers.notified(&hub, session),
             },
             session = lost.recv().fuse() => {
@@ -862,6 +877,3 @@ impl<D: SqliteDb> BigDocHandle<D> {
         self.held.document().subscribe()
     }
 }
-
-#[cfg(test)]
-pub(crate) mod stand_in;
