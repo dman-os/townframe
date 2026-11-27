@@ -113,6 +113,7 @@ use tokio::sync::broadcast;
 use super::CallId;
 use super::Command;
 use super::Document;
+use super::Edit;
 use super::EncryptedChange;
 use super::Handle;
 use super::Landed;
@@ -126,7 +127,6 @@ use super::Rejected;
 use super::Start;
 use super::Ticket;
 use super::Work;
-use super::WriteOp;
 use crate::backend::Backend;
 use crate::backend::Seen;
 use crate::cipher::Cipher;
@@ -153,7 +153,7 @@ pub enum Input<O> {
     Close(Handle),
     Write {
         handle: Handle,
-        op: WriteOp<O>,
+        edit: Edit<O>,
         reply: Reply<O>,
     },
     Read {
@@ -295,9 +295,13 @@ impl<O> DocumentHandle<O> {
 
     /// Run `op` in a transaction on the live document and commit it. Answered once the change is
     /// durable.
-    pub async fn write(&self, handle: Handle, op: WriteOp<O>) -> Result<O, Rejected> {
+    pub async fn write(&self, handle: Handle, edit: Edit<O>) -> Result<O, Rejected> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Write { handle, op, reply });
+        self.send(Input::Write {
+            handle,
+            edit,
+            reply,
+        });
         answer.await.expect("the loop answers every request")
     }
 
@@ -560,9 +564,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 reply.send(handle).ok();
             }
             Input::Close(handle) => self.machine.handle_dropped(handle),
-            Input::Write { handle, op, reply } => {
+            Input::Write {
+                handle,
+                edit,
+                reply,
+            } => {
                 let ticket = self.ticket(Answer::Output(reply));
-                self.machine.write(ticket, handle, op);
+                self.machine.write(ticket, handle, edit);
             }
             Input::Read { handle, op, reply } => {
                 let ticket = self.ticket(Answer::Output(reply));

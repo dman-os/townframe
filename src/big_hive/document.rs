@@ -220,6 +220,14 @@
 //!    The machine keeps the heads it last announced for this. It does not announce while a write
 //!    is in flight (law 1; the write's end or the hydration after its failure tells), a
 //!    hydration with no handle open (nobody to tell), or a hydration that changed nothing.
+//! 10. **A write at heads is built on those heads, or refused.** A write that names heads
+//!     ([`Edit::at`]) is made in a transaction that reads the document as of them, and its change
+//!     depends on them. If the live document does not hold every one of them the write is
+//!     refused with [`Rejected::UnknownHeads`] and changes nothing; it is never made at the
+//!     current heads instead. The caller verified or computed what it writes against those heads,
+//!     so a silent fallback would commit a change on state it never saw. The machine does not
+//!     wait for the heads either: whether they will arrive is the caller's to judge, and waiting
+//!     would hold the pipeline for content that may never come.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -275,6 +283,7 @@ use automerge::Automerge;
 use automerge::AutomergeError;
 use automerge::Change;
 use automerge::ChangeHash;
+use automerge::PatchLog;
 use automerge::transaction::Transaction;
 use big_automata::rev::Rev;
 
@@ -293,6 +302,34 @@ pub type PlanId = u64;
 /// A write's closure: builds a change in a transaction on the live document. Its output is
 /// delivered once the change is committed.
 pub type WriteOp<O> = Box<dyn FnOnce(&mut Transaction<'_>) -> Result<O, AutomergeError> + Send>;
+
+/// A write: the closure that builds the change, and how the change is made. A write is made at
+/// the document's current heads unless it names others ([`Edit::at`]).
+pub struct Edit<O> {
+    op: WriteOp<O>,
+    /// The heads the change is built on: its transaction reads the document as of them, and the
+    /// change depends on them and on nothing else. Refused with [`Rejected::UnknownHeads`] if the
+    /// live document does not hold every one of them; the machine does not wait for them (see
+    /// law 10).
+    at: Option<Vec<ChangeHash>>,
+}
+
+impl<O> Edit<O> {
+    pub fn new(
+        op: impl FnOnce(&mut Transaction<'_>) -> Result<O, AutomergeError> + Send + 'static,
+    ) -> Self {
+        Self {
+            op: Box::new(op),
+            at: None,
+        }
+    }
+
+    /// Build the change at `heads` instead of the document's current heads.
+    pub fn at(mut self, heads: Vec<ChangeHash>) -> Self {
+        self.at = Some(heads);
+        self
+    }
+}
 
 /// A read's closure over the live document, which only ever holds committed state.
 pub type ReadOp<O> = Box<dyn FnOnce(&Automerge) -> O + Send>;
@@ -446,6 +483,10 @@ pub enum Rejected {
     Parked,
     /// The caller's closure failed.
     Op(String),
+    /// A write at heads ([`Edit::at`]) named heads the live document does not hold. Nothing was
+    /// changed. They may arrive later (remote content not yet applied), which is the caller's to
+    /// retry on.
+    UnknownHeads(Vec<ChangeHash>),
     /// Encrypting or committing failed.
     Failed,
     /// The document's key epoch kept moving between encryption and commit, past the retry limit.
@@ -565,7 +606,7 @@ enum Frontier {
 /// changes of an author are [`Document::ingest`]'s, which commits them one after another: see
 /// the module docs on bursts.)
 pub enum Work<O> {
-    Op(WriteOp<O>),
+    Op(Edit<O>),
     Change(Box<Change>),
 }
 
@@ -696,6 +737,8 @@ pub(crate) enum Plant {
     /// A write starts while the frontier is being published, so a plan's commit can land before
     /// the publication and the row goes back (law 5).
     WriteWhilePublishing,
+    /// A write at heads the live document does not hold is made at the current heads (law 10).
+    WriteAtUnheldHeads,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.

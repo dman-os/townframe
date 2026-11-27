@@ -73,9 +73,9 @@ use crate::coordinator;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
+use crate::document::Edit;
 use crate::document::ReadOp;
 use crate::document::Start;
-use crate::document::WriteOp;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input;
 use crate::executor::Fault;
@@ -118,8 +118,8 @@ pub(crate) fn local<T>(future: impl Future<Output = T>) -> T {
     tokio::task::LocalSet::new().block_on(&runtime, future)
 }
 
-pub(crate) fn put(key: &'static str, value: &'static str) -> WriteOp<Out> {
-    Box::new(move |tx| {
+pub(crate) fn put(key: &'static str, value: &'static str) -> Edit<Out> {
+    Edit::new(move |tx| {
         tx.put(ROOT, key, value)?;
         Ok(Some(value.to_owned()))
     })

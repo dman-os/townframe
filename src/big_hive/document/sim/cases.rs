@@ -220,3 +220,8 @@ fn planted_apply_on_stale_is_caught() {
 fn planted_trust_in_the_landed_revision_is_caught() {
     caught(Plant::TrustLandedRev, "frontier");
 }
+
+#[test]
+fn planted_write_at_unheld_heads_made_at_the_current_heads_is_caught() {
+    caught(Plant::WriteAtUnheldHeads, "law 10");
+}

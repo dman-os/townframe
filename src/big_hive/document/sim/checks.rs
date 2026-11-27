@@ -48,7 +48,11 @@ impl Sim {
             .remove(&ticket)
             .expect("a reply names a request");
         match (waiting, result) {
-            (Waiting::Write { doc, tag }, Ok(out)) => {
+            (Waiting::Write { doc, tag, unheld }, Ok(out)) => {
+                assert!(
+                    !unheld,
+                    "doc {doc}: a write at heads the document does not hold was made (law 10)"
+                );
                 let Some(tag) = tag else {
                     assert!(
                         out.is_empty(),
@@ -71,7 +75,19 @@ impl Sim {
                 );
                 self.acked[doc].insert(key);
             }
-            (Waiting::Write { doc, tag }, Err(rejected)) => {
+            (Waiting::Write { doc, tag, unheld }, Err(rejected)) => {
+                if unheld {
+                    assert!(
+                        matches!(
+                            rejected,
+                            Rejected::UnknownHeads(_)
+                                | Rejected::StaleHandle
+                                | Rejected::Unreadable
+                        ),
+                        "doc {doc}: a write at unheld heads was refused as {rejected:?}, not as unknown heads (law 10)"
+                    );
+                    return;
+                }
                 if let Some(tag) = tag {
                     let key = format!("l{tag}");
                     assert!(
@@ -82,7 +98,10 @@ impl Sim {
                 } else {
                     assert!(matches!(
                         rejected,
-                        Rejected::Op(_) | Rejected::StaleHandle | Rejected::Unreadable
+                        Rejected::Op(_)
+                            | Rejected::StaleHandle
+                            | Rejected::Unreadable
+                            | Rejected::UnknownHeads(_)
                     ));
                 }
             }

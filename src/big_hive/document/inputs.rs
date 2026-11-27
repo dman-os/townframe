@@ -43,13 +43,13 @@ impl<O> Document<O> {
 
     /// Queue a write. Its closure runs when the write reaches the front of the queue and the
     /// document is live and idle; the reply comes after the change is committed and applied.
-    pub fn write(&mut self, ticket: Ticket, handle: Handle, op: WriteOp<O>) {
+    pub fn write(&mut self, ticket: Ticket, handle: Handle, edit: Edit<O>) {
         if !self.is_open(handle) {
             self.reply(ticket, Err(Rejected::StaleHandle));
         } else {
             self.queue.push_back(Queued::Write {
                 ticket,
-                work: Work::Op(op),
+                work: Work::Op(edit),
             });
         }
     }
@@ -200,17 +200,17 @@ impl<O> Document<O> {
     /// Queue the preparation of a change for `plan`. It is answered with [`Command::Prepared`]
     /// when it reaches the front of the queue and the document is idle, and then the document is
     /// held for the plan.
-    pub fn prepare(&mut self, plan: PlanId, op: WriteOp<O>) {
+    pub fn prepare(&mut self, plan: PlanId, edit: Edit<O>) {
         self.queue.push_back(Queued::Plan {
             plan,
-            work: Work::Op(op),
+            work: Work::Op(edit),
         });
     }
 
     /// [`Document::prepare`] or [`Document::prepare_ingest`], by what the work is.
     pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
         match work {
-            Work::Op(op) => self.prepare(plan, op),
+            Work::Op(edit) => self.prepare(plan, edit),
             Work::Change(change) => self.prepare_ingest(plan, *change),
         }
     }

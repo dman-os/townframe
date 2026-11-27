@@ -51,6 +51,7 @@ use super::*;
 use crate::document::Command as DocCommand;
 use crate::document::Config as DocConfig;
 use crate::document::Document;
+use crate::document::Edit;
 use crate::document::Start;
 use crate::document::tests::oracle::World;
 use big_automata::rev::Rev;
@@ -562,7 +563,7 @@ impl Sim {
             Part::Write => {
                 self.next_tag[doc] += 1;
                 let tag = self.next_tag[doc];
-                Work::Op(Box::new(move |tx| {
+                Work::Op(Edit::new(move |tx| {
                     tx.put(ROOT, format!("l{tag}"), tag as i64)?;
                     Ok(vec![format!("l{tag}")])
                 }))
@@ -576,8 +577,8 @@ impl Sim {
                         .expect("one change"),
                 ))
             }
-            Part::Noop => Work::Op(Box::new(|_| Ok(vec![]))),
-            Part::Bad => Work::Op(Box::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![]))),
+            Part::Noop => Work::Op(Edit::new(|_| Ok(vec![]))),
+            Part::Bad => Work::Op(Edit::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![]))),
         }
     }
 
