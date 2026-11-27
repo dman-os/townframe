@@ -5,6 +5,7 @@
 mod conformance;
 mod costs;
 pub(crate) mod documents;
+mod generative;
 pub(crate) mod keys;
 mod laws;
 mod locked;
