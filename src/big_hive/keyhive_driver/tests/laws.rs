@@ -54,6 +54,12 @@ async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() 
         handle.ingest(SOURCE, &intro3).await.unwrap();
         handle.ingest(SOURCE, &intro4).await.unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
+        // the founder's events brought the document's operations (its epoch moved), and the
+        // two introductions only prekeys (no document moved)
+        let Notice::EpochMoved { docs } = notices.recv().await.unwrap() else {
+            panic!("the first thing the hub hears is the document's epoch moving");
+        };
+        assert_eq!(docs, [DOC]);
         assert!(
             notices.try_recv().is_err(),
             "what the founder's own connection sent is not sent back, and nobody else may see it yet"
@@ -68,11 +74,23 @@ async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() 
             .await
             .unwrap();
         let mut told = std::collections::BTreeSet::new();
-        for _ in 0..2 {
-            let Notice::Notify { session, events } = notices.recv().await.unwrap();
-            assert!(!events.is_empty());
-            told.insert(session);
+        let mut moved = None;
+        for _ in 0..3 {
+            match notices.recv().await.unwrap() {
+                Notice::Notify { session, events } => {
+                    assert!(!events.is_empty());
+                    told.insert(session);
+                }
+                Notice::EpochMoved { docs } => {
+                    assert!(moved.replace(docs).is_none(), "one move per commit");
+                }
+            }
         }
+        assert_eq!(
+            moved,
+            Some(vec![DOC]),
+            "the addition moved the document's epoch and its readers"
+        );
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(
             told,
