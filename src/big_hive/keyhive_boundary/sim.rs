@@ -291,6 +291,21 @@ impl Sim {
         self.next_ticket
     }
 
+    /// A founding of document `doc`.
+    pub fn found(&mut self, doc: u64) -> Ticket {
+        self.next_ticket += 1;
+        let spec = self.next_ticket.to_be_bytes().to_vec();
+        self.m.locked(
+            self.next_ticket,
+            LockedOp::Found {
+                doc: Some(doc),
+                spec,
+            },
+        );
+        self.pump();
+        self.next_ticket
+    }
+
     /// The contact card of `slot's session, if it is connected.
     pub fn card(&mut self, slot: usize) -> Option<Ticket> {
         let from = self.slots[slot]?;
@@ -458,7 +473,8 @@ impl Sim {
                     Some(
                         LockedOp::Membership(bytes)
                         | LockedOp::Ingest { events: bytes, .. }
-                        | LockedOp::ContactCard { card: bytes, .. },
+                        | LockedOp::ContactCard { card: bytes, .. }
+                        | LockedOp::Found { spec: bytes, .. },
                     ) => Some(u64::from_be_bytes(
                         bytes.clone().try_into().expect("ticket"),
                     )),
@@ -474,7 +490,11 @@ impl Sim {
                     Some(LockedOp::ContactCard { from, .. }) => Some(*from),
                     _ => None,
                 };
-                self.o.ran(ticket, card, refill, &ended);
+                let founds = match &op {
+                    Some(LockedOp::Found { doc, .. }) => *doc,
+                    _ => None,
+                };
+                self.o.ran(ticket, card, founds, refill, &ended);
                 self.m.ran(call, ended);
             }
             Ask::Commit => {
@@ -549,7 +569,16 @@ impl Sim {
                 docs
             }
         };
+        // the machine holds a founded document loaded whether or not the report lists it, so the
+        // sim's driver leaves it out; the founding moves its epoch all the same
         self.tx_docs = hydrated.clone();
+        let hydrated = match op {
+            Some(LockedOp::Found { doc: Some(doc), .. }) => {
+                self.tx_docs.push(*doc);
+                hydrated.into_iter().filter(|d| d != doc).collect()
+            }
+            _ => hydrated,
+        };
         let prekeys = if refill {
             self.m.config.prekey_floor + self.draw(3)
         } else {
@@ -598,6 +627,10 @@ impl Sim {
         if self.m.is_trapped() {
             return;
         }
+        assert!(
+            !self.o.trapped(),
+            "the machine goes on after its trap (law 7)"
+        );
         assert!(
             self.m.is_idle(),
             "the machine is idle after a drain: {}",

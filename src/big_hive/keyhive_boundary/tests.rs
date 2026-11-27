@@ -791,3 +791,38 @@ fn a_card_whose_session_closed_while_it_waited_is_taken_but_not_held() {
     sim.quiesce();
     assert!(!sim.m.has_card(a));
 }
+
+#[test]
+fn law_13_a_founded_document_is_held_loaded_once_its_founding_commits() {
+    let mut sim = Sim::new(1, None);
+    let ticket = sim.found(0);
+    for kind in ["lock", "begin", "run"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert!(sim.complete_kind("commit", 0));
+    assert_eq!(sim.reply(ticket), Some(&Ok(())));
+    assert_eq!(sim.m.docs.get(&0), Some(&Load::Loaded));
+    // the first encryption needs no hydration: keyhive holds the document it just founded
+    sim.encrypt(0);
+    assert_eq!(sim.kinds(), ["encrypt"]);
+    sim.complete_all("encrypt");
+    sim.settle(0, 1);
+    sim.quiesce();
+}
+
+#[test]
+fn law_13_a_refused_founding_leaves_the_document_to_be_hydrated() {
+    let mut sim = Sim::new(1, None);
+    let ticket = sim.found(0);
+    for kind in ["lock", "begin"] {
+        assert!(sim.complete_kind(kind, 0), "{kind}");
+    }
+    assert!(sim.complete_kind("run", 1));
+    sim.complete_all("rollback");
+    sim.complete_all("reopen");
+    assert_eq!(sim.reply(ticket), Some(&Err(Refused)));
+    assert!(sim.m.docs.is_empty());
+    sim.encrypt(0);
+    assert_eq!(sim.kinds(), ["hydrate"]);
+    sim.quiesce();
+}

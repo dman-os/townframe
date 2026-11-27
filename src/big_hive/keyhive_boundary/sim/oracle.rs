@@ -13,6 +13,8 @@ struct Tx {
     ticket: Option<Ticket>,
     /// The session whose contact card the operation takes.
     card: Option<SessionId>,
+    /// The document the operation founds.
+    founds: Option<DocId>,
     events: Vec<(EventId, Option<SessionId>)>,
     prekeys: usize,
 }
@@ -55,6 +57,8 @@ pub(super) struct Oracle {
     /// Sessions that were connected when an event committed and still owe an answer for it.
     owed: BTreeSet<(SessionId, EventId)>,
     committed_tickets: BTreeSet<Ticket>,
+    /// Documents whose founding committed and that keyhive still holds loaded (law 13).
+    founded: BTreeSet<DocId>,
     /// Sessions whose contact card committed while they were open (law 12).
     cards: BTreeSet<SessionId>,
 }
@@ -87,6 +91,7 @@ impl Oracle {
             delivered: BTreeSet::new(),
             owed: BTreeSet::new(),
             committed_tickets: BTreeSet::new(),
+            founded: BTreeSet::new(),
             cards: BTreeSet::new(),
         }
     }
@@ -94,6 +99,11 @@ impl Oracle {
     /// Whether the session's contact card committed while it was open.
     pub fn has_card(&self, session: SessionId) -> bool {
         self.cards.contains(&session)
+    }
+
+    /// Whether the machine issued a [`Command::Trap`].
+    pub fn trapped(&self) -> bool {
+        self.trapped
     }
 
     pub fn level(&self) -> usize {
@@ -138,6 +148,10 @@ impl Oracle {
         match command {
             Command::Hydrate { doc, .. } => {
                 keyhive_call(self, "a hydration");
+                assert!(
+                    !self.founded.contains(doc),
+                    "a founded document is hydrated though keyhive holds it loaded (law 13)"
+                );
                 assert!(!self.loaded.contains(doc), "a loaded document is hydrated");
                 assert!(self.hydrating.insert(*doc), "one hydration per document");
             }
@@ -165,12 +179,7 @@ impl Oracle {
                 keyhive_call(self, "a serve");
                 self.serving.insert(*call);
             }
-            Command::Served { call, .. } => {
-                assert!(
-                    self.serve_asks.remove(call),
-                    "a serve is answered to the call that asked it, once (law 11)"
-                );
-            }
+            Command::Served { call, .. } => self.on_served(*call),
             Command::ApplyEncrypt { call, token } => {
                 keyhive_call(self, "an apply");
                 assert!(
@@ -202,6 +211,7 @@ impl Oracle {
                     "a document with a preparation is evicted"
                 );
                 self.loaded.remove(doc);
+                self.founded.remove(doc);
             }
             Command::AcquireLock { .. } => {
                 assert!(!self.exclusive, "a lock taken twice");
@@ -277,6 +287,14 @@ impl Oracle {
             }
             Command::Cancel { .. } | Command::Encrypted { .. } | Command::Decrypted { .. } => {}
         }
+    }
+
+    /// A serve's answer goes to the call that asked, once (law 11).
+    fn on_served(&mut self, call: u64) {
+        assert!(
+            self.serve_asks.remove(&call),
+            "a serve is answered to the call that asked it, once (law 11)"
+        );
     }
 
     /// A notification: to a connected session, of events Keyline granted it, never its own, once.
@@ -366,6 +384,7 @@ impl Oracle {
         self.tx = Some(Tx {
             ticket: None,
             card: None,
+            founds: None,
             events: vec![],
             prekeys: self.level,
         });
@@ -376,6 +395,7 @@ impl Oracle {
         &mut self,
         ticket: Option<Ticket>,
         card: Option<SessionId>,
+        founds: Option<DocId>,
         refill: bool,
         ended: &Ended<Report>,
     ) {
@@ -385,6 +405,8 @@ impl Oracle {
                 self.dirty = true;
                 self.ran_ok = true;
                 self.loaded.extend(report.hydrated.iter().copied());
+                // the founded document is in keyhive's memory once the run ends
+                self.loaded.extend(founds);
                 if refill {
                     assert!(
                         report.prekeys >= self.floor,
@@ -394,6 +416,7 @@ impl Oracle {
                 self.tx = Some(Tx {
                     ticket,
                     card,
+                    founds,
                     events: report.events.clone(),
                     prekeys: report.prekeys,
                 });
@@ -419,6 +442,9 @@ impl Oracle {
             {
                 self.cards.insert(session);
             }
+            if let Some(doc) = tx.founds {
+                self.founded.insert(doc);
+            }
             self.commit_events(tx.events);
         }
     }
@@ -433,6 +459,7 @@ impl Oracle {
     pub fn reopened(&mut self, ended: &Ended<()>) {
         if *ended == Ended::Done(()) {
             self.loaded.clear();
+            self.founded.clear();
             self.dirty = false;
             // the new instance holds none of the preparations: settled ones are not applied
             for token in std::mem::take(&mut self.apply_pending) {

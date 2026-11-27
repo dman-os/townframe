@@ -28,6 +28,9 @@ use super::Kh;
 use super::Membership;
 use super::Ref;
 use super::codec;
+use super::codec::FoundKind;
+use super::codec::Founded;
+use super::codec::Founding;
 use super::fault;
 use super::hydrate_fault;
 use super::read_fault;
@@ -311,6 +314,12 @@ pub(super) enum Operation {
         from: SessionId,
         card: ContactCard,
     },
+    /// Found a document (named `doc` by the machines) or a group (`None`).
+    Found {
+        doc: Option<DocId>,
+        kind: FoundKind,
+        founding: Founding,
+    },
 }
 
 impl Operation {
@@ -327,6 +336,14 @@ impl Operation {
                 card: ContactCard::from_bytes(&card)
                     .expect("a card payload is a card the handle encoded"),
             },
+            Some(LockedOp::Found { doc, spec }) => {
+                let (kind, founding) = Founding::decode(&spec);
+                Self::Found {
+                    doc,
+                    kind,
+                    founding,
+                }
+            }
         }
     }
 }
@@ -338,6 +355,8 @@ pub(super) struct Applied {
     /// The events of an ingest that applied (to persist), and the digests of all it was handed.
     pub handed: Vec<Event<Ref>>,
     pub handed_digests: HashSet<Digest<Event<Ref>>>,
+    /// What a founding made.
+    pub founded: Option<Founded>,
 }
 
 /// Run the operation against keyhive. What keyhive reports of it is the caller's to collect.
@@ -351,6 +370,7 @@ where
         source: None,
         handed: Vec::new(),
         handed_digests: HashSet::new(),
+        founded: None,
     };
     match op {
         Operation::None => {}
@@ -363,6 +383,86 @@ where
             receive_card(keyhive, &card).await?;
             applied.source = Some(from);
         }
+        Operation::Found { kind, founding, .. } => {
+            applied.founded = Some(found(keyhive, kind, founding).await?);
+        }
     }
     Ok(applied)
+}
+
+/// Found a document or a group: generate it, with the coparents as admins beside us, then add the
+/// initial members. A document with a reserved identity that keyhive already holds is the one an
+/// earlier attempt committed (the whole operation is one transaction, so it is all there), and
+/// nothing more is done for it.
+async fn found<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    kind: FoundKind,
+    founding: Founding,
+) -> Result<Founded, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    use keyhive_core::keyhive::GenerateGroupError;
+    use keyhive_core::principal::document::GenerateDocError;
+    // A keyhive opened from the store holds neither the coparents' nor the members' prekeys until
+    // told to load them.
+    let known: Vec<IndividualId> = founding
+        .coparents
+        .iter()
+        .chain(founding.members.iter().map(|(who, _)| who))
+        .map(|who| IndividualId::from(*who))
+        .collect();
+    keyhive
+        .hydrate_individuals(&known)
+        .await
+        .map_err(hydrate_fault)?;
+    let founded = match kind {
+        FoundKind::Document { reserved } => {
+            // No content exists yet: the heads are the revocation watermark's starting point,
+            // which the embedder moves as it sets the document's real heads.
+            let heads = nonempty::nonempty![[0; 32]];
+            let made = match reserved {
+                Some(seed) => {
+                    keyhive
+                        .generate_doc_with_reserved_signer(
+                            ed25519_dalek::SigningKey::from_bytes(&seed),
+                            founding.coparents,
+                            heads,
+                        )
+                        .await
+                }
+                None => keyhive.generate_doc(founding.coparents, heads).await,
+            };
+            match made {
+                Ok(id) => Founded::Document { id, created: true },
+                Err(GenerateDocError::AlreadyExists(id)) => {
+                    return Ok(Founded::Document { id, created: false });
+                }
+                Err(GenerateDocError::Hydrate(error)) => return Err(hydrate_fault(error)),
+                Err(GenerateDocError::KeylineStorage(error)) => return Err(fault(error)),
+                Err(error) => {
+                    tracing::warn!(?error, "keyhive refused a founding");
+                    return Err(Fail::Refused);
+                }
+            }
+        }
+        FoundKind::Group => match keyhive.generate_group(founding.coparents).await {
+            Ok(id) => Founded::Group { id },
+            Err(GenerateGroupError::KeylineStorage(error)) => return Err(fault(error)),
+            Err(error) => {
+                tracing::warn!(?error, "keyhive refused a founding");
+                return Err(Fail::Refused);
+            }
+        },
+    };
+    let resource = match founded {
+        Founded::Document { id, .. } => MemberedId::DocumentId(id),
+        Founded::Group { id } => MemberedId::GroupId(id),
+    };
+    for (who, can) in founding.members {
+        membership(keyhive, Membership::Add { who, resource, can }).await?;
+    }
+    Ok(founded)
 }

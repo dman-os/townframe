@@ -190,12 +190,17 @@ impl KeyhiveBoundary {
             Some(LockedOp::ContactCard { from, .. }) => Some(*from),
             _ => None,
         };
+        let founds = match &op {
+            Some(LockedOp::Found { doc, .. }) => *doc,
+            _ => None,
+        };
         let call = self.fresh_call();
         self.active = Some(Active {
             ticket,
             op,
             refill: false,
             card,
+            founds,
             phase: Phase::Locking(call),
         });
         self.pending.push(Command::AcquireLock { call });
@@ -386,6 +391,14 @@ impl KeyhiveBoundary {
     }
     #[cfg(not(test))]
     pub(super) fn planted_skip_refill(&self) -> bool {
+        false
+    }
+    #[cfg(test)]
+    pub(super) fn planted_founded_not_loaded(&self) -> bool {
+        self.plant == Some(Plant::FoundedDocumentNotLoaded)
+    }
+    #[cfg(not(test))]
+    pub(super) fn planted_founded_not_loaded(&self) -> bool {
         false
     }
     #[cfg(test)]

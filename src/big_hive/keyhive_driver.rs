@@ -124,6 +124,30 @@
 //! individual is loaded.) A refusal is keyhive unable to sign; the archive reads are not served
 //! (see the machine's `serve` module).
 //!
+//! # Founding
+//!
+//! [`Handle::found_document`] and [`Handle::found_group`] are locked operations like a membership
+//! change: keyhive generates the document (or group) with its coparents as admins beside us,
+//! adds the initial members, and what it reports (root edges, the CGKA group's operations, the
+//! part membership of the readers) commits in the one transaction. Nothing of it exists unless
+//! that commit landed. The document is named to the driver ([`Handle::name_doc`]'s effect) by the
+//! operation itself: the new document joins the names the run reports against (that it is loaded,
+//! that its epoch and readers moved, so the hub hears of it in [`Notice::EpochMoved`]) and the
+//! name is kept when the commit lands, before the caller is answered, so there is no window where
+//! the document exists and its epoch moves go unreported.
+//!
+//! With a reserved signing key the document's identity is the key's verifying key, which keyhive
+//! derives it from (`generate_doc_with_reserved_signer`): the caller knows the identity before the
+//! call and a retry after a crash finds the document an earlier attempt committed (it answers
+//! [`Founded::Document`] with `created` false, and changes nothing). A caller that derives the key
+//! from its own command id therefore needs no reservation to settle after a crash: the founding
+//! is idempotent and atomic by itself. A restart forgets the names, and the same call restores
+//! the name without making anything.
+//!
+//! The founder's initial content heads are a placeholder (`[0; 32]`): no content exists yet, and
+//! they only seed the watermark revocations record, which the embedder moves as it sets the real
+//! heads.
+//!
 //! # Telling peers
 //!
 //! [`Command::Notify`] becomes a [`Notice`] on the hub's channel. Which events a session may be
@@ -154,8 +178,7 @@
 //! # Limits
 //!
 //! - A membership change names a person or group and a resource, and the driver hydrates both
-//!   before the call. Founding a document is not a locked operation of the machine, so tests found
-//!   one on a peer keyhive and ingest what it sends.
+//!   before the call.
 //! - The loop reports the named documents that keyhive holds loaded after an operation as
 //!   hydrated, so the machine can evict them. A document keyhive holds only as an unjoined group
 //!   is not reported, and the machine hydrates it again, which does nothing.
@@ -214,7 +237,6 @@ use crate::keyhive_boundary::KeyhiveBoundary;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Refused;
-use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::ServeRequest;
 use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
@@ -230,7 +252,10 @@ use hive::Decrypted;
 use hive::Fail;
 use hive::Held;
 use hive::Hive;
+use hive::Ran;
 
+pub use codec::Founded;
+pub use codec::Founding;
 pub use codec::Membership;
 pub use hive::Partitions;
 
@@ -319,7 +344,7 @@ enum Input {
     },
     Locked {
         op: LockedOp,
-        reply: oneshot::Sender<Result<(), Refused>>,
+        reply: oneshot::Sender<Result<Option<Founded>, Refused>>,
     },
     Evict(DocId),
     SessionOpened {
@@ -403,6 +428,7 @@ impl Handle {
             moved: Vec::new(),
             running: false,
             deferred: Vec::new(),
+            founding: None,
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -441,7 +467,9 @@ impl Handle {
 
     /// Change who holds what, under the exclusive lock and one transaction.
     pub async fn membership(&self, change: Membership) -> Result<(), LockedError> {
-        self.locked(LockedOp::Membership(change.encode())).await
+        self.locked(LockedOp::Membership(change.encode()))
+            .await
+            .map(|_| ())
     }
 
     /// Ingest keyhive events a peer sent, under the exclusive lock and one transaction.
@@ -455,6 +483,54 @@ impl Handle {
             events: codec::encode_events(events),
         })
         .await
+        .map(|_| ())
+    }
+
+    /// Found a document under the exclusive lock, in one transaction with the rows the stores write
+    /// for it: its root edges and CGKA group (keyhive), the part membership of its readers, and
+    /// the name `doc` the machines will know it by, which is known from the commit on (the hub is
+    /// told of the epoch move it makes like any locked operation's). Nothing of it exists unless
+    /// the whole operation committed.
+    ///
+    /// With `reserved`, the document's identity is the verifying key of that signing key, so the
+    /// caller knows it before the call and a retry after a crash finds the document the first
+    /// attempt committed ([`Founded::Document::created`] is then false and nothing else is done).
+    /// A caller can derive `reserved` from its own command, which makes the founding idempotent
+    /// without a ledger of its own.
+    pub async fn found_document(
+        &self,
+        doc: DocId,
+        reserved: Option<ed25519_dalek::SigningKey>,
+        founding: &Founding,
+    ) -> Result<Founded, LockedError> {
+        let kind = codec::FoundKind::Document {
+            reserved: reserved.map(|key| key.to_bytes()),
+        };
+        Ok(self
+            .locked(LockedOp::Found {
+                doc: Some(doc),
+                spec: founding.encode(kind),
+            })
+            .await?
+            .expect("a founding answers what it made"))
+    }
+
+    /// Found a group, with its coparents and initial members, in one transaction.
+    pub async fn found_group(
+        &self,
+        founding: &Founding,
+    ) -> Result<keyhive_core::principal::group::id::GroupId, LockedError> {
+        let founded = self
+            .locked(LockedOp::Found {
+                doc: None,
+                spec: founding.encode(codec::FoundKind::Group),
+            })
+            .await?
+            .expect("a founding answers what it made");
+        let Founded::Group { id } = founded else {
+            panic!("a group founding makes a group");
+        };
+        Ok(id)
     }
 
     /// Take the contact card a peer sent, durably, under the exclusive lock and one transaction.
@@ -471,15 +547,16 @@ impl Handle {
             card: card.to_bytes(),
         })
         .await
+        .map(|_| ())
     }
 
-    async fn locked(&self, op: LockedOp) -> Result<(), LockedError> {
+    async fn locked(&self, op: LockedOp) -> Result<Option<Founded>, LockedError> {
         let (reply, answer) = oneshot::channel();
         if !self.request(Input::Locked { op, reply }) {
             return Err(LockedError::Trapped);
         }
         match answer.await {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(founded)) => Ok(founded),
             Ok(Err(Refused)) => Err(LockedError::Refused),
             Err(oneshot::Canceled) => Err(LockedError::Trapped),
         }
@@ -604,7 +681,7 @@ enum Waiter {
     Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
     Decrypt(oneshot::Sender<Result<Opened, crate::cipher::Refused>>),
     Serve(oneshot::Sender<Result<Served, crate::cipher::Refused>>),
-    Locked(oneshot::Sender<Result<(), Refused>>),
+    Locked(oneshot::Sender<Result<Option<Founded>, Refused>>),
 }
 
 #[derive(Default)]
@@ -657,7 +734,7 @@ enum Answer {
     Serve(Result<Served, Fail>),
     Apply(Result<(), Fail>),
     Begin(Result<(), Fail>),
-    Run(Result<(Report, Vec<DocId>), Fail>),
+    Run(Result<Ran, Fail>),
     Commit(Result<(), Fail>),
     Rollback(Result<(), Fail>),
     Reopen(Result<(), Fail>),
@@ -709,6 +786,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What each encryption left for its commit, by preparation token, from the call that made it
     /// until the answer that carries it to the asker.
     held: BTreeMap<u64, Held>,
+    /// What the founding that is running made, and the name its document will be known by once the
+    /// commit lands, from its run until its reply.
+    founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
     /// The documents the locked operation that is committing moved (see [`Notice::EpochMoved`]),
     /// from its run until its commit lands or fails.
     moved: Vec<DocId>,
@@ -884,9 +964,10 @@ where
                 self.machine.began(call, ended);
             }
             Answer::Run(result) => {
-                let result = result.map(|(report, moved)| {
-                    self.moved = moved;
-                    report
+                let result = result.map(|ran| {
+                    self.moved = ran.moved;
+                    self.founding = ran.founded.map(|founded| (founded, ran.naming));
+                    ran.report
                 });
                 let ended = self.ended(result);
                 self.machine.ran(call, ended);
@@ -894,6 +975,12 @@ where
             Answer::Commit(result) => {
                 self.running = false;
                 let moved = std::mem::take(&mut self.moved);
+                if result.is_ok()
+                    && let Some((_, Some((doc, keyhive_doc)))) = &self.founding
+                {
+                    // from here the machines may ask about the document
+                    self.names.by_id.insert(*doc, *keyhive_doc);
+                }
                 if result.is_ok() && !moved.is_empty() {
                     // the hub outlives the driver, so a closed channel is a bug
                     self.notices
@@ -999,8 +1086,10 @@ where
                 let Some(Waiter::Locked(reply)) = self.waiters.remove(&ticket) else {
                     panic!("a locked operation is answered to its caller");
                 };
+                // what a founding made goes to its caller with the verdict, and only with a good one
+                let founded = self.founding.take().map(|(founded, _)| founded);
                 // a dropped caller has no use for the verdict
-                if reply.send(result).is_err() {
+                if reply.send(result.map(|()| founded)).is_err() {
                     tracing::debug!(ticket, "the caller dropped its locked operation");
                 }
             }

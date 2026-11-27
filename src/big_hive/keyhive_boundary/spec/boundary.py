@@ -28,7 +28,7 @@ GRAPHS = [
     ("graph", "boundary.graph.json", {"docs": 2, "slots": 2, "max_locked": 1, "decrypt": False}),
     ("graphDecrypt", "decrypt.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": True}),
     ("graphServe", "serve.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "serve": True}),
-    ("graphLocked", "locked.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "card": True}),
+    ("graphLocked", "locked.graph.json", {"docs": 2, "slots": 1, "max_locked": 1, "decrypt": False, "card": True, "found": True}),
 ]
 
 
@@ -187,6 +187,7 @@ def node(m, env, config) -> str:
     # the kinds of the locked operations are part of the node only where the configuration has them
     kinds = (f" qc={int(m['qcard'])} ac={int(m['acard'])} card={int(m['card'])}"
              if config.get("card") else "")
+    kinds += f" qf={m['qf']} af={m['af']}" if config.get("found") else ""
     digits = lambda xs: "".join(str(x) for x in xs)
     return (f"docs={docs} ev={digits(m['evictWanted'])} enc={','.join(slots)} dec={dec}{srv}{kinds} "
             f"q={m['queued']} act={m['act']} epoch={digits(env['epoch'])} und={digits(env['underiv'])} "
@@ -197,7 +198,7 @@ def node(m, env, config) -> str:
 
 # The fields of an event and of a command that mean something for its kind.
 EVENT_FIELDS = {
-    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_srv": (), "req_card": (), "req_locked": (),
+    "req_enc": ("slot", "doc"), "req_dec": ("doc",), "req_srv": (), "req_card": (), "req_found": ("doc",), "req_locked": (),
     "hydrate": ("doc", "res"), "encrypt": ("slot", "res"), "decrypt": ("res",), "srv": ("res",),
     "apply": ("slot", "res"), "lock": (), "begin": ("res",), "run": ("res",),
     "commit": ("res",), "rollback": ("res",), "reopen": ("res",), "land": ("slot",),
@@ -226,6 +227,8 @@ def cmds(cs):
         o = {"kind": c["kind"]} | {f: c[f] for f in CMD_FIELDS[c["kind"]]}
         if c["kind"] == "Encrypted" and c["arg"] == "done":
             o["epoch"] = c["epoch"]
+        if c["kind"] == "Reply" and c["arg"] == "found":
+            o["doc"] = c["doc"]
         out.append(o)
     return sorted(out, key=canon)
 

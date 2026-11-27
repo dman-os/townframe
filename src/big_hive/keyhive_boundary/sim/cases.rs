@@ -40,6 +40,8 @@ pub(in crate::keyhive_boundary) enum Op {
     Serve,
     /// The contact card of the slot's session.
     Card(u8),
+    /// A founding of a document.
+    Found(u8),
     Advance(u8),
     Tick,
     /// A jump of the clock past every debounce.
@@ -84,6 +86,9 @@ impl Sim {
             Op::Card(s) => {
                 self.card(slot(s));
             }
+            Op::Found(doc) => {
+                self.found(u64::from(doc) % DOCS);
+            }
             Op::Advance(by) => self.advance(Duration::from_millis(40 * u64::from(by))),
             Op::Tick => self.tick(),
             Op::Jump => self.advance(Duration::from_secs(30)),
@@ -106,6 +111,7 @@ pub(in crate::keyhive_boundary) fn op() -> impl Strategy<Value = Op> {
         6 => any::<u8>().prop_map(Op::Decrypt),
         6 => Just(Op::Serve),
         4 => any::<u8>().prop_map(Op::Card),
+        4 => any::<u8>().prop_map(Op::Found),
         4 => any::<u8>().prop_map(Op::Advance),
         3 => Just(Op::Tick),
         1 => Just(Op::Jump),
@@ -295,9 +301,32 @@ fn planted_wrong_epoch_is_caught() {
     caught(Plant::WrongEpoch, "law 9");
 }
 
+/// A scripted run of `plant`, which must panic with `law`: for the plants whose trigger a random
+/// run reaches too rarely to rely on.
+fn caught_by_script(plant: Plant, law: &str, script: impl FnOnce(&mut Sim)) {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut sim = Sim::new(1, Some(plant));
+        script(&mut sim);
+    }));
+    let message = panic_message(result.expect_err("the plant is caught").as_ref());
+    assert!(
+        message.contains(law),
+        "{plant:?} was caught, but not by {law}: {message}"
+    );
+}
+
 #[test]
 fn planted_refill_that_is_never_retried_is_caught() {
-    caught(Plant::NoRefillRetry, "law 8");
+    caught_by_script(Plant::NoRefillRetry, "law 8", |sim| {
+        sim.prekeys(1);
+        for kind in ["lock", "begin"] {
+            assert!(sim.complete_kind(kind, 0));
+        }
+        assert!(sim.complete_kind("run", 1));
+        assert!(sim.complete_kind("rollback", 0));
+        assert!(sim.complete_kind("reopen", 0));
+        sim.quiesce();
+    });
 }
 
 #[test]
@@ -318,4 +347,9 @@ fn planted_serve_answered_to_the_wrong_call_is_caught() {
 #[test]
 fn planted_card_recorded_on_refusal_is_caught() {
     caught(Plant::CardRecordedOnRefusal, "law 12");
+}
+
+#[test]
+fn planted_founded_document_that_is_not_held_loaded_is_caught() {
+    caught(Plant::FoundedDocumentNotLoaded, "law 13");
 }
