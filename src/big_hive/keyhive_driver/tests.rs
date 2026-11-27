@@ -7,5 +7,6 @@ mod documents;
 mod keys;
 mod laws;
 mod locked;
+mod readers;
 mod remote_parents;
 mod world;
