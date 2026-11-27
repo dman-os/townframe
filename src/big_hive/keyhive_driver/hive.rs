@@ -306,6 +306,9 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// did.
     #[cfg(test)]
     pub(crate) key_pairs_put: AtomicUsize,
+    /// Documents whose readers the locked operations have worked out.
+    #[cfg(test)]
+    pub(crate) readers_computed: AtomicUsize,
     #[cfg(test)]
     pub(crate) trace: Mutex<Vec<&'static str>>,
     /// Makes every run refuse after it has written everything, to see what a refusal leaves.
@@ -375,6 +378,8 @@ where
             trace: Mutex::new(Vec::new()),
             #[cfg(test)]
             key_pairs_put: AtomicUsize::new(0),
+            #[cfg(test)]
+            readers_computed: AtomicUsize::new(0),
             #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
         })
@@ -714,26 +719,46 @@ where
         let version_before = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
-        let readers_before = if op.is_some() {
-            self.readers(named.values().copied()).await?
-        } else {
-            BTreeMap::new()
+        let membership = match &op {
+            Some(LockedOp::Membership(bytes)) => Some(Membership::decode(bytes)),
+            _ => None,
         };
+        let ingest = match &op {
+            Some(LockedOp::Ingest { from, events }) => Some((*from, codec::decode_events(events))),
+            _ => None,
+        };
+
+        // The documents whose readers this operation can change, decided before it runs: the
+        // "before" of the diff can only be read now. A delegation or revocation changes who
+        // reads a document only if its subject has standing over the document in the positive
+        // graph (which counts the document itself), and any new route to a document starts
+        // with a new delegation whose subject already has that standing, so the subjects of what
+        // the operation brings, and of the events waiting that it may release, are enough.
+        let mut subjects: BTreeSet<Identifier> = BTreeSet::new();
+        if let Some(change) = membership {
+            let (Membership::Add { resource, .. } | Membership::Revoke { resource, .. }) = change;
+            subjects.insert(resource.into());
+        }
+        if let Some((_, events)) = &ingest {
+            for event in events.iter().chain(&keyhive.pending_events().await) {
+                subjects.extend(self.event_subject(event).await?);
+            }
+        }
+        let affected = self.affected(named, subjects).await?;
+        let readers_before = self.readers(affected.iter().copied()).await?;
 
         let mut handed: Vec<Event<Ref>> = Vec::new();
         let mut handed_digests: HashSet<Digest<Event<Ref>>> = HashSet::new();
-        let source = match op {
-            None => None,
-            Some(LockedOp::Membership(bytes)) => {
-                self.membership(&keyhive, Membership::decode(&bytes))
-                    .await?;
+        let source = match (membership, ingest) {
+            (Some(change), _) => {
+                self.membership(&keyhive, change).await?;
                 None
             }
-            Some(LockedOp::Ingest { from, events }) => {
-                (handed, handed_digests) =
-                    self.ingest(&keyhive, codec::decode_events(&events)).await?;
+            (None, Some((from, events))) => {
+                (handed, handed_digests) = self.ingest(&keyhive, events).await?;
                 Some(from)
             }
+            (None, None) => None,
         };
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
@@ -752,7 +777,7 @@ where
             .await
             .map_err(fault)?;
         let readers_after = if version_after != version_before {
-            self.readers(named.values().copied()).await?
+            self.readers(affected.iter().copied()).await?
         } else {
             readers_before.clone()
         };
@@ -1057,6 +1082,82 @@ where
         Ok((applied, digests))
     }
 
+    /// The resource a delegation or revocation concerns, as keyline will see it: a delegation's
+    /// subject, and a revocation's target's subject (none if the target is not in the set, which
+    /// then has nothing to take away).
+    async fn event_subject(&self, event: &StaticEvent<Ref>) -> Result<Option<Identifier>, Fail> {
+        Ok(match event {
+            StaticEvent::Delegated(signed) => {
+                let delegation: Delegation = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in delegation decodes");
+                Some(delegation.subject)
+            }
+            StaticEvent::Revoked(signed) => {
+                let revocation: keyline::revocation::Revocation<ContentHeads<Ref>> = signed
+                    .encoded()
+                    .decode()
+                    .expect("a handed-in revocation decodes");
+                match Keyline::<Sendable>::get(
+                    &self.routed_keyline,
+                    CertificateId::Delegation(revocation.revoke),
+                )
+                .await
+                .map_err(fault)?
+                .value
+                {
+                    Some(Certificate::Delegation(delegation)) => {
+                        let (_, delegation): (Identifier, Delegation) =
+                            decode_stored::<_, std::convert::Infallible>(&delegation)
+                                .expect("the set holds delegations it can decode");
+                        Some(delegation.subject)
+                    }
+                    _ => None,
+                }
+            }
+            StaticEvent::PrekeysExpanded(_)
+            | StaticEvent::PrekeyRotated(_)
+            | StaticEvent::CgkaOperation(_) => None,
+        })
+    }
+
+    /// The named documents whose readers an operation concerning `subjects` can change. A subject
+    /// that is a named document affects it with no query; any other subject (a group) is probed
+    /// against each named document, which costs a query each, so an operation that concerns only
+    /// documents queries nothing here.
+    async fn affected(
+        &self,
+        named: &BTreeMap<DocId, DocumentId>,
+        mut subjects: BTreeSet<Identifier>,
+    ) -> Result<BTreeSet<DocumentId>, Fail> {
+        let mut affected = BTreeSet::new();
+        for doc in named.values() {
+            if subjects.remove(&Identifier::from(*doc)) {
+                affected.insert(*doc);
+            }
+        }
+        if !subjects.is_empty() {
+            for doc in named.values() {
+                for subject in &subjects {
+                    let standing = Keyline::<Sendable>::positive_power(
+                        &self.routed_keyline,
+                        (*doc).into(),
+                        *subject,
+                    )
+                    .await
+                    .map_err(fault)?
+                    .value;
+                    if standing.is_some() {
+                        affected.insert(*doc);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(affected)
+    }
+
     /// The principals that may read each document, as of the open transaction.
     async fn readers(
         &self,
@@ -1064,6 +1165,8 @@ where
     ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
         let mut readers = BTreeMap::new();
         for doc in docs {
+            #[cfg(test)]
+            self.readers_computed.fetch_add(1, Ordering::SeqCst);
             let members = Keyline::<Sendable>::members(&self.routed_keyline, doc.into())
                 .await
                 .map_err(fault)?
