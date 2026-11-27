@@ -240,3 +240,68 @@ where
     assert_eq!(dialed.expect("a dials b"), b.local_peer_id());
     assert_eq!(accepted.expect("b accepts"), a.local_peer_id());
 }
+
+/// A channel transport that can be cut: from then on its reads and writes fail, including a read
+/// that is already waiting (which is how a dead socket looks to the node's reader).
+#[derive(Clone)]
+pub(super) struct Cuttable {
+    inner: ChannelTransport,
+    cut: tokio::sync::watch::Sender<bool>,
+}
+
+impl Cuttable {
+    pub(super) fn pair() -> (Self, Self) {
+        let (a, b) = ChannelTransport::pair();
+        let wrap = |inner| Self {
+            inner,
+            cut: tokio::sync::watch::channel(false).0,
+        };
+        (wrap(a), wrap(b))
+    }
+
+    pub(super) fn cut(&self) {
+        self.cut.send_replace(true);
+    }
+}
+
+impl PartialEq for Cuttable {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the transport was cut")]
+pub(super) struct Cut;
+
+impl Transport<Sendable> for Cuttable {
+    type SendError = Cut;
+    type RecvError = Cut;
+    type DisconnectionError = std::convert::Infallible;
+
+    fn send_bytes(&self, bytes: &[u8]) -> BoxFuture<'_, Result<(), Cut>> {
+        let bytes = bytes.to_vec();
+        async move {
+            if *self.cut.borrow() {
+                return Err(Cut);
+            }
+            self.inner.send_bytes(&bytes).await.map_err(|_| Cut)
+        }
+        .boxed()
+    }
+
+    fn recv_bytes(&self) -> BoxFuture<'_, Result<Vec<u8>, Cut>> {
+        async move {
+            let mut cut = self.cut.subscribe();
+            tokio::select! {
+                bytes = self.inner.recv_bytes() => bytes.map_err(|_| Cut),
+                _ = cut.wait_for(|cut| *cut) => Err(Cut),
+            }
+        }
+        .boxed()
+    }
+
+    fn disconnect(&self) -> BoxFuture<'_, Result<(), std::convert::Infallible>> {
+        async { Ok(()) }.boxed()
+    }
+}

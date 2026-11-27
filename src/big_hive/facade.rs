@@ -765,6 +765,15 @@ impl<D: SqliteDb> BigHive<D> {
         })
     }
 
+    /// How many Document loops this hive runs now: a document runs while a handle on it is held
+    /// ([`get_doc`](Self::get_doc)) or while the Hub keeps it hydrating for what it must apply.
+    /// A public observable of "this hive never hydrated": a node that only holds ciphertext (a
+    /// relay, which has `Relay` standing and cannot read) starts no Document, so this stays 0 for
+    /// it however much it relays.
+    pub fn running_documents(&self) -> usize {
+        self.registry.running()
+    }
+
     /// Give `principal` the power `access` over the document, under keyhive's exclusive lock and
     /// in one transaction. Returns once the change is committed: the Hub is told which documents it
     /// moved by the notice pump afterwards, so a document that was parked or unreadable is
