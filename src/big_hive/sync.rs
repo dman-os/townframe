@@ -90,7 +90,7 @@
 //! resolver from `PeerKey` to `Session`).
 //!
 //! Subduction ships its own in-process harness behind `subduction_core`'s `test_utils` feature
-//! (`test_utils::{spawn_node, dial, ChannelConn}`, `ChannelTransport::pair`, `InstantTimeout`,
+//! (`test_utils::{spawn_node, dial, ChannelConn}`, `ChannelTransport::pair`,
 //! `TokioSpawn`, `OpenPolicy`); the tests here build their nodes with `SubductionBuilder` over
 //! the hive's `SedimentreeStore` as both `Storage` and `MinimizedTreeStore`, and connect them
 //! with `ChannelTransport`, so the real subduction pull runs over real SQLite.
@@ -126,6 +126,7 @@ mod policy;
 mod pull;
 #[cfg(test)]
 mod tests;
+mod timeout;
 
 pub use backend::Documents;
 pub use backend::HiveSync;
@@ -135,3 +136,4 @@ pub use policy::KeylinePolicy;
 pub use pull::NotServed;
 pub use pull::Pull;
 pub use pull::SubductionPull;
+pub use timeout::Timer;

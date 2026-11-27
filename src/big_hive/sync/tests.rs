@@ -55,7 +55,7 @@ use sqlite_rs::Database;
 use subduction_core::authenticated::Authenticated;
 use subduction_core::authenticated::Direction;
 use subduction_core::connection::test_utils::ChannelTransport;
-use subduction_core::connection::test_utils::InstantTimeout;
+
 use subduction_core::connection::test_utils::TokioSpawn;
 use subduction_core::effects::config::Config;
 use subduction_core::handler::sync::SyncHandler;
@@ -77,6 +77,7 @@ use super::KeylinePolicy;
 use super::NotServed;
 use super::Pull;
 use super::SubductionPull;
+use super::Timer;
 use crate::coordinator::DocId;
 use crate::executor::Frontier;
 use crate::executor::suite::doc_key;
@@ -95,14 +96,7 @@ use crate::translate::DocNames;
 
 type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
 type HiveKeyline = SqliteKeyline<(), Database>;
-type Cfg = Config<
-    Store,
-    KeylinePolicy<HiveKeyline, Docs>,
-    MemorySigner,
-    InstantTimeout,
-    TokioSpawn,
-    Store,
->;
+type Cfg = Config<Store, KeylinePolicy<HiveKeyline, Docs>, MemorySigner, Timer, TokioSpawn, Store>;
 type Conn = MessageTransport<ChannelTransport>;
 type Node = Subduction<
     'static,
@@ -253,7 +247,7 @@ impl Hive {
             )
             .minimized_tree_store(trees.clone())
             .spawner(TokioSpawn)
-            .timer(InstantTimeout)
+            .timer(Timer)
             .build::<Sendable, Conn>();
         let probe = Probe {
             inner: Arc::new(SubductionPull::new(
