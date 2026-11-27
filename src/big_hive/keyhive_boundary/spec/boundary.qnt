@@ -47,6 +47,15 @@ module boundary {
   // (`exclusive_pending`). false is a mutant that shows `liveLockedStarts` (L2) is sensitive to
   // it: a stream of encryptions then starves the locked operation.
   const QUEUED_BLOCKS_SHARED: bool
+  // Whether a landed rotation makes the key derivable again. false is a mutant: every encryption
+  // then rotates, and encryptions of one document prepared together make each other stale for
+  // ever (`liveStalesStop`).
+  const ROTATION_CLEARS: bool
+  // 0, or the modulus the epochs wrap at. Only the `mutantRotationNeverClears` mutant sets it, so
+  // that its endless rotations stay a finite graph (equality of epochs is all the model reads).
+  const EPOCH_WRAP: int
+
+  pure def moved(e: int): int = if (EPOCH_WRAP > 0) (e + 1) % EPOCH_WRAP else e + 1
 
   type Tok = { phase: str, doc: int, lost: bool }
   type Dec = { phase: str, doc: int }
@@ -75,6 +84,15 @@ module boundary {
     ep: int -> int,
     landed: int -> bool,
     stale: int -> bool,
+    // The documents whose key the machine cannot derive: a committed membership operation sets
+    // it (for the documents it moves the epoch of), a landed rotation clears it. An encryption
+    // answered while it is set carries a rotation (`rot`), and a landed rotation moves its
+    // document's epoch (BeeKEM rotates on write only when the member cannot derive the root
+    // secret; keyhive_sqlite bumps the epoch on every CGKA op).
+    underiv: Set[int],
+    rot: int -> bool,
+    // Ghost: the last step was a plan reported not applied because its epoch had moved.
+    lastStale: bool,
     left: int,
     pendBump: Set[int],
     dirty: Set[int],
@@ -109,6 +127,9 @@ module boundary {
     stale: SLOTS.mapBy(_ => false),
     left: MAX_LOCKED,
     pendBump: Set(),
+    underiv: Set(),
+    rot: SLOTS.mapBy(_ => false),
+    lastStale: false,
     dirty: Set(),
     s2Land: false,
     s2Apply: false,
@@ -193,7 +214,7 @@ module boundary {
   pure def freeSlot(m: M, env: Env, r: int): (M, Env) =
     ({ ...m, enc: m.enc.set(r, FREE_TOK) },
      { ...env, ep: env.ep.set(r, 0), landed: env.landed.set(r, false),
-       stale: env.stale.set(r, false) })
+       stale: env.stale.set(r, false), rot: env.rot.set(r, false) })
 
   // `roll_back`: a failure after keyhive may have changed its memory.
   pure def rollBack(m: M, env: Env): R =
@@ -305,7 +326,8 @@ module boundary {
         val m1 = { ...m, enc: m.enc.set(e.slot, { ...t, phase: "prepared" }) }
         val a = advance(m1)
         val ep = env.epoch.get(t.doc)
-        { m: a._1, env: { ...env, ep: env.ep.set(e.slot, ep) },
+        { m: a._1, env: { ...env, ep: env.ep.set(e.slot, ep),
+                       rot: env.rot.set(e.slot, env.underiv.contains(t.doc)) },
           cmds: a._2.union(Set({ ...cmdSlot("Encrypted", e.slot), epoch: ep, arg: "done" })) }
       }
     } else if (k == "decrypt") {
@@ -352,8 +374,9 @@ module boundary {
         val a = advance({ ...m, act: "none" })
         { m: a._1,
           env: { ...env,
-                 epoch: DOCS.mapBy(d => env.epoch.get(d) + (if (env.pendBump.contains(d)) 1 else 0)),
+                 epoch: DOCS.mapBy(d => if (env.pendBump.contains(d)) moved(env.epoch.get(d)) else env.epoch.get(d)),
                  pendBump: Set(),
+                 underiv: env.underiv.union(env.pendBump),
                  // keyhive ran a locked operation since each preparation not yet applied.
                  stale: SLOTS.mapBy(r =>
                    env.stale.get(r)
@@ -381,13 +404,19 @@ module boundary {
           env: { ...env,
                  ep: SLOTS.mapBy(r => if (applyWanted.contains(r)) 0 else env.ep.get(r)),
                  landed: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.landed.get(r)),
-                 stale: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.stale.get(r)) },
+                 stale: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.stale.get(r)),
+                 rot: SLOTS.mapBy(r => if (applyWanted.contains(r)) false else env.rot.get(r)) },
           cmds: a._2.union(Set(cmd("ReleaseLock"), { ...cmd("Reply"), arg: "refused" })) }
       }
     } else if (k == "land") {
       val t = m.enc.get(e.slot)
       { m: m,
         env: { ...env, landed: env.landed.set(e.slot, true),
+               // A landed rotation moves the epoch and, unless the mutant, makes the key derivable.
+               epoch: DOCS.mapBy(d =>
+                 if (env.rot.get(e.slot) and d == t.doc) moved(env.epoch.get(d)) else env.epoch.get(d)),
+               underiv: if (env.rot.get(e.slot) and ROTATION_CLEARS) env.underiv.exclude(Set(t.doc))
+                        else env.underiv,
                s2Land: env.s2Land or (GHOSTS and env.epoch.get(t.doc) != env.ep.get(e.slot)) },
         cmds: Set() }
     } else if (k == "settle") {
@@ -435,7 +464,10 @@ module boundary {
     all {
       isEnabled(mach, envr, e),
       mach' = r.m,
-      envr' = { ...r.env, dirty: r.env.dirty.filter(d =>
+      envr' = { ...r.env,
+               lastStale: GHOSTS and e.kind == "settle" and not(e.ok) and not(mach.trapped)
+                 and envr.epoch.get(mach.enc.get(e.slot).doc) != envr.ep.get(e.slot),
+               dirty: r.env.dirty.filter(d =>
         e.kind != "reopen" and r.m.docs.get(d) != "none" and not(r.cmds.exists(c => c.kind == "Evict" and c.doc == d))) },
       lastEvent' = e,
       lastCmds' = r.cmds,
@@ -447,7 +479,17 @@ module boundary {
     fire(e)
   }
 
-  action anyStep = fireFrom(EVENTS)
+  // Clears the `lastStale` ghost, so a run that ends quiet does not end with it set. It changes
+  // nothing the machine or the graph see.
+  action clearStale = all {
+    envr.lastStale,
+    mach' = mach,
+    envr' = { ...envr, lastStale: false },
+    lastEvent' = lastEvent,
+    lastCmds' = lastCmds,
+  }
+
+  action anyStep = any { fireFrom(EVENTS), clearStale }
 
   // ---- laws ----
 
@@ -496,6 +538,7 @@ module boundary {
     and {
       t.lost implies t.phase == "prepared",
       (t.phase == "free") implies (t == FREE_TOK and not(envr.landed.get(r)) and envr.ep.get(r) == 0
+                                   and not(envr.rot.get(r))
                                    and not(envr.stale.get(r))),
       // an encryption carries an epoch only once it is answered
       (t.phase == "held" or t.phase == "encrypting") implies not(envr.landed.get(r)),
@@ -539,6 +582,7 @@ module boundary {
 
   temporal fairness = and {
     families.forall(es => weakFair(fireFrom(es), vars)),
+    weakFair(clearStale, vars),
     hubSettles,
   }
 
@@ -573,47 +617,65 @@ module boundary {
   temporal liveLockedStarts = fairness implies liveLockedStartsHolds
   temporal liveTokensEnd = fairness implies liveTokensEndHolds
   temporal liveEvictsHonoured = fairness implies liveEvictsHonouredHolds
+
+  // Rotation retries end: plans made stale by another plan's rotation (or a membership change)
+  // stop. A rotation happens only while the key is underivable, which only a membership
+  // operation sets and a landed rotation clears, so there are finitely many.
+  temporal liveStalesStop = fairness implies eventually(always(not(envr.lastStale)))
 }
 
 // The configurations. `check` is the one TLC verifies; `live` is smaller, for the liveness
 // runs; `graph` is the conformance graph's, without ghosts.
 module check {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 2, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 
 // The liveness configuration: one locked operation and one encryption slot more than it needs
 // to show an encryption racing it, so the liveness runs finish.
 module live {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 
 // The conformance graphs' configurations, exported by `boundary.py`: two encryptions at once
 // (no decryption), and one encryption beside a decryption.
 module graph {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 
 // Mutants: each turns off one thing the model assumes of its environment, to show the
 // property that depends on it fails without it.
 module mutantNoEpochCheck {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = false, APPLY_REFUSES_STALE = true, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 module mutantApplyAfterRevoke {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = false, GHOSTS = true, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 
 module graphDecrypt {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0), MAX_LOCKED = 1, DECRYPT = true,
-                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true).*
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false, QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
 }
 
 module mutantQueuedDoesNotBlock {
   import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
                   EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = false,
-                  QUEUED_BLOCKS_SHARED = false).*
+                  QUEUED_BLOCKS_SHARED = false, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+}
+
+// The rotation liveness run: `live` with the ghosts, which `lastStale` needs.
+module liveStale {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = true, EPOCH_WRAP = 0).*
+}
+
+module mutantRotationNeverClears {
+  import boundary(DOCS = Set(0, 1), SLOTS = Set(0, 1), MAX_LOCKED = 1, DECRYPT = false,
+                  EXECUTOR_CHECKS_EPOCH = true, APPLY_REFUSES_STALE = true, GHOSTS = true,
+                  QUEUED_BLOCKS_SHARED = true, ROTATION_CLEARS = false, EPOCH_WRAP = 4).*
 }

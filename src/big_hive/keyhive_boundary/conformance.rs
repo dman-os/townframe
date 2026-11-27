@@ -165,6 +165,9 @@ struct Rig {
     ep: Vec<u64>,
     landed: Vec<bool>,
     stale: Vec<bool>,
+    /// The documents whose key is not derivable, and per slot whether its encryption rotates.
+    underiv: Vec<bool>,
+    rot: Vec<bool>,
     left: u64,
     pend_bump: Vec<usize>,
 }
@@ -188,6 +191,8 @@ impl Rig {
             ep: vec![0; shape.slots],
             landed: vec![false; shape.slots],
             stale: vec![false; shape.slots],
+            underiv: vec![false; shape.docs],
+            rot: vec![false; shape.slots],
             left: shape.max_locked,
             pend_bump: vec![],
         }
@@ -239,11 +244,12 @@ impl Rig {
             .map(|slot| match self.phase_of(slot) {
                 ("free", ..) => "free".to_string(),
                 (phase, doc, lost) => format!(
-                    "{phase}@{doc}{}[e{}{}{}]",
+                    "{phase}@{doc}{}[e{}{}{}{}]",
                     if lost { "!" } else { "" },
                     self.ep[slot],
                     if self.landed[slot] { "L" } else { "" },
                     if self.stale[slot] { "S" } else { "" },
+                    if self.rot[slot] { "R" } else { "" },
                 ),
             })
             .collect();
@@ -269,10 +275,15 @@ impl Rig {
             Some(Phase::Reopening(_)) => "reopening",
         };
         format!(
-            "docs={docs} ev={evict} enc={} dec={dec} q={} act={act} epoch={} left={} bump={}",
+            "docs={docs} ev={evict} enc={} dec={dec} q={} act={act} epoch={} und={} left={} bump={}",
             enc.join(","),
             self.m.queue.len(),
             digits(&mut self.epoch.iter().map(|epoch| epoch.to_string())),
+            digits(
+                &mut (0..self.shape.docs)
+                    .filter(|doc| self.underiv[*doc])
+                    .map(|doc| doc.to_string())
+            ),
             self.left,
             digits(&mut self.pend_bump.iter().map(|doc| doc.to_string())),
         )
@@ -435,9 +446,16 @@ impl Rig {
                 let call = self.encrypting.remove(&slot).unwrap();
                 let epoch = self.epoch[self.slot_doc[slot]];
                 self.ep[slot] = epoch;
+                // Encrypting while the key is underivable rotates: the plan carries a CGKA op.
+                let rotates = res == "done" && self.underiv[self.slot_doc[slot]];
+                self.rot[slot] = rotates;
                 let prepared = Prepared {
                     ciphertext: vec![slot as u8],
-                    events: vec![],
+                    events: if rotates {
+                        vec![slot as u64 + 1]
+                    } else {
+                        vec![]
+                    },
                     epoch,
                 };
                 self.m.encrypted(call, Self::ended(res, prepared));
@@ -480,6 +498,7 @@ impl Rig {
                                 }
                             }
                             for doc in std::mem::take(&mut self.pend_bump) {
+                                self.underiv[doc] = true;
                                 self.epoch[doc] += 1;
                             }
                         }
@@ -497,6 +516,12 @@ impl Rig {
             "land" => {
                 // Not an input of the machine: the commit executor lands the plan.
                 self.landed[slot] = true;
+                if self.rot[slot] {
+                    // A landed rotation moves the epoch and makes the key derivable.
+                    let doc = self.slot_doc[slot];
+                    self.epoch[doc] += 1;
+                    self.underiv[doc] = false;
+                }
             }
             "settle" => {
                 let token = self.token[slot].unwrap();
@@ -528,6 +553,7 @@ impl Rig {
                 self.ep[slot] = 0;
                 self.landed[slot] = false;
                 self.stale[slot] = false;
+                self.rot[slot] = false;
                 self.token[slot] = None;
             }
         }
