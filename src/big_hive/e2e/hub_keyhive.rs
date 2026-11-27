@@ -429,3 +429,103 @@ async fn documents_founded_at_once_get_distinct_names_and_all_survive_a_restart(
     assert_eq!(listed, founded, "every founding's name was committed");
     hive.shutdown().await;
 }
+
+/// Write numbered changes to a document we administer until its tree holds
+/// `fragments` fragments and then a few more changes (which stay loose); then restart the hive and
+/// read everything back. Answers `(changes written, loose commits, fragments)` as the tree held
+/// them before the restart, after checking the restart holds the same and the whole document.
+///
+/// This only ever reaches the hive through the facade. A boundary is a change whose hash has a
+/// leading zero byte, so changes are written until enough of them hit one.
+async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    let scene = founded_by_a_peer(&hive).await;
+    grant(&hive, &scene, Power::Admin).await;
+    let stand_in = hive.sync_stand_in();
+    stand_in.register(scene.doc).await;
+    stand_in
+        .ingest_keyhive_events(SOURCE, &events_for_us(&hive, &scene).await)
+        .await
+        .unwrap();
+    let held = hive
+        .get_doc(&scene.doc)
+        .await
+        .unwrap()
+        .into_ready(scene.doc)
+        .unwrap();
+
+    let mut written = 0_i64;
+    let mut tail = 0;
+    let state = loop {
+        held.with_document(move |tx| tx.put(ROOT, format!("k{written}"), written))
+            .await
+            .unwrap();
+        written += 1;
+        let state = hive.doc_head_state(&scene.doc).await.unwrap();
+        if state.fragments >= fragments {
+            tail += 1;
+        }
+        if tail == 3 {
+            break state;
+        }
+        assert!(written < 50_000, "no change hashed to a boundary");
+    };
+    let written = usize::try_from(written).unwrap();
+    assert!(
+        state.fragments >= fragments,
+        "each boundary change has a fragment"
+    );
+    assert!(
+        state.loose_commits + state.fragments <= written,
+        "a fragment replaces the loose commit at its head"
+    );
+    assert!(
+        state.loose_commits < written,
+        "the tree holds fewer loose commits than changes were written: {} of {written}",
+        state.loose_commits
+    );
+    drop(held);
+    hive.shutdown().await;
+
+    // A restart hydrates the document from what the tree holds: loose commits and fragments.
+    let hive = open(&embedder).await;
+    let after = hive.doc_head_state(&scene.doc).await.unwrap();
+    assert_eq!(
+        (after.loose_commits, after.fragments),
+        (state.loose_commits, state.fragments)
+    );
+    let held = hive
+        .get_doc(&scene.doc)
+        .await
+        .unwrap()
+        .into_ready(scene.doc)
+        .unwrap();
+    let keys = held
+        .with_document_read(|doc| doc.keys(ROOT).count())
+        .await
+        .unwrap();
+    assert_eq!(keys, written, "every write survives, through fragments");
+    drop(held);
+    hive.shutdown().await;
+    (written, state.loose_commits, state.fragments)
+}
+
+/// Local writes that cross several boundaries of the production metric (a hash with a leading zero
+/// byte, about one change in 256) are stored as fragments, each bundling the changes since the last
+/// one, and the document survives a restart that hydrates from them. The cost of syncing the
+/// document is its blobs (loose commits plus fragments); it is printed beside the changes written.
+///
+/// The metric is not a knob a test can turn: a fragment is automerge's (a run of changes between
+/// hashes of a leading zero byte), so a metric that calls other hashes boundaries makes the
+/// tree treat a fragment as covering history its bundle does not hold, and the restart reads
+/// nothing.
+#[tokio::test]
+async fn local_writes_that_cross_boundaries_are_stored_as_fragments_and_survive_a_restart() {
+    let (written, loose, fragments) = fragments_of_local_writes(3).await;
+    eprintln!(
+        "COST: {written} changes sync as {} blobs ({loose} loose commits + {fragments} fragment); \
+         without fragments they were {written}",
+        loose + fragments
+    );
+}

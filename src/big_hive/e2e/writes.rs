@@ -4,6 +4,7 @@
 use automerge::Change;
 
 use super::*;
+use crate::document::Draft;
 use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
@@ -19,8 +20,15 @@ fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
 /// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
 async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
     let doc = DocId::from(doc);
-    let Outcome::Done((encrypted, extras)) =
-        translate::encrypt(&*world.cipher, doc, change.raw_bytes().to_vec()).await
+    let Outcome::Done((encrypted, extras)) = translate::encrypt(
+        &*world.cipher,
+        doc,
+        Draft {
+            bytes: change.raw_bytes().to_vec(),
+            fragment: None,
+        },
+    )
+    .await
     else {
         panic!("the fake cipher encrypts");
     };
@@ -28,7 +36,7 @@ async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
         .backend
         .commit(vec![Write {
             doc,
-            change: Some((encrypted.ciphertext, extras)),
+            change: Some((encrypted.clone(), extras)),
             frontier: None,
             if_epoch: Some(encrypted.epoch),
         }])
@@ -411,8 +419,15 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         // a plan is translated while the document is in the group...
         let change = made_change("k", "v");
         let did = DocId::from(0_u8);
-        let Outcome::Done((encrypted, extras)) =
-            translate::encrypt(&*world.cipher, did, change.raw_bytes().to_vec()).await
+        let Outcome::Done((encrypted, extras)) = translate::encrypt(
+            &*world.cipher,
+            did,
+            Draft {
+                bytes: change.raw_bytes().to_vec(),
+                fragment: None,
+            },
+        )
+        .await
         else {
             panic!("the fake cipher encrypts");
         };
@@ -423,7 +438,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let (docs, keyhive) = translator
             .plan(vec![Write {
                 doc: did,
-                change: Some((encrypted.ciphertext, extras)),
+                change: Some((encrypted.clone(), extras)),
                 frontier: Some(FrontierRow {
                     heads: vec![change.hash()],
                     if_prior_rev: 0,
@@ -473,8 +488,8 @@ fn several_changes_ingested_together_land_as_one_commit_each_one_after_another()
             .await
             .expect("the author's changes commit");
 
-        // the commits are the change DAG: one each, named by the change, parented by its deps
-        world.assert_commits_are_the_dag(0, &chain).await;
+        // the tree is the change DAG, less what a fragment of a boundary change covers
+        world.assert_tree_is_the_minimized_dag(0, &chain).await;
         // each change was its own transaction: the burst took three revisions of the tree
         assert_eq!(world.tree_rev(0).await, 3);
         // each encryption was its own preparation, and each was settled as applied

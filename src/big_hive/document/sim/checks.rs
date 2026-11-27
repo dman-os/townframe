@@ -199,13 +199,18 @@ impl Sim {
         let mut bytes: Vec<Vec<u8>> = vec![];
         for flight in self.flights.iter().filter(|flight| flight.doc == doc) {
             match &flight.ask {
-                Ask::Encrypt(change) => bytes.push(change.clone()),
+                Ask::Encrypt(draft) => bytes.push(draft.bytes.clone()),
                 Ask::Commit(plan) => bytes.push(plan.change.ciphertext.clone()),
                 _ => {}
             }
         }
         if let Some(plan) = self.held.get(&doc) {
-            bytes.extend(self.plans[plan].prepared[&doc].change.clone());
+            bytes.extend(
+                self.plans[plan].prepared[&doc]
+                    .change
+                    .as_ref()
+                    .map(|draft| draft.bytes.clone()),
+            );
         }
         bytes
             .into_iter()

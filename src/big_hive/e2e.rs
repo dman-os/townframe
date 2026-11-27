@@ -620,12 +620,19 @@ impl Cipher for FakeCipher {
         // never all zero, as the real hash of a PCS update is not
         let mut pcs_update_hash = [0xA5; 32];
         pcs_update_hash[..8].copy_from_slice(&epoch.to_le_bytes());
+        // the bundle is masked as a commit's change is: opening it is the same call
+        let fragment = plain.fragment.as_ref().map(|bundle| {
+            let mut blob = MAGIC.to_vec();
+            blob.extend(bundle.iter().map(|byte| byte ^ MASK));
+            blob
+        });
         Ok(Prepared {
             token,
             ciphertext,
             epoch,
             pcs_update_hash,
             rows,
+            fragment,
         })
     }
 
@@ -848,7 +855,17 @@ impl<C: Cipher + 'static> World<C> {
         committed(self.rig.exec.execute(join).await.unwrap());
         self.generation += 1;
         let (handle, document_loop) = DocumentHandle::start(
-            crate::document::driver::Config::default(),
+            crate::document::driver::Config {
+                machine: crate::document::Config {
+                    // These tests count the commits a write leaves, so no change is a fragment
+                    // boundary: a hash with a leading zero byte (about one change in 256, and not
+                    // one a test can choose) would be stored as a fragment instead of a commit.
+                    // Fragments have tests of their own (`hub_keyhive`, the machine's simulation).
+                    depth: |_| sedimentree_core::depth::Depth(0),
+                    ..crate::document::Config::default()
+                },
+                ..crate::document::driver::Config::default()
+            },
             clock(),
             DocId::from(doc),
             Start {
@@ -928,31 +945,116 @@ impl<C: Cipher + 'static> World<C> {
             .expect("the tree's commits load")
     }
 
-    /// The stored commits of `doc` are the DAG of `changes`, one to one: a commit per change,
-    /// named by the change's hash and parented by the change's dependencies, and nothing else.
-    pub(crate) async fn assert_commits_are_the_dag(&self, doc: u8, changes: &[automerge::Change]) {
-        let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
-            .commits(doc)
+    /// The fragments stored for document `doc`.
+    pub(crate) async fn fragments(
+        &self,
+        doc: u8,
+    ) -> Vec<VerifiedMeta<sedimentree_core::fragment::Fragment>> {
+        Storage::<Sendable>::load_fragments(&self.rig.trees, tree(doc))
             .await
-            .iter()
-            .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
-            .collect();
-        let expected: BTreeMap<CommitId, BTreeSet<CommitId>> = changes
+            .expect("the tree's fragments load")
+    }
+
+    /// The stored tree of `doc` is the minimized sedimentree of the change DAG of `changes` with
+    /// the fragments that are stored:
+    ///
+    /// - every stored fragment is an automerge fragment of the DAG (its head is a change of a
+    ///   boundary depth, and its boundary is the fragment automerge computes for that head), so
+    ///   none covers a set the history does not;
+    /// - the stored loose commits are exactly the commits of the DAG that minimization leaves
+    ///   uncovered by those fragments, each named by its change's hash and parented by the
+    ///   change's dependencies, and nothing else; and no stored fragment is dominated by another.
+    ///
+    /// Which boundary changes have a fragment is the writer's (a peer's boundary commits arrive
+    /// with or without one), so this does not say a fragment must exist.
+    pub(crate) async fn assert_tree_is_the_minimized_dag(
+        &self,
+        doc: u8,
+        changes: &[automerge::Change],
+    ) {
+        use sedimentree_core::blob::Blob;
+        use sedimentree_core::blob::BlobMeta;
+        use sedimentree_core::depth::DepthMetric;
+        use sedimentree_core::sedimentree::Sedimentree;
+
+        let replay = {
+            let mut replay = automerge::Automerge::new();
+            replay
+                .apply_changes(changes.to_vec())
+                .expect("the history applies");
+            replay
+        };
+        let stored_fragments = self.fragments(doc).await;
+        for fragment in &stored_fragments {
+            let head = fragment.payload().head();
+            assert!(
+                CountLeadingZeroBytes.to_depth(head).is_boundary(),
+                "doc {doc}: a fragment's head is a boundary change"
+            );
+            let want = replay
+                .get_fragment(automerge::ChangeHash(*head.as_bytes()))
+                .expect("a fragment's head is a change of the document");
+            let boundary: BTreeSet<CommitId> = want
+                .boundary
+                .iter()
+                .map(|hash| CommitId::new(hash.0))
+                .collect();
+            assert_eq!(
+                fragment.payload().boundary(),
+                &boundary,
+                "doc {doc}: a stored fragment has the boundary automerge gives its head"
+            );
+        }
+        let blob = BlobMeta::new(&Blob::new(Vec::new()));
+        let loose: Vec<LooseCommit> = changes
             .iter()
             .map(|change| {
-                (
+                LooseCommit::new(
+                    tree(doc),
                     CommitId::new(change.hash().0),
                     change
                         .deps()
                         .iter()
                         .map(|dep| CommitId::new(dep.0))
                         .collect(),
+                    blob,
                 )
+                .expect("a change has few enough dependencies")
             })
             .collect();
+        let mut expected = Sedimentree::new(
+            stored_fragments
+                .iter()
+                .map(|fragment| fragment.payload().clone())
+                .collect(),
+            loose,
+        );
+        expected.minimize_in_place(&CountLeadingZeroBytes);
+        let want_commits: BTreeMap<CommitId, BTreeSet<CommitId>> = expected
+            .loose_commits()
+            .map(|commit| (commit.head(), commit.parents().clone()))
+            .collect();
+        let want_fragments: BTreeSet<CommitId> = expected
+            .fragments()
+            .map(|fragment| fragment.head())
+            .collect();
+        let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
+            .commits(doc)
+            .await
+            .iter()
+            .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
+            .collect();
         assert_eq!(
-            stored, expected,
-            "doc {doc}: the stored commit DAG is not the automerge change DAG"
+            stored, want_commits,
+            "doc {doc}: the stored commits are the DAG's, less what the stored fragments cover"
+        );
+        assert_eq!(
+            stored_fragments
+                .iter()
+                .map(|fragment| fragment.payload().head())
+                .collect::<BTreeSet<_>>(),
+            want_fragments,
+            "doc {doc}: the stored fragments are minimal"
         );
     }
 

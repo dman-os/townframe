@@ -31,6 +31,7 @@ fn child_of(parents: &[CommitId], head: u8) -> Plain {
         head: CommitId::new([head; 32]),
         parents: parents.iter().copied().collect(),
         bytes: vec![head; 8],
+        fragment: None,
     }
 }
 

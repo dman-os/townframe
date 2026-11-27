@@ -136,6 +136,45 @@
 //! missing from the row's heads, yet the row would claim a revision that contains it. The
 //! simulation shows this (`without_the_compare_and_set_a_frontier_row_claims_unapplied_content`).
 //!
+//! # Fragments: a boundary change is committed with its fragment
+//!
+//! A tree whose documents are only ever loose commits costs one blob per change, in storage and
+//! in every sync. Sedimentree stays logarithmic because a commit whose id has a boundary depth
+//! under the store's metric heads a *fragment*: one blob that covers everything back to the
+//! previous boundary, after which the loose commits it covers are minimized away. Sedimentree
+//! cannot read the content to build a fragment (it is ciphertext), so the writer must, and the
+//! writer is this machine: it alone holds the live document that the fragment is a bundle of.
+//!
+//! **Who detects.** [`Config::depth`], the store's metric applied to the new change's hash, is
+//! the same test `store_commit` applies to say a commit is on a fragment boundary. A change that
+//! passes is a boundary change, and [`Document::flush`] builds its fragment in the same step that
+//! makes the change: `get_fragment` for the shape (boundary and checkpoints) and `bundle` over the
+//! fragment's members for the bytes, both from the live document, which already holds the change.
+//! `big_repo` did this later and elsewhere (a worker serviced the store's `FragmentRequested` out
+//! of band, after the commit's notification and outside its transaction); doing it here, before
+//! the commit, is what makes the fragment durable exactly when its head is.
+//!
+//! **What travels.** The change and its bundle are one [`Draft`]. They are encrypted by one call
+//! to the Keyhive boundary (the bundle under the change's own content key, so no second
+//! preparation, no second key and no second epoch) and commit as one [`Plan`]: the change's
+//! commit, its fragment, the frontier row and the keyhive rows in one transaction, and the tree's
+//! minimization sees both together, so the head's loose commit is covered at once and the
+//! frontier never names a commit that was stored loose and covered later. Because the draft
+//! stays in the machine until the commit lands, a stale epoch re-encrypts the change and its
+//! fragment together.
+//!
+//! **Whose.** Every change this machine commits is this node's own write, whether made by a
+//! caller's closure or [ingested](Document::ingest) from an external author, so each is fragmented
+//! here. A change that *arrives* (remote content applied to the live document) is not: the peer
+//! that committed it fragments it, and the fragment arrives with the sync. (`big_repo` likewise
+//! answered only the fragment requests of the commits it stored itself.)
+//!
+//! **Cost and placement.** A bundle is as large as the fragment: one change in about 256 pays
+//! for a fragment of about 256 changes, one in 65536 for one of that many. The machine builds it
+//! inline in the step that makes the change; the alternative (a clone of the document handed to a
+//! worker) costs more than the bundle on every write, and the bundle is wanted before the commit,
+//! not after, so inline is the placement.
+//!
 //! # Inputs
 //!
 //! From handles: [`Document::opened`], [`Document::handle_dropped`],
@@ -237,6 +276,15 @@
 //!     rolled back and the write is answered with the failure itself: [`Rejected::Op`] for
 //!     automerge's, [`Rejected::Aborted`] with the caller's value intact. A keyhive refusal to
 //!     encrypt the change ([`Outcome::Denied`]) is [`Rejected::Denied`], not a failure to retry.
+//! 13. **A boundary change is committed with its fragment.** Every change this machine commits
+//!     whose hash has a boundary depth under [`Config::depth`] is encrypted with its fragment's
+//!     bundle ([`Draft::fragment`]) and committed in the same [`Plan`], exactly once (a
+//!     re-encryption after a stale epoch repeats the same bundle, never a second one), and a
+//!     change that is not a boundary carries none. A commit that landed therefore leaves the
+//!     tree equal to the minimized sedimentree of the document's changes with their fragments,
+//!     and a reader that hydrates from the tree gets the same document. The bundle is verified
+//!     when it is built (decoded, it holds exactly the fragment's members) and a mismatch
+//!     panics: a fragment covering the wrong set would let minimization delete history.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -275,6 +323,7 @@
 //! - Checkpoint coverage: not here; it can ride `epoch_moved` or a wake from the Hub.
 //! - A bound on the held-write queue (refuse writes when it is full): not built.
 
+mod draft;
 pub mod driver;
 mod edit;
 mod inputs;
@@ -294,9 +343,15 @@ use automerge::Change;
 use automerge::ChangeHash;
 use automerge::PatchLog;
 use big_automata::rev::Rev;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::depth::Depth;
+use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::loose_commit::id::CommitId;
 
 pub use web_time::Instant;
 
+pub use draft::Bundle;
+pub use draft::Draft;
 pub use edit::Edit;
 pub use edit::OpError;
 
@@ -324,6 +379,17 @@ pub struct Config {
     /// How many times a write whose commit found its epoch stale encrypts again before it is
     /// answered with [`Rejected::Stale`].
     pub max_stale_retries: u32,
+    /// The store's depth metric, applied to a change's hash: a change of a boundary depth (above
+    /// zero) heads a fragment, which the machine builds along with the change ([`Draft`]).
+    ///
+    /// **In production this is `CountLeadingZeroBytes` and nothing else.** The fragment is
+    /// automerge's (`get_fragment`), which runs between hashes with a leading zero byte, so a
+    /// metric that calls other hashes boundaries yields a fragment whose boundary is not deeper than
+    /// its head, and a tree minimal under that metric deletes history the bundle does not hold
+    /// (the restart of such a hive read an empty document). The field exists so the machine's
+    /// simulation, which has no store, can make boundaries common. It is the value the hive
+    /// hands its sedimentree store too, so the two cannot differ.
+    pub depth: fn(CommitId) -> Depth,
 }
 
 impl Default for Config {
@@ -333,6 +399,7 @@ impl Default for Config {
             min_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(60),
             max_stale_retries: 3,
+            depth: |id| CountLeadingZeroBytes.to_depth(id),
         }
     }
 }
@@ -413,6 +480,9 @@ pub struct EncryptedChange {
     pub ciphertext: Vec<u8>,
     /// The document's key epoch the content was encrypted under.
     pub epoch: Epoch,
+    /// The ciphertext of the [`Draft::fragment`] bundle: present exactly when the request
+    /// carried one. It commits with the change.
+    pub fragment: Option<Vec<u8>>,
 }
 
 /// What a commit's transaction reports for this document's tree.
@@ -447,8 +517,8 @@ pub struct Plan {
 /// What the Write coordinator gets back from [`Document::prepare`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanPrepared<O> {
-    /// The change's bytes, or `None` if nothing changed.
-    pub change: Option<Vec<u8>>,
+    /// The change made, or `None` if nothing changed.
+    pub change: Option<Draft>,
     pub frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest.
     pub out: Option<O>,
@@ -503,7 +573,7 @@ pub enum Command<O> {
     },
     PrepareEncrypt {
         call: CallId,
-        change: Vec<u8>,
+        change: Draft,
     },
     Commit {
         call: CallId,
@@ -609,8 +679,9 @@ impl<O> std::fmt::Debug for Work<O> {
 
 /// A change made on the live document, waiting for its commit.
 struct Built<O> {
-    /// The change's bytes, which an encryption that has to be repeated is made from again.
-    bytes: Vec<u8>,
+    /// The change and its fragment, which an encryption that has to be repeated is made from
+    /// again.
+    draft: Draft,
     /// The frontier row the commit carries, if the document was in a state to publish.
     frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest, which has no closure.
@@ -623,8 +694,8 @@ struct Built<O> {
 
 /// What a write did to the live document.
 struct Drafted<O> {
-    /// The bytes of the change to commit; `None` if nothing changed.
-    bytes: Option<Vec<u8>>,
+    /// The change to commit; `None` if nothing changed.
+    draft: Option<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
 }
@@ -732,6 +803,11 @@ pub(crate) enum Plant {
     /// A write whose closure failed commits what the closure had made before it failed, and
     /// answers the failure (laws 1 and 12).
     CommitFailedClosure,
+    /// A boundary change is committed without its fragment, which is never built afterwards
+    /// (law 13).
+    DropFragment,
+    /// A fragment's bundle is built one member short (law 13).
+    ShortFragment,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.

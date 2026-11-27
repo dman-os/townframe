@@ -258,6 +258,7 @@ pub(super) fn plain_of(change: &automerge::Change) -> Plain {
             .map(|dep| CommitId::new(dep.0))
             .collect(),
         bytes: change.bytes().into_owned(),
+        fragment: None,
     }
 }
 

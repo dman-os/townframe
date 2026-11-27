@@ -102,6 +102,7 @@ use n0_future::task::JoinSet;
 use rand08::RngCore as _;
 use rand08::rngs::OsRng;
 use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::depth::DepthMetric;
 use sqlite_rs::Migration;
 use sqlite_rs::SqliteDb;
 use subduction_crypto::signer::memory::MemorySigner as SubductionSigner;
@@ -212,6 +213,12 @@ pub struct DocHeadState {
     pub tree_rev: Rev,
     /// The tree revision the document's published frontier reflects (0 if it never published).
     pub frontier_rev: Rev,
+    /// The loose commits the tree holds. The tree is stored minimal, so a document of many changes
+    /// holds about as many as its history since its last fragment boundary.
+    pub loose_commits: usize,
+    /// The fragments the tree holds: each stands for a run of changes that would otherwise be one
+    /// loose commit each, in storage and in every sync of the document.
+    pub fragments: usize,
 }
 
 /// The document is not held by the hive.
@@ -310,7 +317,7 @@ impl<D: SqliteDb> BigHive<D> {
     ///
     /// A failure of the database, or a key-encryption key that does not open what is stored, is
     /// a panic: there is no hive to run on it.
-    pub async fn open<E: Embedder<Db = D>>(embedder: &E, config: Config) -> Arc<Self> {
+    pub async fn open<E: Embedder<Db = D>>(embedder: &E, mut config: Config) -> Arc<Self> {
         let db = embedder.db();
         let clock = embedder.clock();
         let keks = embedder.keks();
@@ -348,6 +355,12 @@ impl<D: SqliteDb> BigHive<D> {
         });
 
         let (trap, faults) = Trap::new();
+        // The tree is minimal under automerge's own fragment metric (a hash with a leading zero
+        // byte), and the Documents build fragments by the same one. A hive has no other choice: a
+        // fragment is automerge's, so any other metric makes the tree treat a fragment as covering
+        // history its bundle does not hold. The machine's configurable depth exists only for its
+        // store-less simulation, so a hive overrides it here rather than trusting the config.
+        config.hub.document.machine.depth = |id| CountLeadingZeroBytes.to_depth(id);
         let trees = crate::sedimentree::SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
         let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks);
         let executor = Executor::new(
@@ -607,9 +620,12 @@ impl<D: SqliteDb> BigHive<D> {
         let doc = self.directory.lookup(*document_id)?;
         let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
+        let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
         Some(DocHeadState {
             tree_rev,
             frontier_rev,
+            loose_commits,
+            fragments,
         })
     }
 

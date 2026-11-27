@@ -27,6 +27,7 @@ use super::world::quick;
 use crate::backend::Backend;
 use crate::coordinator::DocId;
 use crate::document::Edit;
+use crate::document::EncryptedChange;
 use crate::document::Origin;
 use crate::e2e::Faulty;
 use crate::e2e::Out;
@@ -162,8 +163,9 @@ fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_
             doc.ingest(chain.clone())
                 .await
                 .expect("the author's changes commit");
-            // one sedimentree commit per automerge change, each named by its own hash
-            hive.assert_commits_are_the_dag(DOC as u8, &chain).await;
+            // the tree is the change DAG, one commit per change named by its hash, less what fragments cover
+            hive.assert_tree_is_the_minimized_dag(DOC as u8, &chain)
+                .await;
             hive.stop(DOC as u8, doc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
@@ -215,7 +217,8 @@ async fn burst_beside_a_membership_change(together: bool) {
                 .await
                 .expect("the author's changes commit");
         }
-        hive.assert_commits_are_the_dag(DOC as u8, &chain).await;
+        hive.assert_tree_is_the_minimized_dag(DOC as u8, &chain)
+            .await;
         hive.stop(DOC as u8, doc).await;
         let doc = hive.start(DOC as u8).await;
         let open = doc.open().await;
@@ -262,10 +265,19 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
         pcs_update_hash: *content.group_secret_origin_hash.raw.as_bytes(),
         // the keys of a remote commit are the founder's to give: we have none to store
         rows: KeyhiveRows::default(),
+        fragment: None,
     };
     Write {
         doc,
-        change: Some((content.encode().into_bytes(), Box::new(extras))),
+        change: Some((
+            EncryptedChange {
+                token: 0,
+                ciphertext: content.encode().into_bytes(),
+                epoch: 0,
+                fragment: None,
+            },
+            Box::new(extras),
+        )),
         frontier: None,
         if_epoch: None,
     }

@@ -94,7 +94,7 @@ struct Machine {
 enum Ask {
     Hydrate,
     Decrypt,
-    Encrypt(Vec<u8>),
+    Encrypt(Draft),
     Commit(Plan),
     Publish { heads: Vec<ChangeHash>, rev: Rev },
     Actor,
@@ -197,7 +197,10 @@ pub(super) struct Sim {
     /// behind the store's until it hydrates.
     undecided: BTreeMap<usize, Rev>,
     /// Commits reported failed whose transactions have not run yet.
-    zombies: Vec<(usize, Change)>,
+    zombies: Vec<(usize, Change, bool)>,
+    /// The machines' configuration: a depth metric that makes boundaries common, so the
+    /// simulation reaches them (the real metric makes one change in 256 a boundary).
+    config: Config,
     settled: BTreeSet<u64>,
     next_token: u64,
     next_actor: u64,
@@ -253,6 +256,10 @@ impl Sim {
             next_author: vec![0; DOCS],
             undecided: BTreeMap::new(),
             zombies: vec![],
+            config: Config {
+                depth: |id| Depth(u32::from(id.as_bytes()[0] < 32)),
+                ..Config::default()
+            },
             settled: BTreeSet::new(),
             next_token: 0,
             next_actor: 0,
@@ -282,7 +289,7 @@ impl Sim {
         self.generation += 1;
         let model = &self.world.docs[doc];
         let mut machine = Document::new(
-            Config::default(),
+            self.config.clone(),
             Start {
                 generation: self.generation,
                 actor: ActorId::from(vec![0xa0, doc as u8, self.generation as u8]),
@@ -728,12 +735,13 @@ impl Sim {
         }
         if let (Some(now), Ask::Commit(plan)) = (undecided, &flight.ask) {
             let change = Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
+            let fragment = plan.change.fragment.is_some();
             if now {
                 let before = self.world.frontier_rev(doc);
-                self.land(vec![(doc, change, plan.frontier.clone())]);
+                self.land(vec![(doc, change, plan.frontier.clone(), fragment)]);
                 self.undecided.insert(doc, before);
             } else {
-                self.zombies.push((doc, change));
+                self.zombies.push((doc, change, fragment));
             }
             let machine = self.machines[doc]
                 .as_mut()
@@ -797,8 +805,9 @@ impl Sim {
                     call,
                     Outcome::Done(EncryptedChange {
                         token,
-                        ciphertext: change,
+                        ciphertext: change.bytes,
                         epoch: self.world.docs[doc].epoch,
+                        fragment: change.fragment.map(|bundle| bundle.bytes),
                     }),
                 );
                 // (an answer to a call the machine dropped is ignored, and is not a preparation)
@@ -815,8 +824,9 @@ impl Sim {
                 },
             ),
             Ask::Commit(plan) => {
-                let change = Change::from_bytes(plan.change.ciphertext).expect("a change");
-                let landed = self.land(vec![(doc, change, plan.frontier)]);
+                let change = Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
+                let fragment = plan.change.fragment.is_some();
+                let landed = self.land(vec![(doc, change, plan.frontier, fragment)]);
                 self.machines[doc]
                     .as_mut()
                     .expect("a call's machine is there")
@@ -848,8 +858,16 @@ impl Sim {
 
     /// Commit changes of several documents in one transaction of the world, checking the order
     /// of the writes (law 2) as they land.
-    fn land(&mut self, batch: Vec<(usize, Change, Option<FrontierRow>)>) -> Vec<Landed> {
-        for (doc, change, _) in &batch {
+    fn land(&mut self, batch: Vec<(usize, Change, Option<FrontierRow>, bool)>) -> Vec<Landed> {
+        for (doc, change, _, fragment) in &batch {
+            // law 13: a boundary change lands with its fragment, in the same commit, and no other
+            // does (one that lands again, an author's change sent twice, stores the same fragment
+            // row again)
+            assert_eq!(
+                *fragment,
+                (self.config.depth)(CommitId::new(change.hash().0)).is_boundary(),
+                "doc {doc}: a change landed without exactly the fragment it heads (law 13)"
+            );
             // an external author's change is built on nothing of ours, and keeps no order
             let Some(tag) = self.world.new_tag(*doc, change) else {
                 continue;
@@ -880,7 +898,12 @@ impl Sim {
             self.landed_local[*doc].insert(change.hash());
         }
         let docs: Vec<usize> = batch.iter().map(|(doc, ..)| *doc).collect();
-        let landed = self.world.commit(batch);
+        let landed = self.world.commit(
+            batch
+                .into_iter()
+                .map(|(doc, change, row, _)| (doc, change, row))
+                .collect(),
+        );
         for (doc, landed) in docs.into_iter().zip(&landed) {
             self.mail.push(Mail::Tree(doc, landed.rev));
         }
@@ -893,7 +916,12 @@ impl Sim {
         if self.zombies.is_empty() {
             return;
         }
-        let (doc, change) = self.zombies.remove(pick % self.zombies.len());
+        let (doc, change, fragment) = self.zombies.remove(pick % self.zombies.len());
+        assert_eq!(
+            fragment,
+            (self.config.depth)(CommitId::new(change.hash().0)).is_boundary(),
+            "doc {doc}: a change landed without exactly the fragment it heads (law 13)"
+        );
         let landed = self.world.commit(vec![(doc, change, None)]);
         self.mail.push(Mail::Tree(doc, landed[0].rev));
     }
@@ -944,8 +972,15 @@ impl Sim {
     }
 
     /// A machine made a change: remember which local writes had landed.
-    fn made(&mut self, doc: usize, bytes: &[u8]) {
-        let change = Change::from_bytes(bytes.to_vec()).expect("a change");
+    fn made(&mut self, doc: usize, draft: &Draft) {
+        let change = Change::from_bytes(draft.bytes.clone()).expect("a change");
+        // law 13: the machine hands over the fragment of a boundary change, and of no other
+        let boundary = (self.config.depth)(CommitId::new(change.hash().0)).is_boundary();
+        assert_eq!(
+            draft.fragment.is_some(),
+            boundary,
+            "doc {doc}: a boundary change is encrypted with its fragment and no other is (law 13)"
+        );
         // A change with no dependencies was written on the empty history (`WriteKind::AtOrigin`)
         // and is built on nothing by design (law 10). A write at the current heads of a document
         // that has landed writes always depends on them, so this exempts no ordinary write.
@@ -1012,11 +1047,12 @@ impl Sim {
                 .iter()
                 .map(|doc| {
                     let prepared = &state.prepared[doc];
-                    let bytes = prepared.change.clone().expect("a plan writes");
+                    let draft = prepared.change.clone().expect("a plan writes");
                     (
                         *doc,
-                        Change::from_bytes(bytes).expect("a change"),
+                        Change::from_bytes(draft.bytes).expect("a change"),
                         prepared.frontier.clone(),
+                        draft.fragment.is_some(),
                     )
                 })
                 .collect()
@@ -1077,7 +1113,12 @@ impl Sim {
                     }
                     let change =
                         Change::from_bytes(plan.change.ciphertext.clone()).expect("a change");
-                    batch.push((flight.doc, change, plan.frontier.clone()));
+                    batch.push((
+                        flight.doc,
+                        change,
+                        plan.frontier.clone(),
+                        plan.change.fragment.is_some(),
+                    ));
                 }
                 Ask::Publish { heads, rev } => publishes.push((flight.doc, heads.clone(), *rev)),
                 _ => unreachable!("filtered"),
