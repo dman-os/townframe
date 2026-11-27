@@ -29,6 +29,7 @@ use big_automata::durable_outbox::OutboxHandle;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::okv::Selector;
 use big_automata::part_store::AccessLevel;
+use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::replay::responder::Responder;
 use big_automata::replay::server::ReplayServer;
@@ -298,7 +299,7 @@ impl Drop for Hive {
     }
 }
 
-const DOCS: [u8; 2] = [1, 2];
+const DOCS: [u8; 5] = [1, 2, 3, 4, 5];
 
 impl Hive {
     /// Open (or reopen) the hive whose file is `path`, as subduction peer `seed`.
@@ -455,6 +456,13 @@ impl Hive {
             heads: vec![head(*chain.last().unwrap())],
             rev: self.trees.latest_rev().await.unwrap(),
         };
+        self.publish_payload(doc, frontier.to_payload(), reader)
+            .await;
+    }
+
+    /// Publish `payload` as `doc`'s frontier object, in the group, readable by `reader`. A
+    /// payload that is no `Frontier` is what a misbehaving peer would serve.
+    async fn publish_payload(&self, doc: u8, payload: ObjPayload, reader: &PeerKey) {
         let mut tx = self.parts.begin().await.unwrap();
         self.parts.ensure_parts(&mut tx, &[group()]).await.unwrap();
         self.parts
@@ -462,7 +470,7 @@ impl Hive {
             .await
             .unwrap();
         self.parts
-            .set_payloads(&mut tx, vec![(frontier_obj(doc), frontier.to_payload())])
+            .set_payloads(&mut tx, vec![(frontier_obj(doc), payload)])
             .await
             .unwrap();
         self.parts
@@ -675,4 +683,70 @@ async fn a_held_want_that_names_no_part_of_the_membership_is_not_released() {
     tx.rollback().await.unwrap();
     assert_eq!(b.held().await, 1);
     assert_eq!(b.pulls(), 0);
+}
+
+/// A frontier payload a well-behaved peer never serves, one shape per `n`.
+fn malformed_payload(n: usize) -> ObjPayload {
+    match n % 4 {
+        0 => serde_json::json!({ "rev": 1 }),
+        1 => serde_json::json!({ "heads": "not an array" }),
+        2 => serde_json::json!({ "heads": [head(1).to_string(), 5] }),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// `malformed` entries that are not frontiers, in the same replay as one good frontier: the
+/// good want is recorded and pulled, the bad ones are settled and counted, and the part's
+/// cursor moved past all of them, which a later frontier change shows.
+async fn malformed_entries_do_not_wedge_the_part(malformed: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
+    // Documents 2.. are the malformed ones: only their frontier rows exist, with no tree.
+    for n in 0..malformed {
+        a.publish_payload(2 + u8::try_from(n).unwrap(), malformed_payload(n), &b.key)
+            .await;
+    }
+    a.publish(1, &[0, 1], &b.key).await;
+    b.follow(&a).await;
+
+    b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
+        .await;
+    assert_eq!(b.sync.rejected_payloads(), malformed as u64);
+    assert_eq!(b.held().await, 0, "a rejected entry is not held either");
+
+    // The cursor passed every entry: a later change is replayed and pulled.
+    a.publish(1, &[0, 1, 3], &b.key).await;
+    b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
+        .await;
+    assert_eq!(b.heads(1).await.len(), 3);
+    assert_eq!(
+        b.sync.rejected_payloads(),
+        malformed as u64,
+        "a settled entry is not replayed"
+    );
+    assert!(
+        b.probe
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, tree_id)| *tree_id == tree(1)),
+        "only the good document was pulled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_malformed_entry_changes_nothing() {
+    malformed_entries_do_not_wedge_the_part(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_malformed_entry_does_not_wedge_the_part_or_drop_the_good_entry() {
+    malformed_entries_do_not_wedge_the_part(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_malformed_entries_of_every_shape_do_not_wedge_the_part() {
+    malformed_entries_do_not_wedge_the_part(4).await;
 }

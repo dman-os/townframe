@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use big_automata::ByteKey;
 use big_automata::ObjKey;
@@ -51,6 +53,8 @@ struct Inner<D: SqliteDb, P, N> {
     pull: P,
     docs: N,
     now_ms: NowMs,
+    /// Notifications rejected for a malformed payload, over the hive's life.
+    rejected: AtomicU64,
 }
 
 /// The hive's sync backend, shared by every peer connection: the outbox's [`OutboxBackend`], and
@@ -71,23 +75,21 @@ impl<D: SqliteDb, P, N> Clone for HiveSync<D, P, N> {
 /// `rev` is the advertiser's own revision of its tree, so it is not part of what is fetched. A
 /// notification with no payload is the empty identity (a pull fetches whatever the peer has).
 ///
-/// A payload whose `heads` is not an array of strings is a peer's malformed input: an error,
-/// which the driver retries on its backoff.
-pub fn identity_of(payload: Option<&ObjPayload>) -> Res<ByteKey> {
+/// A payload whose `heads` is not an array of strings is a peer's malformed input, not ours to
+/// retry: the `Err` names what is wrong with it, and [`PeerBackend`] rejects the notification
+/// at the edge (settles it, so the part's cursor passes it, and counts it).
+pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str> {
     let Some(payload) = payload else {
         return Ok(ByteKey::new(&[]));
     };
     let heads = payload
         .get("heads")
         .and_then(|heads| heads.as_array())
-        .ok_or_else(|| eyre::eyre!("a frontier payload has no heads array"))?;
+        .ok_or("a frontier payload has no heads array")?;
     let heads = heads
         .iter()
-        .map(|head| {
-            head.as_str()
-                .ok_or_else(|| eyre::eyre!("a frontier head is not a string"))
-        })
-        .collect::<Res<BTreeSet<_>>>()?;
+        .map(|head| head.as_str().ok_or("a frontier head is not a string"))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     Ok(ByteKey::new(
         heads.into_iter().collect::<Vec<_>>().join(",").as_bytes(),
     ))
@@ -118,6 +120,7 @@ where
                 pull,
                 docs,
                 now_ms,
+                rejected: AtomicU64::new(0),
             }),
         })
     }
@@ -130,6 +133,12 @@ where
     /// The wants table the outbox follows: hand it to `OutboxHandle::start`.
     pub fn wants_store(&self) -> SqliteOkv<D> {
         self.inner.wants.store().clone()
+    }
+
+    /// How many peer notifications were rejected for a malformed frontier payload since this
+    /// hive's sync opened: each was settled (its part's cursor passed it) and recorded nowhere.
+    pub fn rejected_payloads(&self) -> u64 {
+        self.inner.rejected.load(Ordering::Relaxed)
     }
 
     /// The `SyncBackend` of the driver that pulls from `peer`.
@@ -233,7 +242,23 @@ where
             return Ok(Settle::Done);
         }
         let inner = &self.sync.inner;
-        let identity = identity_of(job.payload.as_ref())?;
+        // The payload is a peer's input: a malformed one is settled here, not failed, because a
+        // failed `record` holds the part's cursor and the peer's next replay would send the same
+        // entry again, wedging every entry behind it.
+        let identity = match identity_of(job.payload.as_ref()) {
+            Ok(identity) => identity,
+            Err(reason) => {
+                inner.rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    peer = ?self.peer,
+                    obj = ?job.obj,
+                    parts = ?job.add,
+                    reason,
+                    "rejected a peer's malformed frontier payload"
+                );
+                return Ok(Settle::Done);
+            }
+        };
         if let Some(names) = inner.docs.by_frontier(&job.obj)
             && self.sync.member_part(&names, &job.add).await?.is_some()
         {
