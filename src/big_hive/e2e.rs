@@ -20,6 +20,7 @@
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
 mod fragments;
+mod hub_driver;
 mod laws;
 mod plans;
 mod writes;
