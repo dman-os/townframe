@@ -27,13 +27,12 @@ use super::write::commit_id_of;
 use super::write::rev_from_sql;
 use crate::sqlite::queries;
 
-/// What [`SedimentreeStore::unseen_commits`] read.
+/// What [`SedimentreeStore::unseen`] read.
 #[derive(Debug)]
 pub struct Unseen {
     pub rev: Rev,
     pub commits: Vec<VerifiedMeta<LooseCommit>>,
-    /// Whether the tree holds a fragment, whose blob is not read.
-    pub fragments: bool,
+    pub fragments: Vec<VerifiedMeta<Fragment>>,
 }
 
 impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
@@ -59,13 +58,14 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     }
 
     /// What one snapshot of tree `id` holds that the caller has not seen: the tree's `rev` (0 if
-    /// it was never written), the loose commits whose ids are not in `seen`, and whether the
-    /// tree holds any fragment. One id scan and one row read per unseen commit, so a reader
-    /// that follows a tree pays for what is new, not for its history.
-    pub async fn unseen_commits(
+    /// it was never written), the loose commits and the fragments whose heads are not in
+    /// `seen_commits` and `seen_fragments`. One id scan per kind and one row read per unseen
+    /// item, so a reader that follows a tree pays for what is new, not for its history.
+    pub async fn unseen(
         &self,
         id: SedimentreeId,
-        seen: &BTreeSet<CommitId>,
+        seen_commits: &BTreeSet<CommitId>,
+        seen_fragments: &BTreeSet<CommitId>,
     ) -> Result<Unseen, Error> {
         self.snapshot(async |tx| {
             let tree_id = id.as_bytes().to_vec();
@@ -74,8 +74,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 .map_or(0, |state| rev_from_sql(state.rev));
             let mut commits = Vec::new();
             for row in queries::commit_ids(tx, tree_id.clone()).await? {
-                let commit_id = commit_id_of(&row);
-                if seen.contains(&commit_id) {
+                if seen_commits.contains(&commit_id_of(&row)) {
                     continue;
                 }
                 let row = queries::commit_row(tx, tree_id.clone(), row)
@@ -83,7 +82,16 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                     .expect("a commit listed in the snapshot is in it");
                 commits.push(commit_of(&row.signed, row.blob)?);
             }
-            let fragments = !queries::fragment_heads(tx, tree_id).await?.is_empty();
+            let mut fragments = Vec::new();
+            for head in queries::fragment_heads(tx, tree_id.clone()).await? {
+                if seen_fragments.contains(&commit_id_of(&head)) {
+                    continue;
+                }
+                let row = queries::fragment_row(tx, tree_id.clone(), head)
+                    .await?
+                    .expect("a fragment listed in the snapshot is in it");
+                fragments.push(fragment_of(&row.signed, row.blob)?);
+            }
             Ok(Unseen {
                 rev,
                 commits,

@@ -285,6 +285,7 @@ impl World {
                 .filter(|stored| stored.keyed)
                 .map(|stored| stored.change.clone())
                 .collect(),
+            bundles: Vec::new(),
             rev: model.tree_rev,
             frontier_rev: self.frontier_rev(doc),
             blocked: model.keyless(),

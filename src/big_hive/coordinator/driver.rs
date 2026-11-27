@@ -15,6 +15,9 @@
 //! - **To storage**: `Commit` carries every document's encrypted change, and the driver runs the
 //!   whole plan as one [`Backend::commit`], so its rows land together or not at all.
 //!
+//! The input channel is unbounded, as the Document driver's is, until the machines' windows are
+//! measured (runtime doc, open question 3).
+//!
 //! The coordinator reads no clock and has no deadline, so the loop waits on inputs and call
 //! outcomes only.
 //!

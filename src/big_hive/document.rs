@@ -335,11 +335,15 @@ pub type Epoch = u64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContentRef(pub [u8; 32]);
 
-/// What reading the document's content found: the automerge changes it could decrypt, the tree
-/// revision it read them at, and the content it could not.
+/// What reading the document's content found: the automerge changes and bundles it could
+/// decrypt, the tree revision it read them at, and the content it could not.
 #[derive(Debug, Clone)]
 pub struct Materialized {
     pub changes: Vec<Change>,
+    /// The plaintext of fragments: automerge bundles, loaded with `load_incremental` (a bundle
+    /// names changes outside itself, which an empty or live document queues until they arrive).
+    /// Applied before `changes`, which may depend on them.
+    pub bundles: Vec<Vec<u8>>,
     pub rev: Rev,
     /// The revision the published frontier row reflects, read in the same snapshot. After a
     /// commit that was left undecided this is how the machine learns whether its frontier row

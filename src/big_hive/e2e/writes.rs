@@ -1,7 +1,6 @@
 //! A document's own writes through its driver: the commit, the frontier, a reader, and what a
 //! failed or stale commit leaves behind.
 
-use automerge::Automerge;
 use automerge::Change;
 
 use super::*;
@@ -18,14 +17,7 @@ fn value(out: Result<Out, Rejected>) -> Option<String> {
 /// A change another node made on a document of its own, encrypted and committed to this hive's
 /// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
 async fn remote_commit(world: &World, doc: u8, key: &'static str, val: &'static str) -> Rev {
-    let mut other = Automerge::new();
-    other
-        .transact::<_, _, automerge::AutomergeError>(|tx| {
-            tx.put(ROOT, key, val)?;
-            Ok(())
-        })
-        .expect("a remote author writes");
-    let change: Change = other.get_last_local_change().expect("it wrote").clone();
+    let change = made_change(key, val);
     let doc = DocId::from(doc);
     let Outcome::Done((encrypted, extras)) = translate::encrypt(
         &*world.backend,
@@ -315,6 +307,77 @@ fn a_stale_epoch_encrypts_again_and_commits_once() {
 
         doc.close(handle);
         drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
+    use crate::document::FrontierRow;
+    use crate::executor::CommitPlan;
+    use crate::executor::PartRows;
+    use crate::executor::suite::doc_obj;
+    use crate::executor::suite::extra_part;
+
+    local(async {
+        let mut world = World::new().await;
+        // starting the document puts its object in the group
+        let doc = world.start(0).await;
+        drop(doc);
+
+        // a plan is translated while the document is in the group...
+        let change = made_change("k", "v");
+        let did = DocId::from(0_u8);
+        let Outcome::Done((encrypted, extras)) = translate::encrypt(
+            &*world.backend,
+            &*world.cipher,
+            did,
+            change.raw_bytes().to_vec(),
+        )
+        .await
+        else {
+            panic!("the fake cipher encrypts");
+        };
+        let translator = Translator::new(MemorySigner::from_bytes(&SIGNER_SEED), TestDirectory);
+        let (docs, keyhive) = translator
+            .plan(vec![Write {
+                doc: did,
+                change: Some((encrypted.ciphertext, extras)),
+                frontier: Some(FrontierRow {
+                    heads: vec![change.hash()],
+                    if_prior_rev: 0,
+                }),
+                if_epoch: Some(encrypted.epoch),
+            }])
+            .await;
+
+        // ...and the document moves to another part before the plan runs
+        let mut moved = plan(vec![]).await;
+        moved.parts.add = vec![(doc_obj(0), extra_part())];
+        moved.parts.remove = vec![(doc_obj(0), group())];
+        committed(world.rig.exec.execute(moved).await.unwrap());
+
+        committed(
+            world
+                .rig
+                .exec
+                .execute(CommitPlan {
+                    docs,
+                    certificates: Vec::new(),
+                    keyhive,
+                    parts: PartRows::default(),
+                })
+                .await
+                .unwrap(),
+        );
+        world.cipher.settle(encrypted.token, true);
+
+        let (_, _, parts) = world.frontier(0).await.expect("the frontier is published");
+        assert_eq!(
+            parts,
+            BTreeSet::from([extra_part()]),
+            "the frontier follows the document's parts as of its own transaction"
+        );
         world.finish().await;
     });
 }

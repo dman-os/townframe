@@ -207,6 +207,11 @@ pub(crate) fn frontier_obj(doc: u8) -> ObjKey {
     ObjKey::new(&[b'f', doc])
 }
 
+/// The document's own object in the part store, whose parts its frontier joins.
+pub(crate) fn doc_obj(doc: u8) -> ObjKey {
+    ObjKey::new(&[b'd', doc])
+}
+
 pub(crate) fn group() -> PartKey {
     PartKey::new(b"group")
 }
@@ -314,7 +319,7 @@ impl Doc {
                 .as_ref()
                 .map(|(heads, if_prior_rev)| FrontierWrite {
                     obj: frontier_obj(self.id),
-                    parts: vec![group()],
+                    like: doc_obj(self.id),
                     heads: heads.iter().copied().map(head).collect(),
                     if_prior_rev: *if_prior_rev,
                 }),
@@ -328,6 +333,8 @@ impl Doc {
 pub(crate) async fn plan(docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
     let mut plan = CommitPlan::default();
     for doc in docs {
+        // every document's object is in the group, which its frontier then joins
+        plan.parts.add.push((doc_obj(doc.id), group()));
         plan.docs.push(doc.build().await);
     }
     plan

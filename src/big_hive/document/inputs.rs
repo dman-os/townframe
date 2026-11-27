@@ -257,8 +257,7 @@ impl<O> Document<O> {
             Outcome::Done(found) => {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
-                doc.apply_changes(found.changes)
-                    .expect("committed changes apply");
+                apply_found(&mut doc, found.bundles, found.changes);
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
                 // (a publication still out settles itself when it reports)
@@ -310,9 +309,7 @@ impl<O> Document<O> {
                 );
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
-                live.doc
-                    .apply_changes(found.changes)
-                    .expect("committed changes apply");
+                apply_found(&mut live.doc, found.bundles, found.changes);
                 live.applied_rev = found.rev;
                 self.known_rev = self.known_rev.max(found.rev);
                 // (a tree that moved on while this was read is asked again, blocked or not)
@@ -567,4 +564,31 @@ fn settle(live: &mut Live, known_rev: Rev) {
     {
         live.remote = Remote::Behind;
     }
+}
+
+/// Apply what a read found to `doc`: the bundles first, then the changes, which may depend on
+/// them. `load_incremental` on an *empty* document replaces it, which would drop the changes a
+/// bundle with missing dependencies had queued, so while the document is still empty a bundle
+/// that left it empty waits for the others. (A bundle that can never start the document, because
+/// everything it depends on is absent, is dropped: its content is not here yet, and the document
+/// is not claimed to hold it.) Bundles were checked loadable by the driver, so a failure here
+/// is a bug.
+fn apply_found(doc: &mut Automerge, bundles: Vec<Vec<u8>>, changes: Vec<Change>) {
+    let mut waiting = bundles;
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut deferred = Vec::new();
+        for bundle in waiting {
+            doc.load_incremental(&bundle)
+                .expect("a committed fragment loads");
+            if doc.get_heads().is_empty() {
+                deferred.push(bundle);
+            }
+        }
+        waiting = deferred;
+        if waiting.len() == before {
+            break;
+        }
+    }
+    doc.apply_changes(changes).expect("committed changes apply");
 }
