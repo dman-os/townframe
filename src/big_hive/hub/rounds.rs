@@ -1,4 +1,4 @@
-//! The keyhive rounds of the Hub: per peer, `Idle`, `Active` and `Deferred`, from runtime2's
+//! The keyhive rounds of the Hub: per connection `(peer, principal)`, `Idle`, `Active` and `Deferred`, from runtime2's
 //! hub (`hub.rs:2808`). The round itself runs in the Keyhive boundary; this is the policy around
 //! it, and the module docs of the [parent](super) state its laws (9).
 //!
@@ -63,17 +63,18 @@ where
     /// Somebody wants the peer's keyhive state reconciled: a caller that waits (`waiter`), or a
     /// notification that the peer has something. Refused at once (`ok: false`) for a peer that
     /// is not connected, and while draining.
-    pub fn keyhive_wanted(&mut self, peer: &P, waiter: Option<Waiter>) {
-        let usable = self.life == super::Life::Open && self.peers.contains_key(peer);
+    pub fn keyhive_wanted(&mut self, peer: &P, principal: &L, waiter: Option<Waiter>) {
+        let key = (peer.clone(), principal.clone());
+        let usable = self.life == super::Life::Open && self.peers.contains_key(&key);
         if !usable {
             self.resolve(waiter.into_iter());
             return;
         }
-        let round = self.peers.get_mut(peer).expect("checked above");
+        let round = self.peers.get_mut(&key).expect("checked above");
         match round.state {
             RoundState::Idle => {
                 let admitted = waiter.into_iter().collect();
-                self.start_round(peer, admitted);
+                self.start_round(&key, admitted);
             }
             RoundState::Active { .. } | RoundState::Deferred { .. } => match waiter {
                 Some(waiter) => {
@@ -89,14 +90,14 @@ where
         if self.cancelled.remove(&call) {
             return;
         }
-        let Some(peer) = self
+        let Some(key) = self
             .peers
             .iter()
-            .find_map(|(peer, round)| match round.state {
+            .find_map(|(key, round)| match round.state {
                 RoundState::Active { call: c } | RoundState::Deferred { call: c, .. }
                     if c == call =>
                 {
-                    Some(peer.clone())
+                    Some(key.clone())
                 }
                 _ => None,
             })
@@ -105,7 +106,7 @@ where
         };
         match outcome {
             Outcome::Done(seq) => {
-                let round = self.peers.get_mut(&peer).expect("found above");
+                let round = self.peers.get_mut(&key).expect("found above");
                 // the deferral is sticky: a later report cannot lower what is required
                 let required = match round.state {
                     RoundState::Deferred { required, .. } => required.max(seq),
@@ -114,10 +115,10 @@ where
                 if required > self.admitted_head {
                     round.state = RoundState::Deferred { call, required };
                 } else {
-                    self.finish_round(&peer, true);
+                    self.finish_round(&key, true);
                 }
             }
-            Outcome::Failed | Outcome::Cancelled => self.finish_round(&peer, false),
+            Outcome::Failed | Outcome::Cancelled => self.finish_round(&key, false),
             Outcome::Denied => unreachable!("only an encryption is denied, not a round"),
             Outcome::Stale { .. } => unreachable!("only a commit is answered stale, not a round"),
         }
@@ -126,23 +127,25 @@ where
     /// The Hub's admission state advanced to `head`.
     pub fn admission_advanced(&mut self, head: u64) {
         self.admitted_head = self.admitted_head.max(head);
-        let ready: Vec<P> = self
+        let ready: Vec<(P, L)> = self
             .peers
             .iter()
-            .filter_map(|(peer, round)| match round.state {
+            .filter_map(|(key, round)| match round.state {
                 RoundState::Deferred { required, .. } if required <= self.admitted_head => {
-                    Some(peer.clone())
+                    Some(key.clone())
                 }
                 _ => None,
             })
             .collect();
-        for peer in ready {
-            self.finish_round(&peer, true);
+        for key in ready {
+            self.finish_round(&key, true);
         }
     }
 
-    pub fn round_of(&self, peer: &P) -> Option<RoundState> {
-        self.peers.get(peer).map(|round| round.state)
+    pub fn round_of(&self, peer: &P, principal: &L) -> Option<RoundState> {
+        self.peers
+            .get(&(peer.clone(), principal.clone()))
+            .map(|round| round.state)
     }
 
     pub(super) fn rounds_quiet(&self) -> bool {
@@ -154,8 +157,8 @@ where
     }
 
     /// A peer's connection is gone: its round is cancelled and nobody waits on it any more.
-    pub(super) fn drop_rounds(&mut self, peer: &P) {
-        let Some(round) = self.peers.remove(peer) else {
+    pub(super) fn drop_rounds(&mut self, peer: &P, principal: &L) {
+        let Some(round) = self.peers.remove(&(peer.clone(), principal.clone())) else {
             return;
         };
         self.cancel(&round);
@@ -164,9 +167,9 @@ where
 
     /// Draining: cancel every round in flight, and resolve what waited on it.
     pub(super) fn cancel_rounds(&mut self) {
-        let peers: Vec<P> = self.peers.keys().cloned().collect();
-        for peer in peers {
-            let round = self.peers.get_mut(&peer).expect("listed above");
+        let keys: Vec<(P, L)> = self.peers.keys().cloned().collect();
+        for key in keys {
+            let round = self.peers.get_mut(&key).expect("listed above");
             let state = std::mem::replace(&mut round.state, RoundState::Idle);
             let waiters: Vec<Waiter> = std::mem::take(&mut round.admitted)
                 .into_iter()
@@ -178,22 +181,23 @@ where
         }
     }
 
-    fn start_round(&mut self, peer: &P, admitted: BTreeSet<Waiter>) {
+    fn start_round(&mut self, key: &(P, L), admitted: BTreeSet<Waiter>) {
         self.next_call += 1;
         let call = self.next_call;
-        let round = self.peers.get_mut(peer).expect("a connected peer");
+        let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Active { call };
         round.admitted = admitted;
         self.pending.push(Command::StartRound {
             call,
-            peer: peer.clone(),
+            peer: key.0.clone(),
+            principal: key.1.clone(),
         });
     }
 
     /// The round ended: resolve its waiters, then start the one follow-up the demand that
     /// arrived meanwhile asks for.
-    fn finish_round(&mut self, peer: &P, ok: bool) {
-        let round = self.peers.get_mut(peer).expect("a connected peer");
+    fn finish_round(&mut self, key: &(P, L), ok: bool) {
+        let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Idle;
         let admitted = std::mem::take(&mut round.admitted);
         let follow_up = if !round.waiting.is_empty() {
@@ -209,7 +213,7 @@ where
         // another
         match follow_up {
             Some(next) if self.life == super::Life::Open && (ok || !next.is_empty()) => {
-                self.start_round(peer, next);
+                self.start_round(key, next);
             }
             Some(next) => self.resolve_with(next.into_iter(), false),
             None => {}

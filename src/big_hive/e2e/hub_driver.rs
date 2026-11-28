@@ -103,8 +103,8 @@ struct FakeRounds {
     started: AtomicUsize,
 }
 
-impl Rounds<Peer> for FakeRounds {
-    async fn round(&self, _: Peer) -> crate::document::Outcome<u64> {
+impl Rounds<Peer, Principal> for FakeRounds {
+    async fn round(&self, _: Peer, _: Principal) -> crate::document::Outcome<u64> {
         self.started.fetch_add(1, Ordering::SeqCst);
         crate::document::Outcome::Done(0)
     }
@@ -718,14 +718,14 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
         world.enroll(0).await;
 
         assert!(
-            !world.hub.reconcile(1).await,
+            !world.hub.reconcile(1, 7).await,
             "a peer that is not connected is refused"
         );
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
         });
-        assert!(world.hub.reconcile(1).await, "the round reconciled");
+        assert!(world.hub.reconcile(1, 7).await, "the round reconciled");
 
         let lease = world.hub.lease(0).await.unwrap();
         world.hub.peering(Peering::Standing {
@@ -740,7 +740,10 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
             .unwrap();
 
         drop(lease);
-        world.hub.peering(Peering::Disconnected(1));
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+        });
         world.finish().await;
     });
 }
@@ -750,26 +753,29 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
     local(async {
         let world = HubWorld::new(Config::default()).await;
 
-        world.hub.keyhive_changed(1);
+        world.hub.keyhive_changed(1, 7);
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
         });
         // the inputs are taken in order, so the stranger's notification was dropped before this
         // reconcile's round started
-        assert!(world.hub.reconcile(1).await);
+        assert!(world.hub.reconcile(1, 7).await);
         assert_eq!(
             world.rounds.started.load(Ordering::SeqCst),
             1,
             "only the reconcile's round ran: a notification of a peer that was not connected is stale"
         );
 
-        world.hub.keyhive_changed(1);
+        world.hub.keyhive_changed(1, 7);
         world
             .until(async || world.rounds.started.load(Ordering::SeqCst) == 2)
             .await;
 
-        world.hub.peering(Peering::Disconnected(1));
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+        });
         world.finish().await;
     });
 }
@@ -781,7 +787,7 @@ struct DirectClient<'a>(&'a HubHandle<Out, Peer, Principal>);
 impl KeyhiveNotifyClient for DirectClient<'_> {
     async fn changed(&self, session: u64) -> Result<(), KeyhiveNotifyError> {
         assert_eq!(session, 9);
-        self.0.keyhive_changed(1);
+        self.0.keyhive_changed(1, 7);
         Ok(())
     }
 }
@@ -811,7 +817,10 @@ fn a_notify_notice_forwarded_as_a_hint_starts_a_round_on_the_receiving_hub() {
             .until(async || world.rounds.started.load(Ordering::SeqCst) == 1)
             .await;
 
-        world.hub.peering(Peering::Disconnected(1));
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+        });
         world.finish().await;
     });
 }

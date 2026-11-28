@@ -441,10 +441,12 @@ pub enum Command<P, L> {
         peer: P,
         principal: L,
     },
-    /// Run a keyhive round with the peer; the answer is [`Hub::round_done`].
+    /// Run a keyhive round with the peer over the connection as `principal`; the answer is
+    /// [`Hub::round_done`].
     StartRound {
         call: CallId,
         peer: P,
+        principal: L,
     },
     /// Abort a round. Its outcome is still reported.
     CancelRound {
@@ -644,7 +646,9 @@ pub struct Hub<P, L> {
     cursor_due: Option<Rev>,
     interest: Interest<DocId, (P, L)>,
     sessions: Sessions<P, L>,
-    peers: BTreeMap<P, rounds::PeerRound>,
+    /// The keyhive round of each connection `(peer, principal)`: a peer connected as two of our
+    /// principals has two, independent of each other (P9).
+    peers: BTreeMap<(P, L), rounds::PeerRound>,
     /// The dials out, by call, so an outcome names its session.
     dials: BTreeMap<CallId, (P, L)>,
     admitted_head: u64,
@@ -901,9 +905,9 @@ where
         self.cancel_rounds();
         // no peer is connected as far as sessions go: the open ones are closed, and nothing is
         // dialed again whatever the interest says
-        let peers: Vec<P> = self.peers.keys().cloned().collect();
-        for peer in peers {
-            self.sessions.peer_disconnected(&peer);
+        let peers: Vec<(P, L)> = self.peers.keys().cloned().collect();
+        for (peer, principal) in peers {
+            self.sessions.peer_disconnected(&peer, &principal);
         }
         let running: Vec<_> = self.docs.keys().copied().collect();
         for doc in running {
