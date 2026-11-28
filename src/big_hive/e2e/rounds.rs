@@ -21,13 +21,13 @@ use super::nodes::until;
 /// A channel transport that can be cut: from then on its reads and writes fail, including a read
 /// that is already waiting (which is how a dead socket looks to the node's reader).
 #[derive(Clone)]
-struct Cuttable {
+pub(super) struct Cuttable {
     inner: ChannelTransport,
     cut: tokio::sync::watch::Sender<bool>,
 }
 
 impl Cuttable {
-    fn pair() -> (Self, Self) {
+    pub(super) fn pair() -> (Self, Self) {
         let (a, b) = ChannelTransport::pair();
         let wrap = |inner| Self {
             inner,
@@ -36,7 +36,7 @@ impl Cuttable {
         (wrap(a), wrap(b))
     }
 
-    fn cut(&self) {
+    pub(super) fn cut(&self) {
         self.cut.send_replace(true);
     }
 }
@@ -49,7 +49,7 @@ impl PartialEq for Cuttable {
 
 #[derive(Debug, thiserror::Error)]
 #[error("the transport was cut")]
-struct Cut;
+pub(super) struct Cut;
 
 impl Transport<Sendable> for Cuttable {
     type SendError = Cut;
