@@ -988,7 +988,11 @@ impl Cluster {
                 .iter()
                 .for_each(Wire::cut);
         }
-        self.note(format!("restart node {node}"));
+        self.note(format!(
+            "restart node {node}, which holds trees {:?} and reads tokens {:?}",
+            before.trees,
+            before.tokens
+        ));
         self.nodes[node].restart().await;
         // what is stored is what was stored, with no peer to ask: no tree went back
         for (&doc, &rev) in &before.trees {
@@ -1063,9 +1067,12 @@ impl Cluster {
                             tokens.difference(&obs.tokens).collect::<Vec<_>>()
                         )),
                         Err(Unready::Unreadable) => {}
-                        Err(why) => pending.push(format!(
-                            "d{doc}: node {node} cannot read what it read before its restart: {why:?}"
-                        )),
+                        Err(why) => {
+                            let diag = self.stuck_diag(*node, doc).await;
+                            pending.push(format!(
+                                "d{doc}: node {node} cannot read what it read before its restart: {why:?}; {diag}"
+                            ))
+                        }
                     }
                 }
             }
