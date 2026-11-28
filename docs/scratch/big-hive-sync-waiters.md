@@ -1,7 +1,9 @@
 # big_hive: sync waiters (doc-sync, keyhive, and what a want waits for)
 
 Status: Design (phase 1, read only), revised after the operator's answers. Nothing was built or run. Read from the code at `620ef81e`; line numbers are of that tree.
-Owner: lane 83.
+Owner: lane 83, implemented by lane 85.
+Updated: 2026-11-28 (section 4 superseded by lane 85 phase 0: no outbox, the driver's fetch)
+Scope: the caller API for doc sync and keyhive sync on `BigHive`, the Hub's waiters, and the hive's fetch pipeline.
 Companion: `big-hive-hub-accounting.md` has the full old-Hub-against-new-Hub table, the dropped-unjustified list, the placement table ("Where each gap lands") and the per-machine detail with citations. This document is the design for the waiter rows (A1-A3, A5, A11, A12).
 
 Decisions from the operator that shape everything below:
