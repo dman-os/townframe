@@ -6,6 +6,7 @@
 //! test2 test each of these covers and which behaviours are still uncovered.
 
 mod access_matrix;
+mod capability;
 mod encryption;
 mod keyhive_rpc;
 mod notifications;
@@ -17,11 +18,23 @@ use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 
+use super::content::read;
 use super::nodes::Node;
+use super::nodes::link_over;
+use super::nodes::until;
+use super::rounds::Cuttable;
+use crate::coordinator::PlanError;
 
-/// Write `value` at `key` of `doc`, which `node` holds.
-async fn write(node: &Node, doc: DocumentId, key: &'static str, value: &'static str) {
+/// Try to write `value` at `key` of `doc`, which `node` holds.
+async fn try_write(
+    node: &Node,
+    doc: DocumentId,
+    key: &'static str,
+    value: &'static str,
+) -> Result<(), PlanError<std::convert::Infallible>> {
     let handle = node
         .get_doc(&doc)
         .await
@@ -31,7 +44,123 @@ async fn write(node: &Node, doc: DocumentId, key: &'static str, value: &'static 
     handle
         .with_document(move |tx| tx.put(ROOT, key, value))
         .await
+}
+
+/// Write `value` at `key` of `doc`, which `node` holds.
+async fn write(node: &Node, doc: DocumentId, key: &'static str, value: &'static str) {
+    try_write(node, doc, key, value)
+        .await
         .expect("the write commits");
+}
+
+/// Wait until `observer`'s own keyhive says `agent` holds `power` over `resource`, or nothing.
+async fn until_power(
+    observer: &Node,
+    agent: Identifier,
+    resource: impl Into<Identifier>,
+    power: Option<Power>,
+) {
+    let resource = resource.into();
+    until("the keyhive reports the power", async || {
+        observer.agent_access_on(agent, resource).await == power
+    })
+    .await;
+}
+
+/// A document of `owner` with `title` written, which `member` holds `power` over and has read:
+/// the two are connected, and the call returns when `member` reads the title.
+async fn shared(owner: &Node, member: &Node, power: Power, title: &'static str) -> DocumentId {
+    let doc = owner
+        .create_doc()
+        .await
+        .expect("the owner founds a document");
+    write(owner, doc, "title", title).await;
+    owner
+        .grant_doc_access(doc, member.local_peer_id(), power)
+        .await
+        .expect("the owner grants the member");
+    assert_eq!(read(member, &doc, "title").await.as_deref(), Some(title));
+    doc
+}
+
+/// Wait until every node of `nodes` reads `doc` at the same heads.
+async fn until_converged(nodes: &[&Node], doc: DocumentId) {
+    until(
+        "every node reads the document at the same heads",
+        async || {
+            let mut all = Vec::new();
+            for node in nodes {
+                all.push(heads(node, doc).await);
+            }
+            all.windows(2).all(|pair| pair[0] == pair[1])
+        },
+    )
+    .await;
+}
+
+/// How many keys the root of `node`'s copy of `doc` holds.
+async fn key_count(node: &Node, doc: DocumentId) -> usize {
+    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    handle
+        .with_document_read(|doc| doc.keys(ROOT).count())
+        .await
+        .expect("a read")
+}
+
+/// Write one key per change to `doc`, which `node` holds, until its tree holds `fragments`
+/// fragments (a change whose hash has a leading zero byte is a boundary, about one in 256), and
+/// return how many changes that took. The metric is automerge's own and is no knob.
+async fn write_until_fragments(node: &Node, doc: DocumentId, fragments: usize) -> usize {
+    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let mut written = 0_usize;
+    while node.doc_head_state(&doc).await.unwrap().fragments < fragments {
+        let key = format!("k{written}");
+        handle
+            .with_document(move |tx| tx.put(ROOT, key, "v"))
+            .await
+            .expect("the write commits");
+        written += 1;
+        assert!(written < 50_000, "no change hashed to a boundary");
+    }
+    written
+}
+
+/// A link between two nodes that can be cut, which is how a test partitions them (the transport
+/// dies, as a dead socket does, and both hives end the session) and then
+/// [`heal`](Self::heal)s them with a fresh connection.
+struct Wire<'a> {
+    a: &'a Node,
+    b: &'a Node,
+    up: Option<(Cuttable, Cuttable)>,
+}
+
+impl<'a> Wire<'a> {
+    async fn open(a: &'a Node, b: &'a Node) -> Self {
+        let mut wire = Self { a, b, up: None };
+        wire.heal().await;
+        wire
+    }
+
+    /// Cut the transport and wait until both ends have dropped the session.
+    async fn cut(&mut self) {
+        let (ours, theirs) = self.up.take().expect("the wire is up");
+        ours.cut();
+        theirs.cut();
+        let (a, b) = (self.a.local_peer_id(), self.b.local_peer_id());
+        let (node_a, node_b) = (self.a.node(), self.b.node());
+        until("both hives end the session", async || {
+            !node_a.has_session(b) && !node_b.has_session(a)
+        })
+        .await;
+    }
+
+    /// Connect the two again, over a new transport.
+    async fn heal(&mut self) {
+        assert!(self.up.is_none(), "the wire is down");
+        let (ours, theirs) = Cuttable::pair();
+        link_over(self.a, self.b, ours.clone(), theirs.clone()).await;
+        self.up = Some((ours, theirs));
+    }
 }
 
 /// The string at `key` of the node's copy of `doc` as it is now, without waiting for anything to
