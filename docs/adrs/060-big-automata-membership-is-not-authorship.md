@@ -184,6 +184,7 @@ history. The file stays in the tree as the record of how the design was reached.
 - Reconciliation plug-ins behind one view/summary surface (RIBLT is the first candidate for the
   middle band).
 - A byte bound beside the entry cap on leaf pages.
+- Pruning part-log tombstones with a creator-anchored poll over the Keyline access set, so removals need not be kept forever for remote peers. The protocol and its open questions are in `docs/scratch/big-hive-known-problems.md` ("Pruning big_automata part-log tombstones"); its motivating consumer is ADR 011.
 - Whether the driver defaults (window 64, fetch cap 4, backoff 1-60 s, Live hold 15 s, Bulk batch 16
   with 50 ms linger) survive benchmarking the assembled stack.
 
