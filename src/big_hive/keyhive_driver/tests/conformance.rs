@@ -16,6 +16,8 @@
 //! dependencies were never prepared, a preparation that is never committed, a membership change
 //! between a preparation and its commit.
 
+mod foreign;
+
 use automerge::transaction::Transactable;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
@@ -288,9 +290,8 @@ fn stored_items<'a>(pool: &'a Pool, made: &[Made], changes: &[usize]) -> Vec<(&'
                 .find(|made| made.change == change && made.committed == Some(true))?;
             let plain = &pool.changes[change];
             let sealed = Sealed {
-                // never a fragment: the real cipher does not open them yet (`unimplemented!`), the
-                // one known divergence from the fake, which opens them for the hand-built remote
-                // trees of the e2e tests
+                // the script's items are loose commits; fragments have a test of their own
+                // (`a_fragment_opens_to_its_bundle_on_both`)
                 kind: Kind::Commit,
                 head: plain.head,
                 parents: plain.parents.clone(),
@@ -1068,4 +1069,56 @@ async fn a_leaf_secret_left_out_of_the_commit_is_caught_by_the_durability_law() 
             "the planted bug was not caught: {planted:?}"
         );
     }
+}
+
+/// A fragment is a second encryption of its head's content (cipher contract 4a): committed with
+/// the head's commit, it opens to its bundle, beside the commit it shares a head with. (The fake
+/// once opened fragments only for hand-built remote trees; this runs it on a fragment its own
+/// preparation made.)
+async fn a_fragment_opens_to_its_bundle_beside_its_head<S: Subject>(
+    subject: &S,
+    plain: Plain,
+) -> Result<Vec<Opened>, Refused> {
+    let prepared = subject
+        .cipher()
+        .prepare_encrypt(DOC, vec![plain.clone()])
+        .await
+        .expect("the first change encrypts");
+    assert!(matches!(
+        subject.commit(&prepared).await,
+        Verdict::Committed(_)
+    ));
+    subject.cipher().settle(prepared.token, true);
+    let fragment = Sealed {
+        kind: Kind::Fragment,
+        head: plain.head,
+        parents: std::collections::BTreeSet::new(),
+        blob: prepared.fragments[0]
+            .clone()
+            .expect("the change heads a fragment"),
+    };
+    let commit = Sealed {
+        kind: Kind::Commit,
+        head: plain.head,
+        parents: plain.parents.clone(),
+        blob: prepared.ciphertexts[0].clone(),
+    };
+    subject.cipher().decrypt(DOC, vec![fragment, commit]).await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fragment_opens_to_its_bundle_on_both() {
+    let mut plain = first_change();
+    plain.fragment = Some(vec![7_u8; 33]);
+    let expected = Ok(vec![
+        Opened::Plain(vec![7_u8; 33]),
+        Opened::Plain(plain.bytes.clone()),
+    ]);
+    let strict = Strict::new().await;
+    let fake = a_fragment_opens_to_its_bundle_beside_its_head(&strict, plain.clone()).await;
+    let real =
+        on_real(async |real| a_fragment_opens_to_its_bundle_beside_its_head(&real, plain).await)
+            .await;
+    assert_eq!(real, expected, "keyhive");
+    assert_eq!(fake, expected, "the fake");
 }
