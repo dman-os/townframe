@@ -7,6 +7,7 @@
 
 mod access_matrix;
 mod capability;
+mod cgka;
 mod encryption;
 mod keyhive_rpc;
 mod notifications;
