@@ -402,4 +402,36 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
             Entitlement::Unknown
         }
     }
+
+    async fn local_state(
+        &self,
+        names: &DocNames,
+        provider: &big_automata::PeerKey,
+        us: &big_automata::PeerKey,
+    ) -> String {
+        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
+        let subject: Identifier = names.keyhive.into();
+        let mut state = Vec::new();
+        for (label, who) in [("provider", provider), ("us", us)] {
+            // a peer key is a handshake-verified key
+            let who =
+                Identifier::from_bytes(who.as_bytes().try_into().expect("a peer key is 32 bytes"))
+                    .expect("a peer key is a valid key");
+            let power = keyline
+                .effective_powers(&[(who, subject)])
+                .await
+                .expect("Keyline answers an effective power")
+                .remove(0);
+            let delegations =
+                Keyline::<future_form::Sendable>::delegations_to(&keyline, subject, who)
+                    .await
+                    .expect("Keyline answers the delegations to an audience")
+                    .value
+                    .len();
+            state.push(format!(
+                "{label}: power {power:?}, {delegations} delegation(s) ever received"
+            ));
+        }
+        state.join("; ")
+    }
 }

@@ -177,4 +177,5 @@ pub use pull::Holds;
 pub use pull::NotServed;
 pub use pull::Pull;
 pub use pull::SubductionPull;
+pub use pull::SyncRefusal;
 pub use timeout::Timer;

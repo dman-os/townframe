@@ -11,6 +11,7 @@ use subduction_core::connection::Connection;
 use subduction_core::connection::managed::ManagedCall;
 use subduction_core::connection::managed::ManagedConnection;
 use subduction_core::connection::message::SyncMessage;
+pub use subduction_core::connection::stats::SyncRefusal;
 use subduction_core::effects::Effects;
 use subduction_core::handler::Handler;
 use subduction_core::peer::session::Session;
@@ -104,7 +105,7 @@ where
         );
         // No subscription: a want is a one-shot catch-up, and a live subscription is the
         // hub's decision about a session, not a fetch's.
-        let (succeeded, _stats, errors) = self
+        let (succeeded, stats, errors) = self
             .node
             .sync_with_peer(&session, tree, false, CallTimeout::Default)
             .await
@@ -114,9 +115,13 @@ where
         if !succeeded && errors.is_empty() {
             // Subduction answers a peer's refusal (`Unauthorized`), a peer that does not hold the
             // tree (`NotFound`), our own policy withholding the request and a session with no
-            // connection all as `false` with no errors: they are one answer here, and a refusal
-            // is never an empty success.
-            return Err(NotServed { session, tree }.into());
+            // connection all as `false` with no errors. It says which of the first three it was
+            // (`SyncStats::refusal`); one that it does not say is a session that had no
+            // connection to ask, which is a network failure to retry, never an empty success.
+            let Some(why) = stats.refusal else {
+                eyre::bail!("no connection of {session} to pull {tree:?} over");
+            };
+            return Err(NotServed { session, tree, why }.into());
         }
         eyre::ensure!(
             succeeded,
@@ -131,11 +136,14 @@ where
     }
 }
 
-/// A pull the peer did not serve, as far as subduction says: no tree came back and no
-/// connection failed. See [`SubductionPull`] for what that can mean.
+/// A pull that was not served: no tree came back and no connection failed. `why` is subduction's
+/// word of which of its three refusals it was (old `native.rs:1480-1500` read the same from
+/// `local_policy_rejections` and `remote_rejection`): our own policy denying the request before
+/// it disclosed anything, the peer's `NotFound`, or the peer's `Unauthorized`.
 #[derive(Debug, thiserror::Error)]
-#[error("{session} did not serve {tree:?}: refused, not held, or no connection to it")]
+#[error("{session} did not serve {tree:?}: {why:?}")]
 pub struct NotServed {
     pub session: Session,
     pub tree: SedimentreeId,
+    pub why: SyncRefusal,
 }
