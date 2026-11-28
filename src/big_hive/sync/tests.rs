@@ -777,6 +777,10 @@ async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_re
             }
             .into())
         }
+
+        async fn holds(&self, _: SedimentreeId, _: &[CommitId]) -> bool {
+            true
+        }
     }
 
     let dir = tempfile::tempdir().unwrap();

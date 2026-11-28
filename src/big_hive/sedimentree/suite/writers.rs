@@ -465,3 +465,50 @@ fn law_1_a_rejudge_promotes_on_standing_now_and_a_promotion_is_final() {
         assert_eq!(rows(&store, &db).await, promoted);
     });
 }
+
+/// What a tree holds is what it covers, as the tree itself answers it: a loose commit, a covering
+/// fragment's head, and the commits a covering fragment absorbed (which no row stores any more).
+/// A commit the tree only refers to (the fragment's boundary) is not held, and a fragment that
+/// does not cover absorbed nothing.
+#[test]
+fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_it() {
+    block_on(async {
+        let db = fresh_db().await;
+        let store = keyed(&db);
+        grant(&db, OTHER, Power::Edit).await;
+        chain(&store).await;
+        // the writer's fragment absorbs commits 0 and 1 and the head, whose rows are gone
+        fragment(&store, OTHER, B2, &[C1, C0], 0).await;
+        assert_eq!(rows(&store, &db).await.0, heads(&[C3]));
+        let held = async |of: &[u8]| {
+            store
+                .holds_heads(tree_id(TREE), &heads(of))
+                .await
+                .expect("the rows read")
+        };
+        assert!(held(&[C3]).await, "a loose commit");
+        assert!(held(&[B2]).await, "a covering fragment's head");
+        assert!(held(&[C1, C0]).await, "what the fragment absorbed");
+        assert!(held(&[]).await);
+        assert!(!held(&[5]).await, "the boundary is referred to, not held");
+        assert!(!held(&[D4]).await, "a commit the tree does not have");
+        assert!(!held(&[C3, D4]).await, "every head must be held");
+
+        // a fragment of someone with no standing is stored and covers nothing, so it holds
+        // neither its head nor what it lists
+        let db = fresh_db().await;
+        let store = keyed(&db);
+        grant(&db, WRITER, Power::Edit).await;
+        chain(&store).await;
+        fragment(&store, OTHER, D4, &[6], 0).await;
+        let held = async |of: &[u8]| {
+            store
+                .holds_heads(tree_id(TREE), &heads(of))
+                .await
+                .expect("the rows read")
+        };
+        assert!(!held(&[D4]).await, "an inert fragment's head");
+        assert!(!held(&[6]).await, "what an inert fragment lists");
+        assert!(held(&[C3]).await);
+    });
+}
