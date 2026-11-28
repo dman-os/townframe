@@ -223,7 +223,10 @@ impl Reconcile for HubReconcile {
 pub(super) struct Naming<D: SqliteDb> {
     docs: NodeDocs<D>,
     keyhive: Handle,
-    /// The documents already named, so a steady state costs no round trip to the driver.
+    /// The documents already named, so a steady state costs no round trip to the driver. Shared
+    /// because registrations overlap (the content path's fetches, and callers of
+    /// `sync_doc_with_peer`), and held for a `contains` or an `insert` only, so a `std` mutex. A
+    /// document named twice by two overlapping registrations is harmless (naming is idempotent).
     named: Mutex<BTreeSet<crate::coordinator::DocId>>,
 }
 
@@ -283,9 +286,17 @@ pub(super) struct Content<D: SqliteDb> {
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
-    drivers: Mutex<BTreeMap<[u8; 32], PeerLinks>>,
+}
+
+/// The drivers pulling from a node's peers, which the node's own loop owns (the old runtime
+/// kept the equivalent in `Mutex`-guarded maps of its connect wiring, `big_repo/runtime2/native.rs:1600-1620`):
+/// the loop is the only one that attaches and detaches, so a connection's start and end cannot
+/// interleave and nothing here is locked.
+pub(super) struct Drivers<D: SqliteDb> {
+    content: Arc<Content<D>>,
+    peers: BTreeMap<[u8; 32], PeerLinks>,
     /// The loops, to be joined at shutdown: a panic in one is reported there.
-    loops: Mutex<JoinSet<()>>,
+    loops: JoinSet<()>,
 }
 
 impl<D: SqliteDb> Content<D> {
@@ -327,8 +338,6 @@ impl<D: SqliteDb> Content<D> {
             clock,
             ours,
             backoff,
-            drivers: Mutex::default(),
-            loops: Mutex::new(JoinSet::new()),
         }
     }
 
@@ -343,30 +352,39 @@ impl<D: SqliteDb> Content<D> {
             .sync_doc(&PeerKey::new(provider.as_bytes()), names)
             .await
     }
+}
+
+impl<D: SqliteDb> Drivers<D> {
+    /// No peer is connected yet.
+    pub(super) fn new(content: Arc<Content<D>>) -> Self {
+        Self {
+            content,
+            peers: BTreeMap::new(),
+            loops: JoinSet::new(),
+        }
+    }
 
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
     /// cursors are one row per part, and two drivers would race on it.
-    async fn start_driver(&self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
+    async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
+        let content = &self.content;
         let key = PeerKey::new(peer.as_bytes());
         let mut config = DriverConfig::new(key.clone(), "hive");
-        config.min_backoff = self.backoff.min;
-        config.max_backoff = self.backoff.max;
+        config.min_backoff = content.backoff.min;
+        config.max_backoff = content.backoff.max;
         let (driver, run) = PeerDriver::start(
             config,
-            Arc::clone(&self.clock),
+            Arc::clone(&content.clock),
             Facts::new(),
-            self.sync.peer(key.clone()),
-            SqlitePeerCursors::new(self.db.clone()),
-            self.parts.clone(),
+            content.sync.peer(key.clone()),
+            SqlitePeerCursors::new(content.db.clone()),
+            content.parts.clone(),
         );
-        self.loops
-            .lock()
-            .expect("never held across a panic")
-            .spawn(run);
+        self.loops.spawn(run);
         driver.connect(Rpc(rpc));
         driver
             .update_routes(RouteUpdate {
-                added_parts: vec![self.ours.clone()],
+                added_parts: vec![content.ours.clone()],
                 ..RouteUpdate::default()
             })
             .await;
@@ -378,17 +396,17 @@ impl<D: SqliteDb> Content<D> {
     /// is reported) is **replaced**: the new connection's driver takes over, the old driver ends,
     /// and the old connection's `rpc` is kept so that, if the new one ends first, the old one
     /// is pulled from again (old `native.rs` `close`: "closing the owning connection while
-    /// another transport remains, immediately install that transport"). Callers are serialized
-    /// (the node's lifecycle).
-    pub(super) async fn attach(&self, peer: PeerId, connection: SessionId, rpc: Arc<dyn PeerRpc>) {
+    /// another transport remains, immediately install that transport").
+    pub(super) async fn attach(
+        &mut self,
+        peer: PeerId,
+        connection: SessionId,
+        rpc: Arc<dyn PeerRpc>,
+    ) {
         let driver = self.start_driver(peer, Arc::clone(&rpc)).await;
-        let replaced = {
-            let mut drivers = self.drivers.lock().expect("never held across a panic");
-            let links = drivers.entry(*peer.as_bytes()).or_default();
-            links.rpcs.push((connection, rpc));
-            links.driver.replace((connection, driver))
-        };
-        if let Some((_, old)) = replaced {
+        let links = self.peers.entry(*peer.as_bytes()).or_default();
+        links.rpcs.push((connection, rpc));
+        if let Some((_, old)) = links.driver.replace((connection, driver)) {
             old.disconnect();
         }
     }
@@ -397,49 +415,45 @@ impl<D: SqliteDb> Content<D> {
     /// fetches in flight (a cancelled fetch is cancel-safe, and the next replay resumes from the
     /// cursor), and the newest connection that remains, if any, is pulled from. The end of a
     /// connection that was replaced changes nothing.
-    pub(super) async fn detach(&self, peer: PeerId, connection: SessionId) {
-        let (ended, survivor) = {
-            let mut drivers = self.drivers.lock().expect("never held across a panic");
-            let Some(links) = drivers.get_mut(peer.as_bytes()) else {
-                return;
-            };
-            links.rpcs.retain(|(held, _)| *held != connection);
-            let driving = links
-                .driver
-                .as_ref()
-                .is_some_and(|(held, _)| *held == connection);
-            let ended = driving.then(|| links.driver.take()).flatten();
-            let survivor = driving
-                .then(|| {
-                    links
-                        .rpcs
-                        .last()
-                        .map(|(held, rpc)| (*held, Arc::clone(rpc)))
-                })
-                .flatten();
-            if links.rpcs.is_empty() {
-                drivers.remove(peer.as_bytes());
-            }
-            (ended, survivor)
+    pub(super) async fn detach(&mut self, peer: PeerId, connection: SessionId) {
+        let Some(links) = self.peers.get_mut(peer.as_bytes()) else {
+            return;
         };
+        links.rpcs.retain(|(held, _)| *held != connection);
+        let driving = links
+            .driver
+            .as_ref()
+            .is_some_and(|(held, _)| *held == connection);
+        let ended = driving.then(|| links.driver.take()).flatten();
+        let survivor = driving
+            .then(|| {
+                links
+                    .rpcs
+                    .last()
+                    .map(|(held, rpc)| (*held, Arc::clone(rpc)))
+            })
+            .flatten();
+        if links.rpcs.is_empty() {
+            self.peers.remove(peer.as_bytes());
+        }
         if let Some((_, driver)) = ended {
             driver.disconnect();
         }
         if let Some((held, rpc)) = survivor {
             let driver = self.start_driver(peer, rpc).await;
-            let mut drivers = self.drivers.lock().expect("never held across a panic");
-            let links = drivers
-                .get_mut(peer.as_bytes())
-                .expect("the survivor's peer is still held: callers are serialized");
+            let links = self.peers.get_mut(peer.as_bytes()).expect(
+                "the survivor's peer is still held: this loop is the only one that detaches",
+            );
             links.driver = Some((held, driver));
         }
     }
 
     /// End every loop: the drivers, when their handles drop.
     pub(super) async fn stop(self) {
-        let Self { drivers, loops, .. } = self;
-        drop(drivers);
-        let mut loops = loops.into_inner().expect("never held across a panic");
+        let Self {
+            peers, mut loops, ..
+        } = self;
+        drop(peers);
         while let Some(ended) = std::future::poll_fn(|cx| loops.poll_join_next(cx)).await {
             ended.expect("a content loop ended cleanly");
         }
