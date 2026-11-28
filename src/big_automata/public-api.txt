@@ -364,7 +364,7 @@ pub impl big_automata::sessions::session::Sessions < P , L >::fn need (& mut sel
 pub impl big_automata::sessions::session::Sessions < P , L >::fn new (cfg : Config) -> Self
 pub impl big_automata::sessions::session::Sessions < P , L >::fn next_due (& self) -> Option < Instant >
 pub impl big_automata::sessions::session::Sessions < P , L >::fn peer_connected (& mut self , peer : P , default : L)
-pub impl big_automata::sessions::session::Sessions < P , L >::fn peer_disconnected (& mut self , peer : & P)
+pub impl big_automata::sessions::session::Sessions < P , L >::fn peer_disconnected (& mut self , peer : & P , principal : & L)
 pub impl big_automata::sessions::session::Sessions < P , L >::fn phase (& self , peer : & P , principal : & L) -> Option < Phase >
 pub impl big_automata::sessions::session::Sessions < P , L >::fn release (& mut self , peer : P , principal : L)
 pub impl big_automata::sessions::session::Sessions < P , L >::fn sessions (& self) -> impl Iterator < Item = (& P , & L , Phase) >
