@@ -315,7 +315,13 @@ module document {
   pure def decrypted(x: X, done: bool): X = {
     val s = x.s
     if (not(done)) upd(x, { ...failed(s), remote: "behind", dsnap: Set() })
-    else {
+    else if (blockedIn(s.tree, s.dsnap).size() > 0
+             and s.applied.union(treeSet(s.tree).filter(c => keyedIn(c, s.dsnap))).size() == 0) {
+      // the same rule as a hydration's: a document that has read nothing parks, it does not serve
+      // an empty document a write could fork
+      val x1 = goCold(upd(x, { ...s, remote: "behind" }))
+      upd(x1, { ...x1.s, phase: "parked", missing: blockedIn(s.tree, s.dsnap) })
+    } else {
       val found = treeSet(s.tree).filter(c => not(s.applied.contains(c)) and keyedIn(c, s.dsnap))
       val blocked = blockedIn(s.tree, s.dsnap)
       val rev = s.tree.length()

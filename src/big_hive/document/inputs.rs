@@ -321,31 +321,24 @@ impl<O> Document<O> {
             return;
         }
         match outcome {
-            // Nothing can be read and some content lacks a key: there is nothing to serve, so the
-            // document parks. With anything readable it goes live below, blocked on the rest,
-            // exactly as a live document is after a read that found content without a key.
-            Outcome::Done(found)
-                if !found.blocked.is_empty()
-                    && found.changes.is_empty()
-                    && found.bundles.is_empty() =>
-            {
-                self.retry.failures = 0;
-                // The tree moved on while this was read (`tree_changed` finds a hydration in
-                // flight and leaves it): the content that arrived may carry the keys it lacks,
-                // and nothing else would wake a parked document, so it reads again.
-                self.phase = if found.rev < self.known_rev {
-                    Phase::Cold
-                } else {
-                    Phase::Parked {
-                        missing: found.blocked,
-                    }
-                };
-            }
             Outcome::Done(found) => {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
                 let mut stuck = Stuck::default();
                 apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
+                if unservable(&doc, &found.blocked) {
+                    // The tree moved on while this was read (`tree_changed` finds a hydration
+                    // in flight and leaves it): the content that arrived may carry the keys it
+                    // lacks, and nothing else would wake a parked document, so it reads again.
+                    self.phase = if found.rev < self.known_rev {
+                        Phase::Cold
+                    } else {
+                        Phase::Parked {
+                            missing: found.blocked,
+                        }
+                    };
+                    return;
+                }
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
                 // (a publication still out settles itself when it reports)
@@ -417,6 +410,18 @@ impl<O> Document<O> {
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
                 apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
+                if unservable(&live.doc, &found.blocked) {
+                    // the same rule as a hydration's: a document that has read nothing parks
+                    let park = found.rev >= self.known_rev;
+                    live.remote = Remote::Behind;
+                    self.go_cold();
+                    if park {
+                        self.phase = Phase::Parked {
+                            missing: found.blocked,
+                        };
+                    }
+                    return;
+                }
                 live.applied_rev = found.rev;
                 live.withheld = found.withheld;
                 self.known_rev = self.known_rev.max(found.rev);
@@ -704,6 +709,13 @@ impl<O> Document<O> {
 /// A document that is up to date, or blocked on keys, and finds the tree ahead is behind: what
 /// is new may be readable, and nothing else would ask again. Nothing else moves here: `Behind`
 /// also means "ask again" (keys arrived for blocked content), which only a decryption ends.
+/// Whether a document that has applied what a read found has nothing to serve while content
+/// lacks a key: it parks rather than serve an empty document a write could fork. With anything
+/// readable it serves that and is blocked on the rest. A hydration and a live read share this.
+fn unservable(doc: &Automerge, blocked: &[ContentRef]) -> bool {
+    !blocked.is_empty() && doc.get_heads().is_empty()
+}
+
 fn settle(live: &mut Live, known_rev: Rev) {
     if matches!(live.remote, Remote::UpToDate | Remote::Blocked { .. })
         && known_rev > live.applied_rev

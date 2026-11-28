@@ -59,12 +59,13 @@
 //!   ([`Materialized::blocked`]). One rule serves a hydration and a live read alike: what can be
 //!   read is applied and the rest is blocked, so the document is `Live` and `Remote::Blocked`.
 //!   Old big_repo kept a partially decrypted document Ready the same way (`blocked_refs`,
-//!   `partially_decrypted`). Only a hydration that can read nothing at all parks: there is
-//!   nothing to serve, and an empty live document would let a write fork the history.
+//!   `partially_decrypted`). Only a document that has read nothing at all parks, whether the
+//!   read was a hydration or a live one (`unservable`): there is nothing to serve, and an empty
+//!   live document would let a write fork the history.
 //! - `Live`: the document is in memory, with `applied_rev`, the tree revision through which its
 //!   content has been applied or found blocked, and the remote materialization state below.
-//! - `Parked { missing }`: hydration found content with no key and nothing it could read. Nothing is readable or
-//!   writable until the keyhive epoch for this document moves ([`Document::epoch_moved`]) or
+//! - `Parked { missing }`: a read found content with no key and nothing it could read. Nothing
+//!   is readable or writable until the keyhive epoch for this document moves ([`Document::epoch_moved`]) or
 //!   the tree does ([`Document::tree_changed`]), either of which sends the machine back to
 //!   `Cold` to try again. Reads and writes wait while parked.
 //!
