@@ -12,9 +12,10 @@
 //!   carries one.
 //!
 //! The part store's names are derived from the keyhive id, not stored: the document's own object
-//! is [`object_key`] (the object the keyhive driver publishes group-part membership of, which
-//! must be the one the executor joins a frontier to), and its frontier object is the same bytes
-//! under a prefix.
+//! is [`object_key`] (the object the keyhive driver publishes group-part membership of, whose
+//! payload the sedimentree store writes as the tree's heads: the same bytes as the tree's id, so
+//! the store needs no registry to name it), and its frontier object is the same bytes under a
+//! prefix. The frontier is local: it is a member of no part.
 //!
 //! # Registering
 //!
@@ -54,7 +55,7 @@ use crate::translate::Directory;
 use crate::translate::DocNames;
 
 /// The part-store object of a keyhive document: the object whose group-part membership the keyhive
-/// driver maintains from the document's readers, and that a frontier is published in the parts of.
+/// driver maintains from the document's readers, and whose payload is the tree's sedimentree heads.
 pub(crate) fn object_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&doc.to_bytes())
 }
@@ -262,13 +263,13 @@ impl<D: SqliteDb> Directory for DocDirectory<D> {
 }
 
 impl<D: SqliteDb> crate::sync::Documents for DocDirectory<D> {
-    /// The document a frontier object belongs to, told from the key alone: a peer's notification
+    /// The document a tree object belongs to, told from the key alone: a peer's notification
     /// names a document before we have registered it, and what we do with the notification
     /// (hold it, or want it) is decided by keyhive's membership, not by the registry. A key that
-    /// is not a frontier's names none.
-    fn by_frontier(&self, frontier: &ObjKey) -> Option<DocNames> {
-        let id = frontier.as_bytes().strip_prefix(FRONTIER_PREFIX)?;
-        let keyhive = Identifier::from_bytes(id.try_into().ok()?).ok()?;
+    /// is not a document's id names none. (A frontier object, whose key has a prefix, is never in
+    /// a part, so it never reaches here.)
+    fn by_object(&self, object: &ObjKey) -> Option<DocNames> {
+        let keyhive = Identifier::from_bytes(object.as_bytes().try_into().ok()?).ok()?;
         Some(names_of(DocumentId::from(keyhive)))
     }
 

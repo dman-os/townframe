@@ -148,13 +148,11 @@ fn hydrate_fault(error: HydrateError) -> Fail {
     }
 }
 
-/// How the part store names a document's frontier object and a principal's group part. The key
+/// How the part store names a document's tree object and a principal's group part. The key
 /// scheme is the embedder's; the driver only computes who gained or lost the document.
 #[derive(Clone, Copy)]
 pub struct Partitions {
     pub object: fn(DocumentId) -> ObjKey,
-    /// The document's frontier object, which is a member of the parts the document's object is.
-    pub frontier: fn(DocumentId) -> ObjKey,
     pub part: fn(Identifier) -> PartKey,
     /// The part-store principal of a keyhive principal, which the access to its part is granted to.
     pub peer: fn(Identifier) -> PeerKey,
@@ -172,30 +170,37 @@ pub trait OnMember<D: SqliteDb>: Send + Sync {
     ) -> futures::future::BoxFuture<'a, utils_rs::prelude::Res<()>>;
 }
 
-/// The [`OnMember`] hook, bound once its owner exists: the sync backend needs the node, which needs
-/// the keyhive driver this hook is given to, so it cannot be given at construction.
-pub struct MemberHook<D: SqliteDb>(Mutex<Option<Arc<dyn OnMember<D>>>>);
+/// The [`OnMember`] hooks, one per node serving the hive, each bound once its owner exists: the
+/// sync backend needs the node, which needs the keyhive driver these hooks are given to, so they
+/// cannot be given at construction. Each node serves its own principal's part and holds the
+/// wants released for it, so a membership that lands is offered to every node's hook and only
+/// the one holding a want for that part finds one.
+pub struct MemberHook<D: SqliteDb>(Mutex<BTreeMap<[u8; 32], Arc<dyn OnMember<D>>>>);
 
 impl<D: SqliteDb> MemberHook<D> {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(None)))
+        Arc::new(Self(Mutex::new(BTreeMap::new())))
     }
 
-    /// Bind the hook, once.
-    pub fn bind(&self, hook: Arc<dyn OnMember<D>>) {
+    /// Bind the hook of the node that serves as `owner`, once.
+    pub fn bind(&self, owner: [u8; 32], hook: Arc<dyn OnMember<D>>) {
         let previous = self
             .0
             .lock()
             .expect("never held across a panic")
-            .replace(hook);
-        assert!(previous.is_none(), "the member hook is bound once");
+            .insert(owner, hook);
+        assert!(previous.is_none(), "a node's member hook is bound once");
     }
 
-    /// Let the hook go. What it holds reaches this driver (the sync backend holds the node, which
-    /// holds a handle to the driver), so the owner unbinds it when it stops, or the driver
-    /// never ends.
-    pub fn unbind(&self) {
-        self.0.lock().expect("never held across a panic").take();
+    /// Let the hook of `owner` go. What it holds reaches this driver (the sync backend holds the
+    /// node, which holds a handle to the driver), so the owner unbinds it when it stops, or the
+    /// driver never ends.
+    pub fn unbind(&self, owner: &[u8; 32]) {
+        self.0
+            .lock()
+            .expect("never held across a panic")
+            .remove(owner)
+            .expect("the node that unbinds its hook bound it");
     }
 }
 
@@ -1170,9 +1175,10 @@ where
 
     /// Group-part membership and access of the documents whose readers changed, in the open
     /// transaction. The principals that gained a document are added to its object's part, and the
-    /// ones that lost it removed; the document's frontier object follows its object (when it has
-    /// a payload: the executor joins one that is published later to the parts the object is in
-    /// then). "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
+    /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
+    /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
+    /// part names, so the object is a member of the principals that may be served the tree and
+    /// the document's frontier (automerge heads, local) is a member of no part. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
     /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
     /// part store serves a principal exactly the documents the sedimentree policy would.
     ///
@@ -1186,30 +1192,6 @@ where
         before: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
         after: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
     ) -> Result<(), Fail> {
-        // which of the documents that changed have a frontier payload: only those frontiers are
-        // members of parts
-        let changed: Vec<DocumentId> = after
-            .iter()
-            .filter(|(doc, readers)| before.get(*doc) != Some(*readers))
-            .map(|(doc, _)| *doc)
-            .collect();
-        let frontiers: Vec<ObjKey> = changed
-            .iter()
-            .map(|doc| (self.partitions.frontier)(*doc))
-            .collect();
-        let published: BTreeSet<DocumentId> = if frontiers.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.parts
-                .obj_states_in(tx, &frontiers)
-                .await
-                .map_err(fault)?
-                .into_iter()
-                .zip(&changed)
-                .filter_map(|(state, doc)| state.map(|_| *doc))
-                .collect()
-        };
-
         let mut rows = PartRows::default();
         let mut added: Vec<(DocumentId, PartKey)> = Vec::new();
         // the net change of each principal's part, in members, to know when it gains its first
@@ -1231,24 +1213,16 @@ where
                 }
             }
             let object = (self.partitions.object)(*doc);
-            let frontier = (self.partitions.frontier)(*doc);
-            let members: i64 = if published.contains(doc) { 2 } else { 1 };
             for gained in readers.difference(&was) {
                 let part = (self.partitions.part)(*gained);
                 rows.add.push((object.clone(), part.clone()));
-                if published.contains(doc) {
-                    rows.add.push((frontier.clone(), part.clone()));
-                }
                 added.push((*doc, part));
-                *net.entry(*gained).or_default() += members;
+                *net.entry(*gained).or_default() += 1;
             }
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
-                rows.remove.push((object.clone(), part.clone()));
-                if published.contains(doc) {
-                    rows.remove.push((frontier.clone(), part));
-                }
-                *net.entry(*lost).or_default() -= members;
+                rows.remove.push((object.clone(), part));
+                *net.entry(*lost).or_default() -= 1;
             }
         }
         let mut grants = Vec::new();
@@ -1282,13 +1256,15 @@ where
                 .await
                 .map_err(fault)?;
         }
-        let hook = self
+        let hooks: Vec<_> = self
             .members
             .0
             .lock()
             .expect("never held across a panic")
-            .clone();
-        if let Some(hook) = hook {
+            .values()
+            .cloned()
+            .collect();
+        for hook in hooks {
             for (doc, part) in &added {
                 hook.added(tx, *doc, part).await.map_err(fault)?;
             }

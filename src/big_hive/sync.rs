@@ -18,31 +18,45 @@
 //!
 //! `SqlitePartStore` is `big_automata`'s own store with `big_automata`'s semantics (the laws in
 //! `big_automata::part_store::laws` run against it), so the hive does not implement the
-//! part-store side: it opens one on its database (`SqlitePartStore::open`) and writes frontier
-//! objects and memberships through it (`executor`). A [`SqlitePartTx`] is one SQLite write
+//! part-store side: it opens one on its database (`SqlitePartStore::open`) and writes the tree
+//! objects' payloads (the sedimentree store) and memberships (the keyhive driver) through it. A
+//! [`SqlitePartTx`] is one SQLite write
 //! transaction that also carries okv batches, which is what lets a membership, a held want's
 //! release and a recorded fetch want commit together.
 //!
 //! # What the hive adds: [`HiveSync`]
 //!
-//! One [`HiveSync`] per hive, shared by every peer connection. It owns the wants table and the
+//! One [`HiveSync`] per node serving the hive (one per identity, each with wants and held tables
+//! of its own, shared by every peer connection of the node). It owns the wants table and the
 //! held table (two okv tables of the hive's database) and is both backends.
+//!
+//! # What peers replay: the tree object, with sedimentree heads
+//!
+//! What a part holds, and so what a peer's replay names, is each document's **tree object**
+//! (`DocNames::object`), whose payload is the **sedimentree heads** of the tree: the heads of the
+//! stored ciphertext's commit graph, written by the sedimentree store in the transaction that
+//! changes the tree (`SedimentreeStore::head_payloads`), whoever changed it (a local write, a
+//! pull, a fragment). Nothing decrypts to make them, so **any node holding the ciphertext
+//! publishes them, a relay included**, and a reader behind a relay learns the document and pulls
+//! its tree from it.
+//!
+//! **The frontier law (executor law 6): a frontier is local.** The frontier object (`DocNames::frontier`, the automerge
+//! heads of a materialized document, `executor::Frontier`) is never a member of any part, so it is
+//! never replayed, served or fetched by a peer. Automerge heads need a materialized document,
+//! which a relay has none of, so a protocol built on them cannot cross one. The frontier is the
+//! local signal for local consumers (the Hub's catch-up, a cabinet index following it).
 //!
 //! ## The notification side: [`PeerBackend`] (`SyncBackend`)
 //!
-//! A peer's replay of a part names a **frontier object**: the object whose payload is a
-//! document's published heads (`executor::Frontier`). `record` decides, in one transaction:
+//! A peer's replay of a part names a tree object. `record` decides, in one transaction:
 //!
 //! 1. A removal-only job changes nothing: `Done`.
-//! 2. The frontier names a document through [`Documents`], which also names the document's own
-//!    object (`DocNames::object`). Membership is that object's: the frontier row joins the parts
-//!    its document's object is in (`executor::FrontierWrite::like`), so the frontier object
-//!    itself has no parts of ours until we have written one, while the document's object has
-//!    them as soon as the group-part worker has added it. The notification is a member
+//! 2. The object names a document through [`Documents`]. The notification is a member
 //!    notification when the document is known and its object is in one of the job's `add` parts
-//!    (pending memberships count, as for `obj_states`).
+//!    of ours (the group-part worker adds it as keyhive's membership lands; pending memberships
+//!    count, as for `obj_states`).
 //! 3. A member notification is recorded into the **wants table** (`WantsTable::record`, law 1: in
-//!    the same transaction as the admission), keyed by the frontier object, advertised by the
+//!    the same transaction as the admission), keyed by the tree object, advertised by the
 //!    peer, with the identity [`identity_of`] the payload's heads. `Done`.
 //!    A payload whose heads are not an array of strings is the peer's malformed input: it is
 //!    rejected here (counted by `HiveSync::rejected_payloads`, logged with the peer, object and
@@ -60,7 +74,7 @@
 //! ## The content side: [`HiveSync`] (`OutboxBackend`)
 //!
 //! The outbox follows the wants table, picks a connected provider and calls `fetch(job)`. The
-//! hive resolves the job's frontier object to its document's sedimentree and **pulls the tree
+//! hive resolves the job's tree object to its document's sedimentree and **pulls the tree
 //! from the provider** ([`Pull`]); the pulled commits and fragments are stored by the pull
 //! itself, through subduction's `Storage` over [`SedimentreeStore`](crate::sedimentree), which
 //! minimizes them and bumps the tree's `rev` in its own transaction. Nothing here copies
@@ -70,10 +84,11 @@
 //! outbox then calls `land`, a transaction that deletes the want row if it still holds the
 //! version fetched. A crash between the two is one idempotent re-pull.
 //!
-//! A want's identity is its frontier's heads, so a newer frontier from the same peer is a new
+//! A want's identity is the advertised tree's heads, so newer heads from the same peer are a new
 //! version: it cancels a pull that may have started before the heads existed, and the next pull
-//! gets them. The frontier's `rev` is the advertiser's own revision of its tree and is not part
-//! of the identity.
+//! gets them. A node that gets what it was told of publishes the same heads itself (the same
+//! tree has the same heads), which tells the peer nothing new: a replay of equal heads is a
+//! no-op pull, so two nodes that publish to each other settle.
 //!
 //! # Subduction at the pinned fork revision
 //!

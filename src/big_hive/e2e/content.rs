@@ -1,7 +1,7 @@
 //! The content path end to end: two hives opened the production way and driven through the facade
 //! only. What one wrote before it granted the other is read by the other once it connects, with no
 //! step of the test between the connection and the read: the keyhive round learns the grant, the
-//! part pull learns the frontier, the tree pull brings the commits, and the commits decrypt
+//! part pull learns the tree's heads, the tree pull brings the commits, and the commits decrypt
 //! through the predecessor chain that the keyhive events carry.
 
 use std::time::Duration;
