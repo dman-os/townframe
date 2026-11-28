@@ -16,6 +16,7 @@ use super::super::nodes::link;
 use super::super::nodes::until;
 use super::heads;
 use super::stored_anywhere;
+use super::peek;
 use super::write;
 use crate::document::Rejected;
 
@@ -127,13 +128,12 @@ async fn a_star_whose_every_spoke_writes_converges_through_its_hub() {
         write(spoke, doc, key, "wrote").await;
     }
     let nodes: Vec<&Node> = std::iter::once(&hub).chain(spokes.iter()).collect();
-    for node in &nodes {
+    for (index, node) in nodes.iter().enumerate() {
         for key in KEYS {
-            assert_eq!(
-                read(node, &doc, key).await.as_deref(),
-                Some("wrote"),
-                "{key}"
-            );
+            until(&format!("node {index} reads {key}"), async || {
+                peek(node, doc, key).await.as_deref() == Some("wrote")
+            })
+            .await;
         }
     }
     until_converged(&nodes, doc).await;
