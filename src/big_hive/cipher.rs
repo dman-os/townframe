@@ -149,13 +149,16 @@
 //! 10. *Opening stores the key.* The key of opened content is kept, so a later write can name it as
 //!     a predecessor. A blob that is not keyhive's encoding refuses the batch before any item is
 //!     opened; any other refusal ends it, the items before it were opened and their keys kept.
-//! 10a. *A batch opens causally.* An item whose key keyhive cannot derive from the CGKA group opens
-//!     if another item of the batch that opens lists it among its `parents` (a write's envelope
-//!     carries the key of each predecessor it names), or one that opened that way does: content
-//!     written concurrently with the reader's grant opens through a later write. The order of the
-//!     batch does not matter, and the key learned is kept as any other (rule 10). Only the batch
-//!     is searched: a listing in an item delivered earlier is not remembered (see the driver's
-//!     "Limit"). Old big_repo did this with keyhive's causal decrypt; per-item opening lost it.
+//!
+//! **10a.** *A batch opens causally.* An item whose key keyhive cannot derive from the CGKA group
+//!     opens if another item of the batch that opens lists it among its `parents` (a write's
+//!     envelope carries the key of each predecessor it names), or one that opened that way does:
+//!     content written concurrently with the reader's grant opens through a later write. The
+//!     order of the batch does not matter, and the key learned is kept as any other (rule 10).
+//!     Only the batch is searched: a listing in an item delivered earlier is not remembered (see
+//!     the driver's "Limit"). Old big_repo did this with keyhive's causal decrypt; per-item
+//!     opening lost it.
+//!
 //! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
 //!     it as it is, and the caller parses it.
 //!
