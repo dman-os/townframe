@@ -892,8 +892,9 @@ impl Cipher for FakeCipher {
             })
             .collect();
         // contract 10a: a closed item opens through an item that opens and lists it as a parent,
-        // whatever the order of the batch (a document that has no key opens nothing)
-        while !withheld {
+        // whatever the order of the batch (a document that has no key has nothing open to start
+        // from)
+        loop {
             let mut opens = Vec::new();
             for (at, item) in sealed.iter().enumerate() {
                 if closed[at]

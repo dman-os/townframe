@@ -511,6 +511,85 @@ fn law_6_parked_means_blocked() {
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
 }
 
+/// Content that arrives can carry the key of what a document is parked on (a write's envelope
+/// lists its predecessors' keys), with no epoch move to say so: the tree change wakes it.
+#[test]
+fn law_6_a_tree_change_wakes_a_parked_document() {
+    let mut sim = Sim::new(1, None);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).starts_with("parked"), "{}", sim.describe(0));
+    // a change arrives whose envelope carries the keys of the ones before it: the world holds
+    // them now, and only the feed row says anything happened (no epoch moves)
+    sim.world.grant_keys(0);
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    assert_eq!(
+        sim.in_flight(0),
+        ["hydrate"],
+        "read again, not left parked: {}",
+        sim.describe(0)
+    );
+    sim.quiesce();
+    assert_eq!(sim.live(0), Some(keys(&["r1", "r2"])));
+}
+
+/// The same when the tree moves while the hydration that would park is in flight: it answers
+/// `blocked` for the revision it read, which is older than the one the machine has been told of.
+#[test]
+fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::ContentRef;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+
+    let mut doc = Document::<()>::new(
+        Config::default(),
+        Start {
+            generation: 1,
+            actor: automerge::ActorId::from(vec![1]),
+            readable: true,
+            known_rev: 1,
+            frontier_rev: 0,
+        },
+    );
+    let now = web_time::Instant::now();
+    let mut out = vec![];
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a document behind the tree hydrates: {out:?}");
+    };
+    // the feed reports a later revision while the read is out
+    doc.tree_changed(2);
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        out.is_empty(),
+        "the hydration in flight is left alone: {out:?}"
+    );
+    doc.hydrated(
+        call,
+        Outcome::Done(Materialized {
+            changes: vec![],
+            bundles: vec![],
+            rev: 1,
+            frontier_rev: 0,
+            blocked: vec![ContentRef([1; 32])],
+            withheld: false,
+        }),
+    );
+    doc.flush(now, &mut out);
+    assert!(
+        matches!(out[..], [Command::Hydrate { .. }]),
+        "asked again, not parked: {out:?}"
+    );
+}
+
 /// A read that waits on a parked document is the read of a handle, and a handle that is dropped
 /// has nobody left to answer (its caller gave up, which is how a handle gets dropped while a
 /// read waits). The read is let go with the handle: kept, it would make the parked document
