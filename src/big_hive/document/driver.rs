@@ -287,10 +287,13 @@ impl<O> DocumentHandle<O> {
     pub async fn open(&self) -> Handle {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Open(reply));
-        answer.await.expect("the loop answers every request")
+        let handle = answer.await.expect("the loop answers every request");
+        tracing::info!(?handle, caller = %std::backtrace::Backtrace::force_capture(), "INSTR handle opened");
+        handle
     }
 
     pub fn close(&self, handle: Handle) {
+        tracing::info!(?handle, "INSTR handle closed");
         self.send(Input::Close(handle));
     }
 

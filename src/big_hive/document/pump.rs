@@ -46,8 +46,9 @@ impl<O> Document<O> {
     /// INSTR: which of the conditions of [`evictable`](Self::evictable) fail.
     pub fn evictable_blockers(&self) -> String {
         format!(
-            "handles={} interest={} writes_idle={} queue={} reads={} stopping={} awaiting_actor={} pending={} publishing={} hydrating={} catch_up={}",
-            self.handles.len(),
+            "handles={:?} generation={} interest={} writes_idle={} queue={} reads={} stopping={} awaiting_actor={} pending={} publishing={} hydrating={} catch_up={}",
+            self.handles,
+            self.generation,
             self.interest,
             matches!(self.writes, Writes::Idle),
             self.queue.len(),
