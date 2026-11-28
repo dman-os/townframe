@@ -10,7 +10,10 @@ use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::link;
 use super::heads;
+use super::peek;
 use super::write;
+use crate::SyncDocError;
+use crate::SyncDocReceipt;
 
 #[derive(Debug, Clone, Copy)]
 enum Restarts {
@@ -91,6 +94,89 @@ restart_cases! {
     payload_first_owner_restarts: (true, Restarts::Owner),
     payload_first_reader_restarts: (true, Restarts::Reader),
     payload_first_both_restart: (true, Restarts::Both),
+}
+
+/// The payload reaches the reader **before** its membership, in an order the test forces by the
+/// order of its calls and not by which node wrote first: the reader asks for the document's tree
+/// while it holds no standing, which its own policy refuses (nothing is stored); the nodes then
+/// restart or not, the owner grants, the reader reconciles keyhive, and the same ask applies. The
+/// reader reads the content and writes back (old `restart.rs`'s `payload_first` cases, which the
+/// pipeline's own order made unforced in `restart_cases`).
+async fn payload_asked_for_before_membership(owner_restarts: bool, reader_restarts: bool) {
+    let (mut a, mut b) = (Node::open(1).await, Node::open(2).await);
+    link(&a, &b).await;
+    let doc = a.create_doc().await.unwrap();
+    write(&a, doc, "content", "first").await;
+    let refusal = b
+        .node()
+        .sync_doc_with_peer(doc, a.local_peer_id())
+        .await
+        .expect_err("b holds no standing over the document");
+    assert!(
+        matches!(
+            refusal,
+            SyncDocError::Policy { .. } | SyncDocError::Unauthorized | SyncDocError::NotFound
+        ),
+        "{refusal:?}"
+    );
+    let state = b.doc_head_state(&doc).await.expect("the ask named it");
+    assert_eq!(
+        (state.loose_commits, state.fragments),
+        (0, 0),
+        "nothing was stored"
+    );
+
+    if owner_restarts {
+        a.restart().await;
+    }
+    if reader_restarts {
+        b.restart().await;
+    }
+    if owner_restarts || reader_restarts {
+        link(&a, &b).await;
+    }
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Edit)
+        .await
+        .unwrap();
+    write(&a, doc, "second", "write").await;
+
+    b.node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .expect("b reconciles keyhive with a");
+    assert_eq!(
+        b.node()
+            .sync_doc_with_peer(doc, a.local_peer_id())
+            .await
+            .expect("b pulls from a"),
+        SyncDocReceipt::Applied
+    );
+    assert_eq!(peek(&b, doc, "content").await.as_deref(), Some("first"));
+    assert_eq!(peek(&b, doc, "second").await.as_deref(), Some("write"));
+    write(&b, doc, "from-reader", "after-it-all").await;
+    assert_eq!(
+        read(&a, &doc, "from-reader").await.as_deref(),
+        Some("after-it-all")
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+utils_rs::table_tests! {
+    forced_order_cases tokio,
+    (owner_restarts, reader_restarts),
+    {
+        payload_asked_for_before_membership(owner_restarts, reader_restarts).await;
+    },
+    enable_tracing: false,
+    multi_thread: false,
+}
+
+forced_order_cases! {
+    payload_first_nobody_restarts: (false, false),
+    payload_first_owner_restarts: (true, false),
+    payload_first_reader_restarts: (false, true),
+    payload_first_both_restart: (true, true),
 }
 
 /// Both ends restart after they converged: each still holds the document exactly as it was, with

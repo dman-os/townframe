@@ -18,6 +18,7 @@ use super::super::nodes::link;
 use super::super::nodes::until;
 use super::peek;
 use super::write;
+use crate::SyncDocError;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
 
@@ -73,6 +74,24 @@ async fn refused_write(
         })
         .await
         .expect_err("the write is refused")
+}
+
+/// `asker` is refused when it pulls `doc` from `peer`: by its own policy once its keyhive knows it
+/// holds nothing, or by the peer's if it does not know yet. The call returning is the barrier the
+/// negative tests stand on: the round for this document ran, and it carried nothing.
+async fn assert_refused(asker: &Node, peer: &Node, doc: DocumentId) {
+    let refusal = asker
+        .node()
+        .sync_doc_with_peer(doc, peer.local_peer_id())
+        .await
+        .expect_err("the pull of a document its asker may not read is refused");
+    assert!(
+        matches!(
+            refusal,
+            SyncDocError::Policy { .. } | SyncDocError::Unauthorized
+        ),
+        "{refusal:?}"
+    );
 }
 
 /// `node` may not read `doc`: the hive refuses.
@@ -183,6 +202,10 @@ async fn what_is_written_after_a_revocation_never_reaches_the_revoked_reader() {
         read(&b, &control, "title").await.as_deref(),
         Some("control")
     );
+    // a control document alone proves nothing about the one under test (wants are per object
+    // and nothing orders them), so ask for the document itself: b's pull of it is refused by its
+    // own policy, which is a round of the very document that was written after the revocation
+    assert_refused(&b, &a, doc).await;
 
     assert_eq!(tree_rev(&b, doc).await, held, "nothing reached b's tree");
     assert_unreadable(&b, doc).await;
@@ -267,6 +290,9 @@ async fn an_owner_refuses_a_revoked_reader_that_has_not_heard_of_it() {
     let held = tree_rev(&b, doc).await;
 
     link(&a, &b).await;
+    // b may still think it reads: its pull is refused by the owner (which enforces its own
+    // keyhive) or, if the round already told it, by itself
+    assert_refused(&b, &a, doc).await;
     until_access(&b, doc, None).await;
     assert_eq!(tree_rev(&b, doc).await, held, "the owner refused the pull");
 
@@ -308,6 +334,7 @@ async fn a_regrant_brings_the_revoked_reader_what_it_missed() {
         read(&b, &control, "title").await.as_deref(),
         Some("control")
     );
+    assert_refused(&b, &a, doc).await;
     assert_eq!(tree_rev(&b, doc).await, held, "b missed the write");
 
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
