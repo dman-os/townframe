@@ -604,7 +604,9 @@ impl Sim {
         let status = Status {
             consumed: machine.consumed,
             catching_up: machine.doc.catching_up(),
-            parked: !machine.doc.missing().is_empty(),
+            blocked: Some(machine.doc.missing())
+                .filter(|missing| !missing.is_empty())
+                .map(Arc::from),
             evictable: machine.doc.evictable(),
         };
         self.reports

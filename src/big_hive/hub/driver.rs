@@ -135,6 +135,7 @@ use super::Hub;
 use super::RoundEnd;
 use super::RoundFailure;
 use super::RoundResult;
+use super::Settled;
 use super::ToDoc;
 use super::Waiter;
 use crate::backend::Backend;
@@ -320,6 +321,10 @@ enum Input<O, P, L> {
         doc: DocId,
         reply: oneshot::Sender<Result<(), Draining>>,
     },
+    Settled {
+        doc: DocId,
+        reply: oneshot::Sender<Result<Settled, Draining>>,
+    },
     Peering(Peering<P, L>),
     Reconcile {
         peer: P,
@@ -385,6 +390,51 @@ impl<O, P, L> Drop for Held<O, P, L> {
         self.inputs
             .try_send(Input::Undemand(self.doc))
             .expect("the Hub loop outlives its handles");
+    }
+}
+
+/// A caller waiting for a document, and what it waits for.
+struct Wait {
+    doc: DocId,
+    reply: WaitReply,
+}
+
+enum WaitReply {
+    /// Ends on [`Settled::Applied`] only.
+    Ready(oneshot::Sender<Result<(), Draining>>),
+    /// Ends on any settled availability.
+    Settled(oneshot::Sender<Result<Settled, Draining>>),
+}
+
+impl WaitReply {
+    fn is_canceled(&self) -> bool {
+        match self {
+            Self::Ready(reply) => reply.is_canceled(),
+            Self::Settled(reply) => reply.is_canceled(),
+        }
+    }
+
+    /// Whether `settled` ends this wait.
+    fn wants(&self, settled: &Settled) -> bool {
+        match self {
+            Self::Ready(_) => *settled == Settled::Applied,
+            Self::Settled(_) => true,
+        }
+    }
+
+    /// Answer the wait; `Err` if its caller is gone.
+    fn answer(self, settled: Settled) -> Result<(), ()> {
+        match self {
+            Self::Ready(reply) => reply.send(Ok(())).map_err(drop),
+            Self::Settled(reply) => reply.send(Ok(settled)).map_err(drop),
+        }
+    }
+
+    fn draining(self) -> Result<(), ()> {
+        match self {
+            Self::Ready(reply) => reply.send(Err(Draining)).map_err(drop),
+            Self::Settled(reply) => reply.send(Err(Draining)).map_err(drop),
+        }
     }
 }
 
@@ -637,6 +687,20 @@ impl<O, P, L> HubHandle<O, P, L> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Ready { doc, reply });
         answer.await.expect("the loop answers every ready")
+    }
+
+    /// Wait until the Document has applied what the tree holds **now**, or knows it cannot, and
+    /// say which ([`Settled`]). The loop first reads where the document stands, as an epoch move
+    /// does (frontier before tree, then readability), and gives the Hub that move, so the wait is
+    /// registered behind the tree revision a pull has just stored: a status that predates it
+    /// cannot answer it (the Hub holds the notice back until the Document consumes it). It is the
+    /// wait of `sync_doc_with_peer`, and it ends only for a document that settles: a Document
+    /// retries hydration on a backoff, so a caller that gives up drops the future or waits with
+    /// its own timeout. Dropping it changes nothing in the Hub. `Err` once the Hub drains.
+    pub async fn settled(&self, doc: DocId) -> Result<Settled, Draining> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Input::Settled { doc, reply });
+        answer.await.expect("the loop answers every settled")
     }
 
     /// The keyhive epoch or readers of these documents moved (the keyhive driver's
@@ -916,8 +980,9 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     drains: Vec<oneshot::Sender<()>>,
     /// A drain was asked: the feed takes no further step.
     draining: bool,
-    /// Callers waiting for a document to be ready ([`HubHandle::ready`]).
-    ready: Vec<(DocId, oneshot::Sender<Result<(), Draining>>)>,
+    /// Callers waiting for a document to be ready ([`HubHandle::ready`]) or settled
+    /// ([`HubHandle::settled`]).
+    ready: Vec<Wait>,
     /// The documents something happened to since the waiters were last looked at: only those
     /// are asked again, so a waiter on a document that is missing costs no read per event.
     touched: BTreeSet<DocId>,
@@ -1015,7 +1080,21 @@ where
             }
             Input::Ready { doc, reply } => {
                 self.touched.insert(doc);
-                self.ready.push((doc, reply));
+                self.ready.push(Wait {
+                    doc,
+                    reply: WaitReply::Ready(reply),
+                });
+            }
+            Input::Settled { doc, reply } => {
+                // behind the move: the Hub is told where the tree stands before it is asked
+                self.touched.insert(doc);
+                for moved in self.epoch_moves(vec![doc]).await {
+                    self.hub.epoch_moved(moved);
+                }
+                self.ready.push(Wait {
+                    doc,
+                    reply: WaitReply::Settled(reply),
+                });
             }
             Input::Demand { doc, reply } => match self.hub.demand(doc) {
                 Ok(()) => {
@@ -1097,27 +1176,43 @@ where
     /// Answer the callers of [`HubHandle::ready`] whose document is ready now, or all of them once
     /// the Hub drains. Only documents something happened to are asked again, and the Hub's own
     /// view comes first, so storage is read only for a document the Hub owes nothing to.
+    ///
+    /// The callers of [`HubHandle::settled`] are answered by the same pass, on the first settled
+    /// availability instead of only on `Ready`: nothing is owed to the document and this node
+    /// reads it ([`Settled::Applied`]), or the Document is parked on keys it lacks
+    /// ([`Settled::Pending`]), or this node cannot read it ([`Settled::Stored`]). A wait that is
+    /// pending keeps waiting; a caller that dropped its future is skipped, and a drain answers
+    /// every wait, so each is answered once.
     async fn settle_ready(&mut self) {
         let touched = std::mem::take(&mut self.touched);
-        for (doc, reply) in std::mem::take(&mut self.ready) {
-            if reply.is_canceled() {
+        for wait in std::mem::take(&mut self.ready) {
+            if wait.reply.is_canceled() {
                 continue;
             }
             if self.draining {
-                if reply.send(Err(Draining)).is_err() {
-                    tracing::debug!(doc, "the caller stopped waiting for a draining hub");
+                if wait.reply.draining().is_err() {
+                    tracing::debug!(wait.doc, "the caller stopped waiting for a draining hub");
                 }
                 continue;
             }
-            let ready = touched.contains(&doc)
-                && self.hub.availability(doc, true) == Availability::Ready
-                && self.held(doc).await;
-            if ready {
-                if reply.send(Ok(())).is_err() {
-                    tracing::debug!(doc, "the caller stopped waiting for a ready document");
+            let settled = if touched.contains(&wait.doc) {
+                match self.hub.availability(wait.doc, true) {
+                    Availability::Pending => None,
+                    Availability::Parked => Some(Settled::Pending(self.hub.blocked(wait.doc))),
+                    Availability::Ready if self.held(wait.doc).await => Some(Settled::Applied),
+                    Availability::Ready => Some(Settled::Stored),
+                    Availability::Missing => unreachable!("asked as held"),
                 }
             } else {
-                self.ready.push((doc, reply));
+                None
+            };
+            match settled {
+                Some(settled) if wait.reply.wants(&settled) => {
+                    if wait.reply.answer(settled).is_err() {
+                        tracing::debug!(wait.doc, "the caller stopped waiting for a document");
+                    }
+                }
+                _ => self.ready.push(wait),
             }
         }
     }

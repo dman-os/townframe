@@ -67,6 +67,13 @@ impl Sim {
                 "doc {doc}: stale and readable (tree {told_tree}, frontier {}), and neither running, queued nor parked (law 3)",
                 self.world.frontier_rev(doc)
             );
+            // D-2: a stale readable document is never read as applied, so a settled wait cannot
+            // answer `Applied` for it
+            assert_ne!(
+                self.hub.availability(doc as u64, true),
+                Availability::Ready,
+                "doc {doc}: stale and readable, and read as applied (D-2)"
+            );
             match catch {
                 Some(Catch::Running) => assert!(
                     self.machines.contains_key(&doc) || self.stopping.contains(&doc),

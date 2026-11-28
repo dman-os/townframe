@@ -38,7 +38,7 @@ fn settled(consumed: u64, catching_up: bool, parked: bool, evictable: bool) -> R
     Report::Status(Status {
         consumed,
         catching_up,
-        parked,
+        blocked: parked.then(|| Arc::from([ContentRef([7; 32])])),
         evictable,
     })
 }
@@ -824,6 +824,12 @@ fn availability_tells_missing_pending_parked_and_ready() {
     assert_eq!(h.availability(1, true), Availability::Pending);
     h.reported(1, g, settled(0, false, true, false));
     assert_eq!(h.availability(1, true), Availability::Parked);
+    // and it says what is blocked, as the receipt of a sync names it (D-3): what the machine
+    // last said, and nothing for a document that is not parked
+    assert_eq!(&*h.blocked(1), &[ContentRef([7; 32])]);
+    assert!(h.blocked(2).is_empty());
+    h.reported(1, g, settled(0, false, false, false));
+    assert!(h.blocked(1).is_empty());
 
     // a catch-up the Hub owes is pending whatever the machine says,
     h.feed(stale(2, 5));

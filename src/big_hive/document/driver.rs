@@ -572,11 +572,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
         let status = Status {
             consumed: self.consumed,
             catching_up: self.machine.catching_up(),
-            parked: !self.machine.missing().is_empty(),
+            blocked: Some(self.machine.missing())
+                .filter(|missing| !missing.is_empty())
+                .map(Arc::from),
             evictable: self.machine.evictable(),
         };
-        if self.last_status != Some(status) {
-            self.last_status = Some(status);
+        if self.last_status.as_ref() != Some(&status) {
+            self.last_status = Some(status.clone());
             self.report(Report::Status(status));
         }
     }

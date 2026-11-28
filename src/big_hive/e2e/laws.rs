@@ -106,7 +106,7 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
             world
                 .statuses
                 .clone()
-                .wait_for(|all| all.get(&0).is_some_and(|status| status.parked))
+                .wait_for(|all| all.get(&0).is_some_and(|status| status.parked()))
                 .await
                 .unwrap();
             world.cipher.withheld.lock().unwrap().clear();

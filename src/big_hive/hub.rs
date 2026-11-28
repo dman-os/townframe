@@ -196,6 +196,7 @@ mod availability;
 pub mod catalog;
 pub mod driver;
 pub use availability::Availability;
+pub use availability::Settled;
 #[cfg(test)]
 mod driver_faults;
 mod peers;
@@ -226,6 +227,7 @@ use big_automata::sessions::session::Sessions;
 
 use crate::coordinator::DocId;
 use crate::document::CallId;
+use crate::document::ContentRef;
 
 /// A caller waiting for a keyhive round, named by the caller.
 pub type Waiter = u64;
@@ -351,20 +353,29 @@ pub struct EpochMove {
 }
 
 /// What a Document says about itself after a flush.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     /// How many notices (and actor replies) the machine has consumed.
     pub consumed: u64,
     /// A readable document with remote content or a frontier still to bring up to date.
     pub catching_up: bool,
-    /// Content with no key yet: nothing more to do until the epoch moves.
-    pub parked: bool,
+    /// The content that has no key yet, if any: nothing more to do until the epoch moves. (The
+    /// refs are what a sync's receipt names as blocked, as the old `MaterializationBlocker`s
+    /// did.)
+    pub blocked: Option<Arc<[ContentRef]>>,
     /// [`Document::evictable`](crate::document::Document::evictable).
     pub evictable: bool,
 }
 
+impl Status {
+    /// Content with no key yet.
+    pub fn parked(&self) -> bool {
+        self.blocked.is_some()
+    }
+}
+
 /// What a Document tells the Hub, besides its status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     Status(Status),
     /// [`Command::Evictable`](crate::document::Command::Evictable): idle for its TTL.
@@ -574,8 +585,9 @@ impl Running {
     }
 
     /// The status describes the machine after everything sent to it.
-    fn settled(&self) -> Option<Status> {
+    fn settled(&self) -> Option<&Status> {
         self.status
+            .as_ref()
             .filter(|status| status.consumed == self.sent && self.held.is_empty())
     }
 }
@@ -585,7 +597,8 @@ enum Pursuit {
     None,
     Queued { seq: u64, rev: Rev },
     Running { task: TaskId, rev: Rev },
-    Parked,
+    /// The content it lacks keys for (what a sync's receipt names as blocked).
+    Parked(Arc<[ContentRef]>),
 }
 
 #[derive(Debug)]
@@ -794,10 +807,10 @@ where
                     "a status counts what was sent"
                 );
                 run.consumed = status.consumed;
-                run.status = Some(status);
                 if !status.evictable {
                     run.ttl_reported = false;
                 }
+                run.status = Some(status);
                 self.release_held(doc);
                 self.check_pursuit(doc);
             }
@@ -885,7 +898,7 @@ where
             let parked = self
                 .docs
                 .get(&moved.doc)
-                .is_some_and(|doc| matches!(doc.pursuit, Pursuit::Parked));
+                .is_some_and(|doc| matches!(doc.pursuit, Pursuit::Parked(_)));
             if stale && !(parked && self.planted(Plant::NoWake)) {
                 self.docs.entry(moved.doc).or_insert_with(Doc::new);
                 self.want_catch_up(moved.doc, moved.tree_rev);
@@ -1005,7 +1018,7 @@ where
                 Pursuit::None => None,
                 Pursuit::Queued { .. } => Some(Catch::Queued),
                 Pursuit::Running { .. } => Some(Catch::Running),
-                Pursuit::Parked => Some(Catch::Parked),
+                Pursuit::Parked(_) => Some(Catch::Parked),
             },
             in_flight: machine.map_or(0, Running::in_flight),
             // the revision of the document's unsettled mark on the feed cursor
@@ -1261,7 +1274,7 @@ where
             Pursuit::Queued { rev: queued, .. } | Pursuit::Running { rev: queued, .. } => {
                 *queued = (*queued).max(rev);
             }
-            Pursuit::Parked => {
+            Pursuit::Parked(_) => {
                 // new content, or the epoch that unblocks it: it queues like any start, so the
                 // limit holds
                 assert!(self.catch_up.cancel(&doc).is_none());
@@ -1286,7 +1299,7 @@ where
             Pursuit::Running { task, .. } => {
                 self.catch_up.complete(task).expect("a running task");
             }
-            Pursuit::Parked => {
+            Pursuit::Parked(_) => {
                 assert!(self.catch_up.cancel(&doc).is_none());
             }
         }
@@ -1336,10 +1349,11 @@ where
         if status.catching_up {
             return;
         }
+        let blocked = status.blocked.clone();
         self.catch_up.complete(task).expect("a running task");
-        if status.parked {
+        if let Some(blocked) = blocked {
             self.catch_up.park(doc, rev);
-            self.docs_mut(doc).pursuit = Pursuit::Parked;
+            self.docs_mut(doc).pursuit = Pursuit::Parked(blocked);
         } else {
             self.docs_mut(doc).pursuit = Pursuit::None;
         }
