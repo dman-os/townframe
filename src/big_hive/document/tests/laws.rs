@@ -471,9 +471,13 @@ fn law_5_a_dropped_document_that_was_behind_has_a_stale_frontier() {
 #[test]
 fn law_5_a_commit_that_finds_unapplied_content_fetches_it_even_when_blocked() {
     let mut sim = live();
-    sim.remote_write(0, false);
+    // (something readable first: a document that has read nothing parks instead of blocking)
+    sim.remote_write(0, true);
     sim.deliver_all();
     assert!(sim.complete_kind(0, "decrypt", false));
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
     assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
     sim.write(0, WriteKind::Normal);
     assert!(sim.complete_kind(0, "encrypt", false));
@@ -484,12 +488,8 @@ fn law_5_a_commit_that_finds_unapplied_content_fetches_it_even_when_blocked() {
     sim.quiesce();
     // (the new change builds on the one that has no key, so it is not visible either; but the
     // machine has read the tree through it)
-    assert_eq!(sim.live(0), Some(keys(&["l1"])));
-    assert!(
-        sim.describe(0).starts_with("live@3/blocked"),
-        "{}",
-        sim.describe(0)
-    );
+    assert_eq!(sim.live(0), Some(keys(&["l1", "r1"])));
+    assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
 }
 
 #[test]
@@ -659,6 +659,156 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
     };
     assert_eq!(heads, &[changes[0].hash()], "the retracted change is gone");
     assert_eq!(doc.missing(), &blocked[..]);
+}
+
+/// A hydration and a live read that are given the same answer end in the same phase: a document
+/// that read nothing and lacks a key parks (an empty, writable live document could fork the
+/// history), one that read something is live and blocked on the rest, and one that read it all is
+/// live. A parked document then wakes on a learned key (a tree change or an epoch move) the same
+/// way along both paths.
+#[test]
+fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
+    use automerge::ActorId;
+    use automerge::Automerge;
+    use automerge::ROOT;
+    use automerge::transaction::Transactable;
+
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::ContentRef;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Phase;
+    use crate::document::Remote;
+    use crate::document::Start;
+
+    #[derive(Debug, PartialEq)]
+    enum Kind {
+        Parked,
+        Blocked,
+        Ready,
+    }
+    fn kind(doc: &Document<()>) -> Kind {
+        match &doc.phase {
+            Phase::Parked { .. } => Kind::Parked,
+            Phase::Live(live) if matches!(live.remote, Remote::Blocked { .. }) => Kind::Blocked,
+            Phase::Live(_) => Kind::Ready,
+            other => panic!(
+                "not settled: {}",
+                std::mem::discriminant(other).eq(&std::mem::discriminant(&Phase::Cold))
+            ),
+        }
+    }
+
+    let mut author = Automerge::new().with_actor(ActorId::from(vec![9]));
+    let mut tx = author.transaction();
+    tx.put(ROOT, "a", 0_i64).expect("the author writes");
+    tx.commit();
+    let change = author
+        .get_last_local_change()
+        .expect("the change just made");
+    let blocked = vec![ContentRef([1; 32])];
+    let answer = |readable: bool, lacking: bool, rev| Materialized {
+        changes: if readable {
+            vec![change.clone()]
+        } else {
+            vec![]
+        },
+        bundles: vec![],
+        rev,
+        frontier_rev: 0,
+        blocked: if lacking { blocked.clone() } else { vec![] },
+        withheld: false,
+    };
+    let now = web_time::Instant::now();
+    let start = || {
+        Document::<()>::new(
+            Config::default(),
+            Start {
+                generation: 1,
+                actor: ActorId::from(vec![1]),
+                readable: true,
+                heads: true,
+                known_rev: 1,
+                frontier_rev: 0,
+            },
+        )
+    };
+    // a document hydrated from `found`
+    let hydrated = |found: Materialized| {
+        let mut doc = start();
+        let mut out = vec![];
+        doc.opened();
+        doc.flush(now, &mut out);
+        let [Command::Hydrate { call }] = out[..] else {
+            panic!("a handle hydrates: {out:?}");
+        };
+        doc.hydrated(call, Outcome::Done(found));
+        doc
+    };
+    // an empty live document (hydrated from an empty tree) that then reads `found` live
+    let read_live = |found: Materialized| {
+        let mut doc = hydrated(answer(false, false, 1));
+        let mut out = vec![];
+        doc.tree_changed(2);
+        doc.flush(now, &mut out);
+        let Some(Command::Decrypt { call, .. }) = out
+            .iter()
+            .find(|command| matches!(command, Command::Decrypt { .. }))
+        else {
+            panic!("a tree change reads again: {out:?}");
+        };
+        doc.decrypted(*call, Outcome::Done(found));
+        doc
+    };
+
+    for (readable, lacking, expected) in [
+        (false, true, Kind::Parked),
+        (true, true, Kind::Blocked),
+        (true, false, Kind::Ready),
+    ] {
+        let from_hydration = hydrated(answer(readable, lacking, 1));
+        let from_live_read = read_live(answer(readable, lacking, 2));
+        assert_eq!(
+            kind(&from_hydration),
+            expected,
+            "hydrated, readable={readable} lacking={lacking}"
+        );
+        assert_eq!(
+            kind(&from_live_read),
+            expected,
+            "live, readable={readable} lacking={lacking}"
+        );
+        if expected != Kind::Ready {
+            assert_eq!(from_hydration.missing(), &blocked[..]);
+            assert_eq!(from_live_read.missing(), &blocked[..]);
+        }
+    }
+
+    // a parked document wakes on a learned key along both paths: new content (a tree change) or
+    // a keyhive epoch move reads it again
+    for from_live in [false, true] {
+        for by_epoch in [false, true] {
+            let mut doc = if from_live {
+                read_live(answer(false, true, 2))
+            } else {
+                hydrated(answer(false, true, 1))
+            };
+            assert_eq!(kind(&doc), Kind::Parked);
+            if by_epoch {
+                doc.epoch_moved(true);
+            } else {
+                doc.tree_changed(9);
+            }
+            let mut out = vec![];
+            doc.flush(now, &mut out);
+            assert!(
+                matches!(out[..], [Command::Hydrate { .. }]),
+                "live={from_live} epoch={by_epoch}: asked again, not parked: {out:?}"
+            );
+        }
+    }
 }
 
 /// Content that arrives can carry the key of what a document is parked on (a write's envelope
