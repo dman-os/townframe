@@ -255,6 +255,7 @@ impl Rig {
                 max_stale_retries: shape.stale_max,
                 // no hash is a boundary: no change has a fragment (law 13 is the simulation's)
                 depth: |_| Depth(0),
+                plant: None,
             },
             Start {
                 generation: 1,

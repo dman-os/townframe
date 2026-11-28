@@ -323,6 +323,11 @@ enum Input<O, P, L> {
 pub struct HubHandle<O, P, L> {
     inputs: async_channel::Sender<Input<O, P, L>>,
     plans: CoordinatorHandle<O>,
+    /// Test-only routing: a plan of one document goes through the Write coordinator too, which
+    /// is how the equivalence suite (`e2e::write_equiv`) runs the two implementations of the
+    /// write protocol against each other.
+    #[cfg(test)]
+    through_coordinator: bool,
 }
 
 impl<O, P, L> Clone for HubHandle<O, P, L> {
@@ -330,6 +335,8 @@ impl<O, P, L> Clone for HubHandle<O, P, L> {
         Self {
             inputs: self.inputs.clone(),
             plans: self.plans.clone(),
+            #[cfg(test)]
+            through_coordinator: self.through_coordinator,
         }
     }
 }
@@ -478,7 +485,22 @@ impl<O, P, L> HubHandle<O, P, L> {
             ready: Vec::new(),
             touched: BTreeSet::new(),
         };
-        (Self { inputs, plans }, driver.run(receiver, report_inbox))
+        (
+            Self {
+                inputs,
+                plans,
+                #[cfg(test)]
+                through_coordinator: false,
+            },
+            driver.run(receiver, report_inbox),
+        )
+    }
+
+    /// This handle, with a plan of one document going through the Write coordinator as well.
+    #[cfg(test)]
+    pub(crate) fn through_coordinator(mut self) -> Self {
+        self.through_coordinator = true;
+        self
     }
 
     fn send(&self, input: Input<O, P, L>) {
@@ -525,7 +547,11 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// SQLite regardless). The answer is the same either way
     /// ([`PlanError`] names what the Document's [`Rejected`] meant).
     pub async fn submit(&self, mut writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
-        if writes.len() == 1 {
+        #[cfg(test)]
+        let delegate = writes.len() == 1 && !self.through_coordinator;
+        #[cfg(not(test))]
+        let delegate = writes.len() == 1;
+        if delegate {
             let (doc, work) = writes.pop().expect("one write");
             let held = self.open(doc).await?;
             let document = held.document();
