@@ -620,30 +620,55 @@ async fn old_content_alone_after_its_key_was_learned_is_answered_alike() {
     assert_eq!(said[7], Said::Opened(vec![None]), "after a reload too");
 }
 
-/// A descendant opens only what it names: with no descendant in the batch the old content is
-/// closed, and the descendant opening alone teaches the node nothing about it (a write on the old
-/// content is refused: its key is not held).
+/// With no descendant the node ever read, content under an epoch it cannot derive stays closed,
+/// and a write on it is refused: its key is not held.
 ///
-/// GAP4 (docs/scratch/big-hive-known-problems.md, P4): content written in an epoch the node's
-/// invitation did not cover cannot be opened without a descendant that names it, until the causal
-/// checkpoint on the write path is built. The closed answer below is what is expected today; once
-/// GAP4 is closed it becomes `Some(true)`.
+/// GAP4 (docs/scratch/big-hive-known-problems.md, P4): such content cannot be opened without a
+/// descendant that names it, until the causal checkpoint on the write path is built. The closed
+/// answer below is what is expected today; once GAP4 is closed it becomes `Some(true)`.
 #[tokio::test(flavor = "current_thread")]
-async fn without_a_descendant_the_old_content_stays_closed_and_unlearned() {
+async fn without_any_descendant_the_old_content_stays_closed_and_unlearned() {
+    let said = both(&[
+        Fo::WriteConcurrent,
+        Fo::Grant,
+        write(&[0]),
+        Fo::Deliver,
+        decrypt(&[0]),
+        prepare(&[0]),
+    ])
+    .await;
+    // GAP4-pending: Some(true) once the causal checkpoint is built
+    assert_eq!(said[4], Said::Opened(vec![None]));
+    assert_eq!(said[5], Said::Prepared(false));
+}
+
+/// A descendant read in an earlier batch opens its ancestor when the ancestor arrives in a later
+/// batch (the listing it carried is remembered), and the key is then held for a write. The
+/// listing is spent by opening: asked alone again, the content is closed again (both answer
+/// alike).
+#[tokio::test(flavor = "current_thread")]
+async fn a_descendant_read_earlier_opens_its_ancestor_when_that_arrives_later() {
     let said = both(&[
         Fo::WriteConcurrent,
         Fo::Grant,
         write(&[0]),
         Fo::Deliver,
         decrypt(&[1]),
+        prepare(&[0]),
         decrypt(&[0]),
         prepare(&[0]),
+        decrypt(&[0]),
     ])
     .await;
     assert_eq!(said[4], Said::Opened(vec![Some(true)]));
-    // GAP4-pending: Some(true) once the causal checkpoint is built
-    assert_eq!(said[5], Said::Opened(vec![None]));
-    assert_eq!(said[6], Said::Prepared(false));
+    assert_eq!(said[5], Said::Prepared(false), "not arrived, no key yet");
+    assert_eq!(
+        said[6],
+        Said::Opened(vec![Some(true)]),
+        "the listing opens it"
+    );
+    assert_eq!(said[7], Said::Prepared(true));
+    assert_eq!(said[8], Said::Opened(vec![None]), "the listing is spent");
 }
 
 /// Several closed items open through the one descendant that names them all, in any of the six
