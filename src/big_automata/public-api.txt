@@ -11,6 +11,7 @@ impl Clone for big_automata::sync::rpc::in_process::InProcessClient < S , T >
 impl Copy for big_automata::fingerprint::Fingerprint < T >
 impl Default for big_automata::kit::calls::Aborts < Id >
 impl Default for big_automata::kit::calls::Pool < F >
+impl Default for big_automata::kit::calls::turn::OneTurn
 impl Default for big_automata::kit::scheduler::Scheduler < Seed >
 impl Default for big_automata::kit::scheduler::keyed::KeyedScheduler < Key , Seed >
 impl Default for big_automata::kit::watermark::CursorSlotState < Key >
@@ -187,10 +188,14 @@ pub impl big_automata::kit::calls::Aborts < Id >::fn finish (& mut self , id : &
 pub impl big_automata::kit::calls::Aborts < Id >::fn is_empty (& self) -> bool
 pub impl big_automata::kit::calls::Aborts < Id >::fn len (& self) -> usize
 pub impl big_automata::kit::calls::Aborts < Id >::fn track < F : Future > (& mut self , id : Id , call : F , cancelled : F :: Output ,) -> impl Future < Output = F :: Output > + use < Id , F >
+pub impl big_automata::kit::calls::Pool < F >::async fn drive < T > (& mut self , work : impl Future < Output = T >) -> (T , Vec < F :: Output >)
 pub impl big_automata::kit::calls::Pool < F >::async fn next (& mut self) -> F :: Output
 pub impl big_automata::kit::calls::Pool < F >::async fn wait < I , X > (& mut self , inputs : & async_channel :: Receiver < I > , extra : impl Future < Output = X > , now : Instant , due : Option < Instant > ,) -> Event < I , F :: Output , X >
 pub impl big_automata::kit::calls::Pool < F >::fn clear (& mut self)
 pub impl big_automata::kit::calls::Pool < F >::fn extend (& mut self , calls : impl IntoIterator < Item = F >)
+pub impl big_automata::kit::calls::turn::OneTurn::async fn hold < T > (& self , polls : usize , work : impl Future < Output = T >) -> T
+pub impl big_automata::kit::calls::turn::OneTurn::async fn take < T > (& self , work : impl Future < Output = T >) -> T
+pub impl big_automata::kit::calls::turn::OneTurn::fn is_held (& self) -> bool
 pub impl big_automata::kit::scheduler::Scheduler < Seed >::fn complete (& mut self , id : TaskId) -> Option < Retry >
 pub impl big_automata::kit::scheduler::Scheduler < Seed >::fn counts (& self) -> SchedulerCounts
 pub impl big_automata::kit::scheduler::Scheduler < Seed >::fn drain_spawn_queue (& mut self) -> std :: vec :: Drain < '_ , TaskSeed < Seed > >
@@ -383,6 +388,7 @@ pub mod big_automata::durable_outbox::driver
 pub mod big_automata::fingerprint
 pub mod big_automata::kit
 pub mod big_automata::kit::calls
+pub mod big_automata::kit::calls::turn
 pub mod big_automata::kit::scheduler
 pub mod big_automata::kit::scheduler::keyed
 pub mod big_automata::kit::watermark
@@ -425,6 +431,7 @@ pub struct big_automata::fingerprint::Fingerprint< T >  {  }
 pub struct big_automata::fingerprint::FingerprintSeed  {  }
 pub struct big_automata::kit::calls::Aborts< Id >  {  }
 pub struct big_automata::kit::calls::Pool< F >  {  }
+pub struct big_automata::kit::calls::turn::OneTurn  {  }
 pub struct big_automata::kit::scheduler::SchedulerCounts  { live: usize, delayed: usize, spawn_queue: usize, stop_queue: usize }
 pub struct big_automata::kit::scheduler::Stopped  { retry: Retry, running: bool }
 pub struct big_automata::kit::scheduler::keyed::KeyedScheduler< Key , Seed >  {  }
