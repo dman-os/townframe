@@ -863,22 +863,39 @@ where
         report_inbox: async_channel::Receiver<(DocId, u64, super::Report)>,
     ) {
         let mut calls = Pool::default();
+        // Outcomes of calls that ended while the loop awaited a read inline, to be fed after its
+        // next flush (see `Pool::drive`).
+        let mut ended = Vec::new();
         loop {
             // serving a demand can undemand (the caller left), which owes commands again
             loop {
-                calls.extend(self.flush().await);
-                if !self.serve() {
+                let (issued, done) = calls.drive(self.flush()).await;
+                calls.extend(issued);
+                ended.extend(done);
+                let fed = !ended.is_empty();
+                for done in ended.drain(..) {
+                    self.feed_done((self.clock)(), done);
+                }
+                if !self.serve() && !fed {
                     break;
                 }
             }
-            self.settle_ready().await;
+            let ((), done) = calls.drive(self.settle_ready()).await;
+            if !done.is_empty() {
+                // the machine owes its flush before it hears of them
+                ended = done;
+                continue;
+            }
             let now = (self.clock)();
             match calls
                 .wait(&inputs, report_inbox.recv(), now, self.hub.next_due())
                 .await
             {
                 Event::Done(done) => self.feed_done(now, done),
-                Event::Input(Some(input)) => self.input(input).await,
+                Event::Input(Some(input)) => {
+                    let ((), done) = calls.drive(self.input(input)).await;
+                    ended = done;
+                }
                 Event::Input(None) => break,
                 Event::Extra(report) => {
                     let (doc, generation, report) = report.expect("the loop holds a sender");
