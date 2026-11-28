@@ -1,6 +1,7 @@
 //! [`HiveSync`]: the wants table over the hive's part store, and the two backends built on it.
 //! The mechanism is in the [module docs](super).
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -112,18 +113,33 @@ pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str
     ))
 }
 
-/// The identity naming every head either of two identities ([`identity_of`]) names.
-fn union_heads(a: &ByteKey, b: &ByteKey) -> ByteKey {
-    let heads = |key: &'_ ByteKey| {
-        std::str::from_utf8(key.as_bytes())
-            .expect("an identity is utf-8")
-            .split(',')
-            .filter(|head| !head.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    let union: BTreeSet<String> = heads(a).into_iter().chain(heads(b)).collect();
-    ByteKey::new(union.into_iter().collect::<Vec<_>>().join(",").as_bytes())
+/// A want's identity as the hive records it: each advertising peer with the heads **it**
+/// advertised, `peer=heads;peer=heads` (heads as [`identity_of`] makes them, the peers sorted).
+/// Heads are not a content identity: two peers advertising different heads of one tree (a writer
+/// and a relay behind it, or a peer that was revoked and holds what it held then) do not obsolete
+/// each other, so the want names what each present provider advertised, and dropping a provider
+/// takes its heads with it.
+fn compose(heads: &BTreeMap<String, String>) -> ByteKey {
+    let entries: Vec<String> = heads
+        .iter()
+        .map(|(peer, heads)| format!("{peer}={heads}"))
+        .collect();
+    ByteKey::new(entries.join(";").as_bytes())
+}
+
+/// The per-peer heads of a want's identity, see [`compose`].
+fn parse(identity: &ByteKey) -> BTreeMap<String, String> {
+    std::str::from_utf8(identity.as_bytes())
+        .expect("an identity is utf-8")
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (peer, heads) = entry
+                .split_once('=')
+                .expect("an identity entry is peer=heads");
+            (peer.to_owned(), heads.to_owned())
+        })
+        .collect()
 }
 
 impl<D, P, N> HiveSync<D, P, N>
@@ -181,10 +197,9 @@ where
     /// Whether the local tree already holds the heads a want's `identity` names (see
     /// [`identity_of`]): an advert of heads we hold has nothing to fetch, and a fetch is not done
     /// until we hold them.
-    async fn holds(&self, names: &DocNames, identity: &ByteKey) -> bool {
-        let identity = std::str::from_utf8(identity.as_bytes()).expect("an identity is utf-8");
-        let heads: Vec<CommitId> = identity
-            .split(',')
+    async fn holds<'a>(&self, names: &DocNames, heads: impl Iterator<Item = &'a str>) -> bool {
+        let heads: Vec<CommitId> = heads
+            .flat_map(|heads| heads.split(','))
             .filter(|head| !head.is_empty())
             .map(|head| {
                 let mut bytes = [0u8; 32];
@@ -233,8 +248,10 @@ where
                 // pull that served less (its tree lagged its advert) is a failed fetch, retried
                 // after a backoff, never a landing that drops the want and with it the only
                 // record that the heads exist.
+                let advertised = parse(&job.identity);
                 eyre::ensure!(
-                    self.holds(&names, &job.identity).await,
+                    self.holds(&names, advertised.values().map(String::as_str))
+                        .await,
                     "{} advertised heads of {} that its pull did not bring",
                     job.provider,
                     job.obj
@@ -256,12 +273,35 @@ where
     async fn refuse(&self, obj: &ObjKey, version: Version, provider: &PeerKey) -> Res<bool> {
         let inner = &self.inner;
         let mut tx = inner.parts.begin().await?;
-        let dropped = inner
-            .wants
-            .drop_provider(&mut tx, obj, version, provider)
-            .await?;
+        let Some(old) = inner.wants.get(&mut tx, obj).await? else {
+            return Ok(false);
+        };
+        if old.version != version || !old.providers.contains(provider) {
+            return Ok(false);
+        }
+        // The provider's heads go with it: a want that still named heads only the refused
+        // provider had could never land from the others. That is a new identity, so a new
+        // version (no fetch of the object is running: the refused one has just ended), and the
+        // last provider's drop is a withdrawal as before.
+        let mut heads = parse(&old.identity);
+        heads.remove(&provider.to_string());
+        if heads.is_empty() {
+            inner
+                .wants
+                .drop_provider(&mut tx, obj, version, provider)
+                .await?;
+        } else {
+            let identity = compose(&heads);
+            for remaining in old.providers.iter().filter(|peer| *peer != provider) {
+                let advert = Advert::new(remaining.clone(), old.priority, identity.clone());
+                inner
+                    .wants
+                    .record(&mut tx, obj, advert, (inner.now_ms)())
+                    .await?;
+            }
+        }
         tx.commit().await?;
-        Ok(dropped)
+        Ok(true)
     }
 
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
@@ -326,7 +366,13 @@ where
         // cancel the fetch of) a want of another peer whose heads we do not hold yet: a relay
         // echoing what it learned from us must not supersede a writer's advert. (A notification
         // with no heads names nothing we could hold: it is always a pull.)
-        if !identity.as_bytes().is_empty() && self.sync.holds(&names, &identity).await {
+        let heads = String::from_utf8(identity.as_bytes().to_vec()).expect("heads are hex");
+        if !heads.is_empty()
+            && self
+                .sync
+                .holds(&names, std::iter::once(heads.as_str()))
+                .await
+        {
             return Ok(Settle::Done);
         }
         // Every notification is a want, whether or not our own keyhive has made us a member yet:
@@ -336,40 +382,35 @@ where
         // read costs disk only (no Document starts on an unreadable one).
         let now_ms = (inner.now_ms)();
         let mut tx = inner.parts.begin().await?;
-        // Heads are not a content identity: two peers advertising different heads of one tree
-        // (a writer and a relay that is behind it, or a peer that was revoked and holds what it
-        // held then) do not obsolete each other, and the outbox's law 2 would have the later
-        // advert replace the earlier provider with itself alone. If that later provider cannot
-        // serve us, the want is stuck on it and the earlier provider, who has everything, is
-        // never asked. So an advert at other heads than a want that others advertised joins the
-        // want: the heads union and so do the providers. A want only its own advertiser holds is
-        // replaced as before, so a writer's superseded heads do not pile up.
-        match inner.wants.get(&mut tx, &job.obj).await? {
-            Some(old)
-                if old.identity != identity && old.providers.iter().any(|p| *p != self.peer) =>
-            {
-                let merged = union_heads(&old.identity, &identity);
-                for provider in old.providers {
-                    let advert = Advert::new(provider, old.priority, merged.clone());
-                    inner
-                        .wants
-                        .record(&mut tx, &job.obj, advert, now_ms)
-                        .await?;
-                }
-                let advert = Advert::new(self.peer.clone(), old.priority, merged);
-                inner
-                    .wants
-                    .record(&mut tx, &job.obj, advert, now_ms)
-                    .await?;
-            }
-            _ => {
-                let advert = Advert::new(self.peer.clone(), 0, identity);
-                inner
-                    .wants
-                    .record(&mut tx, &job.obj, advert, now_ms)
-                    .await?;
-            }
+        // The advert joins the want under its own entry (see [`compose`]) instead of replacing
+        // the others', which outbox law 2 would do for any change of identity: the later
+        // provider would be the want's only one, and if it cannot serve us the earlier one, who
+        // has everything, is never asked. The advertiser's own earlier heads are replaced, so a
+        // writer's superseded heads do not pile up. Every present provider is re-recorded under
+        // the composed identity: the first record of a changed identity supersedes the row (a
+        // new version), the rest union into it, and an unchanged identity writes nothing.
+        let old = inner.wants.get(&mut tx, &job.obj).await?;
+        let mut advertised = old
+            .as_ref()
+            .map(|old| parse(&old.identity))
+            .unwrap_or_default();
+        advertised.insert(self.peer.to_string(), heads);
+        let composed = compose(&advertised);
+        let (priority, others) = old
+            .map(|old| (old.priority, old.providers))
+            .unwrap_or_default();
+        for provider in others.into_iter().filter(|peer| *peer != self.peer) {
+            let advert = Advert::new(provider, priority, composed.clone());
+            inner
+                .wants
+                .record(&mut tx, &job.obj, advert, now_ms)
+                .await?;
         }
+        let advert = Advert::new(self.peer.clone(), priority, composed);
+        inner
+            .wants
+            .record(&mut tx, &job.obj, advert, now_ms)
+            .await?;
         tx.commit().await?;
         Ok(Settle::Done)
     }

@@ -657,19 +657,12 @@ async fn an_advert_of_heads_we_hold_does_not_supersede_a_want_we_do_not() {
     );
 }
 
-/// Heads are not a content identity. A provider that is behind (or that cannot serve us: here
-/// it refuses B) advertising after the one that holds everything replaced it in the want, and
-/// when it refused, the want went with it and B never pulled from the provider that could serve
-/// (offline transfer, stress seeds 4, 5, 8: a node behind a carrier ended with nothing). The
-/// advert joins the want instead. Missed before because the existing two-peer tests advertise
-/// from one provider at a time, and the stress is the first run where a node meets a stale
-/// peer and a current one in the same connect.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_advert_at_other_heads_from_a_peer_that_cannot_serve_does_not_replace_the_one_that_can()
-{
+/// A holds `[0, 1, 2]` and S advertises `s_chain` to B after A did; S refuses B (its Keyline
+/// has never heard of B), so it is dropped from the want. B must end holding A's tree with the
+/// want landed from A.
+async fn a_peer_that_cannot_serve_advertises_after_the_one_that_can(s_chain: &[u8]) {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
-    // S has a tree that is behind A's and refuses B (its Keyline has never heard of B)
     let s = Hive::open(dir.path().join("s.sqlite"), 3).await;
     for doc in DOCS {
         s.grant(doc, 3, POWER).await;
@@ -677,7 +670,7 @@ async fn an_advert_at_other_heads_from_a_peer_that_cannot_serve_does_not_replace
     Hive::dial(&b, &s).await;
     b.member_added(1).await;
     a.publish(1, &[0, 1, 2], &b.key).await;
-    s.publish(1, &[0], &b.key).await;
+    s.publish(1, s_chain, &b.key).await;
 
     // no pull is served until both adverts are in
     b.probe.fail_next.store(usize::MAX, Ordering::SeqCst);
@@ -693,14 +686,47 @@ async fn an_advert_at_other_heads_from_a_peer_that_cannot_serve_does_not_replace
             .any(|(peer, _)| *peer == s.key)
     })
     .await;
+    let a_pulls = || {
+        b.probe
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(peer, _)| *peer == a.key)
+            .count()
+    };
+    let before = a_pulls();
     b.probe.fail_next.store(0, Ordering::SeqCst);
 
-    b.until(async || b.wants().await == 0).await;
+    // landed, or (the wedge) A was pulled over and over after the failures were lifted
+    b.until(async || b.wants().await == 0 || a_pulls() > before + 3)
+        .await;
+    assert!(b.heads(1).await.is_superset(&a.heads(1).await));
     assert_eq!(
-        b.heads(1).await,
-        a.heads(1).await,
-        "S refused and was dropped; A, who holds everything, was still a provider of the want"
+        b.wants().await,
+        0,
+        "the want must land from A once S is dropped"
     );
+}
+
+/// Heads are not a content identity. A provider that is behind (or that cannot serve us: here
+/// it refuses B) advertising after the one that holds everything replaced it in the want, and
+/// when it refused, the want went with it and B never pulled from the provider that could serve
+/// (offline transfer, stress seeds 4, 5, 8: a node behind a carrier ended with nothing). The
+/// advert joins the want instead. Missed before because the existing two-peer tests advertise
+/// from one provider at a time, and the stress is the first run where a node meets a stale
+/// peer and a current one in the same connect. Here S is stale: its head is in A's history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_peer_that_cannot_serve_does_not_replace_the_one_that_can() {
+    a_peer_that_cannot_serve_advertises_after_the_one_that_can(&[0]).await;
+}
+
+/// The heads a want names are those of its present providers. S has heads A does not (a
+/// divergent branch) and refuses B: once S is dropped, its heads go with it, or the want would
+/// name heads no remaining provider can serve and never land.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_provider_takes_its_heads_out_of_the_want() {
+    a_peer_that_cannot_serve_advertises_after_the_one_that_can(&[7]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -845,7 +871,7 @@ async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_re
     let job = Job {
         obj: doc_obj(1),
         version: 1,
-        identity: big_automata::ByteKey::new(b"x"),
+        identity: big_automata::ByteKey::new(b""),
         provider: PeerKey::new(&[1; 32]),
     };
     assert!(
