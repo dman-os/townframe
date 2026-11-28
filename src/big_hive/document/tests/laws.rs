@@ -511,6 +511,29 @@ fn law_6_parked_means_blocked() {
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
 }
 
+/// A read that waits on a parked document is the read of a handle, and a handle that is dropped
+/// has nobody left to answer (its caller gave up, which is how a handle gets dropped while a
+/// read waits). The read is let go with the handle: kept, it would make the parked document
+/// unevictable until some key arrived, and a draining hub waits for that for good.
+#[test]
+fn law_7_a_read_waiting_on_a_parked_document_does_not_outlive_its_handle() {
+    let mut sim = Sim::new(1, None);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).starts_with("parked"), "{}", sim.describe(0));
+    sim.read(0);
+    assert_eq!(sim.unanswered(), 1, "the read waits for keys");
+    sim.drop_handle(0, 0);
+    assert_eq!(
+        sim.unanswered(),
+        0,
+        "the read of a dropped handle is refused (the rig checks it is StaleHandle)"
+    );
+    assert!(sim.evictable(0), "{}", sim.describe(0));
+}
+
 #[test]
 fn law_7_eviction() {
     let mut sim = Sim::new(1, None);
