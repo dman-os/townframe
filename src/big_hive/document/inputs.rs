@@ -194,6 +194,20 @@ impl<O> Document<O> {
         }
     }
 
+    /// Whether the document is in the node's heads scope now ([`crate::scope`]). Out of it the
+    /// machine owes no frontier: it hydrates for nobody's heads, starts no publication and puts
+    /// no frontier row in a commit. A publication already out is not recalled (the executor
+    /// refuses a row for a document out of the scope, and the Hub retracts what had landed). In
+    /// it again, a frontier that is behind is brought up to date as for any document.
+    pub fn heads_moved(&mut self, publishes: bool) {
+        if publishes && !self.publishes {
+            // a publication the store refused while the document was out of the scope backed the
+            // machine off; being in it again is a new situation
+            self.retry = Retry::default();
+        }
+        self.publishes = publishes;
+    }
+
     fn cancel_reading(&mut self) {
         let call = match &mut self.phase {
             Phase::Hydrating { call } => {

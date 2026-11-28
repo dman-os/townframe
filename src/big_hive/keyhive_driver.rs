@@ -379,6 +379,11 @@ pub struct Config {
     /// closed (it opens again, from the rows, when it is next asked for). Nothing is closed that
     /// has a call, a preparation or a locked operation out.
     pub idle: Duration,
+    /// Which group parts' documents publish heads ([`crate::scope`]): a document's frontier
+    /// object is made a member of the frontier-scope parts of the group parts the scope admits
+    /// only, as the executor does when it publishes one. The membership of the tree object in
+    /// the group parts, which is what peers are served, is not narrowed by it.
+    pub heads: crate::scope::ScopeWatch,
 }
 
 impl Default for Config {
@@ -387,6 +392,7 @@ impl Default for Config {
             boundary: crate::keyhive_boundary::Config::default(),
             event_memory: 4096,
             idle: Duration::from_secs(300),
+            heads: crate::scope::ScopeWatch::default(),
         }
     }
 }
@@ -553,6 +559,7 @@ impl Handle {
             make_rng,
             partitions,
             config.event_memory,
+            config.heads,
         );
         Self::attach(config.boundary, config.idle, clock, Arc::new(hive))
     }

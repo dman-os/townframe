@@ -49,6 +49,7 @@ fn stale(doc: DocId, rev: Rev) -> FeedRow {
         rev,
         frontier_rev: 0,
         readable: true,
+        heads: true,
     }
 }
 
@@ -176,12 +177,14 @@ fn law_3_a_stale_readable_document_is_started_and_caught_up() {
         rev: 6,
         frontier_rev: 6,
         readable: true,
+        heads: true,
     });
     h.feed(FeedRow {
         doc: 3,
         rev: 7,
         frontier_rev: 0,
         readable: false,
+        heads: true,
     });
     h.feed_complete(7);
     assert_eq!(
@@ -229,6 +232,7 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
     h.epoch_moved(EpochMove {
         doc: 1,
         readable: true,
+        heads: true,
         tree_rev: 5,
         frontier_rev: 0,
     });
@@ -239,8 +243,79 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
     h.epoch_moved(EpochMove {
         doc: 1,
         readable: false,
+        heads: true,
         tree_rev: 5,
         frontier_rev: 0,
+    });
+    assert_eq!(h.doc(1).catch, None);
+}
+
+#[test]
+fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_moving_starts_or_stops_it()
+ {
+    let now = Instant::now();
+    let mut h = hub();
+    // stale and readable, but out of the scope: nothing is started and nothing is owed
+    h.feed(FeedRow {
+        doc: 1,
+        rev: 3,
+        frontier_rev: 0,
+        readable: true,
+        heads: false,
+    });
+    assert!(starts(&flush(&mut h, now)).is_empty());
+    assert_eq!(h.doc(1).catch, None);
+    assert_eq!(h.catching_up(), 0);
+
+    // the scope widens to take it in: it is stale, so it is caught up
+    h.epoch_moved(EpochMove {
+        doc: 1,
+        readable: true,
+        heads: true,
+        tree_rev: 3,
+        frontier_rev: 0,
+    });
+    let out = flush(&mut h, now);
+    let [(1, generation)] = starts(&out)[..] else {
+        panic!("the document that entered the scope starts: {out:?}")
+    };
+    assert_eq!(h.doc(1).catch, Some(Catch::Running));
+
+    // the scope narrows again: the pursuit ends and the running Document is told
+    h.epoch_moved(EpochMove {
+        doc: 1,
+        readable: true,
+        heads: false,
+        tree_rev: 3,
+        frontier_rev: 0,
+    });
+    assert_eq!(h.doc(1).catch, None);
+    assert_eq!(h.catching_up(), 0);
+    let told: Vec<_> = flush(&mut h, now)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::ToDocument {
+                doc: 1,
+                generation: g,
+                input: ToDoc::Notice(notice),
+            } if g == generation => notice.heads,
+            _ => None,
+        })
+        .collect();
+    // (the first move reached no running Document: the one it started reads the catalog itself)
+    assert_eq!(
+        told,
+        vec![false],
+        "the running Document is told it left the scope"
+    );
+
+    // a later row of the document, still out of the scope, owes it nothing either
+    h.feed(FeedRow {
+        doc: 1,
+        rev: 4,
+        frontier_rev: 0,
+        readable: true,
+        heads: false,
     });
     assert_eq!(h.doc(1).catch, None);
 }
@@ -253,6 +328,7 @@ fn law_5_a_keyhive_epoch_starts_nothing() {
     h.epoch_moved(EpochMove {
         doc: 1,
         readable: true,
+        heads: true,
         tree_rev: 5,
         frontier_rev: 5,
     });
@@ -270,6 +346,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         rev: 2,
         frontier_rev: 2,
         readable: true,
+        heads: true,
     });
     let out = flush(&mut h, now);
     assert!(
@@ -287,6 +364,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         rev: 3,
         frontier_rev: 3,
         readable: true,
+        heads: true,
     });
     assert!(flush(&mut h, now).is_empty());
     h.feed(FeedRow {
@@ -294,6 +372,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
         rev: 3,
         frontier_rev: 3,
         readable: true,
+        heads: true,
     });
     h.feed_complete(3);
     assert_eq!(flush(&mut h, now), vec![Command::SaveCursor { rev: 3 }]);
@@ -338,6 +417,7 @@ fn law_8_notices_coalesce_inside_the_window() {
         vec![Notice {
             tree: Some(3),
             readable: None,
+            heads: None,
             acquired: 1,
             released: 0,
         }]
