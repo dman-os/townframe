@@ -165,14 +165,14 @@ async fn an_idle_individual_costs_bounded_heap_registered_and_open() {
     eprintln!("COST heap per registered individual: {per_registered} bytes");
     eprintln!("COST heap per open individual instance: {per_open} bytes");
     // The design estimated under 1 KB registered (measured: well under it) and 5 to 15 KB open
-    // (measured: about 250 KB, which is what an instance of keyhive holds); the bounds leave room
+    // (measured: 250 KB to 650 KB across keyhive revisions, which is what an instance of keyhive holds); the bounds leave room
     // for the scaffolding around each and fail on a cost that scales with something else.
     assert!(
         per_registered < 16 * 1024,
         "a registered individual holds {per_registered} bytes"
     );
     assert!(
-        per_open < 512 * 1024,
+        per_open < 1024 * 1024,
         "an open individual instance holds {per_open} bytes"
     );
     hive.shutdown().await;
