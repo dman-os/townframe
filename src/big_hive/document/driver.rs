@@ -288,12 +288,12 @@ impl<O> DocumentHandle<O> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Open(reply));
         let handle = answer.await.expect("the loop answers every request");
-        tracing::info!(?handle, caller = %std::backtrace::Backtrace::force_capture(), "INSTR handle opened");
+        tracing::debug!(?handle, "INSTR handle opened");
         handle
     }
 
     pub fn close(&self, handle: Handle) {
-        tracing::info!(?handle, "INSTR handle closed");
+        tracing::debug!(?handle, "INSTR handle closed");
         self.send(Input::Close(handle));
     }
 

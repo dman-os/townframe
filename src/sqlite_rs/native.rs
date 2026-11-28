@@ -364,7 +364,7 @@ fn instr_holders_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("INSTR_SQL_HOLDERS").is_some())
 }
 
-fn instr_hold_writer(path: &std::path::Path) -> Option<u64> {
+fn instr_hold_writer(write: bool, path: &std::path::Path) -> Option<u64> {
     // INSTR
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // INSTR
     if !instr_holders_enabled() {
@@ -375,7 +375,14 @@ fn instr_hold_writer(path: &std::path::Path) -> Option<u64> {
     INSTR_WRITERS
         .lock()
         .expect(ERROR_MUTEX)
-        .insert(id, (path.to_owned(), Instant::now(), trace));
+        .insert(
+            id,
+            (
+                path.join(if write { "[write]" } else { "[read]" }),
+                Instant::now(),
+                trace,
+            ),
+        );
     Some(id)
 }
 
@@ -676,11 +683,7 @@ impl Database {
             _permit: permit,
             db: Arc::clone(&self.inner),
             write,
-            holder: if write {
-                instr_hold_writer(&self.inner.path) // INSTR
-            } else {
-                None
-            },
+            holder: instr_hold_writer(write, &self.inner.path), // INSTR
         };
         let slot = if write {
             self.inner.writer.lock().expect(ERROR_MUTEX).take()
