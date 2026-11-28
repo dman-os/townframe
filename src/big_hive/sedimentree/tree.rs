@@ -168,8 +168,14 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             .map(|mut tree| tree.heads(&self.shared.depth)))
     }
 
-    /// Whether every one of `heads` is a commit tree `id` stores or the head of a fragment it
-    /// stores: one indexed lookup of the primary keys per head, in one snapshot, never the tree.
+    /// Whether the tree `id` holds every one of `heads`: each is a loose commit it stores, the
+    /// head of a covering fragment it stores, or a commit a covering fragment absorbed
+    /// (`Stored::absorbs`). A commit that is only referred to (a parent, a fragment's boundary)
+    /// is not held, and neither is anything under a fragment that does not cover.
+    ///
+    /// One indexed lookup of the primary keys per head, in one snapshot; the fragments are read
+    /// only for a head the lookups did not find, which is a head that was folded into a fragment
+    /// or one that is missing.
     pub async fn holds_heads(
         &self,
         id: SedimentreeId,
@@ -177,14 +183,19 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     ) -> Result<bool, Error> {
         let tx = self.db.begin_read().await?;
         let held = async {
+            let mut unfound = Vec::new();
             for head in heads {
                 if !queries::holds_head(&tx, id.as_bytes().to_vec(), head.as_bytes().to_vec())
                     .await?
                 {
-                    return Ok::<_, Error>(false);
+                    unfound.push(*head);
                 }
             }
-            Ok(true)
+            if unfound.is_empty() {
+                return Ok::<_, Error>(true);
+            }
+            let stored = Stored::read(&tx, id.as_bytes()).await?;
+            Ok(unfound.into_iter().all(|head| stored.absorbs(head)))
         }
         .await;
         D::end_read(tx).await?;

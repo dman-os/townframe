@@ -301,6 +301,20 @@ pub(super) struct Stored {
 }
 
 impl Stored {
+    /// Whether a **covering** fragment of these rows spans `head`: it is the fragment's head or
+    /// one of its checkpoints, the commits the fragment absorbed. A boundary is the fragment's
+    /// dependency, not part of it, and a fragment that does not cover (see law 1) absorbed
+    /// nothing.
+    pub(super) fn absorbs(&self, head: CommitId) -> bool {
+        self.fragments.iter().any(|held| {
+            held.covers
+                && (held.payload.head() == head
+                    || held.payload.checkpoints().contains(
+                        &sedimentree_core::fragment::checkpoint::Checkpoint::new(head),
+                    ))
+        })
+    }
+
     pub(super) async fn read(
         tx: &impl sqlite_rs::QueryExecutor,
         tree_id: &[u8],

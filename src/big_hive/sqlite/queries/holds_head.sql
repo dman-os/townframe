@@ -11,4 +11,5 @@ SELECT EXISTS ( SELECT 1
                   FROM sedimentree_fragments
                  WHERE tree_id = :tree_id
                    AND fragment_head = :head
+                   AND covers = 1
               ) AS held
