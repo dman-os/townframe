@@ -42,6 +42,9 @@ mod write_api;
 mod write_equiv;
 mod writes;
 
+pub(crate) use real::Watched;
+pub(crate) use real::commit_remote;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -919,102 +922,6 @@ impl Cipher for FakeCipher {
     }
 }
 
-/// A [`Cipher`] that remembers what it was asked, whichever cipher answers: the real keyhive
-/// driver or the [`FakeCipher`]. Derefs to the cipher it wraps, so a test reaches the fake's
-/// controls through it.
-pub(crate) struct Watched<C> {
-    pub inner: C,
-    /// `(document, token)` of every preparation, in order.
-    pub prepared: Mutex<Vec<(DocId, u64)>>,
-    /// `(token, applied)` of every settlement, in order.
-    pub settled: Mutex<Vec<(u64, bool)>>,
-    /// How many commits each decryption was asked to open.
-    pub opened: Mutex<Vec<(DocId, usize)>>,
-    /// Every [`Plain`] a preparation was handed, in order: what the cipher was told to name as
-    /// predecessors.
-    pub plains: Mutex<Vec<(DocId, Plain)>>,
-}
-
-impl<C> Watched<C> {
-    pub(crate) fn new(inner: C) -> Self {
-        Self {
-            inner,
-            prepared: Mutex::default(),
-            settled: Mutex::default(),
-            opened: Mutex::default(),
-            plains: Mutex::default(),
-        }
-    }
-
-    /// Every encryption was settled, exactly once.
-    pub(crate) fn assert_settled(&self) {
-        let prepared: BTreeSet<_> = self
-            .prepared
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(_, token)| *token)
-            .collect();
-        let settled: Vec<_> = self
-            .settled
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(token, _)| *token)
-            .collect();
-        assert_eq!(
-            settled.iter().copied().collect::<BTreeSet<_>>(),
-            prepared,
-            "every encryption is settled"
-        );
-        assert_eq!(
-            settled.len(),
-            prepared.len(),
-            "and exactly once: {settled:?}"
-        );
-    }
-
-    pub(crate) fn encryptions_of(&self, doc: DocId) -> usize {
-        self.prepared
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(d, _)| *d == doc)
-            .count()
-    }
-}
-
-impl<C> std::ops::Deref for Watched<C> {
-    type Target = C;
-
-    fn deref(&self) -> &C {
-        &self.inner
-    }
-}
-
-impl<C: Cipher> Cipher for Watched<C> {
-    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
-        let asked = plains.clone();
-        let prepared = self.inner.prepare_encrypt(doc, plains).await?;
-        self.prepared.lock().unwrap().push((doc, prepared.token));
-        self.plains
-            .lock()
-            .unwrap()
-            .extend(asked.into_iter().map(|plain| (doc, plain)));
-        Ok(prepared)
-    }
-
-    fn settle(&self, token: u64, applied: bool) {
-        self.inner.settle(token, applied);
-        self.settled.lock().unwrap().push((token, applied));
-    }
-
-    async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
-        self.opened.lock().unwrap().push((doc, sealed.len()));
-        self.inner.decrypt(doc, sealed).await
-    }
-}
-
 /// The running Document loops, as the coordinator reaches them and the Hub stand-in answers them.
 #[derive(Default)]
 pub(crate) struct Registry {
@@ -1057,42 +964,6 @@ pub(crate) struct World<C = Watched<FakeCipher>> {
     generation: u64,
     /// The real keyhive under the hive, when the test runs on it.
     keyhive: Option<real::Keyhive>,
-}
-
-/// A change another node made on a document of its own, encrypted by `cipher` and committed to
-/// this hive's tree for `doc` through `backend` the way a remote commit arrives (it moves the
-/// change feed). Answers the tree's revision after it.
-pub(crate) async fn commit_remote<C: Cipher>(
-    backend: &Faulty,
-    cipher: &C,
-    doc: DocId,
-    change: &automerge::Change,
-) -> Rev {
-    let Outcome::Done((encrypted, extras)) = translate::encrypt(
-        cipher,
-        doc,
-        vec![Draft {
-            bytes: change.raw_bytes().to_vec(),
-            fragment: None,
-        }],
-    )
-    .await
-    else {
-        panic!("the cipher encrypts");
-    };
-    let verdict = backend
-        .commit(vec![Write {
-            doc,
-            changes: Some((encrypted.clone(), extras)),
-            frontier: None,
-            if_epoch: Some(encrypted.epoch),
-        }])
-        .await
-        .expect("the backend runs it");
-    cipher.settle(encrypted.token, true);
-    committed(verdict)
-        .tree_rev
-        .expect("a new commit moved the tree")
 }
 
 fn clock() -> Clock {
