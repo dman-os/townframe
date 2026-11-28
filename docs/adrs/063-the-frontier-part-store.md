@@ -1,6 +1,6 @@
 # ADR 063: The frontier part store: how big_hive publishes automerge heads, and why it is not a worker
 
-**Status:** Accepted (operator, 2026-11-28), recording decisions of 2026-11-26 to 2026-11-28. Decision 6 (the frontier is local, only sedimentree heads sync) landed as `d1848272`, which also dropped the frontier's group-part membership; lane 73 restores that membership in a local-only scope (decision 2).
+**Status:** Accepted (operator, 2026-11-28), recording decisions of 2026-11-26 to 2026-11-28. Decision 6 (the frontier is local, only sedimentree heads sync) landed as `d1848272`, which also dropped the frontier's group-part membership; lane 73 restored that membership in a local-only scope (decision 2, `bb0d83ac`). Revised 2026-11-28 for the heads scope (decision 7), the Hub's wake on a tree change (decision 3) and the landed state of lane 73.
 
 **Evidence:** [`docs/scratch/adr-evidence/063.md`](../scratch/adr-evidence/063.md).
 
@@ -50,8 +50,8 @@ one thing it must not do.
   what keeps it off the wire. Membership and being replayable are separate: replay serves the parts of the synced scope, never this one.
 - **This, over** a plain `doc -> (heads, rev)` okv row, which was the first proposal. The operator's requirement (2026-11-26, and still standing): "it's not just about a row, a simple doc ID heads row. We also want to know which group parts
   the document comes from, which is similar to what the work group part does."
-- **A history to remember:** the first correction (`d1848272`, lane 69) made the frontier local by joining it to *no part at all*, which dropped this requirement. The operator says that was wrong. Lane 73 restores the membership inside a
-  local-only scope that is never served.
+- **A history to remember:** the first correction (`d1848272`, lane 69) made the frontier local by joining it to *no part at all*, which dropped this requirement. The operator says that was wrong. Lane 73 restored the membership inside a
+  local-only scope that is never served (`bb0d83ac`: a frontier is a member of `executor::frontier_part` of each group part its document's object is in; nobody is granted those parts; `BigHive::frontier_part_store` lists them for a local consumer).
 - A revoked principal's frontier must not remain in a part it no longer belongs to (a bug found and fixed in the content path); the membership is therefore removed with the document's own.
 
 ### 3. Staleness is a number, and unreadable documents are never hydrated
@@ -59,7 +59,11 @@ one thing it must not do.
 - A readable document whose tree revision is ahead of its `frontier_rev` is **stale**. The hub finds stale
   documents from the sedimentree change feed (and by one query at startup) and wakes their Document machines
   through a keyed scheduler with a concurrency limit. A document whose keys have not arrived **parks**, keyed by
-  document, and wakes when its keyhive **epoch moves**.
+  document, and wakes when its keyhive **epoch moves**. Revised 2026-11-28: it also wakes on a **tree change**
+  (was: only an epoch move), because content that arrives can carry the key of what is blocked, through a
+  descendant's envelope, and that makes no epoch move; a hydration that read an older tree than the one now known
+  reads again instead of parking on its stale answer (`aa9ef9ac`; old `big_repo` re-walked a pending document on every
+  received session).
 - **Unreadable documents are never hydrated.** (Operator: "we only need to hydrate ... if we have read access to the
   document, so that is an optimization".)
 - **This, over** the worker's 30 s wait and 1 s retry: the stall chain (AFW to hub to doc worker, then AFW parks up
@@ -86,10 +90,16 @@ one thing it must not do.
 
 - **Automerge heads must never cross nodes.** `big_sync`'s payload is the **sedimentree** heads, minted by storage in the commit transaction (`SedimentreeStore::head_payloads`, written with the tree); they are ciphertext-safe,
   so they work on a relay that holds no keys. A relay never materializes, so it can never produce automerge heads at all.
-- **Structurally, not by a filter.** At `d1848272` the executor joins a frontier object to no part (executor law 6, "A frontier is local"), so no peer can replay it. What peers replay is each changed tree's object, whose payload is the tree's sedimentree heads. The tests "a frontier row is in no part" and "a publishing store writes the tree's heads with the commit" pin that. Lane 73 changes *how* it is local, from "in no part" to "in parts of a scope the responder never serves", so the structural property must be kept by that scope boundary, with a test that a peer can never replay the frontier scope. As a consequence a relay is an ordinary node serving an identity (`serve_as`); the relay-only serving node (`serve_relay`) is gone.
+- **Structurally, not by a filter.** At `d1848272` the executor joins a frontier object to no part (executor law 6, "A frontier is local"), so no peer can replay it. What peers replay is each changed tree's object, whose payload is the tree's sedimentree heads. The tests "a frontier row is in no part" and "a publishing store writes the tree's heads with the commit" pin that. Lane 73 changed *how* it is local, from "in no part" to "in parts of a scope the responder never serves" (`bb0d83ac`, executor law 6 now reads "a frontier is local, and follows its document's parts there"), so the structural property is kept by that scope boundary. The executor test `a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_in_them` pins the membership; I found no test at the responder or replay level that a peer cannot name a frontier object (see the review notes). As a consequence a relay is an ordinary node serving an individual (`BigHive::serve`; the relay-only `serve_relay` is gone); with several individuals per hive (ADR 066) a node serves one individual and is gated by it.
 - **The correction.** The first big_hive implementation put the materialized `live.doc.get_heads()` into the frontier object and let it join the document's synced parts, so automerge heads replicated to peers. That was
   accepted without noticing, and it was also the cause of the "relay can't serve readers" gap (a relay-only node never held a frontier object).
 - **This, over** syncing automerge heads: it would require every syncing node to materialize, and relays cannot.
+
+### 7. A node publishes automerge heads only for the group parts in its scope (added 2026-11-28, `8bd5e632`)
+
+- Old `big_repo` had `automerge_frontier_group_scope`, a runtime-settable scope of group parts. big_hive has it as `GroupScope` (`All`, the default, or `Parts`), held by the hive as `Config::heads_scope` and changed by `BigHive::set_heads_scope` (`src/big_hive/scope.rs`).
+- A document out of the scope hydrates for its own handles alone and **publishes no frontier**; the Hub's catch-up covers only documents in it; the executor refuses a frontier row for an out-of-scope document and narrows a frontier's memberships to the scope's parts. A change of scope is every document's epoch move plus a retraction of what is no longer in scope.
+- **Why (inferred; the commit states none):** the old knob existed so a node need not materialize every document it can read, and a ported knob keeps that.
 
 ## Consequences
 
@@ -111,7 +121,7 @@ one thing it must not do.
 
 These are critique, not decisions.
 
-- **Local-only must be enforced by the scope, and lane 73 is restoring the membership.** Lane 69 made the frontier local by dropping its membership altogether, against the operator's standing requirement. With the membership back in a local-only scope, "never served" depends on one boundary (the responder never serves that scope). That boundary needs a law and a test of its own, since a peer replaying any part of the synced scope must not be able to name a frontier object.
+- **Local-only must be enforced by the scope, and lane 73 restored the membership** (`bb0d83ac`). Lane 69 made the frontier local by dropping its membership altogether, against the operator's standing requirement. With the membership back in a local-only scope, "never served" depends on one boundary (the responder never serves that scope). That boundary still needs a law and a test of its own at the responder, since a peer replaying any part of the synced scope must not be able to name a frontier object; the executor suite pins the membership only.
 - **Membership of a never-replicated object costs write amplification** (ADR 061 review notes): one row per part per frontier write. It is the price of letting consumers follow per group part; it is paid on every payload change.
 - **Frontier and epoch are two signals fused.** "Heads changed" and "keys became available" are different events; one
   row carrying both makes every consumer re-index on either. Probably right for the datum-set index, but blob
