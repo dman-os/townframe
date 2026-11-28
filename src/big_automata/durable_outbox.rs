@@ -293,6 +293,16 @@ where
         Ok(recorded)
     }
 
+    /// The live row of `obj` as the caller's transaction sees it, for a writer that decides what
+    /// to record from what is there.
+    pub async fn get(&self, tx: &mut S::Tx, obj: &ObjKey) -> Res<Option<Want>> {
+        Ok(self
+            .store
+            .get(tx, &obj.as_bytes().to_vec())
+            .await?
+            .map(|row| Want::decode(&row)))
+    }
+
     /// Law 3. Whether a live row was withdrawn.
     pub async fn withdraw(&self, tx: &mut S::Tx, obj: &ObjKey) -> Res<bool> {
         let key = obj.as_bytes().to_vec();
