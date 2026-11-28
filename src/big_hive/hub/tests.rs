@@ -467,6 +467,68 @@ fn law_9b_a_cancelled_waiter_starts_no_round_and_is_never_resolved() {
     h.keyhive_cancelled(22);
 }
 
+/// A round that outlives `Config::slow_round` is reported once (old `report_unresolved_keyhive_round`,
+/// `hub.rs:3480`), and keeps running: no deadline, nobody resolved. The next round is reported
+/// afresh. Missed before because nothing reported a stuck round at all, so a round that never
+/// answered kept every waiter of the peer waiting with no line in the log.
+#[test]
+fn a_round_that_outlives_the_slow_threshold_is_reported_once_and_runs_on() {
+    let slow = Duration::from_secs(60);
+    let mut h = hub_with(Config {
+        slow_round: slow,
+        ..Config::default()
+    });
+    let t0 = Instant::now();
+    h.peer_connected(1, 0);
+    h.keyhive_wanted(&1, &0, Some(1));
+    let slow_reports = |out: &[Command<u8, u8>]| {
+        out.iter()
+            .filter(|c| matches!(c, Command::RoundSlow { .. }))
+            .count()
+    };
+    let [call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    assert_eq!(
+        h.next_due(),
+        Some(t0 + slow),
+        "the Hub asks to be woken when the round turns slow"
+    );
+    assert_eq!(
+        slow_reports(&flush(&mut h, t0 + slow - Duration::from_secs(1))),
+        0
+    );
+    let out = flush(&mut h, t0 + slow);
+    assert!(
+        out.iter().any(|c| matches!(
+            c,
+            Command::RoundSlow { call: c, admitted: 1, waiting: 0, .. } if *c == call
+        )),
+        "{out:?}"
+    );
+    assert_eq!(
+        slow_reports(&flush(&mut h, t0 + slow * 5)),
+        0,
+        "once per round"
+    );
+    assert!(
+        resolutions(&flush(&mut h, t0 + slow * 5)).is_empty(),
+        "nobody is resolved by it"
+    );
+    // the round still completes and resolves its waiter
+    h.round_done(call, RoundResult::Done(0));
+    assert_eq!(
+        resolutions(&flush(&mut h, t0 + slow * 6)),
+        vec![(1, RoundEnd::Reconciled)]
+    );
+    // the next round has its own clock
+    h.keyhive_wanted(&1, &0, Some(2));
+    let [_next] = rounds_started(&flush(&mut h, t0 + slow * 7))[..] else {
+        panic!("one round");
+    };
+    assert_eq!(slow_reports(&flush(&mut h, t0 + slow * 7 + slow)), 1);
+}
+
 /// Every way a wait for a round ends is its own [`RoundEnd`], so a caller can tell what to do.
 #[test]
 fn a_wait_for_a_round_ends_typed() {

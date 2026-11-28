@@ -98,6 +98,7 @@ pub(super) fn config() -> Config {
         catch_up: 2,
         window: 2,
         interest_grace: Duration::from_secs(30),
+        slow_round: Duration::from_secs(100),
         actor_base: Some(ActorBase::new(base_actor)),
         sessions: session::Config {
             grace: Duration::from_secs(20),
@@ -203,6 +204,8 @@ pub(super) struct Sim {
     /// it: the waiters that still wait, and notifications. A round starts only for one of them
     /// (law 9b), and a start takes them all.
     asks: BTreeMap<u8, BTreeSet<RoundAsk>>,
+    /// The rounds reported slow: each at most once.
+    slow_reported: BTreeSet<CallId>,
     completed_seq: BTreeMap<u8, u64>,
     admission_head: u64,
     next_seq: u64,
@@ -257,6 +260,7 @@ impl Sim {
             resolved: BTreeSet::new(),
             cancelled: BTreeSet::new(),
             asks: BTreeMap::new(),
+            slow_reported: BTreeSet::new(),
             completed_seq: BTreeMap::new(),
             admission_head: 0,
             next_seq: 0,
@@ -428,6 +432,28 @@ impl Sim {
                         "waiter {waiter} resolved before the admitted head reached {seq}"
                     );
                 }
+            }
+            Command::RoundSlow {
+                call, peer, age, ..
+            } => {
+                // a round is reported slow once, only while the Hub holds it (in flight, or
+                // completed and deferred on the admitted head), and only after the threshold
+                assert!(
+                    matches!(
+                        self.hub.round_of(&peer, &0),
+                        Some(rounds::RoundState::Active { call: c }
+                            | rounds::RoundState::Deferred { call: c, .. }) if c == call
+                    ),
+                    "a slow report of round {call}, which the Hub does not hold"
+                );
+                assert!(
+                    self.slow_reported.insert(call),
+                    "round {call} was reported slow twice"
+                );
+                assert!(
+                    age >= config().slow_round,
+                    "round {call} was reported slow after {age:?}"
+                );
             }
             Command::Drained => {
                 assert!(!self.drained_seen, "drained twice");
@@ -882,6 +908,7 @@ impl Sim {
         self.refused.clear();
         self.told_standing.clear();
         self.round_flights.clear();
+        self.slow_reported.clear();
         self.asks.clear();
         self.waiters
             .keys()

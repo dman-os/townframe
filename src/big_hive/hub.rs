@@ -238,6 +238,10 @@ pub struct Config {
     pub window: usize,
     /// How long a document stays routed after its last interest lease.
     pub interest_grace: Duration,
+    /// How long a keyhive round may be in flight before it is reported as slow, once
+    /// ([`Command::RoundSlow`]). The Hub has no deadline for a round (a slow network is not a
+    /// failure); this is only how a stuck one names itself.
+    pub slow_round: Duration,
     pub sessions: session::Config,
     /// The automerge actor each document is written under, which the embedder chooses (big_cabinet
     /// uses its node key and a tag of the document id, so its attribution gate can read the node
@@ -301,6 +305,7 @@ impl Default for Config {
             catch_up: 8,
             window: 4,
             interest_grace: Duration::from_secs(30),
+            slow_round: Duration::from_secs(300),
             actor_base: None,
             sessions: session::Config {
                 grace: Duration::from_secs(60),
@@ -465,6 +470,17 @@ pub enum Command<P, L> {
     RoundResolved {
         waiter: Waiter,
         end: RoundEnd,
+    },
+    /// A round has been in flight for [`Config::slow_round`]: to be reported, once per round.
+    /// The round is not aborted and nobody is resolved.
+    RoundSlow {
+        call: CallId,
+        peer: P,
+        principal: L,
+        age: Duration,
+        /// The waiters the round resolves, and those queued for the next one.
+        admitted: usize,
+        waiting: usize,
     },
     /// Nothing is in flight any more. Sent once.
     Drained,
@@ -934,8 +950,12 @@ where
     // ── time and commands ───────────────────────────────────────────────────────────────────
 
     pub fn next_due(&self) -> Option<Instant> {
-        [self.interest.next_due(), self.sessions.next_due()]
-            .into_iter()
+        [
+            self.interest.next_due(),
+            self.sessions.next_due(),
+            self.rounds_next_due(),
+        ]
+        .into_iter()
             .flatten()
             .min()
     }
@@ -944,6 +964,7 @@ where
     pub fn flush(&mut self, now: Instant, out: &mut Vec<Command<P, L>>) {
         self.start_catch_up(now);
         self.wire_sessions(now);
+        self.tick_rounds(now);
         if let Some(rev) = self.cursor_due.take()
             && rev > self.saved
         {
