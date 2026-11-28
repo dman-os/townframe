@@ -727,10 +727,12 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P>, P, L>(
             call,
             ok: network.dial(peer, principal).await,
         },
-        Call::Round { call, peer } => Done::Round {
-            call,
-            outcome: rounds.round(peer).await,
-        },
+        Call::Round { call, peer } => {
+            tracing::debug!(call, "INSTR keyhive round started");
+            let outcome = rounds.round(peer).await;
+            tracing::debug!(call, outcome = ?outcome, "INSTR keyhive round ended");
+            Done::Round { call, outcome }
+        }
         Call::Feed { mut feed, scan } => {
             match scan {
                 None => feed

@@ -65,6 +65,7 @@ where
     /// is not connected, and while draining.
     pub fn keyhive_wanted(&mut self, peer: &P, waiter: Option<Waiter>) {
         let usable = self.life == super::Life::Open && self.peers.contains_key(peer);
+        tracing::debug!(peer = ?peer, usable, waiter = waiter.is_some(), state = ?self.peers.get(peer).map(|round| round.state), "INSTR keyhive wanted");
         if !usable {
             self.resolve(waiter.into_iter());
             return;
