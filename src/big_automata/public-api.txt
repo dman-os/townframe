@@ -167,6 +167,7 @@ pub impl big_automata::durable_outbox::Want::fn decode (row : & [u8]) -> Self
 pub impl big_automata::durable_outbox::Want::fn encode (& self) -> Vec < u8 >
 pub impl big_automata::durable_outbox::Want::fn record (old : Option < & Want > , advert : Advert , now_ms : u64) -> Option < (Want , Recorded) >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn drop_provider (& self , tx : & mut S :: Tx , obj : & ObjKey , version : Version , peer : & PeerKey ,) -> Res < bool >
+pub impl big_automata::durable_outbox::WantsTable < S >::async fn get (& self , tx : & mut S :: Tx , obj : & ObjKey) -> Res < Option < Want > >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn land (& self , tx : & mut S :: Tx , obj : & ObjKey , version : Version) -> Res < bool >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn record (& self , tx : & mut S :: Tx , obj : & ObjKey , advert : Advert , now_ms : u64 ,) -> Res < Recorded >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn withdraw (& self , tx : & mut S :: Tx , obj : & ObjKey) -> Res < bool >
