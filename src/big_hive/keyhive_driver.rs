@@ -191,6 +191,14 @@
 //! still to arrive. The memory is lost with the instance, which is harmless: a restart reads the
 //! document's whole tree, so a batch holds descendant and ancestor both.
 //!
+//! **A learned key opens its content on its own.** Once a key found through a descendant has
+//! opened content, it is kept in `kh_learned_key` (`keyhive_sqlite`), and a later decryption of
+//! that content alone opens from it, a reload included. It is a table of its own, not the cached
+//! content keys: those also hold the key of content we wrote, and opening from them would make a
+//! write readable before its rotation is applied (the durability law above, law 9 of
+//! [`Cipher`]). A key goes in the learned table only after it opened the content it is kept for,
+//! so nothing we wrote is in it.
+//!
 //! # Serving a peer's round
 //!
 //! [`Handle::serve`] takes a [`ServeRequest`], one variant per read of `subduction_keyhive`'s `KeyhiveAccess`

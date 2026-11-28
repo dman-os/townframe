@@ -314,10 +314,16 @@ async fn an_ancestor_opens_through_a_descendant_that_arrived_in_an_earlier_batch
     assert_eq!(first, Ok(vec![Opened::Plain(b.bytes.clone())]));
     assert_eq!(second, Ok(vec![Opened::Plain(a.bytes.clone())]));
 
-    // what was opened is kept: a write on it encrypts after a restart
+    // what was opened is kept: after a restart the content opens on its own, and a write on it
+    // encrypts
     world.restart().await;
     driven(&world, quick(), async |handle, _| {
         handle.name_doc(DOC, scene.doc).await;
+        assert_eq!(
+            handle.decrypt(DOC, vec![sealed_a.clone()]).await,
+            Ok(vec![Opened::Plain(a.bytes.clone())]),
+            "the key learned through the descendant opens the content alone"
+        );
         let prepared = handle
             .prepare_encrypt(DOC, vec![child_of(&[a.head], 3)])
             .await

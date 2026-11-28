@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_keyhive_sqlite_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_individual.sql", sql: include_str!("migrations/002_individual.sql") },
+    Migration { version: 3, name: "003_learned_key.sql", sql: include_str!("migrations/003_learned_key.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +205,32 @@ pub const KEY_PAIRS_ALL_SQL: &str = include_str!("queries/key_pairs_all.sql");
 pub async fn key_pairs_all(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual_id: Vec<u8>) -> SqlResult<Vec<KeyPairsAllRow>> {
     let set = db.query(KEY_PAIRS_ALL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await?;
     set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LearnedKeyGetRow {
+    pub sealed: Vec<u8>,
+    pub nonce: Vec<u8>,
+    pub dek_id: String,
+    pub dek_version: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for LearnedKeyGetRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(LearnedKeyGetRow { sealed: row.get::<Vec<u8>>("sealed")?, nonce: row.get::<Vec<u8>>("nonce")?, dek_id: row.get::<String>("dek_id")?, dek_version: row.get::<i64>("dek_version")? })
+    }
+}
+
+pub const LEARNED_KEY_GET_SQL: &str = include_str!("queries/learned_key_get.sql");
+pub async fn learned_key_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual_id: Vec<u8>, doc_id: Vec<u8>, content_ref: Vec<u8>) -> SqlResult<Option<LearnedKeyGetRow>> {
+    let set = db.query(LEARNED_KEY_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref)]).await?;
+    set.optional()
+}
+
+pub const LEARNED_KEY_PUT_SQL: &str = include_str!("queries/learned_key_put.sql");
+#[allow(clippy::too_many_arguments)]
+pub async fn learned_key_put(db: &impl crate::sqlite_rs_alias::Executor, individual_id: Vec<u8>, doc_id: Vec<u8>, content_ref: Vec<u8>, sealed: Vec<u8>, nonce: Vec<u8>, dek_id: String, dek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(LEARNED_KEY_PUT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref), crate::sqlite_rs_alias::IntoValue::into_value(sealed), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
