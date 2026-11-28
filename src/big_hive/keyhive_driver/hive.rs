@@ -949,12 +949,12 @@ where
         &self,
         who: IndividualId,
         doc: DocumentId,
-        payload: Vec<u8>,
+        blobs: Vec<Vec<u8>>,
     ) -> Result<Vec<Decrypted>, Fail> {
         let _call = self.shared();
         self.note("decrypt");
         let mut items = Vec::new();
-        for blob in codec::decode_batch(payload) {
+        for blob in blobs {
             let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&blob) else {
                 return Err(Fail::Refused);
             };

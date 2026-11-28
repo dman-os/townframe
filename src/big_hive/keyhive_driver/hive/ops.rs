@@ -554,9 +554,6 @@ where
 /// Conservative where the graph cannot say: a removal is ignored (a removed member counts, so a
 /// checkpoint may be written that nobody needed), and the author of a wrapping update is taken to
 /// hold `O`'s secret if it was in the tree at `O` (the founder, or added in `O`'s past).
-// (Not called yet outside its test: the Document's trigger that asks for it is the next step of
-// the checkpoint, which is specified in the Document's docs and not built.)
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn uncovered_heads(
     ops: &[Arc<Verified<CgkaOperation>>],
     heads: &[(sedimentree_core::loose_commit::id::CommitId, [u8; 32])],
@@ -626,4 +623,38 @@ pub(crate) fn uncovered_heads(
         }
     }
     needed
+}
+
+/// The checkpoint `doc` is due, if any (see [`uncovered_heads`] for the rule): `heads` are the
+/// tree's heads (checkpoints left out) with the hash of the CGKA operation each was encrypted
+/// under. The checkpoint covers the heads the rule names, under the group's current epoch: the
+/// heads of its operation graph, so writers that see the same group write the same commit.
+pub(crate) async fn checkpoint<D, S, R>(
+    keyhive: &Kh<D, S, R>,
+    doc: DocumentId,
+    heads: &[(sedimentree_core::loose_commit::id::CommitId, [u8; 32])],
+) -> Result<Option<crate::cipher::Plain>, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let Some(ops) = keyhive.cgka_ops_for_doc(&doc).await else {
+        return Ok(None);
+    };
+    let due = uncovered_heads(&ops, heads);
+    if due.is_empty() {
+        return Ok(None);
+    }
+    let predecessors: BTreeSet<Digest<CgkaOperation>> = ops
+        .iter()
+        .flat_map(|op| op.payload().predecessors().iter().copied())
+        .collect();
+    let epoch: BTreeSet<[u8; 32]> = ops
+        .iter()
+        .map(|op| op.digest())
+        .filter(|digest| !predecessors.contains(digest))
+        .map(|digest| *digest.raw.as_bytes())
+        .collect();
+    Ok(Some(crate::cipher::checkpoint_of(&epoch, due)))
 }

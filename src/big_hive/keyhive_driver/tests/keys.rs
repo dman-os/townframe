@@ -361,12 +361,19 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
         events: world.events_for_us(&scene).await,
         ..scene
     };
-    let closed = driven(&world, quick(), async |handle, _| {
+    let (closed, due) = driven(&world, quick(), async |handle, _| {
         joined(&handle, &scene).await;
-        handle.decrypt(DOC, vec![sealed_a.clone()]).await
+        let closed = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
+        (closed, handle.checkpoint(DOC, vec![(a.head, origin)]).await)
     })
     .await
     .0;
+    // the cipher answers the same from our own graph: a checkpoint covering the head, a commit
+    // whose id says so and whose parent is the head (we are a reader and cannot write it)
+    let due = due.unwrap().expect("a checkpoint is due");
+    assert_eq!(due.parents, BTreeSet::from([a.head]));
+    assert!(due.head.as_bytes().starts_with(b"ckpt"));
+    assert_eq!(due.bytes, crate::cipher::CHECKPOINT);
     assert_eq!(
         closed,
         Ok(vec![Opened::NoKey]),
@@ -406,6 +413,11 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
     let (alone, with_marker) = driven(&world, quick(), async |handle, _| {
         handle.name_doc(DOC, scene.doc).await;
         handle.ingest(SOURCE, &later).await.unwrap();
+        assert_eq!(
+            handle.checkpoint(DOC, vec![(a.head, origin)]).await,
+            Ok(None),
+            "nothing is due once an update follows both"
+        );
         let alone = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
         let with_marker = handle
             .decrypt(DOC, vec![sealed_a.clone(), sealed_marker.clone()])
