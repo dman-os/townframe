@@ -399,7 +399,7 @@ async fn law_15_a_store_error_in_a_landing_crashes_the_loop() {
 #[derive(Clone)]
 struct OneWriter {
     inner: super::table::Table,
-    writer: Arc<tokio::sync::Mutex<()>>,
+    writer: Arc<tokio::sync::Semaphore>,
 }
 
 impl RevSource for OneWriter {
@@ -451,7 +451,11 @@ impl OkvStore for OneWriter {
     }
 
     async fn report_cursor(&self, consumer: &str, cursor: u64) -> Res<()> {
-        let _writer = self.writer.lock().await;
+        let _writer = self
+            .writer
+            .acquire()
+            .await
+            .expect("the writer lease is never closed");
         self.inner.report_cursor(consumer, cursor).await
     }
 
@@ -464,7 +468,11 @@ impl OkvStore for OneWriter {
     }
 
     async fn prune(&self) -> Res<crate::okv::Pruned> {
-        let _writer = self.writer.lock().await;
+        let _writer = self
+            .writer
+            .acquire()
+            .await
+            .expect("the writer lease is never closed");
         self.inner.prune().await
     }
 }
@@ -473,7 +481,7 @@ impl OkvStore for OneWriter {
 /// loop's polling can bring (here, a yield), as a landing awaiting its statements' replies does.
 struct LandsInATransaction {
     world: World,
-    writer: Arc<tokio::sync::Mutex<()>>,
+    writer: Arc<tokio::sync::Semaphore>,
 }
 
 impl OutboxBackend for LandsInATransaction {
@@ -482,7 +490,11 @@ impl OutboxBackend for LandsInATransaction {
     }
 
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
-        let _writer = self.writer.lock().await;
+        let _writer = self
+            .writer
+            .acquire()
+            .await
+            .expect("the writer lease is never closed");
         for _ in 0..3 {
             tokio::task::yield_now().await;
         }
@@ -499,7 +511,7 @@ impl OutboxBackend for LandsInATransaction {
 #[tokio::test(start_paused = true)]
 async fn a_cursor_write_waiting_for_the_writer_does_not_starve_the_landing_that_holds_it() {
     let world = world(4, false, &[]);
-    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let writer = Arc::new(tokio::sync::Semaphore::new(1));
     let store = OneWriter {
         inner: world.wants.store().clone(),
         writer: Arc::clone(&writer),
@@ -577,7 +589,7 @@ impl OutboxBackend for GatedFetch {
 #[tokio::test(start_paused = true)]
 async fn a_fetch_that_ends_while_the_cursor_is_written_is_cancelled_before_its_outcome_is_fed() {
     let world = world(2, false, &[]);
-    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let writer = Arc::new(tokio::sync::Semaphore::new(1));
     let store = OneWriter {
         inner: world.wants.store().clone(),
         writer: Arc::clone(&writer),
@@ -598,7 +610,10 @@ async fn a_fetch_that_ends_while_the_cursor_is_written_is_cancelled_before_its_o
     world.record(1, 1, 0, 1, 0);
     within(started.notified()).await;
     // the withdrawal's page is taken by the machine and then waits for the writer
-    let held = writer.lock().await;
+    let held = writer
+        .acquire()
+        .await
+        .expect("the writer lease is never closed");
     world.withdraw(1);
     tokio::time::sleep(Duration::from_secs(1)).await;
     // the call ends while the cursor write waits
