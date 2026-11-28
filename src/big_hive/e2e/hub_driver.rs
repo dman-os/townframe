@@ -204,6 +204,13 @@ impl Backend for LocalForm {
         self.0.align_heads(docs).await;
     }
 
+    async fn tree_heads(
+        &self,
+        doc: DocId,
+    ) -> Vec<(sedimentree_core::loose_commit::id::CommitId, [u8; 32])> {
+        self.0.tree_heads(doc).await
+    }
+
     async fn rejudge_covering(&self, docs: &[DocId]) {
         self.0.rejudge_covering(docs).await;
     }

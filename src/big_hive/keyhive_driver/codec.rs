@@ -342,6 +342,91 @@ pub(crate) fn decode_decrypted_batch(payload: Vec<u8>) -> Vec<Opened> {
         .collect()
 }
 
+/// What a read of a loaded document asks of keyhive, in the payload of the machine's one
+/// [`Command::Decrypt`](crate::keyhive_boundary::Command::Decrypt): it holds the shared lock while out and
+/// changes none of keyhive, which is all the machine knows of it.
+pub(crate) enum Request {
+    /// Open a batch of ciphertexts ([`encode_batch`]).
+    Open(Vec<Vec<u8>>),
+    /// Whether the document is due a checkpoint: the tree's heads, each with the hash of the CGKA
+    /// operation its ciphertext was made under.
+    Cover(Vec<(CommitId, [u8; 32])>),
+}
+
+const OPEN: u8 = 0;
+const COVER: u8 = 1;
+
+pub(crate) fn encode_request(request: Request) -> Vec<u8> {
+    match request {
+        Request::Open(blobs) => {
+            let mut out = vec![OPEN];
+            out.extend(encode_batch(blobs));
+            out
+        }
+        Request::Cover(heads) => {
+            let mut out = vec![COVER];
+            for (head, epoch) in heads {
+                out.extend_from_slice(head.as_bytes());
+                out.extend_from_slice(&epoch);
+            }
+            out
+        }
+    }
+}
+
+pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
+    let rest = payload.split_off(1);
+    match payload[0] {
+        OPEN => Request::Open(decode_batch(rest)),
+        COVER => Request::Cover(
+            rest.as_chunks::<64>()
+                .0
+                .iter()
+                .map(|pair| {
+                    let (head, epoch) = pair.split_at(32);
+                    (
+                        CommitId::new(head.try_into().expect("32 bytes")),
+                        epoch.try_into().expect("32 bytes"),
+                    )
+                })
+                .collect(),
+        ),
+        other => panic!("a decryption request has a tag, not {other}"),
+    }
+}
+
+/// A checkpoint's answer: nothing, or the id and the covered heads (the plaintext is fixed).
+pub(crate) fn encode_cover_answer(due: Option<Plain>) -> Vec<u8> {
+    let Some(plain) = due else {
+        return vec![0];
+    };
+    let mut out = vec![1];
+    out.extend_from_slice(plain.head.as_bytes());
+    for parent in &plain.parents {
+        out.extend_from_slice(parent.as_bytes());
+    }
+    out
+}
+
+pub(crate) fn decode_cover_answer(payload: &[u8]) -> Option<Plain> {
+    let (tag, rest) = payload.split_first().expect("a cover answer is tagged");
+    if *tag == 0 {
+        return None;
+    }
+    let (head, parents) = rest.split_at(32);
+    Some(Plain {
+        head: CommitId::new(head.try_into().expect("32 bytes")),
+        parents: parents
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|parent| CommitId::new(*parent))
+            .collect(),
+        bytes: crate::cipher::CHECKPOINT.to_vec(),
+        fragment: None,
+    })
+}
+
 /// A decryption's answer as the machine carries it, in the plaintext's place: the plaintext and
 /// a tag after it, or the tag alone when the key has not arrived. The machine answers `Failed`
 /// for anything keyhive refused, and cannot tell this apart from that.
