@@ -40,6 +40,7 @@ use big_automata_sqlite::SqlitePartStore;
 use super::hub_keyhive::TestEmbedder;
 use crate::BigDocHandle;
 use crate::BigHive;
+use crate::Connection;
 use crate::Config;
 use crate::DocLookup;
 use crate::Embedder as _;
@@ -377,8 +378,14 @@ pub(super) async fn link(a: &Node, b: &Node) {
     link_over(a, b, ours, theirs).await;
 }
 
-/// [`link`] over transports the test holds on to (to cut them, say).
-pub(super) async fn link_over<T>(a: &Node, b: &Node, ours: T, theirs: T)
+/// [`link`] over transports the test holds on to (to cut them, say). Returns the connection each
+/// side made: `a`'s, which dialed, then `b`'s.
+pub(super) async fn link_over<T>(
+    a: &Node,
+    b: &Node,
+    ours: T,
+    theirs: T,
+) -> (Connection, Connection)
 where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
@@ -392,6 +399,8 @@ where
         b.node()
             .accept(theirs, Client::to(a.node(), b.local_peer_id()))
     );
-    assert_eq!(dialed.expect("a dials b").peer, b.local_peer_id());
-    assert_eq!(accepted.expect("b accepts").peer, a.local_peer_id());
+    let (dialed, accepted) = (dialed.expect("a dials b"), accepted.expect("b accepts"));
+    assert_eq!(dialed.peer, b.local_peer_id());
+    assert_eq!(accepted.peer, a.local_peer_id());
+    (dialed, accepted)
 }
