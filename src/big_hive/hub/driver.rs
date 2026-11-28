@@ -978,6 +978,13 @@ where
             Input::Epoch(docs) => {
                 self.touched.extend(docs.iter().copied());
                 for moved in self.epoch_moves(docs).await {
+                    tracing::info!(
+                        doc = moved.doc,
+                        readable = moved.readable,
+                        tree_rev = moved.tree_rev,
+                        frontier_rev = moved.frontier_rev,
+                        "INSTR hub epoch move"
+                    );
                     self.hub.epoch_moved(moved);
                 }
             }

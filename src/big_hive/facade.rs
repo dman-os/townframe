@@ -291,9 +291,11 @@ impl<T> DocLookup<T> {
 
 /// Spawns the Document loops the Hub starts, and keeps them to be joined at shutdown, where one
 /// that panicked is reported.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Spawner {
     loops: Arc<Mutex<JoinSet<()>>>,
+    /// INSTR: names the hive in the log of every loop it spawns.
+    span: tracing::Span,
 }
 
 impl Spawn<Sendable> for Spawner {
@@ -305,7 +307,7 @@ impl Spawn<Sendable> for Spawner {
         while let Poll::Ready(Some(ended)) = loops.poll_join_next(&mut cx) {
             ended.expect("a document loop ended cleanly");
         }
-        loops.spawn(future);
+        loops.spawn(tracing::Instrument::instrument(future, self.span.clone()));
     }
 }
 
@@ -468,7 +470,14 @@ impl<D: SqliteDb> BigHive<D> {
             Arc::clone(&cipher),
             Arc::clone(&registry),
         );
-        let documents = Spawner::default();
+        let node_span = {
+            let bytes = us.to_bytes();
+            tracing::info_span!("hive", node = format!("{:02x}{:02x}", bytes[0], bytes[1]))
+        };
+        let documents = Spawner {
+            loops: Arc::default(),
+            span: node_span.clone(),
+        };
         let catalog = Arc::new(crate::hub::catalog::KeylineCatalog::new(
             directory.clone(),
             SqliteKeyline::new(db.clone()),
@@ -532,7 +541,7 @@ impl<D: SqliteDb> BigHive<D> {
                 stop_pump,
                 pump,
                 plans: n0_future::task::spawn(plans_loop),
-                hub: n0_future::task::spawn(hub_loop),
+                hub: n0_future::task::spawn(tracing::Instrument::instrument(hub_loop, node_span)),
                 documents,
                 keyhive: keyhive_loop,
             },

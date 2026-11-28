@@ -627,6 +627,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     self.machine.tree_changed(rev);
                 }
                 if let Some(readable) = notice.readable {
+                    tracing::info!(
+                        doc = self.doc,
+                        generation = self.generation,
+                        readable,
+                        tree = ?notice.tree,
+                        "INSTR document told of an epoch move"
+                    );
                     self.machine.epoch_moved(readable);
                 }
                 for _ in 0..notice.acquired {
@@ -686,6 +693,21 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         self.skipped_count
                             .store(self.skipped.len(), Ordering::SeqCst);
                     }
+                }
+                if let Outcome::Done(found) = &outcome {
+                    tracing::info!(
+                        doc = self.doc,
+                        generation = self.generation,
+                        hydrate,
+                        cancelled = self.cancelled.contains(&call),
+                        rev = found.rev,
+                        frontier_rev = found.frontier_rev,
+                        changes = found.changes.len(),
+                        bundles = found.bundles.len(),
+                        blocked = found.blocked.len(),
+                        withheld = found.withheld,
+                        "INSTR document read outcome"
+                    );
                 }
                 // law 4: an outcome the machine cancelled is not one it took
                 if !self.cancelled.remove(&call) && matches!(outcome, Outcome::Done(_)) {
