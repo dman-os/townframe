@@ -292,31 +292,64 @@ impl KeyhiveBoundary {
         assert!(matches!(active.phase, Phase::Reopening(c) if c == call));
         match ended {
             Ended::Done(()) => {
-                // a new instance holds nothing: the preparations made on the old one are lost.
-                // None is in flight (the lock waited for the calls), but settled ones waiting
-                // to be applied are dropped here, their events being durable.
-                let mut told = vec![];
-                self.tokens.retain(|_, token| match &mut token.state {
-                    TokenState::Prepared { .. } => {
-                        token.lost = true;
-                        true
-                    }
-                    TokenState::ApplyWanted { events } => {
-                        told.extend(std::mem::take(events));
-                        false
-                    }
-                    TokenState::Encrypting { .. } | TokenState::Applying { .. } => {
-                        panic!("a keyhive call is out across a locked operation")
-                    }
-                });
-                self.publish(told.into_iter().map(|event| (event, None)));
-                self.docs.clear();
-                self.evict_wanted.clear();
+                self.forget_instance();
                 self.finish_refused();
             }
             Ended::StoreFailed => self.trap(Step::Reopen),
             Ended::Refused | Ended::Cancelled => panic!("a reopen is not refused or cancelled"),
         }
+    }
+
+    /// The keyhive instance this machine's calls run on is gone and a new one holds nothing:
+    /// another machine's failed locked operation reopened every instance of the driver (they share
+    /// the Keyline store's record of citations, which a rollback leaves wrong), or the driver closed
+    /// this one's instance because it was idle. What was prepared on the old instance is lost and
+    /// no document is loaded. No keyhive call of this machine may be out (the lock waited for the
+    /// calls, or the driver checked [`is_quiescent`](Self::is_quiescent)); its own locked operation
+    /// may be waiting for the lock, and runs on the new instance.
+    pub fn instance_lost(&mut self) {
+        if self.trapped {
+            return;
+        }
+        assert!(
+            self.active
+                .as_ref()
+                .is_none_or(|active| matches!(active.phase, Phase::Locking(_))),
+            "an instance is lost across a locked operation that has begun"
+        );
+        self.forget_instance();
+    }
+
+    /// A new instance holds nothing: the preparations made on the old one are lost. None is in
+    /// flight (the lock waited for the calls), but settled ones waiting to be applied are dropped
+    /// here, their events being durable.
+    fn forget_instance(&mut self) {
+        let mut told = vec![];
+        self.tokens.retain(|_, token| match &mut token.state {
+            TokenState::Prepared { .. } => {
+                token.lost = true;
+                true
+            }
+            TokenState::ApplyWanted { events } => {
+                told.extend(std::mem::take(events));
+                false
+            }
+            TokenState::Encrypting { .. } | TokenState::Applying { .. } => {
+                panic!("a keyhive call is out across a locked operation")
+            }
+        });
+        assert!(
+            self.decrypting.is_empty()
+                && self.serving.is_empty()
+                && !self
+                    .docs
+                    .values()
+                    .any(|load| matches!(load, Load::Loading(_))),
+            "a keyhive call is out across a locked operation"
+        );
+        self.publish(told.into_iter().map(|event| (event, None)));
+        self.docs.clear();
+        self.evict_wanted.clear();
     }
 
     /// A [`Command::Eligible`] ended. It reports `Done` with the granted subset, or

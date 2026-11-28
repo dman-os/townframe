@@ -52,6 +52,15 @@
 //! a CGKA operation and commits with a write). The model's decryption slot stands for either
 //! read, since the machine treats them alike.
 //!
+//! **One machine per individual.** A hive that acts as several individuals runs one machine for
+//! each (the driver's loop owns them), over keyhive instances that share one Keyline store. The
+//! machine is the same whichever it is, and its laws are about its individual's instance. What
+//! crosses machines is the driver's (one exclusive lock over all of them, and every instance
+//! reopened when a locked operation fails), and reaches a machine as one input,
+//! [`KeyhiveBoundary::instance_lost`]: the instance its calls run on was replaced, or closed
+//! because it was idle, so what was prepared on it is lost and no document is loaded. It is only
+//! ever given with no keyhive call of this machine out, which is law 3 of the instance it ran on.
+//!
 //! **Serving** (shared lock) is how a peer's keyhive round reads our keyhive: [`KeyhiveBoundary::serve`]
 //! carries a typed [`ServeRequest`] (one variant per read of `subduction_keyhive`'s `KeyhiveAccess`:
 //! the events an agent is sent, whether an agent is known, the counts, our signature, our contact
@@ -663,6 +672,32 @@ impl KeyhiveBoundary {
             #[cfg(test)]
             plant: None,
         }
+    }
+
+    /// This machine numbers its calls from `base`. A driver that runs several machines (one per
+    /// individual) gives each its own range, so a call id, which is also the token of a
+    /// preparation, names one call of one machine.
+    pub fn numbering_calls_from(mut self, base: CallId) -> Self {
+        self.next_call = base;
+        self
+    }
+
+    /// Whether the machine has nothing in flight or waiting that depends on the keyhive
+    /// instance: no request held, no preparation, decryption or serve out, no document loading
+    /// and no locked operation queued or running. A driver that closes an idle instance, or that
+    /// replaces the instance of another machine, asks first ([`instance_lost`](Self::instance_lost)).
+    pub fn is_quiescent(&self) -> bool {
+        self.held.is_empty()
+            && self.tokens.is_empty()
+            && self.decrypting.is_empty()
+            && self.serving_held.is_empty()
+            && self.serving.is_empty()
+            && self.queue.is_empty()
+            && self.active.is_none()
+            && !self
+                .docs
+                .values()
+                .any(|load| matches!(load, Load::Loading(_)))
     }
 
     // ── inputs: requests ────────────────────────────────────────────────────────────────────
