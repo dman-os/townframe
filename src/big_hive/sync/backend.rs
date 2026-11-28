@@ -21,6 +21,7 @@ use big_automata::durable_outbox::WantsTable;
 use big_automata::part_store::ObjPayload;
 use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
+use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
@@ -96,7 +97,15 @@ pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str
         .ok_or("a tree payload has no heads array")?;
     let heads = heads
         .iter()
-        .map(|head| head.as_str().ok_or("a tree head is not a string"))
+        .map(|head| {
+            head.as_str()
+                .ok_or("a tree head is not a string")
+                .and_then(|head| {
+                    (head.len() == 64 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                        .then_some(head)
+                        .ok_or("a tree head is not a commit id")
+                })
+        })
         .collect::<Result<BTreeSet<_>, _>>()?;
     Ok(ByteKey::new(
         heads.into_iter().collect::<Vec<_>>().join(",").as_bytes(),
@@ -160,10 +169,18 @@ where
     /// until we hold them.
     async fn holds(&self, names: &DocNames, identity: &ByteKey) -> bool {
         let identity = std::str::from_utf8(identity.as_bytes()).expect("an identity is utf-8");
-        let heads: Vec<String> = identity
+        let heads: Vec<CommitId> = identity
             .split(',')
             .filter(|head| !head.is_empty())
-            .map(str::to_owned)
+            .map(|head| {
+                let mut bytes = [0u8; 32];
+                assert_eq!(head.len(), 64, "a head is 32 bytes of hex");
+                for (at, byte) in bytes.iter_mut().enumerate() {
+                    *byte =
+                        u8::from_str_radix(&head[at * 2..at * 2 + 2], 16).expect("a head is hex");
+                }
+                CommitId::new(bytes)
+            })
             .collect();
         self.inner.pull.holds(names.tree, &heads).await
     }
