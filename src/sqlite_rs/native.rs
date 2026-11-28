@@ -354,6 +354,54 @@ pub static INSTR_SQL: [std::sync::atomic::AtomicU64; 5] =
 /// INSTR: every 16th lease's caller (first frames outside sqlite_rs, tokio, std and futures), counted by (write, frames).
 pub static INSTR_SQL_CALLERS: StdMutex<Option<std::collections::HashMap<String, u64>>> =
     StdMutex::new(None); // INSTR
+/// INSTR: the write leases held now, by id: the database's path, when it was taken and the stack of
+/// whoever took it. Recorded only when `INSTR_SQL_HOLDERS` is set (a backtrace per lease is dear).
+static INSTR_WRITERS: StdMutex<std::collections::BTreeMap<u64, (PathBuf, Instant, String)>> =
+    StdMutex::new(std::collections::BTreeMap::new()); // INSTR
+
+fn instr_holders_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // INSTR
+    *ON.get_or_init(|| std::env::var_os("INSTR_SQL_HOLDERS").is_some())
+}
+
+fn instr_hold_writer(path: &std::path::Path) -> Option<u64> {
+    // INSTR
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // INSTR
+    if !instr_holders_enabled() {
+        return None;
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    INSTR_WRITERS
+        .lock()
+        .expect(ERROR_MUTEX)
+        .insert(id, (path.to_owned(), Instant::now(), trace));
+    Some(id)
+}
+
+/// INSTR: who holds a write lease now, and for how long, with the stack each took it from.
+pub fn instr_dump_writers() -> String {
+    let writers = INSTR_WRITERS.lock().expect(ERROR_MUTEX);
+    let mut out = format!("{} write leases held\n", writers.len());
+    for (id, (path, since, trace)) in writers.iter() {
+        let frames: Vec<&str> = trace
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("at ") && line.contains(": "))
+            .map(|line| line.split_once(": ").unwrap().1)
+            .filter(|name| name.contains("big_") || name.contains("keyhive") || name.contains("subduction"))
+            .take(14)
+            .collect();
+        out.push_str(&format!(
+            "lease {id} on {} held {:?}:\n  {}\n",
+            path.display(),
+            since.elapsed(),
+            frames.join("\n  ")
+        ));
+    }
+    out
+}
+
 fn instr_sample_caller(write: bool) {
     // INSTR
     static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // INSTR
@@ -537,6 +585,8 @@ pub(crate) struct Lease {
     _permit: Permit,
     db: Arc<DbInner>,
     write: bool,
+    /// INSTR: this write lease's entry in `INSTR_WRITERS`.
+    holder: Option<u64>,
 }
 
 impl Lease {
@@ -551,6 +601,9 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        if let Some(id) = self.holder {
+            INSTR_WRITERS.lock().expect(ERROR_MUTEX).remove(&id); // INSTR
+        }
         if let Some(slot) = self.slot.take() {
             self.db.return_slot(self.write, slot);
         }
@@ -623,6 +676,11 @@ impl Database {
             _permit: permit,
             db: Arc::clone(&self.inner),
             write,
+            holder: if write {
+                instr_hold_writer(&self.inner.path) // INSTR
+            } else {
+                None
+            },
         };
         let slot = if write {
             self.inner.writer.lock().expect(ERROR_MUTEX).take()

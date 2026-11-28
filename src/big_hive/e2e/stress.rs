@@ -187,7 +187,12 @@ async fn observe(node: &Node, doc: DocumentId, with_tokens: bool) -> Result<Obs,
 async fn bounded<T>(label: &str, work: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), work)
         .await
-        .unwrap_or_else(|_| panic!("stuck for 20s in {label}"))
+        .unwrap_or_else(|_| {
+            panic!(
+                "stuck for 20s in {label}\n{}",
+                sqlite_rs::instr_dump_writers()
+            )
+        })
 }
 
 // # The script's model of who may do what
