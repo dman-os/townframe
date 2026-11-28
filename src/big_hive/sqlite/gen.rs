@@ -207,6 +207,12 @@ pub async fn inert_fragments(db: &impl crate::sqlite_rs_alias::QueryExecutor, tr
     set.all()
 }
 
+pub const HOLDS_HEAD_SQL: &str = include_str!("queries/holds_head.sql");
+pub async fn holds_head(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>, head: Vec<u8>) -> SqlResult<bool> {
+    let set = db.query(HOLDS_HEAD_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(head)]).await?;
+    set.one()
+}
+
 pub const LATEST_REV_SQL: &str = include_str!("queries/latest_rev.sql");
 pub async fn latest_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(LATEST_REV_SQL, &[]).await?;

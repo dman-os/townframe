@@ -165,7 +165,7 @@ impl Directory for Docs {
 /// inject first (the provider being down).
 #[derive(Clone)]
 struct Probe {
-    inner: Arc<SubductionPull<Node, SessionOf>>,
+    inner: Arc<SubductionPull<Node, SessionOf, Store>>,
     calls: Arc<Mutex<Vec<(PeerKey, SedimentreeId)>>>,
     fail_next: Arc<AtomicUsize>,
 }
@@ -185,7 +185,7 @@ impl Pull for Probe {
         self.inner.pull(peer, tree).await
     }
 
-    async fn holds(&self, tree: SedimentreeId, heads: &[String]) -> bool {
+    async fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> bool {
         self.inner.holds(tree, heads).await
     }
 }
@@ -270,6 +270,7 @@ impl Hive {
             inner: Arc::new(SubductionPull::new(
                 Arc::clone(&node),
                 session_of as SessionOf,
+                trees.clone(),
             )),
             calls: Arc::default(),
             fail_next: Arc::default(),
@@ -588,12 +589,49 @@ async fn a_want_stays_until_the_heads_it_advertised_are_held() {
     b.follow(&a).await;
     // pulled and found short, again and again: the want is not landed
     b.until(async || b.pulls() >= 3).await;
-    assert_eq!(b.wants().await, 1, "the heads were not held, so the want stays");
+    assert_eq!(
+        b.wants().await,
+        1,
+        "the heads were not held, so the want stays"
+    );
 
     // the tree catches up with the advert
     a.commit_chain(1, &[0, 1]).await;
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
+}
+
+/// Held is a commit the tree stores or a fragment's head: a commit that is only referred to (the
+/// parent of a child we hold) is still to be fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_is_held_without_its_parent_and_its_parent_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, b) = two_hives(&dir).await;
+    let tree_id = tree(1);
+    let child = seal_commit(tree_id, pooled(1), BTreeSet::from([pooled(0)]), 1, None).await;
+    b.trees
+        .apply(
+            tree_id,
+            Mutation::Save {
+                commits: vec![child],
+                fragments: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(b.trees.holds_heads(tree_id, &[pooled(1)]).await.unwrap());
+    assert!(
+        !b.trees.holds_heads(tree_id, &[pooled(0)]).await.unwrap(),
+        "the parent is referred to, not held"
+    );
+    assert!(
+        !b.trees
+            .holds_heads(tree_id, &[pooled(1), pooled(0)])
+            .await
+            .unwrap(),
+        "every head must be held"
+    );
+    assert!(b.trees.holds_heads(tree_id, &[]).await.unwrap());
 }
 
 /// A relay's advert of what we already hold must not replace a writer's advert that we do not
