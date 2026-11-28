@@ -91,6 +91,31 @@ context identity, as the previous implementation did, makes one stolen key a tot
   a tree is a sync and storage unit and would cost a sync summary and rows per message. This is where the comparison with Matrix's Megolm (a per-message hash ratchet) sits; it is recorded for
   direction only.
 
+### 8. Direction (open): against MLS, and the default chat path
+
+The Context compared us with MLS and Signal property by property. This section records where a discussion between the operator and the lead leaned for chat. **Nothing here is decided**; it is a direction.
+
+**The default chat path** (direction, nothing built). Each layer removes one thing a relay could otherwise correlate:
+
+1. **Per-context individuals** (section 2): one identity per drawer, so a relay cannot join two drawers by identity.
+2. **Tor or a proxy under iroh**, so the source address is not a join key either (section 5's IP-privacy layer, promoted into the chat default).
+3. **Sealed sender over a message transport that is not sedimentree.** Sedimentree commits are signed by their author and the relay evaluates Keyline, so a relay always sees the signer (section 5). Chat messages therefore travel as opaque blobs (the stream of section 7), where the sender can be sealed to the recipients and the relay authorizes the delivery without learning who sent it.
+4. **An anonymous upload session, authorized by a member credential.** The uploader proves it is *a* member, not which one.
+5. **Blinded-token sponsorship in the style of Privacy Pass,** so that a relay can bill or admit without learning whose drawer it is serving. **This amends ADR 005** (relay sponsorship and free-tier admission, which names the sponsoring account); the amendment is an open item, not made here.
+
+**What remains weaker than MLS, even on that path:**
+
+- **Forward secrecy.** MLS deletes epoch secrets. We can delete leaf secrets only by the retention policy of section 4, which costs history; the default path gets it per shard, not per message.
+- **Membership and its timing are visible to the relay,** from the Keyline certificates it evaluates (who joined or left, and when). MLS hides membership from its delivery service.
+- **G3:** a relay can evict members from a document's CGKA group (`design/threat_model.md`, G3 in the keyhive fork; see `docs/scratch/big-hive-known-problems.md` P3). Denial of service only. An MLS delivery service can drop or reorder messages but cannot sign removes.
+
+**The high-privacy direction.** Keep Keyline, but encrypt its certificates to the members, and have relays authorize by anonymous capability tokens instead of by evaluating the graph. That hides membership and timing from relays (the first "later layer" of section 5). It is the same idea as items 4 and 5, applied to the whole graph.
+
+**Considered, not chosen:**
+
+- **Adopting MLS.** It needs a server that orders commits, and it has no partition-tolerant authority model. It would also be a second authority model beside Keyline, with the seam between the two where bugs would live.
+- **BeeKEM without Keyline.** Group membership would then need an authority of its own, and anything partition-tolerant would reinvent Keyline (the operator's point).
+
 ## Consequences
 
 - A user with many drawers has many identities and many prekeys; the Keyline graph a relay sees is per-drawer pseudonyms, so it reveals each drawer's structure but nothing across drawers.
@@ -104,6 +129,7 @@ context identity, as the previous implementation did, makes one stolen key a tot
 - The relay-observer simulation and the unlinkability laws (they need the multi-hive simulation).
 - Hiding membership, traffic analysis and IP privacy.
 - The messaging-first stream.
+- The chat direction of section 8 (open), including its possible amendment of ADR 005.
 
 ## Review notes
 
