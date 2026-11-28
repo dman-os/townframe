@@ -17,6 +17,7 @@ use utils_rs::prelude::eyre;
 
 use super::NotServed;
 use super::Pull;
+use super::SyncRefusal;
 use crate::translate::DocNames;
 
 /// The hive's registry of documents, as sync needs it: which document a tree object
@@ -34,6 +35,17 @@ pub trait Documents {
         names: &DocNames,
         who: &PeerKey,
     ) -> impl Future<Output = Entitlement> + Send;
+
+    /// What our Keyline holds of the document, for the log line of a pull our own policy denied
+    /// (old `describe_local_policy_state`, `big_repo/backend.rs:22-82`: "did the defining event
+    /// never arrive, or was it received and not applied"): the standing of the provider and of
+    /// us, and how many delegations over the document each was ever given.
+    fn local_state(
+        &self,
+        names: &DocNames,
+        provider: &PeerKey,
+        us: &PeerKey,
+    ) -> impl Future<Output = String> + Send;
 
     /// The document `names` is the hive's from now on, before a tree of it is pulled: the
     /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
@@ -65,13 +77,27 @@ pub trait Reconcile {
 /// cursor and is retried on the driver's backoff ("good old failure and backoff"; old
 /// `runtime2` failed the task and `big_sync` rescheduled it).
 ///
-/// Subduction answers three different things as one "not served": **our own policy** denying the
-/// request before it discloses anything (our Keyline does not yet give the provider the
-/// standing), the peer's `NotFound`, and the peer's `Unauthorized`. The pinned fork does not say
-/// which, so the fetch asks our Keyline after reconciling with the peer, as the old backend did
-/// for `Unauthorized`.
+/// Subduction answers three different things as "not served", and says which
+/// (`SyncStats::refusal`, restored on the fork's `keyline/refusal-kinds`): **our own policy**
+/// denying the request before it discloses anything (our Keyline does not yet give the provider
+/// the standing), the peer's `NotFound`, and the peer's `Unauthorized`. Each is mapped as old
+/// `native.rs:1480-1500` and `sync_obj` did: the first two are errors, retried, and only the
+/// third is classified by our Keyline after a keyhive round.
 #[derive(Debug, thiserror::Error)]
 pub enum Refusal {
+    /// **Our own policy** denied the pull before it disclosed anything: our Keyline does not give
+    /// the provider (or our identity) the standing it asks. The race with our keyhive's pull of
+    /// the grant; `local_state` says what our Keyline held at the time (the old
+    /// `describe_local_policy_state`: which side of the keyhive pipeline is behind).
+    #[error("our own policy denied the pull of {obj} from {provider}: {local_state}")]
+    LocalPolicy {
+        obj: ObjKey,
+        provider: PeerKey,
+        local_state: String,
+    },
+    /// The provider does not hold the tree (yet): its part names it before its tree has it.
+    #[error("{provider} does not hold {obj}")]
+    RemoteNotFound { obj: ObjKey, provider: PeerKey },
     /// Our Keyline has never heard of a delegation to us over the document: admission lag, or
     /// a broken admission pipeline, and not proof of a revocation.
     #[error("{provider} did not serve {obj}, and our Keyline holds no delegation to us yet")]
@@ -290,10 +316,12 @@ where
     ///    provider) *before* it sends the document id or its inventory, so a pull that our own
     ///    Keyline is not ready for discloses and fetches nothing: that is the short-circuit, and
     ///    it is not a second gate of the hive's. It answers "not served" for that, for the
-    ///    peer's `NotFound` and for the peer's `Unauthorized` alike (the pinned fork's
-    ///    `SyncStats` does not say which).
-    /// 2. **A pull that was not served** is classified as old `sync_obj` classified the remote's
-    ///    `Unauthorized` (`big_repo/backend.rs:168-290`): reconcile keyhive with the provider
+    ///    peer's `NotFound` and for the peer's `Unauthorized` alike, and says which
+    ///    (`SyncStats::refusal`): our own policy's denial is a [`Refusal::LocalPolicy`] error
+    ///    (retry, with a log line of what our Keyline holds), `NotFound` is a
+    ///    [`Refusal::RemoteNotFound`] error (retry).
+    /// 2. **The peer's `Unauthorized`** is classified as old `sync_obj` classified it
+    ///    (`big_repo/backend.rs:168-290`): reconcile keyhive with the provider
     ///    ([`Reconcile`]; our grant may be in its admission log, or its grant of the provider in
     ///    ours), then ask our Keyline of our own standing: [`Entitlement::Revoked`] is a
     ///    revocation we processed, and the refusal is final for this notification (the provider's
@@ -321,9 +349,32 @@ where
                 );
                 Ok(())
             }
-            Err(error) if error.downcast_ref::<NotServed>().is_some() => {
+            Err(error) => {
+                let Some(not_served) = error.downcast_ref::<NotServed>() else {
+                    return Err(error);
+                };
                 let obj = job.obj;
                 let provider = self.peer.clone();
+                match not_served.why {
+                    SyncRefusal::LocalPolicy => {
+                        let local_state =
+                            inner.docs.local_state(&names, &self.peer, &inner.us).await;
+                        tracing::warn!(
+                            %provider, %obj, %local_state,
+                            "our own policy denied a pull; retrying"
+                        );
+                        return Err(Refusal::LocalPolicy {
+                            obj,
+                            provider,
+                            local_state,
+                        }
+                        .into());
+                    }
+                    SyncRefusal::RemoteNotFound => {
+                        return Err(Refusal::RemoteNotFound { obj, provider }.into());
+                    }
+                    SyncRefusal::RemoteUnauthorized => {}
+                }
                 if !inner.reconcile.reconcile(&self.peer).await {
                     return Err(Refusal::Unreconciled { obj, provider }.into());
                 }
@@ -336,7 +387,6 @@ where
                     Entitlement::Entitled => Err(Refusal::Entitled { obj, provider }.into()),
                 }
             }
-            Err(error) => Err(error),
         }
     }
 }

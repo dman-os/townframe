@@ -80,6 +80,7 @@ use super::Pull;
 use super::Reconcile;
 use super::Refusal;
 use super::SubductionPull;
+use super::SyncRefusal;
 use super::Timer;
 use crate::coordinator::DocId;
 use crate::executor::suite::doc_key;
@@ -179,6 +180,11 @@ impl Documents for Docs {
     async fn entitlement(&self, _: &DocNames, _: &PeerKey) -> Entitlement {
         self.2.fetch_add(1, Ordering::SeqCst);
         *self.1.lock().unwrap()
+    }
+
+    async fn local_state(&self, _: &DocNames, _: &PeerKey, _: &PeerKey) -> String {
+        self.2.fetch_add(1, Ordering::SeqCst);
+        "the fake Keyline".to_owned()
     }
 }
 
@@ -810,8 +816,9 @@ async fn a_notification_of_a_document_b_is_not_a_member_of_is_fetched_at_once() 
 /// The local-Keyline short-circuit is subduction's own policy (old `sync_obj`, "good old failure
 /// and backoff"): when OUR Keyline has not yet heard of the standing a pull needs (the race with
 /// our keyhive's pull of the grant), the pull is denied locally before it discloses anything,
-/// nothing is stored, the fetch fails, holds the cursor, and is retried on the backoff, with a
-/// keyhive round with the provider each time, until our Keyline catches up.
+/// nothing is stored, the fetch fails, holds the cursor, and is retried on the backoff until our
+/// Keyline catches up. A local denial is its own refusal kind: it needs no keyhive round and no
+/// classification, and it logs what our Keyline holds (old `native.rs:1489`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fetch_our_own_keyline_withholds_stores_nothing_and_is_retried() {
     let dir = tempfile::tempdir().unwrap();
@@ -832,9 +839,10 @@ async fn a_fetch_our_own_keyline_withholds_stores_nothing_and_is_retried() {
 
     b.until(async || b.asked.load(Ordering::SeqCst) >= 3).await;
     assert!(b.pulls() >= 3, "each retry pulled");
-    assert!(
-        b.rounds.0.load(Ordering::SeqCst) >= 3,
-        "and reconciled keyhive with the provider first (E17)"
+    assert_eq!(
+        b.rounds.0.load(Ordering::SeqCst),
+        0,
+        "and asked no keyhive round: it was our own policy that denied it"
     );
     assert_eq!(b.trees.latest_rev().await.unwrap(), 0, "nothing was stored");
     assert_eq!(b.cursor(&a).await, None, "the cursor waits for B's Keyline");
@@ -857,13 +865,14 @@ async fn a_fetch_our_own_keyline_withholds_stores_nothing_and_is_retried() {
 /// dropped the notification for good (the "never read" failures of that run).
 #[tokio::test]
 async fn a_refused_fetch_is_classified_by_our_keyline_after_a_keyhive_round() {
-    struct Refusing(Arc<AtomicUsize>);
+    struct Refusing(Arc<AtomicUsize>, SyncRefusal);
     impl Pull for Refusing {
         async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Err(NotServed {
                 session: session_of(peer).unwrap(),
                 tree,
+                why: self.1,
             }
             .into())
         }
@@ -876,13 +885,16 @@ async fn a_refused_fetch_is_classified_by_our_keyline_after_a_keyhive_round() {
     let pulls = Arc::new(AtomicUsize::new(0));
     let docs = Docs::open();
     let rounds = Rounds::completing();
-    let backend = HiveSync::new(
-        Refusing(Arc::clone(&pulls)),
-        docs.clone(),
-        rounds.clone(),
-        PeerKey::new(&[2; 32]),
-    )
-    .peer(PeerKey::new(&[1; 32]));
+    let backend_for = |why| {
+        HiveSync::new(
+            Refusing(Arc::clone(&pulls), why),
+            docs.clone(),
+            rounds.clone(),
+            PeerKey::new(&[2; 32]),
+        )
+        .peer(PeerKey::new(&[1; 32]))
+    };
+    let backend = backend_for(SyncRefusal::RemoteUnauthorized);
     let classify = async |entitlement| {
         *docs.1.lock().unwrap() = entitlement;
         backend.fetch(add_job(1)).await
@@ -915,6 +927,40 @@ async fn a_refused_fetch_is_classified_by_our_keyline_after_a_keyhive_round() {
         3,
         "and the Keyline is asked only after a round that completed"
     );
+
+    // The other two refusals are errors whatever our Keyline says, retried, and need no round
+    // (old `native.rs:1489`, `backend.rs:299-311` and `:165`): our own policy's denial, with a
+    // line of what our Keyline holds; the peer's `NotFound`.
+    for entitlement in [Entitlement::Revoked, Entitlement::Unknown] {
+        *docs.1.lock().unwrap() = entitlement;
+        let before = (
+            rounds.0.load(Ordering::SeqCst),
+            docs.2.load(Ordering::SeqCst),
+        );
+        let local = backend_for(SyncRefusal::LocalPolicy)
+            .fetch(add_job(1))
+            .await
+            .unwrap_err();
+        let Some(Refusal::LocalPolicy { local_state, .. }) = local.downcast_ref() else {
+            panic!("a local denial is a retry: {local:?}");
+        };
+        assert_eq!(local_state, "the fake Keyline");
+        let missing = backend_for(SyncRefusal::RemoteNotFound)
+            .fetch(add_job(1))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(missing.downcast_ref(), Some(Refusal::RemoteNotFound { .. })),
+            "{missing:?}"
+        );
+        assert_eq!(
+            before.0,
+            rounds.0.load(Ordering::SeqCst),
+            "neither asks a keyhive round"
+        );
+        // (the Keyline is read for the local-state line only)
+        assert_eq!(before.1 + 1, docs.2.load(Ordering::SeqCst));
+    }
 }
 
 /// The notification job for `doc`'s tree object, in the group, with no payload (a pull fetches
@@ -1173,8 +1219,14 @@ async fn a_stranger_is_refused_as_a_refusal_and_lands_nothing() {
 
         let error = c.pull(&a, 1).await.unwrap_err();
         assert!(
-            error.downcast_ref::<NotServed>().is_some(),
-            "a refusal is a refusal, not an empty success: {error:?}"
+            matches!(
+                error.downcast_ref::<NotServed>(),
+                Some(NotServed {
+                    why: SyncRefusal::RemoteUnauthorized,
+                    ..
+                })
+            ),
+            "a refusal is a refusal (the peer's, not ours), not an empty success: {error:?}"
         );
         assert!(c.heads(1).await.is_empty());
         assert_eq!(c.trees.latest_rev().await.unwrap(), 0, "nothing landed");
@@ -1195,7 +1247,16 @@ async fn a_peer_the_puller_does_not_trust_is_not_asked() {
     a.grant(1, 3, POWER).await;
     a.commit_chain(1, &[0, 1]).await;
     let error = c.pull(&a, 1).await.unwrap_err();
-    assert!(error.downcast_ref::<NotServed>().is_some());
+    assert!(
+        matches!(
+            error.downcast_ref::<NotServed>(),
+            Some(NotServed {
+                why: SyncRefusal::LocalPolicy,
+                ..
+            })
+        ),
+        "our own policy withheld it, and says so: {error:?}"
+    );
     assert!(c.heads(1).await.is_empty());
 }
 
@@ -1217,8 +1278,14 @@ async fn after_a_revoke_the_revoked_peer_gets_nothing_new() {
 
         let error = b.pull(&a, 1).await.unwrap_err();
         assert!(
-            error.downcast_ref::<NotServed>().is_some(),
-            "refused: {error:?}"
+            matches!(
+                error.downcast_ref::<NotServed>(),
+                Some(NotServed {
+                    why: SyncRefusal::RemoteUnauthorized,
+                    ..
+                })
+            ),
+            "refused by the peer: {error:?}"
         );
         assert_eq!(b.heads(1).await, before, "nothing new landed");
         assert_ne!(a.heads(1).await, before);

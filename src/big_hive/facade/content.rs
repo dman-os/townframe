@@ -233,6 +233,10 @@ impl<D: SqliteDb> Documents for Naming<D> {
         self.docs.entitlement(names, who).await
     }
 
+    async fn local_state(&self, names: &DocNames, provider: &PeerKey, us: &PeerKey) -> String {
+        self.docs.local_state(names, provider, us).await
+    }
+
     async fn register(&self, names: &DocNames) {
         let doc = self
             .docs
