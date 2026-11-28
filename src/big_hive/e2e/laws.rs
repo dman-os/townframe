@@ -120,3 +120,36 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
         world.finish().await;
     });
 }
+
+/// A caller that stops waiting for its handle (its future dropped after the request was sent)
+/// leaves the machine an open handle nobody will close, which keeps the document from ever being
+/// evictable, and so a draining Hub from ever being drained. The loop closes a handle whose
+/// caller is gone.
+#[test]
+fn a_handle_opened_for_a_caller_that_stopped_waiting_is_closed() {
+    local(async {
+        let mut world = World::new().await;
+        let doc = world.start(0).await;
+        {
+            let open = std::pin::pin!(doc.open());
+            // the request is sent on the first poll; the answer is not awaited
+            assert!(futures::poll!(open).is_pending());
+        }
+        // a handle opened and closed after it: the loop has taken the first request (inputs are
+        // in order) and the reply found nobody
+        let handle = doc.open().await;
+        let mut statuses = world.statuses.clone();
+        statuses
+            .wait_for(|all| all.get(&0).is_some_and(|status| !status.evictable))
+            .await
+            .unwrap();
+        doc.close(handle);
+        // with nothing held the document is evictable
+        statuses
+            .wait_for(|all| all.get(&0).is_some_and(|status| status.evictable))
+            .await
+            .unwrap();
+        drop(doc);
+        world.finish().await;
+    });
+}
