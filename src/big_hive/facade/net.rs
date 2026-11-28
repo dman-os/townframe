@@ -20,10 +20,9 @@
 //!   **A relay is such an individual**, one that holds only `Relay` standing: it stores and
 //!   forwards the ciphertext its peers publish (the tree objects it replays carry sedimentree
 //!   heads, which need no key) and never starts a Document for what it cannot read. It is an
-//!   individual like any other, with keyhive secrets of its own. **Known limitation:** a peer
-//!   connects to one node of a hive at a time (the Hub keys peers, sessions and standing by the
-//!   peer alone); a second connection of the same peer to another individual of the hive panics
-//!   at the Hub's assert. The Hub will key them by (local individual, peer).
+//!   individual like any other, with keyhive secrets of its own. One peer may connect to several
+//!   individuals of a hive at once (P9): the Hub keys connections, rounds and sessions by
+//!   `(peer, principal)`, so each is independent of the others.
 //!
 //! # What the embedder brings: a transport, at connect and accept only
 //!
@@ -465,8 +464,9 @@ pub(super) struct NetRounds {
     waits: Waits,
 }
 
-impl Rounds<PeerId> for NetRounds {
-    async fn round(&self, peer: PeerId) -> Outcome<u64> {
+impl NetRounds {
+    /// A keyhive round with `peer`, over the node this runs for.
+    pub(super) async fn round(&self, peer: PeerId) -> Outcome<u64> {
         let id = Identifier::from_bytes(*peer.as_bytes())
             .expect("a peer that signed a handshake has a valid key");
         match self.access.is_known_agent(id).await {
@@ -517,8 +517,6 @@ struct Active<D: SqliteDb> {
     principal: PeerId,
     node: Arc<Node<D>>,
     rounds: Arc<NetRounds>,
-    /// The node's open keyhive sessions, which tell which node a peer is connected to.
-    sessions: Sessions,
     /// What the keyhive driver told the hive that the node follows: the node's own pump reads it.
     events: async_channel::Sender<Event>,
 }
@@ -586,13 +584,14 @@ impl<D: SqliteDb> Slot<D> {
             .map(|active| Arc::clone(&active.node))
     }
 
-    /// The rounds of the node `peer` is connected to.
-    fn rounds(&self, peer: PeerId) -> Option<Arc<NetRounds>> {
+    /// The rounds of the node serving as `principal`: a connection is of one node, and the Hub
+    /// names it by `(peer, principal)`.
+    fn rounds(&self, principal: PeerId) -> Option<Arc<NetRounds>> {
         self.nodes
             .lock()
             .expect("never held across a panic")
             .iter()
-            .find(|active| active.sessions.of(peer.as_bytes()).is_some())
+            .find(|active| active.principal == principal)
             .map(|active| Arc::clone(&active.rounds))
     }
 }
@@ -626,9 +625,9 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 /// round.
 pub(super) struct SlotRounds<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 
-impl<D: SqliteDb> Rounds<PeerId> for SlotRounds<D> {
-    async fn round(&self, peer: PeerId) -> Outcome<u64> {
-        match self.0.rounds(peer) {
+impl<D: SqliteDb> Rounds<PeerId, PeerId> for SlotRounds<D> {
+    async fn round(&self, peer: PeerId, principal: PeerId) -> Outcome<u64> {
+        match self.0.rounds(principal) {
             Some(rounds) => rounds.round(peer).await,
             None => Outcome::Failed,
         }
@@ -866,7 +865,7 @@ impl<D: SqliteDb> Peers<D> {
         });
         self.standing(hub, &self.directory.views_of_individual(self.me))
             .await;
-        hub.keyhive_changed(peer);
+        hub.keyhive_changed(peer, self.us);
         Ok(peer)
     }
 
@@ -887,7 +886,10 @@ impl<D: SqliteDb> Peers<D> {
             .close(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
         if closed.is_some() {
             self.content.detach(peer);
-            hub.peering(Peering::Disconnected(peer));
+            hub.peering(Peering::Disconnected {
+                peer,
+                principal: self.us,
+            });
         }
     }
 
@@ -969,7 +971,7 @@ impl<D: SqliteDb> Peers<D> {
         session: SessionId,
     ) {
         if let Some(peer) = self.sessions.peer_of(session) {
-            hub.keyhive_changed(PeerId::new(peer));
+            hub.keyhive_changed(PeerId::new(peer), self.us);
         }
     }
 
@@ -1094,7 +1096,6 @@ impl<D: SqliteDb> BigHive<D> {
             principal: peers.us,
             node: Arc::clone(&peers.node),
             rounds: Arc::new(rounds),
-            sessions: peers.sessions.clone(),
             events: events_tx,
         });
         let (stop_pump, stopped) = oneshot::channel();

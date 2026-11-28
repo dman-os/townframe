@@ -179,10 +179,10 @@ pub trait Network<P, L> {
     fn remove_route(&self, doc: DocId, peer: P, principal: L);
 }
 
-/// Keyhive sync rounds with a peer. A round ends with the admission sequence number it covered
+/// Keyhive sync rounds with a peer over the connection as one of our principals. A round ends with the admission sequence number it covered
 /// (see [`Hub::round_done`]), or failed.
-pub trait Rounds<P> {
-    fn round(&self, peer: P) -> impl Future<Output = Outcome<u64>>;
+pub trait Rounds<P, L> {
+    fn round(&self, peer: P, principal: L) -> impl Future<Output = Outcome<u64>>;
 }
 
 /// How the embedder runs a loop: `tokio::spawn` natively (`Spawn<Sendable>`, which needs the loop
@@ -272,7 +272,11 @@ pub enum Peering<P, L> {
         peer: P,
         default_principal: L,
     },
-    Disconnected(P),
+    /// The connection of `peer` as our `principal` is gone.
+    Disconnected {
+        peer: P,
+        principal: L,
+    },
     /// The sessions that may serve `doc`, the full replacement.
     Standing {
         doc: DocId,
@@ -315,9 +319,10 @@ enum Input<O, P, L> {
     Peering(Peering<P, L>),
     Reconcile {
         peer: P,
+        principal: L,
         reply: oneshot::Sender<bool>,
     },
-    KeyhiveChanged(P),
+    KeyhiveChanged(P, L),
     Drain(oneshot::Sender<()>),
 }
 
@@ -419,7 +424,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         C: Cipher + 'static,
         K: Catalog,
         N: Network<P, L>,
-        R: Rounds<P>,
+        R: Rounds<P, L>,
         S: Spawn<B::Form>,
         <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
         M: Fn(
@@ -617,15 +622,19 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// A peer told us its keyhive state changed (the receiving half of the Keyhive boundary's
     /// notification): start a round with it, or fold the want into the one in flight. Nobody waits.
     /// A peer that is not connected is ignored, since the notification is stale.
-    pub fn keyhive_changed(&self, peer: P) {
-        self.send(Input::KeyhiveChanged(peer));
+    pub fn keyhive_changed(&self, peer: P, principal: L) {
+        self.send(Input::KeyhiveChanged(peer, principal));
     }
 
     /// Wait until the peer's keyhive state has been reconciled by a round (`true`), or the round
     /// was refused or failed.
-    pub async fn reconcile(&self, peer: P) -> bool {
+    pub async fn reconcile(&self, peer: P, principal: L) -> bool {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Reconcile { peer, reply });
+        self.send(Input::Reconcile {
+            peer,
+            principal,
+            reply,
+        });
         answer.await.expect("the loop answers every reconcile")
     }
 
@@ -686,6 +695,7 @@ enum Call<T: RevSource<Key = SedimentreeId, Value = ()>, P, L> {
     Round {
         call: CallId,
         peer: P,
+        principal: L,
     },
     /// Read the next page of the feed, and with it `scan`'s window if the phase is a scan.
     Feed {
@@ -713,7 +723,7 @@ enum Done<T: RevSource<Key = SedimentreeId, Value = ()>> {
 }
 
 /// The one function every call is run by, so the pool holds one future type.
-async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P>, P, L>(
+async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, L>(
     backend: Arc<B>,
     catalog: Arc<K>,
     network: Arc<N>,
@@ -729,9 +739,13 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P>, P, L>(
             call,
             ok: network.dial(peer, principal).await,
         },
-        Call::Round { call, peer } => Done::Round {
+        Call::Round {
             call,
-            outcome: rounds.round(peer).await,
+            peer,
+            principal,
+        } => Done::Round {
+            call,
+            outcome: rounds.round(peer, principal).await,
         },
         Call::Feed { mut feed, scan } => {
             match scan {
@@ -868,7 +882,7 @@ where
     C: Cipher + 'static,
     K: Catalog,
     N: Network<P, L>,
-    R: Rounds<P>,
+    R: Rounds<P, L>,
     S: Spawn<B::Form>,
     <B::Form as FutureForm>::Future<'static, ()>: FromFuture<'static, (), F>,
     M: Fn(
@@ -987,7 +1001,9 @@ where
                     peer,
                     default_principal,
                 } => self.hub.peer_connected(peer, default_principal),
-                Peering::Disconnected(peer) => self.hub.peer_disconnected(&peer),
+                Peering::Disconnected { peer, principal } => {
+                    self.hub.peer_disconnected(&peer, &principal);
+                }
                 Peering::Standing { doc, eligible } => self.hub.standing(doc, eligible),
                 Peering::Refused { doc, session } => self.hub.refused(doc, session),
                 Peering::SessionLost { peer, principal } => {
@@ -995,12 +1011,19 @@ where
                 }
                 Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
             },
-            Input::Reconcile { peer, reply } => {
+            Input::Reconcile {
+                peer,
+                principal,
+                reply,
+            } => {
                 self.next_waiter += 1;
                 self.reconciling.insert(self.next_waiter, reply);
-                self.hub.keyhive_wanted(&peer, Some(self.next_waiter));
+                self.hub
+                    .keyhive_wanted(&peer, &principal, Some(self.next_waiter));
             }
-            Input::KeyhiveChanged(peer) => self.hub.keyhive_wanted(&peer, None),
+            Input::KeyhiveChanged(peer, principal) => {
+                self.hub.keyhive_wanted(&peer, &principal, None);
+            }
             Input::Drain(reply) => {
                 self.draining = true;
                 self.hub.drain();
@@ -1255,8 +1278,16 @@ where
                     peer,
                     principal,
                 } => self.network.remove_route(doc, peer, principal),
-                Command::StartRound { call, peer } => {
-                    issued.push(self.issue(Call::Round { call, peer }));
+                Command::StartRound {
+                    call,
+                    peer,
+                    principal,
+                } => {
+                    issued.push(self.issue(Call::Round {
+                        call,
+                        peer,
+                        principal,
+                    }));
                 }
                 Command::CancelRound { call } => self.aborts.cancel(&call),
                 Command::RoundResolved { waiter, ok } => {

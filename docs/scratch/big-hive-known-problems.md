@@ -70,11 +70,14 @@ A want names the heads of every provider present (`big_hive::sync`, per-provider
 
 ## Identities
 
-### P9. One peer, one of our identities (in progress)
+### P9. One peer, one of our identities (fixed in the multi-individual work)
 
-Being fixed in the multi-individual work.
+The Hub used to assert "a peer connected twice", so one peer could reach only one of a hive's serving individuals. Connections, rounds and sessions are now keyed by (peer, principal), `Sessions` and the Hub keep one default session and one keyhive round per connection, and a peer that connects to two individuals of one hive holds two independent connections (laws: `Sessions` P9 test, Hub `p9_...` test, and the e2e of the two-individual scene).
 
-The Hub asserts "a peer connected twice", so one peer can reach only one of a hive's serving identities. This must be keyed by (local identity, peer) for multi-identity.
+### P9a. The serving gates have no e2e observable
+
+`ops::serve` intersects what a keyhive round sends with the serving individual's own events, and `Hive::eligible` also requires the serving individual's standing. Both are covered by a driver-level test that was checked by mutation (it fails with either gate disabled), but nothing observes the gate from a peer: an e2e where a peer connected as individual B never receives an event about a document only individual A can see, checked by the relay-observer scan. A version written over the wire passed with both gates off (the peer learned the same events through its own standing), so it was deleted as vacuous; a useful one needs an observer that sees what crosses the connection.
+
 
 ### P10. Per-drawer identities don't hide you from your relay
 
