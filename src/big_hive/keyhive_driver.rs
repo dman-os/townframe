@@ -34,8 +34,9 @@
 //!   machine that had one is told ([`KeyhiveBoundary::instance_lost`]).
 //! - **Coherence.** The instances do not share CGKA graphs, so what one's locked operation did to
 //!   a document reaches another's loaded copy only when it is evicted there: the loop does so for
-//!   the views of the other individuals of every document the operation moved, and the next use
-//!   loads it from the rows (a preparation made on the old state is stale at its commit, as
+//!   the views of the other individuals of every document the operation moved, and of a document a
+//!   instance holds), and the next use loads it from the rows (a preparation made on the old
+//!   state is stale at its commit, as after another process's change).
 //!   after another process's change).
 //!
 //! An instance is opened when it is first asked for and closed when its machine has been
@@ -1011,7 +1012,9 @@ where
         Call::Decrypt { who, doc, payload } => {
             Answer::Decrypt(hive.decrypt(who, doc, payload).await)
         }
-        Call::EpochKey { who, doc, epoch } => Answer::EpochKey(hive.epoch_key(who, doc, epoch).await),
+        Call::EpochKey { who, doc, epoch } => {
+            Answer::EpochKey(hive.epoch_key(who, doc, epoch).await)
+        }
         Call::Serve { who, request } => Answer::Serve(hive.serve(who, request).await),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Prekeys(who) => Answer::Prekeys(hive.prekeys(who).await),
@@ -1361,6 +1364,32 @@ where
         }
     }
 
+    /// A write of `writer` landed with a CGKA update of `doc`: the writer's leaf rotated, and the
+    /// content it wrote is under a secret only its own instance holds. The other individuals' instances hold
+    /// the document as it was, so they cannot open that content: forget the document there, so the
+    /// next use loads it from the rows, and tell the hub those views moved so that a view parked
+    /// for the key tries again (as for a locked operation's epoch move).
+    fn rotated(&mut self, writer: IndividualId, keyhive: DocumentId) {
+        let others: Vec<DocId> = self
+            .names
+            .by_id
+            .iter()
+            .filter(|(_, (doc, who))| *doc == keyhive && *who != writer)
+            .map(|(view, _)| *view)
+            .collect();
+        if others.is_empty() {
+            return;
+        }
+        for other in &others {
+            let by = self.names.who(*other);
+            self.lane(by).machine.evict(*other);
+        }
+        // the hub outlives the driver, so a closed channel is a bug
+        self.notices
+            .try_send(Notice::EpochMoved { docs: others })
+            .expect("the hub outlives the keyhive driver");
+    }
+
     fn apply_deferred_names(&mut self) {
         for (doc, keyhive_doc, who, reply) in std::mem::take(&mut self.deferred) {
             self.name(doc, keyhive_doc, who, reply);
@@ -1426,9 +1455,11 @@ where
                         reply,
                     },
                 );
-                self.lane(who)
-                    .machine
-                    .epoch_key(call, doc, epoch.map(|epoch| epoch.as_bytes().to_vec()));
+                self.lane(who).machine.epoch_key(
+                    call,
+                    doc,
+                    epoch.map(|epoch| epoch.as_bytes().to_vec()),
+                );
             }
             Input::Serve { by, request, reply } => {
                 let call = self.ask();
@@ -1517,8 +1548,14 @@ where
                 self.shared_out -= 1;
                 // the rotation is the document's current epoch now, applied or refused (a refused
                 // apply reloads the document from rows that hold it)
-                for doc in self.applying.remove(&call).unwrap_or_default() {
-                    self.keys.forget_everywhere(doc);
+                let rotated = self.applying.remove(&call).unwrap_or_default();
+                for doc in &rotated {
+                    self.keys.forget_everywhere(*doc);
+                }
+                if result.is_ok() {
+                    for doc in rotated {
+                        self.rotated(who, doc);
+                    }
                 }
                 let ended = self.ended(result);
                 self.lane(who).machine.applied(call, ended);
