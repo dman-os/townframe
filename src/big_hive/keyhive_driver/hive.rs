@@ -914,7 +914,27 @@ where
                 plains[at] = Some(envelope.plaintext);
             }
         }
+        let still_closed = plains.iter().filter(|plain| plain.is_none()).count();
+        if still_closed > 0 {
+            let hex_prefix = |content_ref: &Ref| {
+                format!(
+                    "{:02x}{:02x}{:02x}{:02x}",
+                    content_ref[0], content_ref[1], content_ref[2], content_ref[3]
+                )
+            };
+            tracing::info!(
+                ?doc,
+                items = items.len(),
+                closed_after_cgka = closed.len(),
+                start = start.len(),
+                still_closed,
+                closed_refs = ?plains.iter().zip(&items).filter(|(plain, _)| plain.is_none()).map(|(_, item)| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
+                listed_but_absent = ?listed.keys().map(hex_prefix).collect::<Vec<_>>(),
+                "INSTR decrypt left items closed"
+            );
+        }
         let stored = self.store_keys(&inst, doc, &keys).await;
+
         verdict?;
         stored?;
         Ok(plains
