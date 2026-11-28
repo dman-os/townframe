@@ -1146,28 +1146,46 @@ impl Cluster {
             .any(|&holder| self.links.contains_key(&Self::key(holder, node)))
     }
 
-    /// Whether `node` can be expected to hold `doc` among `members`: another reader of the
-    /// document is joined to it by a chain of live connections through nodes that stand on the
-    /// document (ciphertext only travels through those). A reader that is alone with the
-    /// document, or whose only neighbours have no standing on it, is not owed it until the
-    /// connections change.
-    fn reachable(&self, doc: usize, node: usize, members: &[usize]) -> bool {
-        let standing = |n: usize| members.contains(&n) && self.acl.effective(doc, n).is_some();
-        let mut seen = BTreeSet::from([node]);
-        let mut frontier = vec![node];
-        while let Some(at) = frontier.pop() {
-            for other in members.iter().copied() {
-                if !seen.contains(&other)
-                    && standing(other)
-                    && self.links.contains_key(&Self::key(at, other))
-                {
-                    seen.insert(other);
-                    frontier.push(other);
+    /// The nodes of `members` that stand on `doc`, grouped by the live connections that join
+    /// them through nodes that stand on it: ciphertext and keyhive events travel only through
+    /// those. What one group holds is owed to its other members, and to no member of another.
+    fn components(&self, doc: usize, members: &[usize]) -> Vec<BTreeSet<usize>> {
+        let mut groups: Vec<BTreeSet<usize>> = Vec::new();
+        for &start in members {
+            if self.acl.effective(doc, start).is_none() || groups.iter().any(|g| g.contains(&start))
+            {
+                continue;
+            }
+            let mut seen = BTreeSet::from([start]);
+            let mut frontier = vec![start];
+            while let Some(at) = frontier.pop() {
+                for &other in members {
+                    if !seen.contains(&other)
+                        && self.acl.effective(doc, other).is_some()
+                        && self.links.contains_key(&Self::key(at, other))
+                    {
+                        seen.insert(other);
+                        frontier.push(other);
+                    }
                 }
             }
+            groups.push(seen);
         }
-        seen.iter()
-            .any(|&other| other != node && self.acl.may_read(doc, other))
+        groups
+    }
+
+    /// Whether `node` can be expected to hold `doc` among `members`: another reader of the
+    /// document is in its component. A reader that is alone with the document, or whose only
+    /// neighbours have no standing on it, is not owed it until the connections change.
+    fn reachable(&self, doc: usize, node: usize, members: &[usize]) -> bool {
+        self.components(doc, members)
+            .iter()
+            .filter(|group| group.contains(&node))
+            .any(|group| {
+                group
+                    .iter()
+                    .any(|&other| other != node && self.acl.may_read(doc, other))
+            })
     }
 
     async fn judge_doc(
@@ -1232,65 +1250,72 @@ impl Cluster {
                 }
             }
         }
-        // every reader agrees, and holds every write that was acknowledged
-        let expected: Vec<&String> = ledger
-            .tokens
-            .iter()
-            .filter(|(_, writer)| !self.acl.lost(doc, **writer))
-            .map(|(token, _)| token)
-            .collect();
-        if let Some((first, reference)) = seen.first() {
-            for (node, obs) in &seen {
-                if obs.heads != reference.heads {
-                    pending.push(format!(
-                        "d{doc}: node {node} has heads {:?}, node {first} has {:?}",
-                        obs.heads, reference.heads
-                    ));
-                } else if obs.value != reference.value {
-                    self.fail(format!(
-                        "d{doc}: nodes {first} and {node} agree on heads {:?} and differ on value:\n  {}\n  {}",
-                        obs.heads, reference.value, obs.value
-                    ));
+        // the readers of one component agree, and hold every write acknowledged to a writer of it
+        let groups = self.components(doc, members);
+        for group in &groups {
+            let readers: Vec<&(usize, Obs)> = seen
+                .iter()
+                .filter(|(node, _)| group.contains(node))
+                .collect();
+            let expected: Vec<&String> = ledger
+                .tokens
+                .iter()
+                .filter(|(_, writer)| group.contains(*writer))
+                .map(|(token, _)| token)
+                .collect();
+            if let Some((first, reference)) = readers.first() {
+                for (node, obs) in &readers {
+                    if obs.heads != reference.heads {
+                        pending.push(format!(
+                            "d{doc}: node {node} has heads {:?}, node {first} has {:?}",
+                            obs.heads, reference.heads
+                        ));
+                    } else if obs.value != reference.value {
+                        self.fail(format!(
+                            "d{doc}: nodes {first} and {node} agree on heads {:?} and differ on value:\n  {}\n  {}",
+                            obs.heads, reference.value, obs.value
+                        ));
+                    }
+                    let lacking: Vec<_> = expected
+                        .iter()
+                        .filter(|token| !obs.tokens.contains(**token))
+                        .collect();
+                    if !lacking.is_empty() {
+                        let owner = self.acl.docs[doc].owner;
+                        let owner_says = self.nodes[owner]
+                            .agent_access_on(self.id(*node), Identifier::from(id))
+                            .await;
+                        let diag = self.stuck_diag(*node, doc).await;
+                        pending.push(format!(
+                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
+                            self.nodes[owner].doc_head_state(&id).await
+                        ));
+                    }
                 }
-                let lacking: Vec<_> = expected
-                    .iter()
-                    .filter(|token| !obs.tokens.contains(**token))
-                    .collect();
-                if !lacking.is_empty() {
-                    let owner = self.acl.docs[doc].owner;
-                    let owner_says = self.nodes[owner]
-                        .agent_access_on(self.id(*node), Identifier::from(id))
-                        .await;
-                    let diag = self.stuck_diag(*node, doc).await;
-                    pending.push(format!(
-                        "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
-                        self.nodes[owner].doc_head_state(&id).await
-                    ));
-                }
+                *fingerprint += &format!("d{doc}:{:?};", reference.heads);
             }
-            *fingerprint += &format!("d{doc}:{:?};", reference.heads);
-        }
-        // every node that stands on the document and is joined to a reader through nodes that do
-        // holds the same tree, ciphertext included: the relay's is the editors'
-        let mut trees = Vec::new();
-        for &node in members {
-            if self.acl.effective(doc, node).is_none() || !self.reachable(doc, node, members) {
+            // every node of a component that holds a reader holds the same tree, ciphertext
+            // included: the relay's is the editors'
+            if !group.iter().any(|&node| self.acl.may_read(doc, node)) {
                 continue;
             }
-            match self.nodes[node].tree_heads(&id).await {
-                Some(heads) => trees.push((node, heads)),
-                None => pending.push(format!("d{doc}: node {node} holds no tree yet")),
-            }
-        }
-        if let Some((first, reference)) = trees.first() {
-            for (node, heads) in &trees[1..] {
-                if heads != reference {
-                    pending.push(format!(
-                        "d{doc}: node {node} has tree heads {heads:?}, node {first} has {reference:?}"
-                    ));
+            let mut trees = Vec::new();
+            for &node in group {
+                match self.nodes[node].tree_heads(&id).await {
+                    Some(heads) => trees.push((node, heads)),
+                    None => pending.push(format!("d{doc}: node {node} holds no tree yet")),
                 }
             }
-            *fingerprint += &format!("tree d{doc}:{reference:?};");
+            if let Some((first, reference)) = trees.first() {
+                for (node, heads) in &trees[1..] {
+                    if heads != reference {
+                        pending.push(format!(
+                            "d{doc}: node {node} has tree heads {heads:?}, node {first} has {reference:?}"
+                        ));
+                    }
+                }
+                *fingerprint += &format!("tree d{doc}:{reference:?};");
+            }
         }
         if let Some(relay) = self.relay
             && members.contains(&relay)
