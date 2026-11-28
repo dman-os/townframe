@@ -48,7 +48,7 @@ pub(super) fn executor(world: &World<Database>) -> Exec {
     Executor::new(
         SedimentreeStore::new(world.db.clone(), CountLeadingZeroBytes, |_| None),
         SqliteKeyline::new(world.db.clone()),
-        keyhive_sqlite::SqliteKeyhiveStore::new(world.db.clone(), kek()),
+        keyhive_sqlite::SqliteKeyhiveStore::new(world.db.clone(), world.us, kek()),
         SqlitePartStore::clone(&world.parts),
     )
 }

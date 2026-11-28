@@ -441,7 +441,7 @@ impl<D: SqliteDb> BigHive<D> {
         )
         // every change of a tree publishes its sedimentree heads, which is what peers replay
         .publishing(parts.clone());
-        let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks);
+        let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), us.into(), keks);
         let executor = Executor::new(
             trees.clone(),
             SqliteKeyline::<(), D>::new(db.clone()),
@@ -896,7 +896,7 @@ async fn ensure_identity<D: SqliteDb>(
     signer: &KeyhiveSigner,
 ) -> Identifier {
     let id = IndividualId::try_from(signer.verifying_key()).expect("a signing key is a valid key");
-    let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks.clone());
+    let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), id, keks.clone());
     let reader = db.begin_read().await.expect("a read begins");
     let held = store
         .session(&reader)
@@ -940,6 +940,10 @@ async fn ensure_identity<D: SqliteDb>(
                 .append_prekey_ops(id, &identity.prekey_ops)
                 .await
                 .expect("the prekey operations are kept");
+            session
+                .register_identity()
+                .await
+                .expect("the identity is registered");
         }
         D::commit(tx).await.expect("the identity commits");
     }

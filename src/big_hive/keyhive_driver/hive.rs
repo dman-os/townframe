@@ -391,7 +391,9 @@ where
         event_memory: usize,
     ) -> Result<Self, Fail> {
         let keyline = SqliteKeyline::new(db.clone());
-        let store = SqliteKeyhiveStore::new(db.clone(), keks);
+        let identity = IndividualId::try_from(signer.verifying_key())
+            .expect("a signing key is a valid individual");
+        let store = SqliteKeyhiveStore::new(db.clone(), identity, keks);
         let shared = SharedTx::new();
         let routed_keyline = keyline.routed(shared.clone());
         let routed_store = store.routed(shared.clone());

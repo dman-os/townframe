@@ -16,6 +16,7 @@ use super::Ref;
 use super::Store;
 use super::content_key;
 use super::differential::Reopenable;
+use super::identity;
 use super::kek;
 use crate::Error;
 use crate::Kek;
@@ -92,13 +93,13 @@ fn a_wrong_or_missing_kek_is_an_error_not_wrong_secrets() {
         fill(&hive.store).await;
         all_read(&hive.store).await.unwrap();
 
-        let wrong = Store::new(hive.db.clone(), Kek::new(1, [8; 32]));
+        let wrong = Store::new(hive.db.clone(), identity(0), Kek::new(1, [8; 32]));
         let Err(Error::Secret { source, .. }) = all_read(&wrong).await else {
             panic!("a wrong key opens nothing");
         };
         assert!(matches!(source, SecretFault::Open), "{source}");
 
-        let retired = Store::new(hive.db.clone(), Kek::new(2, [8; 32]));
+        let retired = Store::new(hive.db.clone(), identity(0), Kek::new(2, [8; 32]));
         let Err(Error::Secret { source, .. }) = all_read(&retired).await else {
             panic!("a key of another version opens nothing");
         };
@@ -125,7 +126,7 @@ fn a_kek_rotation_rewraps_deks_without_touching_secret_rows() {
         let before = sealed(&hive.db).await;
 
         let both = || Keks(vec![kek(), Kek::new(2, [9; 32])]);
-        let rotated = Store::new(hive.db.clone(), both());
+        let rotated = Store::new(hive.db.clone(), identity(0), both());
         all_read(&rotated).await.unwrap();
         let tx = hive.db.begin_write().await.unwrap();
         assert_eq!(rotated.session(&tx).rewrap_deks().await.unwrap(), 2);
@@ -138,7 +139,7 @@ fn a_kek_rotation_rewraps_deks_without_touching_secret_rows() {
         );
 
         // The old key can be retired.
-        let only_new = Store::new(hive.db.clone(), Kek::new(2, [9; 32]));
+        let only_new = Store::new(hive.db.clone(), identity(0), Kek::new(2, [9; 32]));
         all_read(&only_new).await.unwrap();
         let Err(Error::Secret { .. }) = all_read(&hive.store).await else {
             panic!("the old key no longer opens anything");

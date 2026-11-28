@@ -121,7 +121,7 @@ impl<D: SqliteDb> World<D> {
         ));
         let keyhive = peer_with(signer.clone()).await;
         let identity = keyhive.identity().await;
-        let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), kek());
+        let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keyhive.id(), kek());
         let tx = db.begin_write().await.unwrap();
         let session = store.session(&tx);
         session
@@ -179,7 +179,7 @@ impl<D: SqliteDb> World<D> {
     /// ours to see yet ([`Scene::events`] is empty; [`World::grant`] and [`World::events_for_us`] are what a grant does and sends).
     pub(crate) async fn unshared(&self) -> Scene {
         let founder = peer().await;
-        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), kek());
+        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), self.us, kek());
         let reader = self.db.begin_read().await.unwrap();
         let ours = store
             .session(&reader)

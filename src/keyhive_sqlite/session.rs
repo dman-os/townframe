@@ -44,6 +44,7 @@ const CGKA_OP: &str = "kh_cgka_op";
 const CONTENT_HEADS: &str = "kh_content_heads";
 const CONTENT_KEY: &str = "kh_content_key";
 const PENDING_EVENT: &str = "kh_pending_event";
+const IDENTITY: &str = "kh_identity";
 
 /// The store's operations through `tx`, a transaction or read snapshot the caller owns:
 /// [`KeyhiveStore`](keyhive_core::store::KeyhiveStore)'s methods without its futures, and
@@ -55,19 +56,31 @@ const PENDING_EVENT: &str = "kh_pending_event";
 /// sedimentree and Keyline rows of the same database: take one writer transaction, hand it to each
 /// store's `_in` entry point, commit once. Keyline answers can be read in the same snapshot as
 /// keyhive's by sharing a read transaction the same way.
+///
+/// A session is one identity's: what it reads and writes of the secret tables (`kh_key_pair`,
+/// `kh_content_key`, `kh_pending_event` and the DEKs in `kh_dek`) is that identity's rows and no
+/// other's, sealed under DEKs that the identity's own key-encryption keys wrap. The rest (the
+/// prekey and CGKA operations, the epochs, the content heads) is one copy every identity shares.
 pub struct Session<'a, T, E> {
     pub(crate) tx: &'a E,
+    pub(crate) identity: [u8; 32],
     pub(crate) keks: &'a dyn KekSource,
     _content: PhantomData<fn() -> T>,
 }
 
 impl<'a, T, E> Session<'a, T, E> {
-    pub(crate) fn new(tx: &'a E, keks: &'a dyn KekSource) -> Self {
+    pub(crate) fn new(tx: &'a E, identity: [u8; 32], keks: &'a dyn KekSource) -> Self {
         Self {
             tx,
+            identity,
             keks,
             _content: PhantomData,
         }
+    }
+
+    /// The identity's id as a column value.
+    pub(crate) fn who(&self) -> Vec<u8> {
+        self.identity.to_vec()
     }
 }
 
@@ -187,7 +200,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     }
 
     pub async fn load_key_pairs(&self) -> Result<BTreeMap<ShareKey, ShareSecretKey>, Error> {
-        let rows = queries::key_pairs_all(self.tx).await?;
+        let rows = queries::key_pairs_all(self.tx, self.who()).await?;
         let mut deks = HashMap::new();
         let mut pairs = BTreeMap::new();
         for row in rows {
@@ -196,7 +209,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
                 let dek = self.dek(KEY_PAIR, &row.dek_id, row.dek_version).await?;
                 deks.insert(key.clone(), dek);
             }
-            let aad = row_aad(KEY_PAIR, &[&row.public_key]);
+            let aad = row_aad(KEY_PAIR, &[&self.identity, &row.public_key]);
             let secret = open(&deks[&key], &aad, &row.nonce, &row.sealed).map_err(|source| {
                 Error::Secret {
                     table: KEY_PAIR,
@@ -282,6 +295,20 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
                 Identifier::decode_field(id, "individual_id")
                     .map(IndividualId::from)
                     .map_err(|e| stored(PREKEY_OP, id, e))
+            })
+            .collect()
+    }
+
+    /// Every identity this database holds secrets for ([`register_identity`](Self::register_identity)),
+    /// in id order, whichever identity the session is.
+    pub async fn identities(&self) -> Result<Vec<IndividualId>, Error> {
+        queries::identities(self.tx)
+            .await?
+            .iter()
+            .map(|id| {
+                Identifier::decode_field(id, "identity_id")
+                    .map(IndividualId::from)
+                    .map_err(|e| stored(IDENTITY, id, e))
             })
             .collect()
     }
@@ -377,12 +404,13 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     ) -> Result<Option<SymmetricKey>, Error> {
         let doc = document_bytes(doc);
         let content_ref = encoded(content_ref);
-        let Some(row) = queries::content_key_get(self.tx, doc.clone(), content_ref.clone()).await?
+        let Some(row) =
+            queries::content_key_get(self.tx, self.who(), doc.clone(), content_ref.clone()).await?
         else {
             return Ok(None);
         };
         let dek = self.dek(CONTENT_KEY, &row.dek_id, row.dek_version).await?;
-        let aad = row_aad(CONTENT_KEY, &[&doc, &content_ref]);
+        let aad = row_aad(CONTENT_KEY, &[&self.identity, &doc, &content_ref]);
         let key = open(&dek, &aad, &row.nonce, &row.sealed).map_err(|source| Error::Secret {
             table: CONTENT_KEY,
             source,
@@ -396,7 +424,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     }
 
     pub async fn load_pending_events(&self) -> Result<Vec<StaticEvent<T>>, Error> {
-        queries::pending_events_all(self.tx)
+        queries::pending_events_all(self.tx, self.who())
             .await?
             .iter()
             .map(|row| {
@@ -412,6 +440,14 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
 }
 
 impl<T: ContentRef, E: Executor> Session<'_, T, E> {
+    /// Record that this database holds secrets for the session's identity. Recording it again
+    /// changes nothing. The secret tables do not require it (an identity's rows are its own
+    /// whether or not it is listed); it is what [`identities`](Self::identities) lists.
+    pub async fn register_identity(&self) -> Result<(), Error> {
+        queries::identity_insert(self.tx, self.who()).await?;
+        Ok(())
+    }
+
     pub async fn put_key_pairs(&self, pairs: &[(ShareKey, ShareSecretKey)]) -> Result<(), Error> {
         if pairs.is_empty() {
             return Ok(());
@@ -420,9 +456,10 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let rows = pairs
             .iter()
             .map(|(public, secret)| {
-                let aad = row_aad(KEY_PAIR, &[public.as_bytes()]);
+                let aad = row_aad(KEY_PAIR, &[&self.identity, public.as_bytes()]);
                 let (sealed, nonce) = seal(&dek, &aad, secret.as_slice());
                 (
+                    self.who(),
                     public.as_bytes().to_vec(),
                     sealed,
                     nonce,
@@ -431,8 +468,8 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_key_pair\n     ( public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ";
-        insert_rows(self.tx, head, 5, rows, "").await
+        let head = "INSERT OR IGNORE INTO kh_key_pair\n     ( identity_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ";
+        insert_rows(self.tx, head, 6, rows, "").await
     }
 
     pub async fn append_prekey_ops(
@@ -505,10 +542,11 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let dek = self.dek_for_write(CONTENT_KEY, Kind::ContentKey).await?;
         let doc = document_bytes(doc);
         let content_ref = encoded(content_ref);
-        let aad = row_aad(CONTENT_KEY, &[&doc, &content_ref]);
+        let aad = row_aad(CONTENT_KEY, &[&self.identity, &doc, &content_ref]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
         queries::content_key_put(
             self.tx,
+            self.who(),
             doc,
             content_ref,
             sealed,
@@ -523,19 +561,25 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
     pub async fn put_pending_events(&self, events: &[StaticEvent<T>]) -> Result<(), Error> {
         let rows = events
             .iter()
-            .map(|event| (event.digest().as_slice().to_vec(), encoded(event)))
+            .map(|event| {
+                (
+                    self.who(),
+                    event.digest().as_slice().to_vec(),
+                    encoded(event),
+                )
+            })
             .collect();
-        let head =
-            "INSERT OR IGNORE INTO kh_pending_event\n     ( digest\n     , event\n     )\nVALUES ";
-        insert_rows(self.tx, head, 2, rows, "").await
+        let head = "INSERT OR IGNORE INTO kh_pending_event\n     ( identity_id\n     , digest\n     , event\n     )\nVALUES ";
+        insert_rows(self.tx, head, 3, rows, "").await
     }
 
     pub async fn drop_pending_events(
         &self,
         digests: &[Digest<StaticEvent<T>>],
     ) -> Result<(), Error> {
-        for chunk in digests_bytes(digests).chunks(MAX_PARAMS) {
-            let mut sql = Sql::new("DELETE FROM kh_pending_event\n WHERE digest IN ");
+        for chunk in digests_bytes(digests).chunks(MAX_PARAMS - 1) {
+            let mut sql = Sql::new("DELETE FROM kh_pending_event\n WHERE identity_id = ");
+            sql.bind(self.who()).push("\n   AND digest IN ");
             sql.bind_list(chunk.iter().cloned());
             sql.execute(self.tx).await?;
         }

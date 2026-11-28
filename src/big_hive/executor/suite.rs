@@ -29,6 +29,7 @@ use big_automata_sqlite::SqlitePartStore;
 use ed25519_dalek::SigningKey;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::share_key::ShareSecretKey;
 use keyhive_crypto::symmetric_key::SymmetricKey;
@@ -150,7 +151,8 @@ impl<D: SqliteDb> Rig<D> {
 
     async fn over(db: D, trees: SedimentreeStore<D, CountLeadingZeroBytes>) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
-        let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), Kek::new(1, [7; 32]));
+        let fixture = IndividualId::from(Identifier::from(&SigningKey::from_bytes(&[42; 32])));
+        let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), fixture, Kek::new(1, [7; 32]));
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
