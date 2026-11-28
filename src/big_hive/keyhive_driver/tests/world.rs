@@ -231,6 +231,7 @@ impl<D: SqliteDb> World<D> {
             Arc::new(|| OsRng),
             partitions(),
             64,
+            crate::scope::ScopeWatch::default(),
         ))
     }
 

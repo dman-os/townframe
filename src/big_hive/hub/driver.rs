@@ -172,6 +172,11 @@ pub struct Config {
 pub trait Catalog: Directory {
     /// Whether this node can read each document now, in the order asked (the keyhive's answer).
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
+
+    /// Whether each document is in the node's heads scope now ([`crate::scope`]), in the order
+    /// asked: whether it owes the node a frontier. Read with the readability, so the two answers
+    /// are of the same moment as nearly as the stores allow.
+    fn heads(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 }
 
 /// The sessions and routes the Hub asks the layer above for (`big_node` implements it).
@@ -317,6 +322,8 @@ enum Input<O, P, L> {
     },
     Release(DocId),
     Epoch(Vec<DocId>),
+    /// The heads scope changed ([`HubHandle::scope_moved`]).
+    Scope,
     Availability {
         doc: DocId,
         reply: oneshot::Sender<Availability>,
@@ -715,6 +722,15 @@ impl<O, P, L> HubHandle<O, P, L> {
         self.send(Input::Epoch(docs));
     }
 
+    /// The node's heads scope changed ([`crate::scope`]); the scope is already the new one where
+    /// the catalog and the executor read it. The loop reads where **every** document stands again
+    /// and gives the Hub an [`EpochMove`] each, so one that entered the scope and is stale is
+    /// caught up and one that left it is let go of, and it retracts the heads the stores hold of
+    /// each ([`Backend::align_heads`]). The scope changes rarely, so the cost is the enumeration.
+    pub fn scope_moved(&self) {
+        self.send(Input::Scope);
+    }
+
     pub fn peering(&self, input: Peering<P, L>) {
         self.send(Input::Peering(input));
     }
@@ -910,6 +926,7 @@ async fn rows_of<B: Backend, K: Catalog>(
                     rev: entry.rev,
                     frontier_rev: 0,
                     readable: false,
+                    heads: false,
                 };
                 (row, entry.value.is_some())
             })
@@ -945,13 +962,16 @@ async fn rows_of<B: Backend, K: Catalog>(
     if !docs.is_empty() {
         let readable = catalog.readable(&docs).await;
         assert_eq!(readable.len(), docs.len(), "one answer per document asked");
-        for (row, readable) in asked.into_iter().zip(readable) {
+        let heads = catalog.heads(&docs).await;
+        assert_eq!(heads.len(), docs.len(), "one answer per document asked");
+        for ((row, readable), heads) in asked.into_iter().zip(readable).zip(heads) {
             row.readable = readable;
+            row.heads = heads;
         }
     }
     rows.into_iter()
         .map(|(row, _)| row)
-        .filter(|row| !stale_only || (row.readable && row.frontier_rev < row.rev))
+        .filter(|row| !stale_only || (row.readable && row.heads && row.frontier_rev < row.rev))
         .collect()
 }
 
@@ -1126,6 +1146,16 @@ where
                     self.hub.epoch_moved(moved);
                 }
             }
+            Input::Scope => {
+                let docs = self.every_doc().await;
+                self.touched.extend(docs.iter().copied());
+                // what was published goes first, so a Document told it is out of the scope finds
+                // nothing of its heads left to republish into
+                self.backend.align_heads(&docs).await;
+                for moved in self.moves_of(docs).await {
+                    self.hub.epoch_moved(moved);
+                }
+            }
             Input::Peering(peering) => match peering {
                 Peering::Connected {
                     peer,
@@ -1232,6 +1262,34 @@ where
         // A move may be a grant that makes the author of a stored fragment a writer: promote and
         // prune before the revisions are read, so the move carries the tree's revision after it.
         self.backend.rejudge_covering(&docs).await;
+        self.moves_of(docs).await
+    }
+
+    /// Every view of every document whose tree exists, read page by page from the change feed
+    /// (the startup scan's read), for a change of the heads scope.
+    async fn every_doc(&self) -> Vec<DocId> {
+        let trees = self.backend.trees();
+        let until = trees.latest_rev().await.expect("the change feed reads");
+        let (mut after, mut page, mut docs) = (0, Page::default(), Vec::new());
+        while after < until {
+            trees
+                .read(&(), after, until, PAGE, &mut page)
+                .await
+                .expect("the change feed reads");
+            docs.extend(
+                page.entries
+                    .iter()
+                    .filter(|entry| entry.value.is_some())
+                    .flat_map(|entry| self.catalog.views_of(entry.key)),
+            );
+            after = page.through;
+        }
+        docs
+    }
+
+    /// Where each of `docs` stands now: [`epoch_moves`](Self::epoch_moves) without the rejudging,
+    /// which only a keyhive move calls for.
+    async fn moves_of(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
         // the frontier before the tree, so it can only be older than the tree
         let frontier_revs = self.backend.frontier_revs(&docs).await;
         assert_eq!(
@@ -1245,15 +1303,20 @@ where
         }
         let readable = self.catalog.readable(&docs).await;
         assert_eq!(readable.len(), docs.len(), "one answer per document asked");
+        let heads = self.catalog.heads(&docs).await;
+        assert_eq!(heads.len(), docs.len(), "one answer per document asked");
         docs.into_iter()
-            .zip(readable)
+            .zip(readable.into_iter().zip(heads))
             .zip(tree_revs.into_iter().zip(frontier_revs))
-            .map(|((doc, readable), (tree_rev, frontier_rev))| EpochMove {
-                doc,
-                readable,
-                tree_rev,
-                frontier_rev,
-            })
+            .map(
+                |((doc, (readable, heads)), (tree_rev, frontier_rev))| EpochMove {
+                    doc,
+                    readable,
+                    heads,
+                    tree_rev,
+                    frontier_rev,
+                },
+            )
             .collect()
     }
 
@@ -1371,6 +1434,7 @@ where
                     let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
                     let known_rev = self.backend.tree_rev(doc).await;
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
+                    let heads = self.catalog.heads(&[doc]).await.remove(0);
                     let (handle, document_loop) = (self.launch)(
                         self.document.clone(),
                         Arc::clone(&self.clock),
@@ -1379,6 +1443,7 @@ where
                             generation,
                             actor,
                             readable,
+                            heads,
                             known_rev,
                             frontier_rev,
                         },

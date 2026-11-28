@@ -96,10 +96,16 @@
 //!    once the transaction is durable.
 //! 6. **A frontier is local, and follows its document's parts there.** A frontier object is a
 //!    member of exactly the frontier-scope parts ([`frontier_part`]) of the parts its document's
-//!    object is in, and of no part a peer is granted, so a peer is never served or replayed one.
+//!    object is in **that the heads scope admits** ([`GroupScope`]), and of no part a peer is
+//!    granted, so a peer is never served or replayed one.
 //!    What peers replay is each changed tree's object, whose payload is the tree's sedimentree
 //!    heads, written in the same transaction as the tree
 //!    ([`SedimentreeStore::head_payloads`](crate::sedimentree::SedimentreeStore::head_payloads)).
+//! 7. **No heads for a document out of the scope.** A frontier row of a document none of whose
+//!    parts the heads scope admits is not written ([`FrontierOutcome::OutOfScope`]), the scope
+//!    being read in the transaction, which holds the writer. A publication in flight when the
+//!    scope narrows therefore cannot land after [`Executor::align_heads`] retracted what the
+//!    document had published.
 //!
 //! # Platforms
 //!
@@ -145,6 +151,8 @@ use tokio::sync::mpsc;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::document::Landed;
+use crate::scope::GroupScope;
+use crate::scope::ScopeWatch;
 use crate::sedimentree::Batch;
 use crate::sedimentree::Mutation;
 use crate::sedimentree::Save;
@@ -301,6 +309,8 @@ pub enum FrontierOutcome {
     Written,
     /// The tree was no longer at `if_prior_rev`: the row was skipped.
     Stale,
+    /// The heads scope admits none of the document's parts: the row was skipped (law 7).
+    OutOfScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,6 +431,9 @@ pub struct Executor<D: SqliteDb, M, T, W> {
     keyline: SqliteKeyline<W, D>,
     stores: Stores<T, D>,
     parts: SqlitePartStore<D>,
+    /// Which group parts' documents publish heads. [`GroupScope::All`] until the hive gives it
+    /// its own ([`Executor::scoped`]).
+    heads: ScopeWatch,
 }
 
 /// What a transaction staged, for the stores' `committed` once it is durable.
@@ -449,7 +462,108 @@ where
             keyline,
             stores,
             parts,
+            heads: ScopeWatch::fixed(GroupScope::All),
         }
+    }
+
+    /// The executor, publishing heads only for the documents `heads` admits.
+    pub fn scoped(mut self, heads: ScopeWatch) -> Self {
+        self.heads = heads;
+        self
+    }
+
+    /// [`align_heads`](Self::align_heads), with a fault sent to the supervisor as for
+    /// [`run_or_trap`](Self::run_or_trap).
+    pub async fn align_or_trap(&self, docs: &[(ObjKey, ObjKey)], trap: &Trap) {
+        if let Err(fault) = self.align_heads(docs).await {
+            trap.faults
+                .send(fault)
+                .await
+                .expect("the supervisor outlives the executor");
+            std::future::pending().await
+        }
+    }
+
+    /// Make the heads published for each of `docs` (its tree object, and its frontier object)
+    /// what the scope admits now, in one transaction: the frontier object is a member of the
+    /// frontier-scope part of exactly the parts of the tree object that the scope admits, and a
+    /// frontier that is left with none is dropped altogether. A document with no frontier is
+    /// left alone, and what the scope admits is only what publishes again: the catch-up of a
+    /// document that entered the scope is the Hub's.
+    pub async fn align_heads(&self, docs: &[(ObjKey, ObjKey)]) -> Result<(), Fault> {
+        if docs.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.parts.begin().await.map_err(at(Stage::Begin))?;
+        match self.align_in(&mut tx, docs).await {
+            Ok(()) => tx.commit().await.map(drop).map_err(at(Stage::Commit)),
+            Err(fault) => {
+                tx.rollback().await.map_err(at(Stage::Rollback))?;
+                Err(fault)
+            }
+        }
+    }
+
+    async fn align_in(
+        &self,
+        tx: &mut SqlitePartTx<D>,
+        docs: &[(ObjKey, ObjKey)],
+    ) -> Result<(), Fault> {
+        let objects: Vec<_> = docs.iter().map(|(object, _)| object.clone()).collect();
+        let frontiers: Vec<_> = docs.iter().map(|(_, frontier)| frontier.clone()).collect();
+        let of = self
+            .parts
+            .obj_states_in(tx, &objects)
+            .await
+            .map_err(at(Stage::Membership))?;
+        let held = self
+            .parts
+            .obj_states_in(tx, &frontiers)
+            .await
+            .map_err(at(Stage::Membership))?;
+        let (mut add, mut remove, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
+        for (((_, frontier), of), held) in docs.iter().zip(of).zip(held) {
+            let Some(held) = held else { continue };
+            let parts = of.map(|state| state.parts).unwrap_or_default();
+            let in_scope = self.heads.admits(&parts);
+            let desired: BTreeSet<PartKey> = parts
+                .iter()
+                .filter(|part| self.heads.admits_part(part))
+                .map(frontier_part)
+                .collect();
+            add.extend(
+                desired
+                    .difference(&held.parts)
+                    .map(|part| (frontier.clone(), part.clone())),
+            );
+            remove.extend(
+                held.parts
+                    .difference(&desired)
+                    .map(|part| (frontier.clone(), part.clone())),
+            );
+            if !in_scope && held.content.is_some() {
+                dropped.push(frontier.clone());
+            }
+        }
+        if !add.is_empty() {
+            self.parts
+                .add_members(tx, &add)
+                .await
+                .map_err(at(Stage::Membership))?;
+        }
+        if !remove.is_empty() {
+            self.parts
+                .remove_members(tx, &remove)
+                .await
+                .map_err(at(Stage::Membership))?;
+        }
+        if !dropped.is_empty() {
+            self.parts
+                .drop_payloads(tx, &dropped)
+                .await
+                .map_err(at(Stage::Frontier))?;
+        }
+        Ok(())
     }
 
     /// [`execute`](Self::execute), with a fault sent to the supervisor: the future then never
@@ -603,7 +717,9 @@ where
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
         let mut payloads = Vec::new();
-        let mut joins = Vec::new();
+        // the frontiers to write: the report each is of, the frontier object, the object whose
+        // parts it joins, and its payload
+        let mut heads = Vec::new();
         for doc in docs {
             let tree_id = doc.tree.as_bytes().to_vec();
             let prior = queries::tree_state(x, tree_id)
@@ -647,8 +763,7 @@ where
                         heads: row.heads,
                         rev: landed.rev,
                     };
-                    joins.push((row.obj.clone(), row.like));
-                    payloads.push((row.obj, frontier.to_payload()));
+                    heads.push((reports.len(), row.obj, row.like, frontier.to_payload()));
                     FrontierOutcome::Written
                 }
             };
@@ -667,7 +782,9 @@ where
                 .await
                 .map_err(at(Stage::Tree))?,
         );
-        self.write_parts(tx, parts, payloads, joins).await?;
+        for refused in self.write_parts(tx, parts, payloads, heads).await? {
+            reports[refused].frontier = FrontierOutcome::OutOfScope;
+        }
 
         Ok(Written {
             batch,
@@ -679,14 +796,16 @@ where
     /// The part store's rows of a plan: its own membership first (additions before removals), so
     /// that the parts the frontiers join are read after them, in this transaction; then the
     /// payloads (the frontiers', and the trees' heads); then each frontier's membership, which is
-    /// that of the object it is `like`, in the frontier scope ([`frontier_part`]).
+    /// that of the object it is `like` that the heads scope admits, in the frontier scope
+    /// ([`frontier_part`]). A frontier none of whose parts the scope admits is not written (law
+    /// 7): the indexes into the plan's reports of those are what this answers.
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
         parts: PartRows,
-        payloads: Vec<(ObjKey, ObjPayload)>,
-        joins: Vec<(ObjKey, ObjKey)>,
-    ) -> Result<(), Fault> {
+        mut payloads: Vec<(ObjKey, ObjPayload)>,
+        heads: Vec<(usize, ObjKey, ObjKey, ObjPayload)>,
+    ) -> Result<Vec<usize>, Fault> {
         if !parts.add.is_empty() {
             self.parts
                 .add_members(tx, &parts.add)
@@ -699,37 +818,42 @@ where
                 .await
                 .map_err(at(Stage::Membership))?;
         }
+        let likes: Vec<_> = heads.iter().map(|(_, _, like, _)| like.clone()).collect();
+        let states = if likes.is_empty() {
+            Vec::new()
+        } else {
+            self.parts
+                .obj_states_in(tx, &likes)
+                .await
+                .map_err(at(Stage::Membership))?
+        };
+        let (mut refused, mut members) = (Vec::new(), Vec::new());
+        for ((report, obj, _, payload), state) in heads.into_iter().zip(states) {
+            let like = state.map(|state| state.parts).unwrap_or_default();
+            if !self.heads.admits(&like) {
+                refused.push(report);
+                continue;
+            }
+            members.extend(
+                like.iter()
+                    .filter(|part| self.heads.admits_part(part))
+                    .map(|part| (obj.clone(), frontier_part(part))),
+            );
+            payloads.push((obj, payload));
+        }
         if !payloads.is_empty() {
             self.parts
                 .set_payloads(tx, payloads)
                 .await
                 .map_err(at(Stage::Frontier))?;
         }
-        if !joins.is_empty() {
-            let likes: Vec<_> = joins.iter().map(|(_, like)| like.clone()).collect();
-            let states = self
-                .parts
-                .obj_states_in(tx, &likes)
+        if !members.is_empty() {
+            self.parts
+                .add_members(tx, &members)
                 .await
                 .map_err(at(Stage::Membership))?;
-            let members: Vec<_> = joins
-                .into_iter()
-                .zip(states)
-                .flat_map(|((obj, _), state)| {
-                    state
-                        .into_iter()
-                        .flat_map(|state| state.parts)
-                        .map(move |part| (obj.clone(), frontier_part(&part)))
-                })
-                .collect();
-            if !members.is_empty() {
-                self.parts
-                    .add_members(tx, &members)
-                    .await
-                    .map_err(at(Stage::Membership))?;
-            }
         }
-        Ok(())
+        Ok(refused)
     }
 }
 

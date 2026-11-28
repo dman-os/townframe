@@ -327,6 +327,7 @@ impl Sim {
                 rev,
                 frontier_rev: self.world.frontier_rev(doc),
                 readable,
+                heads: true,
             });
             let seen = self.delivered_tree.entry(doc).or_default();
             *seen = (*seen).max(rev);
@@ -354,6 +355,7 @@ impl Sim {
         self.hub.epoch_moved(EpochMove {
             doc: doc as u64,
             readable,
+            heads: true,
             tree_rev,
             frontier_rev,
         });

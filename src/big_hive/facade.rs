@@ -158,6 +158,8 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
+use crate::scope::GroupScope;
+use crate::scope::ScopeCell;
 use crate::translate::Directory;
 use crate::translate::Translator;
 
@@ -265,6 +267,9 @@ pub struct Config {
     /// [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes (hub law 12). `None` is an actor unique to this
     /// process.
     pub actor_base: Option<ActorBase>,
+    /// Which group parts' documents the hive materializes and publishes heads for, to begin with;
+    /// [`BigHive::set_heads_scope`] changes it while the hive runs. See [`crate::scope`].
+    pub heads_scope: GroupScope,
 }
 
 /// The embedder's choice of base actor for a view of a document, by the individual acting and the
@@ -598,6 +603,9 @@ pub struct BigHive<D: SqliteDb> {
     registry: Arc<Registry<Output>>,
     loops: Loops,
     backend: Arc<Backend<D>>,
+    /// Which group parts' documents publish heads, which the executor, the keyhive driver and the
+    /// Hub's catalog read.
+    heads: ScopeCell,
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -641,6 +649,8 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
+        let heads = ScopeCell::new(config.heads_scope.clone());
+        config.keyhive.heads = heads.watch();
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
@@ -684,7 +694,8 @@ impl<D: SqliteDb> BigHive<D> {
                 Arc::new(move |who| opened.store(&db, who))
             },
             parts.clone(),
-        );
+        )
+        .scoped(heads.watch());
         let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
             db.clone(),
             executor,
@@ -715,6 +726,8 @@ impl<D: SqliteDb> BigHive<D> {
             directory.clone(),
             SqliteKeyline::new(db.clone()),
             keyhive.clone(),
+            parts.clone(),
+            heads.watch(),
         ));
         let mut hub_config = config.hub;
         if let Some(ActorBase(base)) = config.actor_base {
@@ -777,7 +790,24 @@ impl<D: SqliteDb> BigHive<D> {
                 keyhive: keyhive_loop,
             },
             backend,
+            heads,
         })
+    }
+
+    /// Change which group parts' documents the hive materializes and publishes heads for
+    /// ([`Config::heads_scope`], and [`crate::scope`] for what a scoped-out document still does).
+    /// The work follows at once: a document that entered the scope and is behind is caught up, and
+    /// one that left it stops and has its heads retracted, as the Hub driver reads every document
+    /// again. The call returns when the change is made, not when the rescan is done.
+    pub fn set_heads_scope(&self, scope: GroupScope) {
+        if self.heads.set(scope) {
+            self.hub.scope_moved();
+        }
+    }
+
+    /// The heads scope as it is now.
+    pub fn heads_scope(&self) -> GroupScope {
+        self.heads.get()
     }
 
     /// Wait until no document is loaded: every handle is dropped and every machine has gone idle

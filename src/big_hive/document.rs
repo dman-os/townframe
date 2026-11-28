@@ -460,6 +460,9 @@ pub struct Start {
     /// takes no randomness, so a simulation replays.)
     pub actor: ActorId,
     pub readable: bool,
+    /// Whether the document is in the node's heads scope ([`crate::scope`]): only then does the
+    /// machine owe a frontier, so only then does it hydrate for one and publish one.
+    pub heads: bool,
     /// The tree's revision now.
     pub known_rev: Rev,
     /// The revision the document's published frontier reflects.
@@ -882,6 +885,9 @@ pub struct Document<O> {
     generation: u64,
     actor: ActorId,
     readable: bool,
+    /// Whether the document is in the heads scope: out of it the machine hydrates for its
+    /// handles and interests only, and publishes no frontier ([`Document::heads_moved`]).
+    publishes: bool,
     handles: BTreeSet<u64>,
     next_handle: u64,
     interest: u32,
@@ -925,6 +931,7 @@ impl<O> Document<O> {
             generation: start.generation,
             actor: start.actor,
             readable: start.readable,
+            publishes: start.heads,
             handles: BTreeSet::new(),
             next_handle: 0,
             interest: 0,

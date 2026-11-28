@@ -28,6 +28,7 @@ mod content;
 mod costs;
 mod ephemeral;
 mod fragments;
+mod heads_scope;
 pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
@@ -364,6 +365,10 @@ impl Backend for Faulty {
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.inner.tree_rev(doc).await
+    }
+
+    async fn align_heads(&self, docs: &[DocId]) {
+        self.inner.align_heads(docs).await;
     }
 
     async fn rejudge_covering(&self, docs: &[DocId]) {
@@ -1108,6 +1113,7 @@ impl<C: Cipher + 'static> World<C> {
                 generation: self.generation,
                 actor: ActorId::random(),
                 readable: true,
+                heads: true,
                 known_rev,
                 frontier_rev,
             },
