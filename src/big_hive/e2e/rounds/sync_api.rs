@@ -12,14 +12,16 @@ use automerge::transaction::Transactable;
 use keyline::power::Power;
 use subduction_core::connection::test_utils::ChannelTransport;
 
-use super::rounds::Pair;
+use super::Pair;
 use crate::SyncDocError;
 use crate::SyncDocReceipt;
 use crate::SyncKeyhiveError;
+use crate::e2e::nodes::Acting;
+use crate::e2e::nodes::Client;
 
 /// What `b` reads of `doc`'s `key` **now**, without waiting for anything.
 async fn read_now(
-    hive: &super::nodes::Acting,
+    hive: &Acting,
     doc: &keyhive_core::principal::document::id::DocumentId,
     key: &'static str,
 ) -> Option<String> {
@@ -187,13 +189,11 @@ async fn dial(pair: &Pair) -> (crate::Connection, crate::Connection) {
     let (dialed, accepted) = tokio::join!(
         a.node().connect(
             ours,
-            super::nodes::Client::to(b.node(), a.local_peer_id()),
+            Client::to(b.node(), a.local_peer_id()),
             b.local_peer_id()
         ),
-        b.node().accept(
-            theirs,
-            super::nodes::Client::to(a.node(), b.local_peer_id())
-        )
+        b.node()
+            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
     );
     (dialed.expect("a dials b"), accepted.expect("b accepts"))
 }

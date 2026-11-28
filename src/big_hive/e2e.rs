@@ -36,7 +36,6 @@ mod nodes;
 mod plans;
 mod real;
 mod rounds;
-mod sync_api;
 mod test2;
 mod two_hives;
 mod write_api;
