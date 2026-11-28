@@ -1,375 +1,441 @@
-//! Ephemeral topics between hives: each hive here is a subduction node built the way the hive
-//! builds one (a `SedimentreeStore` over its own SQLite database, served by a [`KeylinePolicy`]),
-//! with the [`ephemeral`](crate::ephemeral) handler composed beside its sync handler, and two
-//! nodes are connected by subduction's in-process `ChannelTransport`.
+//! Ephemeral topics between hives, through the public surface: hives opened and served the
+//! production way ([`Node`]) and linked over the real handshake, publishing and listening through
+//! [`ServingNode::ephemeral`](crate::ServingNode::ephemeral). The policy's own laws are checked
+//! beside, on a Keyline and a registry of documents with no node.
 //!
 //! Delivery is fire-and-forget, so the first publication after a connect can reach a peer that
-//! has not yet handled our subscribe, and is dropped. [`Hive::publish_until_heard`] therefore
+//! has not yet handled our subscribe, and is dropped. [`publish_until_heard`] therefore
 //! republishes until the first event lands. That is the tests' crutch for a race the protocol
-//! has by design, and nothing in the production module retries. Once one publication has been
-//! heard, the publisher holds every subscription of that connection (they travel in one message),
-//! so what the tests assert about who did *not* hear is exact and needs no timeout.
+//! has by design, and nothing in the production module retries. A negative claim ("this peer did
+//! not hear that") is never made by waiting: the publisher publishes on a **witness** topic the
+//! peer is subscribed to, after the publication in question, and once the witness is heard at the
+//! peer the earlier publication has been delivered or dropped, because one connection carries
+//! the frames in order and a publisher fans out one publication at a time.
 //!
-//! The tests run on the current-thread runtime on purpose: the router delivers one event to all
-//! its listeners without an await in between, so on one thread a test that has seen the event at
-//! one subscription sees it at every other that matches.
+//! The tests run on the multi-thread runtime like the other node tests, so a listener is checked
+//! for silence with [`never_heard`] only after its witness.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use future_form::Sendable;
 use futures::FutureExt;
-use futures::future::BoxFuture;
+use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline::power::Power;
+use keyline::test_utils::delegation;
+use keyline::test_utils::id;
+use keyline::test_utils::revocation;
+use keyline::test_utils::signed;
 use keyline_sqlite::SqliteKeyline;
-use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::Database;
-use subduction_core::authenticated::Authenticated;
-use subduction_core::authenticated::Direction;
 use subduction_core::connection::test_utils::ChannelTransport;
-use subduction_core::connection::test_utils::InstantTimeout;
-use subduction_core::connection::test_utils::TokioSpawn;
-use subduction_core::effects::config::Config;
-use subduction_core::handler::sync::SyncHandler;
 use subduction_core::peer::id::PeerId;
-use subduction_core::peer::session::Session;
-use subduction_core::peer::session::TEST_LOCAL;
-use subduction_core::subduction::builder::SubductionBuilder;
-use subduction_core::transport::message::MessageTransport;
-use subduction_crypto::signer::memory::MemorySigner;
-use subduction_ephemeral::handler::EphemeralHandler;
 use subduction_ephemeral::policy::EphemeralPolicy;
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::TestDirectory;
-use crate::ephemeral::ComposedHandler;
-use crate::ephemeral::Ephemeral;
-use crate::ephemeral::EphemeralConfig;
+use super::nodes::Node;
+use super::nodes::link;
+use super::rounds::Pair;
+use crate::NodeEphemeral;
 use crate::ephemeral::Event;
 use crate::ephemeral::Filter;
-use crate::ephemeral::OpenEphemeralPolicy;
-use crate::ephemeral::Shared;
+use crate::ephemeral::KeylineEphemeralPolicy;
 use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
-use crate::ephemeral::WallClock;
-use crate::ephemeral::Wire;
 use crate::executor::suite::fresh_db;
-use crate::sedimentree::SedimentreeStore;
-use crate::sync::KeylinePolicy;
+use crate::executor::suite::tree;
 
-type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
-type Cfg = Config<
-    Store,
-    KeylinePolicy<SqliteKeyline<(), Database>, TestDirectory>,
-    MemorySigner,
-    InstantTimeout,
-    TokioSpawn,
-    Store,
->;
-type Conn = MessageTransport<ChannelTransport>;
-type Handler<P> = ComposedHandler<
-    Shared<SyncHandler<Sendable, Cfg, Conn, CountLeadingZeroBytes>>,
-    EphemeralHandler<Sendable, Conn, P, WallClock, TokioSpawn>,
-    Wire,
->;
-type Attach = Box<dyn Fn(Authenticated<Conn, Sendable>) -> BoxFuture<'static, ()> + Send + Sync>;
+type Eph = NodeEphemeral<Database>;
 
-/// An ephemeral policy that refuses the peers in a set the test edits while the hive runs,
-/// standing in for a rule that can change (a revocation). Subscribing and publishing are
-/// refused for them, and fan-out drops them.
-#[derive(Clone, Default)]
-struct Excluding(Arc<Mutex<BTreeSet<PeerId>>>);
-
-#[derive(Debug, thiserror::Error)]
-#[error("the peer is excluded")]
-struct Excluded;
-
-impl Excluding {
-    fn exclude(&self, peer: PeerId) {
-        self.0.lock().unwrap().insert(peer);
-    }
-
-    fn allows(&self, peer: &PeerId) -> Result<(), Excluded> {
-        if self.0.lock().unwrap().contains(peer) {
-            Err(Excluded)
-        } else {
-            Ok(())
-        }
-    }
+fn peer_of(node: &Node) -> PeerId {
+    PeerId::new(node.local_peer_id().to_bytes())
 }
 
-impl EphemeralPolicy<Sendable> for Excluding {
-    type SubscribeDisallowed = Excluded;
-    type PublishDisallowed = Excluded;
-
-    fn authorize_subscribe(&self, peer: PeerId, _id: Topic) -> BoxFuture<'_, Result<(), Excluded>> {
-        async move { self.allows(&peer) }.boxed()
-    }
-
-    fn authorize_publish(&self, peer: PeerId, _id: Topic) -> BoxFuture<'_, Result<(), Excluded>> {
-        async move { self.allows(&peer) }.boxed()
-    }
-
-    fn filter_authorized_subscribers(
-        &self,
-        _id: Topic,
-        peers: Vec<PeerId>,
-    ) -> BoxFuture<'_, Vec<PeerId>> {
-        async move {
-            peers
-                .into_iter()
-                .filter(|peer| self.allows(peer).is_ok())
-                .collect()
-        }
-        .boxed()
-    }
-}
-
-struct Hive<P: EphemeralPolicy<Sendable>> {
-    peer_id: PeerId,
-    /// `add_connection` of this hive's node (the node's own type needs the handler's bounds
-    /// restated wherever it is a field).
-    attach: Attach,
-    ephemeral: Ephemeral<Conn, P, TokioSpawn>,
-    tasks: Vec<JoinHandle<()>>,
-}
-
-impl<P> Drop for Hive<P>
-where
-    P: EphemeralPolicy<Sendable>,
-{
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
-    }
-}
-
-impl<P> Hive<P>
-where
-    P: EphemeralPolicy<Sendable> + Clone + Send + Sync + 'static,
-    P::SubscribeDisallowed: Send + 'static,
-    P::PublishDisallowed: Send + 'static,
-{
-    /// A hive whose signer is `[seed; 32]`, with `policy` as its ephemeral rule.
-    async fn open(seed: u8, policy: P) -> Self {
-        let db = fresh_db().await;
-        let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
-        let keyline = SqliteKeyline::<(), Database>::new(db);
-        let signer = MemorySigner::from_bytes(&[seed; 32]);
-        let peer_id = PeerId::from(signer.verifying_key());
-        let (node, listener, manager, (handler, events)) = SubductionBuilder::new()
-            .signer(signer.clone())
-            .storage(
-                trees.clone(),
-                Arc::new(KeylinePolicy::new(keyline, TestDirectory::default())),
-            )
-            .minimized_tree_store(trees)
-            .spawner(TokioSpawn)
-            .timer(InstantTimeout)
-            .build_composed::<Sendable, Conn, Handler<P>, _>(|sync| {
-                let (handler, events) = EphemeralHandler::new(
-                    sync.connections(),
-                    policy,
-                    EphemeralConfig::default(),
-                    WallClock,
-                    TokioSpawn,
-                );
-                (
-                    Arc::new(ComposedHandler::new(Shared(sync), handler.clone())),
-                    (handler, events),
-                )
-            });
-        let (ephemeral, router) = Ephemeral::new(handler, signer, events);
-        let tasks = vec![
-            tokio::spawn(async move {
-                listener.await.unwrap();
-            }),
-            tokio::spawn(async move {
-                manager.await.unwrap();
-            }),
-            tokio::spawn(router),
-        ];
-        let attach: Attach = Box::new(move |conn| {
-            let node = Arc::clone(&node);
-            async move {
-                node.add_connection(conn).await.unwrap();
-            }
-            .boxed()
-        });
-        Self {
-            peer_id,
-            attach,
-            ephemeral,
-            tasks,
-        }
-    }
-
-    /// Connect two hives, `dialer` having dialed, and tell each ephemeral handler of the other.
-    async fn connect<Q>(dialer: &Self, target: &Hive<Q>)
-    where
-        Q: EphemeralPolicy<Sendable> + Clone + Send + Sync + 'static,
-        Q::SubscribeDisallowed: Send + 'static,
-        Q::PublishDisallowed: Send + 'static,
-    {
-        let (out, inbound) = ChannelTransport::pair();
-        (dialer.attach)(Authenticated::new_for_test(
-            MessageTransport::new(out),
-            target.peer_id,
-            Direction::Dialed,
-        ))
-        .await;
-        (target.attach)(Authenticated::new_for_test(
-            MessageTransport::new(inbound),
-            dialer.peer_id,
-            Direction::Accepted,
-        ))
-        .await;
-        dialer
-            .ephemeral
-            .peer_connected(Session::new(target.peer_id, TEST_LOCAL))
-            .await;
-        target
-            .ephemeral
-            .peer_connected(Session::new(dialer.peer_id, TEST_LOCAL))
-            .await;
-    }
-
-    /// Publish until `heard` hears an event (see the module docs for why only the first can be
-    /// lost), and return it.
-    async fn publish_until_heard(
-        &self,
-        topic: Topic,
-        payload: &[u8],
-        heard: &Subscription,
-    ) -> Event {
-        loop {
-            self.ephemeral.publish(topic, payload.to_vec()).await;
-            let own = async {
-                loop {
-                    let event = heard.recv().await.expect("the router outlives the test");
-                    if event.payload == payload {
-                        return event;
-                    }
+/// Publish until `heard` hears the payload (see the module docs for why only the first
+/// publication can be lost), and return the event.
+async fn publish_until_heard(
+    publisher: &Eph,
+    topic: Topic,
+    payload: &[u8],
+    heard: &Subscription,
+) -> Event {
+    loop {
+        publisher.publish(topic, payload.to_vec()).await;
+        let own = async {
+            loop {
+                let event = heard.recv().await.expect("the router outlives the test");
+                if event.payload == payload {
+                    return event;
                 }
-            };
-            if let Ok(event) = timeout(Duration::from_millis(200), own).await {
-                return event;
             }
+        };
+        if let Ok(event) = timeout(Duration::from_millis(200), own).await {
+            return event;
         }
     }
 }
 
-/// Whether `subscription` has an event waiting, without waiting for one.
-fn heard_nothing(subscription: &Subscription) -> bool {
-    subscription.recv().now_or_never().is_none()
+/// Drop `old` and listen to `filter` again. A peer dispatches each frame of a connection as a task
+/// of its own (subduction's `dispatch_task`), so an unsubscribe and the subscribe sent right
+/// after it can be handled in either order, and a subscribe handled first is then undone: the
+/// listener hears nothing, forever. This was found by exactly that, a test that resubscribed at
+/// once and hung. The settle below keeps the two frames apart; a caller that resubscribes
+/// faster than a peer handles a frame has the same hazard (see "Delivery" in the module docs of
+/// [`ephemeral`](crate::ephemeral)).
+async fn resubscribe(eph: &Eph, old: Subscription, filter: Filter) -> Subscription {
+    drop(old);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    eph.subscribe(filter).await
 }
 
-#[tokio::test]
-async fn a_publication_reaches_a_subscriber_on_another_hive() {
-    let publisher = Hive::open(210, OpenEphemeralPolicy).await;
-    let subscriber = Hive::open(211, OpenEphemeralPolicy).await;
-    let topic = Topic::new([0xAB; 32]);
-    let heard = subscriber
-        .ephemeral
-        .subscribe(Filter::new(topic).from_sender(publisher.peer_id))
-        .await;
-    Hive::connect(&subscriber, &publisher).await;
+/// Whether none of the events already delivered to `subscription` carries `payload`, without
+/// waiting for any (a republished payload may be waiting several times, so a claim of silence is
+/// about one payload).
+fn never_heard(subscription: &Subscription, payload: &[u8]) -> bool {
+    while let Some(Some(event)) = subscription.recv().now_or_never() {
+        if event.payload == payload {
+            return false;
+        }
+    }
+    true
+}
 
-    let event = publisher
-        .publish_until_heard(topic, b"hello-ephemeral", &heard)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publication_reaches_a_subscriber_by_topic_and_sender_and_nobody_else() {
+    let pair = Pair::open().await;
+    let (a, b) = (pair.a.node().ephemeral(), pair.b.node().ephemeral());
+    let (a_id, b_id) = (peer_of(&pair.a), peer_of(&pair.b));
+    let topic = Topic::new([0xAB; 32]);
+    let other_topic = Topic::new([0xAC; 32]);
+    let matching = b.subscribe(Filter::new(topic).from_sender(a_id)).await;
+    let any_sender = b.subscribe(Filter::new(topic)).await;
+    let wrong_sender = b.subscribe(Filter::new(topic).from_sender(b_id)).await;
+    let other = b
+        .subscribe(Filter::new(other_topic).from_sender(a_id))
         .await;
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    let event = publish_until_heard(&a, topic, b"matching", &matching).await;
 
     assert_eq!(event.topic, topic);
-    assert_eq!(event.sender, publisher.peer_id);
-    assert_eq!(event.payload, b"hello-ephemeral");
-}
-
-#[tokio::test]
-async fn a_subscriber_hears_its_topic_and_its_sender_and_nothing_else() {
-    let publisher = Hive::open(212, OpenEphemeralPolicy).await;
-    let subscriber = Hive::open(213, OpenEphemeralPolicy).await;
-    let topic = Topic::new([0xAC; 32]);
-    let other_topic = Topic::new([0xAD; 32]);
-    let matching = subscriber
-        .ephemeral
-        .subscribe(Filter::new(topic).from_sender(publisher.peer_id))
-        .await;
-    let any_sender = subscriber.ephemeral.subscribe(Filter::new(topic)).await;
-    let wrong_sender = subscriber
-        .ephemeral
-        .subscribe(Filter::new(topic).from_sender(subscriber.peer_id))
-        .await;
-    let other = subscriber
-        .ephemeral
-        .subscribe(Filter::new(other_topic).from_sender(publisher.peer_id))
-        .await;
-    Hive::connect(&subscriber, &publisher).await;
-
-    let event = publisher
-        .publish_until_heard(topic, b"matching", &matching)
-        .await;
+    assert_eq!(event.sender, a_id, "the sender is whoever signed");
     assert_eq!(event.payload, b"matching");
     assert_eq!(any_sender.recv().await.unwrap(), event);
     assert!(
-        heard_nothing(&wrong_sender),
-        "a sender filter names the signer, not the relay"
+        never_heard(&wrong_sender, b"matching"),
+        "a sender filter names the signer"
     );
     assert!(
-        heard_nothing(&other),
-        "a subscription on another topic does not hear this one"
+        never_heard(&other, b"matching"),
+        "another topic does not hear this one"
     );
 
-    // The other topic's subscription hears its own topic, and the first topic's do not hear it.
-    let event = publisher
-        .publish_until_heard(other_topic, b"other", &other)
-        .await;
+    let event = publish_until_heard(&a, other_topic, b"other", &other).await;
     assert_eq!(event.topic, other_topic);
-    assert_eq!(event.payload, b"other");
-    assert!(heard_nothing(&matching));
-    assert!(heard_nothing(&any_sender));
-    assert!(heard_nothing(&wrong_sender));
+    assert!(
+        never_heard(&matching, b"other")
+            && never_heard(&any_sender, b"other")
+            && never_heard(&wrong_sender, b"other"),
+        "the first topic does not hear the other's"
+    );
+
+    // and the other direction: a hears b, with b as the sender
+    let a_hears = a.subscribe(Filter::new(topic)).await;
+    let back = publish_until_heard(&b, topic, b"back", &a_hears).await;
+    assert_eq!(back.sender, b_id);
+
+    pair.close().await;
 }
 
-#[tokio::test]
-async fn a_peer_the_rule_no_longer_allows_stops_receiving() {
-    let rule = Excluding::default();
-    let publisher = Hive::open(216, rule.clone()).await;
-    let allowed = Hive::open(217, OpenEphemeralPolicy).await;
-    let removed = Hive::open(218, OpenEphemeralPolicy).await;
-    let topic = Topic::new([0xAF; 32]);
-    let heard_by_allowed = allowed.ephemeral.subscribe(Filter::new(topic)).await;
-    let heard_by_removed = removed.ephemeral.subscribe(Filter::new(topic)).await;
-    Hive::connect(&allowed, &publisher).await;
-    Hive::connect(&removed, &publisher).await;
-    // While the rule allows both, both hear: this is what makes the silence below mean something
-    // (the removed peer's subscription is registered at the publisher).
-    publisher
-        .publish_until_heard(topic, b"before", &heard_by_allowed)
-        .await;
-    publisher
-        .publish_until_heard(topic, b"before", &heard_by_removed)
-        .await;
-    rule.exclude(removed.peer_id);
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_subscription_unsubscribes_and_a_new_one_hears_again() {
+    let pair = Pair::open().await;
+    let (a, b) = (pair.a.node().ephemeral(), pair.b.node().ephemeral());
+    let topic = Topic::new([0xB0; 32]);
+    let witness = Topic::new([0xB1; 32]);
+    let first = b.subscribe(Filter::new(topic)).await;
+    let on_witness = b.subscribe(Filter::new(witness)).await;
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+    publish_until_heard(&a, topic, b"first", &first).await;
 
-    let event = publisher
-        .publish_until_heard(topic, b"after", &heard_by_allowed)
-        .await;
+    let second = resubscribe(&b, first, Filter::new(topic)).await;
 
-    assert_eq!(event.payload, b"after");
+    publish_until_heard(&a, topic, b"second", &second).await;
+    publish_until_heard(&a, witness, b"w", &on_witness).await;
+
+    pair.close().await;
+}
+
+/// The members of a document hear its topic and nobody else does: a peer with no standing is
+/// refused its subscribe and its publications are dropped, a grant admits it (once it
+/// resubscribes), and a revocation stops what it is sent on a connection that stays up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_documents_topic_is_its_members_and_a_revocation_stops_fan_out() {
+    let pair = Pair::open().await;
+    let (a, b) = (pair.a.node().ephemeral(), pair.b.node().ephemeral());
+    let open = Topic::new([0xB2; 32]);
+    let b_witness = b.subscribe(Filter::new(open)).await;
+    let a_witness = a.subscribe(Filter::new(open)).await;
+    let doc = pair.a.create_doc().await.expect("a founds a document");
+    let topic = a.document_topic(doc).expect("a holds the document");
+    assert_eq!(b.document_topic(doc), None, "b holds no such document");
+    let mut b_hears = b.subscribe(Filter::new(topic)).await;
+    let a_hears = a.subscribe(Filter::new(topic)).await;
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    // no standing: b's subscription is refused, and what b publishes is dropped by a
+    a.publish(topic, b"secret".to_vec()).await;
+    b.publish(topic, b"intruder".to_vec()).await;
+    publish_until_heard(&a, open, b"witness", &b_witness).await;
+    publish_until_heard(&b, open, b"witness", &a_witness).await;
     assert!(
-        timeout(Duration::from_millis(250), async {
+        never_heard(&b_hears, b"secret"),
+        "a refuses b's subscription"
+    );
+    assert!(
+        never_heard(&a_hears, b"intruder"),
+        "a drops what a non-member publishes"
+    );
+
+    // granted: b resubscribes (a refused the first, and says nothing to retry) and is heard
+    pair.a
+        .grant_doc_access(doc, pair.b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+    b_hears = resubscribe(&b, b_hears, Filter::new(topic)).await;
+    let event = publish_until_heard(&a, topic, b"members", &b_hears).await;
+    assert_eq!(event.topic, topic);
+    publish_until_heard(&b, topic, b"member", &a_hears).await;
+
+    // revoked: b is still connected and still subscribed at a, and is no longer sent anything
+    pair.a
+        .revoke_doc_access(doc, pair.b.local_peer_id())
+        .await
+        .expect("a revokes b");
+    a.publish(topic, b"after".to_vec()).await;
+    publish_until_heard(&a, open, b"witness two", &b_witness).await;
+    assert!(
+        never_heard(&b_hears, b"after"),
+        "a revoked member is not fanned out to"
+    );
+    b.publish(topic, b"after".to_vec()).await;
+    publish_until_heard(&b, open, b"witness two", &a_witness).await;
+    assert!(
+        never_heard(&a_hears, b"after"),
+        "a revoked member's publications are dropped"
+    );
+
+    pair.close().await;
+}
+
+/// Three hives, a - b - c, with a and c not connected: a publication goes to the peers directly
+/// connected to the publisher that subscribed at it, and is passed on only by a hive that has
+/// itself subscribed, never back to its source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fan_out_is_to_the_directly_connected_and_relays_only_through_a_subscribed_hive() {
+    let (a, b, c) = (
+        Node::open(1).await,
+        Node::open(2).await,
+        Node::open(3).await,
+    );
+    let (ea, eb, ec) = (
+        a.node().ephemeral(),
+        b.node().ephemeral(),
+        c.node().ephemeral(),
+    );
+    let (a_id, b_id) = (peer_of(&a), peer_of(&b));
+    let topic = Topic::new([0xB3; 32]);
+    let to_b = Topic::new([0xB4; 32]);
+    let to_a = Topic::new([0xB5; 32]);
+    let c_hears = ec.subscribe(Filter::new(topic)).await;
+    let b_witness = eb.subscribe(Filter::new(to_b)).await;
+    let a_witness = ea.subscribe(Filter::new(to_a)).await;
+    link(&a, &b).await;
+    link(&c, &b).await;
+
+    // b has not subscribed to the topic: a's publication has nowhere to go, though c is
+    // subscribed at b (a subscription is never passed on to a hive's other peers), and b
+    // publishing is heard by its direct peer c
+    ea.publish(topic, b"from a".to_vec()).await;
+    publish_until_heard(&ea, to_b, b"witness", &b_witness).await;
+    assert!(
+        never_heard(&c_hears, b"from a"),
+        "no gossip through an unsubscribed hive"
+    );
+    let event = publish_until_heard(&eb, topic, b"from b", &c_hears).await;
+    assert_eq!(event.sender, b_id);
+
+    // b subscribes: a now sends it the topic, and b relays what it hears to c, naming a as the
+    // sender, and never back to a
+    let a_hears = ea.subscribe(Filter::new(topic)).await;
+    let b_hears = eb.subscribe(Filter::new(topic)).await;
+    let relayed = publish_until_heard(&ea, topic, b"relayed", &c_hears).await;
+    assert_eq!(
+        relayed.sender, a_id,
+        "the sender is the signer, not the relay"
+    );
+    let at_b = publish_until_heard(&ea, topic, b"relayed", &b_hears).await;
+    assert_eq!(at_b.sender, a_id);
+    publish_until_heard(&eb, to_a, b"witness", &a_witness).await;
+    assert!(
+        never_heard(&a_hears, b"relayed"),
+        "a never hears its own publication back"
+    );
+
+    // b stops listening: it unsubscribes at a, and a's publications no longer reach c through b
+    // (a drops its own listener too: a hive that has itself subscribed to a topic publishes to
+    // every connection it has, not only to the peers subscribed at it, since they are the relays
+    // it subscribed through)
+    drop(b_hears);
+    drop(a_hears);
+    // a handles each frame as a task of its own (see `resubscribe`), so when it has handled the
+    // unsubscribe is not ordered with anything: probe until a publication no longer reaches c
+    // (it only can through b), after which nothing may
+    let mut probes = 0_u32;
+    loop {
+        probes += 1;
+        let probe = format!("probe {probes}").into_bytes();
+        ea.publish(topic, probe.clone()).await;
+        let relayed = async {
             loop {
-                let event = heard_by_removed.recv().await.unwrap();
-                if event.payload == b"after" {
+                if c_hears.recv().await.expect("the router runs").payload == probe {
                     break;
                 }
             }
-        })
-        .await
-        .is_err(),
-        "a peer the rule excludes does not receive"
+        };
+        if timeout(Duration::from_millis(300), relayed).await.is_err() {
+            break;
+        }
+    }
+    ea.publish(topic, b"dropped".to_vec()).await;
+    publish_until_heard(&ea, to_b, b"witness two", &b_witness).await;
+    assert!(
+        never_heard(&c_hears, b"dropped"),
+        "an unsubscribed hive relays nothing"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+/// A Keyline whose documents are the test documents of [`TestDirectory`], and the policy over it.
+struct Fixture {
+    keyline: SqliteKeyline<(), Database>,
+    policy: KeylineEphemeralPolicy<SqliteKeyline<(), Database>, TestDirectory>,
+}
+
+impl Fixture {
+    async fn open() -> Self {
+        let keyline = SqliteKeyline::<(), Database>::new(fresh_db().await);
+        let policy = KeylineEphemeralPolicy::new(keyline.clone(), TestDirectory::default());
+        Self { keyline, policy }
+    }
+
+    /// The document's own key is the only one that can delegate over it.
+    fn issuer(doc: u8) -> Identifier {
+        id(doc.wrapping_add(100))
+    }
+
+    async fn grant(&self, doc: u8, peer: u8, power: Power) {
+        let cert = signed(delegation(
+            Self::issuer(doc),
+            id(peer),
+            Self::issuer(doc),
+            power,
+        ));
+        Keyline::<Sendable>::insert(&self.keyline, vec![cert])
+            .await
+            .unwrap();
+    }
+
+    async fn revoke(&self, doc: u8, peer: u8, power: Power) {
+        let granted = delegation(Self::issuer(doc), id(peer), Self::issuer(doc), power);
+        let cert = signed(revocation::<()>(Self::issuer(doc), granted.digest()));
+        Keyline::<Sendable>::insert(&self.keyline, vec![cert])
+            .await
+            .unwrap();
+    }
+}
+
+fn peer(seed: u8) -> PeerId {
+    PeerId::new(*id(seed).as_bytes())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_policy_gates_a_documents_topic_by_current_standing_and_leaves_other_topics_open() {
+    let fx = Fixture::open().await;
+    let policy = &fx.policy;
+    // peers 2 (Read), 3 (Relay) and 4 (Edit) hold standing over document 1; 5 holds none; 6
+    // held Read over it and lost it
+    fx.grant(1, 2, Power::Read).await;
+    fx.grant(1, 3, Power::Relay).await;
+    fx.grant(1, 4, Power::Edit).await;
+    fx.grant(1, 6, Power::Read).await;
+    fx.revoke(1, 6, Power::Read).await;
+    let peers = [peer(2), peer(3), peer(4), peer(5), peer(6)];
+    let gated = Topic::from(tree(1));
+    // a topic no document of the hive names (the test documents' trees are one byte repeated)
+    let unnamed = Topic::new(std::array::from_fn(|byte| byte as u8));
+    let members = [peer(2), peer(3), peer(4)];
+
+    for topic in [gated, unnamed] {
+        let admitted = policy
+            .filter_authorized_subscribers(topic, peers.to_vec())
+            .await;
+        let expected: &[PeerId] = if topic == gated { &members } else { &peers };
+        assert_eq!(admitted, expected, "{topic}");
+        // the three questions never disagree: a peer is admitted to fan-out exactly when it may
+        // subscribe and exactly when it may publish
+        for peer in peers {
+            let allowed = expected.contains(&peer);
+            let one = policy
+                .filter_authorized_subscribers(topic, vec![peer])
+                .await;
+            assert_eq!(one.len() == 1, allowed, "{peer:?} on {topic}");
+            assert_eq!(
+                policy.authorize_subscribe(peer, topic).await.is_ok(),
+                allowed
+            );
+            assert_eq!(policy.authorize_publish(peer, topic).await.is_ok(), allowed);
+        }
+    }
+    // the filter keeps the order it is given and drops, and nothing else
+    let reversed: Vec<PeerId> = peers.iter().rev().copied().collect();
+    assert_eq!(
+        policy.filter_authorized_subscribers(gated, reversed).await,
+        vec![peer(4), peer(3), peer(2)]
+    );
+    assert!(
+        policy
+            .filter_authorized_subscribers(gated, Vec::new())
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_policy_follows_a_standing_that_moves_in_either_direction() {
+    let fx = Fixture::open().await;
+    let (policy, topic) = (&fx.policy, Topic::from(tree(2)));
+    assert!(policy.authorize_subscribe(peer(2), topic).await.is_err());
+
+    fx.grant(2, 2, Power::Read).await;
+    assert!(policy.authorize_subscribe(peer(2), topic).await.is_ok());
+
+    fx.revoke(2, 2, Power::Read).await;
+    assert!(
+        policy.authorize_subscribe(peer(2), topic).await.is_err(),
+        "a revocation counts: the standing asked is the effective one"
+    );
+    assert!(
+        policy
+            .filter_authorized_subscribers(topic, vec![peer(2)])
+            .await
+            .is_empty()
     );
 }
