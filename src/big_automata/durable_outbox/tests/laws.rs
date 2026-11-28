@@ -591,6 +591,73 @@ fn law_13_a_withdrawal_during_a_landing_cancels_nothing() {
     assert!(rig.outbox.is_empty());
 }
 
+// ── law 16: a refusal is final for that provider ─────────────────────────────────────────────
+
+/// A refusal marks the provider tried and asks for its drop, not a backoff: the next provider
+/// starts at once, and the drop names the version fetched.
+#[test]
+fn law_16_a_refusal_tries_the_next_provider_at_once_and_drops_the_refuser() {
+    let mut rig = rig_with(quick(), &[1, 2]);
+    rig.rows(&[(1, Some(want(1, 0, 0, &[1, 2])))]);
+    let call = fetches(&rig.flush())[0].0;
+    rig.end(call, Ended::Fetched(Fetched::Refused));
+    let next = rig.flush();
+    assert!(next.contains(&Command::Refuse {
+        obj: obj(1),
+        version: 1,
+        provider: peer(1),
+    }));
+    assert_eq!(
+        fetches(&next).iter().map(|f| f.2).collect::<Vec<_>>(),
+        vec![2]
+    );
+    assert_eq!(
+        rig.outbox.next_due(),
+        None,
+        "a refusal is no failure: no backoff"
+    );
+    assert_eq!(rig.outbox.rounds_of(&obj(1)), Some(0));
+}
+
+/// The only provider refused: nothing is retried, however long it waits; the want is parked
+/// until the drop reaches the stream, which withdraws it.
+#[test]
+fn law_16_a_refusal_by_the_only_provider_is_not_retried() {
+    let mut rig = rig_with(quick(), &[1]);
+    rig.rows(&[(1, Some(want(1, 0, 0, &[1])))]);
+    let call = fetches(&rig.flush())[0].0;
+    rig.end(call, Ended::Fetched(Fetched::Refused));
+    assert_eq!(rig.flush().len(), 1, "only the drop");
+    assert_eq!(rig.outbox.phase_of(&obj(1)), Some(Phase::Parked));
+    assert_eq!(rig.outbox.next_due(), None);
+    rig.now += Duration::from_secs(3600);
+    assert_eq!(rig.flush(), vec![], "no retry, however long it waits");
+    // the drop was the last provider: the stream's tombstone ends the want
+    rig.rows(&[(1, None)]);
+    assert!(rig.outbox.is_empty());
+}
+
+/// A provider that was dropped and notifies again is a new provider: the row brings it back
+/// and it is fetched from.
+#[test]
+fn law_16_a_provider_that_advertises_again_is_fetched_from() {
+    let mut rig = rig_with(quick(), &[1, 2]);
+    rig.rows(&[(1, Some(want(1, 0, 0, &[1, 2])))]);
+    let call = fetches(&rig.flush())[0].0;
+    rig.end(call, Ended::Fetched(Fetched::Refused));
+    let second = fetches(&rig.flush())[0].0;
+    // the row without provider 1 arrives, then provider 1 advertises again at the same version
+    rig.rows(&[(1, Some(want(1, 0, 0, &[2])))]);
+    rig.rows(&[(1, Some(want(1, 0, 0, &[1, 2])))]);
+    // provider 2's fetch fails; provider 1 is next at once, not parked behind its old refusal
+    rig.end(second, Ended::Failed);
+    let again = fetches(&rig.flush());
+    assert!(
+        again.iter().any(|f| f.2 == 1),
+        "the returning provider is not still marked tried: {again:?}"
+    );
+}
+
 // ── law 15: bugs crash ──────────────────────────────────────────────────────────────────────
 
 #[test]

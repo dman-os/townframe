@@ -61,6 +61,10 @@ impl OutboxBackend for SimBackend {
         Ok(Fetched::Durable)
     }
 
+    async fn refuse(&self, _: &ObjKey, _: Version, _: &PeerKey) -> Res<bool> {
+        unreachable!("the bench's providers serve everything")
+    }
+
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
         n0_future::time::sleep(LAND).await;
         let mut tx = self.db.begin();

@@ -16,10 +16,10 @@
 //! from a simulated keyhive stream the script owns. The model is the truth; an object's owner
 //! changes its own store's memberships as it writes, and tells every other node's stream, which
 //! delivers its pending changes in order at random moments, so that a membership reaches a
-//! node before, with or after the notification of its object. A notification that arrives
-//! first is parked in the node's held wants and fetched when the membership is delivered. A
-//! removal is delivered the same way while the sync is running, and a peer's stale echo of an
-//! old add can only be parked, never resurrect the member.
+//! node before, with or after the notification of its object. A notification is fetched when
+//! it arrives, membership or not. A removal is delivered the same way while the sync is
+//! running, and a peer's stale echo of an old add can only be fetched, never resurrect the
+//! member.
 //!
 //! The workload partitions authority, as an embedder's policy would:
 //!
@@ -66,7 +66,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use big_automata::ByteKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::ObjJob;
@@ -76,9 +75,6 @@ use big_automata::driver::RouteUpdate;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata::driver::memory::LwwPayload;
-use big_automata::durable_outbox::Advert;
-use big_automata::durable_outbox::HeldConfig;
-use big_automata::durable_outbox::HeldTable;
 use big_automata::long_poll::Timer;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::ObjPayload;
@@ -86,7 +82,6 @@ use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::oracle::PartWrite;
-use big_automata::replay::server::MAX_HOLD;
 use big_automata::replay::server::MAX_SESSIONS_PER_CLIENT;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
@@ -177,10 +172,6 @@ impl Time {
         self.0.start + Duration::from_millis(self.0.elapsed_ms.load(Ordering::SeqCst))
     }
 
-    fn now_ms(&self) -> u64 {
-        self.0.elapsed_ms.load(Ordering::SeqCst)
-    }
-
     fn clock(&self) -> big_automata::kit::Clock {
         let time = self.clone();
         Arc::new(move || time.now())
@@ -256,34 +247,19 @@ type Wire = InProcessClient<Store, Time>;
 
 // # The backend
 
-type Held = HeldTable<SqliteOkv<Database>>;
-
-/// What one node's backends share: its store, its held wants (an okv table of the same
-/// database, so a membership, a payload and a release commit together), the links to the peers
-/// a parked want is fetched from, and its clock.
+/// What one node's backends share: its store. A notification is fetched at once, whether or
+/// not the node is yet a member of the object (the contract's law 9).
 ///
 /// Membership is the node's own (`SyncBackend`'s contract): a peer's job never changes it. The
 /// script stands in for the node's keyhive stream by calling [`member_added`](Self::member_added)
 /// and [`member_removed`](Self::member_removed).
 struct NodeBackend {
     local: Store,
-    held: Held,
-    links: BTreeMap<PeerKey, Arc<Link>>,
-    time: Time,
 }
 
 impl NodeBackend {
-    async fn new(local: Store, links: BTreeMap<PeerKey, Arc<Link>>, time: Time) -> Res<Self> {
-        let held = HeldTable::new(
-            SqliteOkv::open(&local, "held").await?,
-            HeldConfig::default(),
-        );
-        Ok(Self {
-            local,
-            held,
-            links,
-            time,
-        })
+    async fn new(local: Store) -> Res<Self> {
+        Ok(Self { local })
     }
 
     async fn write(&self, writes: Vec<PartWrite>) -> Res<()> {
@@ -295,15 +271,13 @@ impl NodeBackend {
         Ok(())
     }
 
-    /// The membership source says `obj` is now a member of `part`: the want parked for the
-    /// object, if any, is fetched from every peer that advertised it and released.
+    /// The membership source says `obj` is now a member of `part`. Only the membership moves.
     async fn member_added(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
         self.write(vec![PartWrite::AddMembers(vec![(
             obj.clone(),
             part.clone(),
         )])])
-        .await?;
-        self.fetch_parked(obj, part).await
+        .await
     }
 
     async fn member_removed(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
@@ -312,25 +286,6 @@ impl NodeBackend {
             part.clone(),
         )])])
         .await
-    }
-
-    /// Merge the payload every provider of the parked want holds, then release the want in the
-    /// transaction of the last landing. One provider that cannot answer leaves the want
-    /// parked: the error reaches the source, which retries.
-    async fn fetch_parked(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
-        let mut tx = self.local.begin().await?;
-        let want = self.held.get(&mut tx, obj).await?;
-        tx.rollback().await?;
-        // a want that no notification named `part` for stays parked
-        let Some(want) = want.filter(|want| want.named.values().any(|named| named.contains(part)))
-        else {
-            return Ok(());
-        };
-        for provider in &want.providers {
-            let link = self.links.get(provider).expect("a provider is a peer");
-            self.land(obj, Self::payload_of(link, obj).await?).await?;
-        }
-        self.land_release(obj, part).await
     }
 
     /// `obj`'s payload at the peer behind `link`. A peer that is down fails the call, which
@@ -374,38 +329,14 @@ impl NodeBackend {
         }
         Ok(())
     }
-
-    async fn land_release(&self, obj: &ObjKey, part: &PartKey) -> Res<()> {
-        let mut tx = self.local.begin().await?;
-        self.held.release(&mut tx, obj, part).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// The first of `parts` that `obj` is a member of, pending memberships included.
-    async fn member_part(&self, obj: &ObjKey, parts: &[PartKey]) -> Res<Option<PartKey>> {
-        Ok(self
-            .local
-            .obj_states(std::slice::from_ref(obj))
-            .await?
-            .remove(0)
-            .and_then(|state| {
-                parts
-                    .iter()
-                    .find(|part| state.parts.contains(*part))
-                    .cloned()
-            }))
-    }
 }
 
 /// The driver's backend over a node's SQLite store, for the pull from one peer: downloads the
 /// payload from the peer's store, merging last-writer-wins (the memory backend's download mode,
 /// over SQLite). A peer that is down fails the fetch, which the machine retries on its backoff.
-/// A job whose object is not yet a member is parked in the node's held wants (the node's
-/// [`NodeBackend::member_added`] fetches it).
+/// A job is fetched whether or not its object is yet a member.
 struct LwwBackend {
     node: Arc<NodeBackend>,
-    peer: PeerKey,
     source: Arc<Link>,
     /// Calls made, to tell a quiet cluster from a busy one.
     calls: Arc<AtomicU64>,
@@ -423,24 +354,7 @@ impl SyncBackend for LwwBackend {
                 Settle::Done
             });
         }
-        if self.node.member_part(&job.obj, &job.add).await?.is_some() {
-            return Ok(Settle::Fetch);
-        }
-        let advert =
-            Advert::new(self.peer.clone(), 0, ByteKey::new(&[])).naming(job.add.iter().cloned());
-        let mut tx = self.node.local.begin().await?;
-        let now_ms = self.node.time.now_ms();
-        self.node
-            .held
-            .hold(&mut tx, &job.obj, advert, now_ms)
-            .await?;
-        tx.commit().await?;
-        // the source may have added the object between the check and the park, finding
-        // nothing to release: look again, now that the want is visible to it
-        if let Some(part) = self.node.member_part(&job.obj, &job.add).await? {
-            self.node.fetch_parked(&job.obj, &part).await?;
-        }
-        Ok(Settle::Done)
+        Ok(Settle::Fetch)
     }
 
     async fn fetch(&self, job: ObjJob) -> Res<()> {
@@ -600,12 +514,7 @@ impl Cluster {
     async fn start_pulls(&mut self, at: usize) -> Res<()> {
         let node = &self.nodes[at];
         let serving = node.link.serving().expect("the node is up");
-        let links = (0..self.plan.nodes)
-            .filter(|&from| from != at)
-            .map(|from| (node_key(from), Arc::clone(&self.nodes[from].link)))
-            .collect();
-        let backend =
-            Arc::new(NodeBackend::new(serving.store.clone(), links, self.time.clone()).await?);
+        let backend = Arc::new(NodeBackend::new(serving.store.clone()).await?);
         let mut pulls = BTreeMap::new();
         for from in (0..self.plan.nodes).filter(|&from| from != at) {
             let mut config = DriverConfig::new(node_key(from), BACKEND);
@@ -617,7 +526,6 @@ impl Cluster {
                 self.facts.clone(),
                 LwwBackend {
                     node: Arc::clone(&backend),
-                    peer: node_key(from),
                     source: Arc::clone(&self.nodes[from].link),
                     calls: Arc::clone(&node.calls),
                 },
