@@ -131,6 +131,7 @@ impl Node {
     /// A node whose hive is seeded with `seed` (its identity is made once, from it, and loaded
     /// on every later open).
     pub(super) async fn open(seed: u8) -> Self {
+        utils_rs::testing::setup_tracing_once();
         let embedder = TestEmbedder::new().await;
         let (hive, node) = Self::boot(&embedder, seed).await;
         Self {
