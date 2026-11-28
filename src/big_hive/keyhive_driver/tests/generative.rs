@@ -778,6 +778,7 @@ async fn run(ops: Vec<Op>) {
     // a fresh instance over the same database reads everything back
     runs.push(vec![Op::Check]);
     let (db, us): (Database, _) = (world.db.clone(), world.identifier());
+    let individual = world.us;
     for (nth, ops) in runs.iter().enumerate() {
         if nth > 0 {
             world.restart().await;
@@ -795,7 +796,7 @@ async fn run(ops: Vec<Op>) {
             // every one of the test documents is the scene's keyhive document
             let hive = Hive::with(
                 db.clone(),
-                Arc::new(Rig::on(db.clone()).await),
+                Arc::new(Rig::on_as(db.clone(), individual).await),
                 Arc::new(handle.clone()),
                 TestDirectory::of((0..DOCS).map(|doc| (hive_id(doc), scene.doc))),
             )
