@@ -282,6 +282,20 @@ where
     N: Directory,
     K: FutureForm,
 {
+    /// The heads of `doc`'s tree, or `None` for a tree never written: what two nodes that hold the
+    /// same history agree on whatever its loose/fragment layout.
+    #[cfg(test)]
+    pub(crate) async fn tree_heads(
+        &self,
+        doc: DocId,
+    ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {
+        self.trees
+            .heads(self.translator.names(doc).tree)
+            .await
+            .expect("the sedimentree store failed a read")
+            .map(|heads| heads.into_iter().collect())
+    }
+
     /// How many loose commits and how many fragments `doc`'s tree holds now (`(0, 0)` for a tree
     /// never written): the size of what a sync of the document sends, since the rows are the
     /// minimal form.

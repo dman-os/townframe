@@ -803,6 +803,17 @@ impl<D: SqliteDb> BigHive<D> {
         self.registry.running()
     }
 
+    /// The heads of the document's stored tree (ciphertext included, readable or not), `None` if
+    /// the hive holds no such document. Two hives that hold the same history agree on it.
+    #[cfg(test)]
+    pub(crate) async fn tree_heads(
+        &self,
+        document_id: &DocumentId,
+    ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {
+        let doc = self.directory.any_view(*document_id)?;
+        self.backend.tree_heads(doc).await
+    }
+
     /// Stop the hive in the reverse of the order it was started, and wait for every loop to end.
     /// A loop that trapped or panicked, and a storage fault that was never reported, is a panic
     /// here.
