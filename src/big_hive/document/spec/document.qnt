@@ -100,6 +100,9 @@ module document {
     stopping: int,
     backoff: bool,
     aw: bool,
+    // the applied revision the checkpoint question was last asked at, -1 for none (the question
+    // is answered in the step that asks it: see "Checkpoints" in README.md)
+    cov: int,
     readable: bool,
     stopped: bool,
     // ---- the world ----
@@ -135,7 +138,7 @@ module document {
     phase: "cold", missing: Set(), remote: "-", applied: Set(), appliedRev: 0, known: 0, frev: 0,
     frontier: "cur", pubRev: 0, pubHeads: Set(), writes: "idle", wb: NOB, queue: List(),
     reads: false, h: false, interest: false, told: Set(), stopping: 0, backoff: false, aw: false,
-    readable: true, stopped: false,
+    cov: -1, readable: true, stopped: false,
     tree: List(), keys: Set(), wfrev: 0, epoch: 0, encEp: 0, hsnap: Set(), dsnap: Set(),
     hubKeys: Set(), hubEpoch: 0, rd: true, nextId: LBASE, membersLeft: MEMBERS,
     stopReq: false,
@@ -174,10 +177,15 @@ module document {
   pure def wanted(s: S): bool =
     s.readable and (s.h or s.interest or s.queue.length() > 0 or s.reads or s.known > s.frev)
 
+  // `cover_due`: the checkpoint question is worth asking. The heads scope is not modelled (every
+  // document is in it), and the writes are never held for a plan.
+  pure def coverDue(s: S): bool =
+    s.phase == "live" and s.readable and s.remote == "up" and s.writes == "idle" and s.cov != s.appliedRev
+
   pure def evictable(s: S): bool =
     not(s.h) and not(s.interest) and s.writes == "idle" and s.queue.length() == 0 and not(s.reads)
       and s.stopping == 0 and not(s.aw) and s.frontier != "pub" and s.phase != "hyd"
-      and not(hasCatchUp(s))
+      and not(hasCatchUp(s)) and not(coverDue(s))
 
   // ---- the machine's transitions ----
 
@@ -402,6 +410,11 @@ module document {
     }
   }
 
+  // `start_cover`: ask the checkpoint question once per applied revision and per epoch move. The
+  // driver answers it (`covered`) in the same step; the question changes nothing the model has.
+  pure def coverStep(x: X): X =
+    if (coverDue(x.s)) emit(upd(x, { ...x.s, cov: x.s.appliedRev }), cmd("Cover")) else x
+
   // `flush`: start what the inputs made possible.
   pure def pump(x: X): X = {
     val x1 = if (not(x.s.readable)) dropLiveWhenIdle(refuseWaiting(x)) else x
@@ -411,7 +424,7 @@ module document {
         emit(check(upd(x1, { ...s, phase: "hyd", hsnap: s.keys }), "law8", not(s.readable)), cmd("Hydrate"))
       else x1
     } else if (s.phase == "hyd" or s.phase == "parked") x1
-    else stepPipeline(serveReads(x1))
+    else coverStep(stepPipeline(serveReads(x1)))
   }
 
   // ---- the environment: events ----
@@ -512,7 +525,8 @@ module document {
                        phase: if (parked) "cold" else s.phase, missing: if (parked) Set() else s.missing }))
     }
     else if (k == "epoch") {
-      val s1 = { ...s, hubKeys: s.keys, hubEpoch: s.epoch, readable: s.rd }
+      // (a membership change alters the checkpoint rule's answer with no commit: ask again)
+      val s1 = { ...s, hubKeys: s.keys, hubEpoch: s.epoch, readable: s.rd, cov: -1 }
       if (not(s.rd)) pump(cancelReading(upd(x0, s1)))
       else {
         val x1 = upd(x0, { ...s1, backoff: false })
@@ -660,7 +674,15 @@ module document {
   val sQueueOrdered = st.queue.indices().forall(i => i == 0 or
     st.queue.nth(i - 1).ids.head() < st.queue.nth(i).ids.head())
 
-  val safety = and { noViolation, s1Uncommitted, s5Order, s5Current, s5NotAhead, s5Quiet, s6, s7, s9, sKeyOrder, sQueueOrdered }
+  // Law 15 (checkpoint trigger): a document that is live, readable, up to date and holds no write
+  // has asked the checkpoint question about the revision it applied, and never about a later one.
+  val s15 = and {
+    (st.phase == "live" and st.readable and st.remote == "up" and st.writes == "idle") implies
+      st.cov == st.appliedRev,
+    st.cov <= st.tree.length(),
+  }
+
+  val safety = and { noViolation, s1Uncommitted, s5Order, s5Current, s5NotAhead, s5Quiet, s6, s7, s9, sKeyOrder, sQueueOrdered, s15 }
 
   // ---- fairness and liveness ----
 

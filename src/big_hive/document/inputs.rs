@@ -166,6 +166,8 @@ impl<O> Document<O> {
     /// and drops the live document once nothing is in flight.
     pub fn epoch_moved(&mut self, readable: bool) {
         self.readable = readable;
+        // a membership change alters the checkpoint rule's answer with no commit to show for it
+        self.covered = None;
         if !readable {
             self.cancel_reading();
             return;
@@ -573,6 +575,24 @@ impl<O> Document<O> {
     fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected<O>>) {
         let ingest = built.out.is_none();
         self.answer(ticket, ingest, result.map(|()| built.out));
+    }
+
+    /// A [`Command::Cover`] ended: a checkpoint was written, none was due, or none could be
+    /// written (a reader cannot). Which of them changes nothing here: the tree's revision moves
+    /// if one was written, and the question is not asked again for this revision. A failed
+    /// question is not retried on a ladder either; it is asked again when the tree or the epoch
+    /// moves. Only a cancelled one is asked again, as it never reached the cipher.
+    pub fn covered(&mut self, call: CallId, outcome: Outcome<()>) {
+        if self.covering != Some(call) {
+            return;
+        }
+        self.covering = None;
+        match outcome {
+            Outcome::Done(()) | Outcome::Failed => {}
+            Outcome::Cancelled => self.covered = None,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
+            Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
+        }
     }
 
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {

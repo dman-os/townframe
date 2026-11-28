@@ -622,6 +622,8 @@ fn law_7_eviction() {
     sim.drop_handle(0, 0);
     assert!(!sim.evictable(0), "hydrating");
     assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(!sim.evictable(0), "a checkpoint is being asked (law 15)");
+    assert!(sim.complete_kind(0, "cover", false));
     assert!(sim.evictable(0));
     sim.interest(0, true);
     assert!(!sim.evictable(0), "an interest");
@@ -632,6 +634,11 @@ fn law_7_eviction() {
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
     sim.deliver_all();
+    assert!(
+        !sim.evictable(0),
+        "the write's revision is asked about (law 15)"
+    );
+    assert!(sim.complete_kind(0, "cover", false));
     assert!(sim.evictable(0));
     // evicting loses nothing: a new machine finds the write
     sim.evict(0);
@@ -679,6 +686,8 @@ fn a_failed_call_backs_off_and_retries() {
 fn a_stale_handle_is_refused() {
     let mut sim = live();
     sim.drop_handle(0, 0);
+    // (a checkpoint question in flight keeps the machine from being evictable: law 15)
+    assert!(sim.complete_kind(0, "cover", false));
     sim.evict(0);
     sim.open(0);
     // the rig checks that the reply is `StaleHandle` and that nothing was written
@@ -939,4 +948,216 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             .any(|command| matches!(command, Command::PublishFrontier { .. })),
         "a document in the scope publishes its stale frontier: {out:?}"
     );
+}
+
+/// The checkpoint trigger (law 15), at the machine: what makes the question worth asking, and
+/// what does not.
+mod checkpoint_trigger {
+    use crate::document::CallId;
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+    use big_automata::rev::Rev;
+
+    fn start(heads: bool, rev: Rev) -> Document<()> {
+        let mut doc = Document::<()>::new(
+            Config::default(),
+            Start {
+                generation: 1,
+                actor: automerge::ActorId::from(vec![1]),
+                readable: true,
+                heads,
+                known_rev: rev,
+                frontier_rev: rev,
+            },
+        );
+        doc.interest_acquired();
+        doc
+    }
+
+    fn found(rev: Rev) -> Outcome<Materialized> {
+        Outcome::Done(Materialized {
+            changes: vec![],
+            bundles: vec![],
+            rev,
+            frontier_rev: rev,
+            blocked: vec![],
+            withheld: false,
+        })
+    }
+
+    fn flush(doc: &mut Document<()>) -> Vec<Command<()>> {
+        let mut out = vec![];
+        doc.flush(web_time::Instant::now(), &mut out);
+        out
+    }
+
+    /// The call of the one `Cover` among `out`, if any.
+    fn cover(out: &[Command<()>]) -> Option<CallId> {
+        let mut calls = out.iter().filter_map(|command| match command {
+            Command::Cover { call } => Some(*call),
+            _ => None,
+        });
+        let call = calls.next();
+        assert!(calls.next().is_none(), "one question at a time: {out:?}");
+        call
+    }
+
+    /// A document hydrated at `rev` and asked about it, the question answered.
+    fn asked(heads: bool, rev: Rev) -> Document<()> {
+        let mut doc = start(heads, rev);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(rev));
+        let call = cover(&flush(&mut doc)).expect("a live document is asked about once");
+        doc.covered(call, Outcome::Done(()));
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "answered, it is not asked again"
+        );
+        doc
+    }
+
+    /// A live, readable, in-scope document is asked once per revision it applied, and not again
+    /// for the same one (a reader that cannot write the checkpoint costs one question, not a
+    /// stream of them).
+    #[test]
+    fn a_checkpoint_is_asked_once_per_applied_revision() {
+        let mut doc = asked(true, 1);
+        // the tree moves on: the machine reads it, and is asked again about what it applied
+        doc.tree_changed(2);
+        let out = flush(&mut doc);
+        let [Command::Decrypt { call, .. }] = out[..] else {
+            panic!("a tree that moved is read: {out:?}");
+        };
+        assert!(cover(&out).is_none(), "not while it is behind");
+        doc.decrypted(call, found(2));
+        let call = cover(&flush(&mut doc)).expect("the new revision is asked about");
+        doc.covered(call, Outcome::Done(()));
+        // a repeated or older feed row changes nothing
+        doc.tree_changed(2);
+        doc.tree_changed(1);
+        assert!(cover(&flush(&mut doc)).is_none());
+    }
+
+    /// An epoch move changes the rule's answer with no commit to show for it (a member added
+    /// beside a head), so it is asked again about the same revision.
+    #[test]
+    fn an_epoch_move_asks_again_about_the_same_revision() {
+        let mut doc = asked(true, 1);
+        doc.epoch_moved(true);
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_some(),
+            "a membership change reopens the question: {out:?}"
+        );
+    }
+
+    /// Not while the document is behind the tree or waiting on keys (a checkpoint cannot supply
+    /// them), nor unreadable.
+    #[test]
+    fn a_checkpoint_is_not_asked_while_blocked_or_unreadable() {
+        let mut doc = start(true, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        // hydrated on content with no key yet: parked, nothing to cover
+        doc.hydrated(
+            call,
+            Outcome::Done(Materialized {
+                blocked: vec![crate::document::ContentRef([7; 32])],
+                ..match found(1) {
+                    Outcome::Done(found) => found,
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_none(),
+            "a parked document asks nothing: {out:?}"
+        );
+
+        // keys arrive: it hydrates, and is asked
+        doc.epoch_moved(true);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("the epoch move reads again");
+        };
+        doc.hydrated(call, found(1));
+        let call = cover(&flush(&mut doc)).expect("readable and up to date");
+        doc.covered(call, Outcome::Done(()));
+
+        // access lost: no question, whatever moves
+        doc.epoch_moved(false);
+        doc.tree_changed(2);
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "an unreadable document is not asked"
+        );
+    }
+
+    /// Out of the heads scope a document is never asked about, however much it applies; the
+    /// scope taking it in asks it.
+    #[test]
+    fn an_out_of_scope_document_is_never_checkpointed() {
+        let mut doc = start(false, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "out of scope after a hydration"
+        );
+        doc.tree_changed(2);
+        let out = flush(&mut doc);
+        let [Command::Decrypt { call, .. }] = out[..] else {
+            panic!("a tree that moved is read: {out:?}");
+        };
+        doc.decrypted(call, found(2));
+        doc.epoch_moved(true);
+        let out = flush(&mut doc);
+        assert!(
+            cover(&out).is_none(),
+            "out of scope after a read and an epoch move: {out:?}"
+        );
+        assert!(!doc.evictable(), "(held by its interest)");
+        doc.interest_released();
+        assert!(
+            doc.evictable(),
+            "nothing is owed for a checkpoint out of the scope"
+        );
+
+        // the scope takes it in
+        doc.heads_moved(true);
+        let out = flush(&mut doc);
+        assert!(cover(&out).is_some(), "in the scope it is asked: {out:?}");
+    }
+
+    /// A question in flight keeps the machine from being evictable (an eviction would drop the
+    /// driver with a checkpoint half written), and a cancelled one is asked again.
+    #[test]
+    fn a_question_in_flight_is_not_evictable_and_a_cancelled_one_is_asked_again() {
+        let mut doc = start(true, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        doc.interest_released();
+        let call = cover(&flush(&mut doc)).expect("asked");
+        assert!(!doc.evictable(), "a checkpoint is being asked");
+        doc.covered(call, Outcome::Cancelled);
+        assert!(!doc.evictable(), "a cancelled question is still owed");
+        let call = cover(&flush(&mut doc)).expect("asked again");
+        doc.covered(call, Outcome::Failed);
+        assert!(
+            cover(&flush(&mut doc)).is_none(),
+            "a failed question waits for the tree or the epoch to move"
+        );
+        assert!(doc.evictable());
+    }
 }
