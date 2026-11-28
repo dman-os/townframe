@@ -120,11 +120,7 @@ impl Node {
             clock(),
             self.facts.clone(),
             Budgeted {
-                inner: MemoryBackend::new(
-                    Self::key_of(from),
-                    self.store().clone(),
-                    from.store().clone(),
-                ),
+                inner: MemoryBackend::new(self.store().clone(), from.store().clone()),
                 calls: Arc::clone(&self.calls),
             },
             MemoryPeerCursors::default(),

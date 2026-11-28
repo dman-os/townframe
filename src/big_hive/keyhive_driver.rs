@@ -286,8 +286,6 @@ use hive::Ran;
 pub use codec::Founded;
 pub use codec::Founding;
 pub use codec::Membership;
-pub use hive::MemberHook;
-pub use hive::OnMember;
 pub use hive::Partitions;
 
 /// The content reference of a hive: the hash of an automerge change.
@@ -406,7 +404,6 @@ impl Handle {
         signer: S,
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
-        members: Arc<MemberHook<D>>,
     ) -> (
         Self,
         async_channel::Receiver<Notice>,
@@ -424,7 +421,6 @@ impl Handle {
             signer,
             make_rng,
             partitions,
-            members,
             config.event_memory,
         )
         .await

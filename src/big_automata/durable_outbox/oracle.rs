@@ -92,7 +92,11 @@ impl Oracle {
                     }
                     Some(version) => {
                         let superseded = version != want.version;
-                        self.wants.get_mut(&obj).unwrap().want = want;
+                        let held = self.wants.get_mut(&obj).unwrap();
+                        held.want = want;
+                        // a provider the row no longer holds that advertises again is new
+                        let providers = held.want.providers.clone();
+                        held.tried.retain(|peer| providers.contains(peer));
                         if superseded {
                             self.supersede(&obj);
                         }
@@ -129,6 +133,15 @@ impl Oracle {
         let obj = ocall.job.obj.clone();
         self.wants.get_mut(&obj).unwrap().st = St::Idle;
         match ended {
+            Ended::Fetched(Fetched::Refused) => {
+                let held = self.wants.get_mut(&obj).unwrap();
+                held.tried.insert(ocall.job.provider.clone());
+                self.lands.push(Command::Refuse {
+                    obj,
+                    version: ocall.job.version,
+                    provider: ocall.job.provider,
+                });
+            }
             Ended::Fetched(fetched) => {
                 let version = ocall.job.version;
                 self.wants.get_mut(&obj).unwrap().st = St::Landing(version);
@@ -136,6 +149,7 @@ impl Oracle {
                 match fetched {
                     Fetched::Durable => self.lands.push(Command::Land { obj, version }),
                     Fetched::Landed { deleted } => self.landed(&obj, version, deleted),
+                    Fetched::Refused => unreachable!("handled above"),
                 }
             }
             Ended::Failed => self.failed(now, &obj, ocall.job.provider),

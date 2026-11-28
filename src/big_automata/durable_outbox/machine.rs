@@ -59,6 +59,9 @@ pub enum Fetched {
     /// The content is durable and the backend, writing it in the want table's own
     /// transaction, already landed the want (law 12); `deleted` is what that landing answered.
     Landed { deleted: bool },
+    /// The provider refused to serve the object (its authorization says no). Nothing is
+    /// durable, and the answer is final for that provider (law 16): no retry, no backoff.
+    Refused,
 }
 
 /// A fetch's terminal event. Every call reports exactly once; a cancelled call may report its
@@ -85,6 +88,13 @@ pub enum Command {
     Land {
         obj: ObjKey,
         version: Version,
+    },
+    /// Law 16: drop `provider` from the row at `version`, which it refused. Never cancelled;
+    /// the stream shows the machine the rewritten row.
+    Refuse {
+        obj: ObjKey,
+        version: Version,
+        provider: PeerKey,
     },
 }
 
@@ -230,6 +240,16 @@ impl Outbox {
         );
         entry.state = State::Idle;
         match ended {
+            Ended::Fetched(Fetched::Refused) => {
+                // final for the provider: tried at once, with no backoff round, and dropped from
+                // the row, whose rewrite the stream brings back
+                entry.tried.insert(job.provider.clone());
+                self.pending.push(Command::Refuse {
+                    obj: obj.clone(),
+                    version: job.version,
+                    provider: job.provider,
+                });
+            }
             Ended::Fetched(Fetched::Durable) => {
                 entry.state = State::Landing(job.version);
                 self.landing.insert((obj.clone(), job.version));
@@ -405,6 +425,10 @@ impl Outbox {
                 State::Idle | State::Landing(_) => {}
             }
         }
+        // a provider the row no longer holds that advertises again is a new provider (law 16)
+        self.entry_mut(&obj)
+            .tried
+            .retain(|peer| new_providers.contains(peer));
         self.reindex_providers(&obj, &old_providers, &new_providers);
         self.refresh(&obj);
     }

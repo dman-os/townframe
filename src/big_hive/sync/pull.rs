@@ -26,9 +26,9 @@ use utils_rs::prelude::eyre;
 pub trait Pull {
     /// Bring the local copy of `tree` up to date with `peer`'s, storing what the peer has that
     /// we lack in the hive's [`SedimentreeStore`](crate::sedimentree). Cancel-safe and
-    /// idempotent. An error is a network-level failure (no connection to the peer, the peer
-    /// refusing or not holding the tree, a timeout); the outbox tries the next provider and backs
-    /// off.
+    /// idempotent. An error is a network-level failure (a transport error, a timeout); the outbox
+    /// tries the next provider and backs off. A peer that does not serve the tree (it refuses, or
+    /// does not hold it) is [`NotServed`], which is its final answer, not a failure to retry.
     fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
 }
 

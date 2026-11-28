@@ -62,6 +62,17 @@ pub trait OutboxBackend {
     /// backend begins and commits, retrying a conflict. Whether it deleted the row. Never
     /// cancelled. An error is a store error, which crashes the loop.
     fn land(&self, obj: &ObjKey, version: Version) -> impl Future<Output = Res<bool>>;
+
+    /// Law 16: the provider refused the fetch ([`Fetched::Refused`]); drop it from the row:
+    /// [`WantsTable::drop_provider`](super::WantsTable::drop_provider) in a transaction the
+    /// backend begins and commits, retrying a conflict. Whether it dropped. Never cancelled. An
+    /// error is a store error, which crashes the loop.
+    fn refuse(
+        &self,
+        obj: &ObjKey,
+        version: Version,
+        provider: &PeerKey,
+    ) -> impl Future<Output = Res<bool>>;
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +160,8 @@ enum Done {
         version: Version,
         deleted: bool,
     },
+    /// A refusal was dropped from the row: the stream tells the machine, so nothing is fed.
+    Refused,
 }
 
 struct Driver<S, B> {
@@ -285,6 +298,7 @@ where
                 version,
                 deleted,
             } => self.machine.landed(&obj, version, deleted),
+            Done::Refused => {}
         }
     }
 
@@ -317,18 +331,37 @@ where
                     );
                     issued.push(Either::Left(async move { Done::Fetch(call, fetch.await) }));
                 }
-                // never tracked: a landing is never cancelled (law 13)
-                Command::Land { obj, version } => {
+                // never tracked: a landing is never cancelled (law 13), nor is the drop of a
+                // refusing provider (law 16)
+                cmd @ (Command::Land { .. } | Command::Refuse { .. }) => {
                     let backend = Arc::clone(&self.backend);
                     issued.push(Either::Right(async move {
-                        let deleted = backend
-                            .land(&obj, version)
-                            .await
-                            .expect("the wants table failed a landing");
-                        Done::Land {
-                            obj,
-                            version,
-                            deleted,
+                        match cmd {
+                            Command::Land { obj, version } => {
+                                let deleted = backend
+                                    .land(&obj, version)
+                                    .await
+                                    .expect("the wants table failed a landing");
+                                Done::Land {
+                                    obj,
+                                    version,
+                                    deleted,
+                                }
+                            }
+                            Command::Refuse {
+                                obj,
+                                version,
+                                provider,
+                            } => {
+                                backend
+                                    .refuse(&obj, version, &provider)
+                                    .await
+                                    .expect("the wants table failed to drop a refusing provider");
+                                Done::Refused
+                            }
+                            Command::Fetch { .. } | Command::Cancel { .. } => {
+                                unreachable!("matched above")
+                            }
                         }
                     }));
                 }
