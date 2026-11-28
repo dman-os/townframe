@@ -321,7 +321,14 @@ impl<O> Document<O> {
             return;
         }
         match outcome {
-            Outcome::Done(found) if !found.blocked.is_empty() => {
+            // Nothing can be read and some content lacks a key: there is nothing to serve, so the
+            // document parks. With anything readable it goes live below, blocked on the rest,
+            // exactly as a live document is after a read that found content without a key.
+            Outcome::Done(found)
+                if !found.blocked.is_empty()
+                    && found.changes.is_empty()
+                    && found.bundles.is_empty() =>
+            {
                 self.retry.failures = 0;
                 // The tree moved on while this was read (`tree_changed` finds a hydration in
                 // flight and leaves it): the content that arrived may carry the keys it lacks,
@@ -353,7 +360,15 @@ impl<O> Document<O> {
                     doc,
                     stuck,
                     applied_rev: found.rev,
-                    remote: Remote::UpToDate,
+                    // what could not be read is blocked, as after a live read
+                    // ([`Document::decrypted`]); `settle` turns a tree that moved on into a read
+                    remote: if found.blocked.is_empty() {
+                        Remote::UpToDate
+                    } else {
+                        Remote::Blocked {
+                            refs: found.blocked,
+                        }
+                    },
                     withheld: found.withheld,
                     rebuild: false,
                 };

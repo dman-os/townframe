@@ -56,10 +56,14 @@
 //!   interest, a queued write or read, or a published frontier that is behind the tree.
 //! - `Hydrating { call }`: a [`Command::Hydrate`] is out. Its answer is every change of the
 //!   document that can be read now. If some content has no key yet, the answer says which
-//!   ([`Materialized::blocked`]), and the machine does not guess: it parks.
+//!   ([`Materialized::blocked`]). One rule serves a hydration and a live read alike: what can be
+//!   read is applied and the rest is blocked, so the document is `Live` and `Remote::Blocked`.
+//!   Old big_repo kept a partially decrypted document Ready the same way (`blocked_refs`,
+//!   `partially_decrypted`). Only a hydration that can read nothing at all parks: there is
+//!   nothing to serve, and an empty live document would let a write fork the history.
 //! - `Live`: the document is in memory, with `applied_rev`, the tree revision through which its
 //!   content has been applied or found blocked, and the remote materialization state below.
-//! - `Parked { missing }`: hydration found content with no key. Nothing is readable or
+//! - `Parked { missing }`: hydration found content with no key and nothing it could read. Nothing is readable or
 //!   writable until the keyhive epoch for this document moves ([`Document::epoch_moved`]) or
 //!   the tree does ([`Document::tree_changed`]), either of which sends the machine back to
 //!   `Cold` to try again. Reads and writes wait while parked.
@@ -312,7 +316,8 @@
 //!    frontier in its own commit; remote content publishes once applied. A readable document is
 //!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
 //!    A frontier is never ahead of what was applied.
-//! 6. **Parked means blocked.** A parked document lacks keys for some content, and leaves
+//! 6. **Parked means blocked.** A document that could read none of its content lacks keys for it
+//!    (one that read some is `Live` and blocked, whether it hydrated or was read live), and leaves
 //!    `Parked` on `epoch_moved` or `tree_changed` by trying again (a hydration that answers
 //!    `blocked` for a revision older than the tree it has since been told of does not park, it
 //!    tries again). No
