@@ -21,9 +21,17 @@
 //!    transaction, so the verdict and the pruning commit together. The verdict is persisted
 //!    (`sedimentree_fragments.covers`), because every save minimizes again over all stored
 //!    rows: a fragment from anyone else stays stored, and covers nothing then too. It is
-//!    never re-asked: a writer revoked later does not undo what its fragment pruned, since the
-//!    fragment was valid when it was stored (the Keyline's own history decides who the writers
-//!    were, and a revocation is not retroactive over the storage it already shaped). A
+//!    never re-asked once it is "covers": a writer revoked later does not undo what its fragment
+//!    pruned, since the fragment was valid when it was stored (the Keyline's own history decides
+//!    who the writers were, and a revocation is not retroactive over the storage it already
+//!    shaped). A "does not cover" verdict is asked again, because a grant may arrive after the
+//!    fragment: [`Mutation::Rejudge`] (and [`SedimentreeStore::rejudge`], which the Hub driver
+//!    calls when the keyhive reports a document's epoch or standing moved) judges the tree's
+//!    non-covering rows once more, promotes the ones whose author now holds `Edit`, and
+//!    minimizes in the same transaction, so storage ends where it would have had the grant come
+//!    first. Both judgements use `effective_power_in`, the standing *now* (not `positive_power`,
+//!    which the Document's author filter uses), so a grant revoked before the rejudge promotes
+//!    nothing; a verdict only ever goes from "does not cover" to "covers". A
 //!    non-covering fragment sharing a head with a covering one is not stored: a head holds one
 //!    payload, and the writer's wins; the same fragment arriving later from a writer upgrades
 //!    the stored one. The tree a reader gets still lists non-covering fragments (they are

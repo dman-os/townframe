@@ -124,6 +124,10 @@ impl Backend for LocalForm {
         self.0.tree_rev(doc).await
     }
 
+    async fn rejudge_covering(&self, docs: &[DocId]) {
+        self.0.rejudge_covering(docs).await;
+    }
+
     async fn load_cursor(&self) -> Rev {
         self.0.load_cursor().await
     }

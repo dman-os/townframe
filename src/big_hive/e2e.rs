@@ -317,6 +317,10 @@ impl Backend for Faulty {
         self.inner.tree_rev(doc).await
     }
 
+    async fn rejudge_covering(&self, docs: &[DocId]) {
+        self.inner.rejudge_covering(docs).await;
+    }
+
     async fn load_cursor(&self) -> Rev {
         self.inner.load_cursor().await
     }

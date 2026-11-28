@@ -1005,6 +1005,9 @@ where
     /// Where each of `docs` stands now, as the Hub's [`EpochMove`]s. Read inline, in the order the
     /// moves arrived, so a later move never lands before an earlier one.
     async fn epoch_moves(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
+        // A move may be a grant that makes the author of a stored fragment a writer: promote and
+        // prune before the revisions are read, so the move carries the tree's revision after it.
+        self.backend.rejudge_covering(&docs).await;
         // the frontier before the tree, so it can only be older than the tree
         let frontier_revs = self.backend.frontier_revs(&docs).await;
         assert_eq!(
