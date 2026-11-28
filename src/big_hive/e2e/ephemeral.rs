@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use future_form::Sendable;
 use futures::FutureExt;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -35,18 +36,22 @@ use tokio::time::timeout;
 
 use super::TestDirectory;
 use super::nodes::Node;
+use super::nodes::introduce;
 use super::nodes::link;
+use super::nodes::until;
 use super::rounds::Pair;
 use crate::NodeEphemeral;
+use crate::NodeSubscription;
 use crate::ephemeral::Event;
 use crate::ephemeral::Filter;
 use crate::ephemeral::KeylineEphemeralPolicy;
-use crate::ephemeral::Subscription;
+use crate::ephemeral::PublishError;
 use crate::ephemeral::Topic;
 use crate::executor::suite::fresh_db;
 use crate::executor::suite::tree;
 
 type Eph = NodeEphemeral<Database>;
+type Sub = NodeSubscription<Database>;
 
 fn peer_of(node: &Node) -> PeerId {
     PeerId::new(node.local_peer_id().to_bytes())
@@ -54,14 +59,17 @@ fn peer_of(node: &Node) -> PeerId {
 
 /// Publish until `heard` hears the payload (see the module docs for why only the first
 /// publication can be lost), and return the event.
-async fn publish_until_heard(
-    publisher: &Eph,
-    topic: Topic,
-    payload: &[u8],
-    heard: &Subscription,
-) -> Event {
+async fn publish_until_heard(publisher: &Eph, topic: Topic, payload: &[u8], heard: &Sub) -> Event {
     loop {
-        publisher.publish(topic, payload.to_vec()).await;
+        match publisher.publish(topic, payload.to_vec()).await {
+            Ok(()) => {}
+            // a document's key reaches a member with the write that rotated it, which is a
+            // keyhive round away; a payload that cannot be sealed yet is not sent, so wait for it
+            Err(PublishError::NoKey { .. }) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        }
         let own = async {
             loop {
                 let event = heard.recv().await.expect("the router outlives the test");
@@ -76,23 +84,20 @@ async fn publish_until_heard(
     }
 }
 
-/// Drop `old` and listen to `filter` again. A peer dispatches each frame of a connection as a task
-/// of its own (subduction's `dispatch_task`), so an unsubscribe and the subscribe sent right
-/// after it can be handled in either order, and a subscribe handled first is then undone: the
-/// listener hears nothing, forever. This was found by exactly that, a test that resubscribed at
-/// once and hung. The settle below keeps the two frames apart; a caller that resubscribes
-/// faster than a peer handles a frame has the same hazard (see "Delivery" in the module docs of
-/// [`ephemeral`](crate::ephemeral)).
-async fn resubscribe(eph: &Eph, old: Subscription, filter: Filter) -> Subscription {
+/// Drop `old` and listen to `filter` again at once. The unsubscribe and the subscribe that follow
+/// are sent back to back, and a peer handles the subscription frames of a session in the order
+/// they were sent (`Handler::is_ordered`); before that they were handled as tasks of their own
+/// and a subscribe handled first was undone, which left the listener deaf forever. This is the
+/// regression test of that fix.
+async fn resubscribe(eph: &Eph, old: Sub, filter: Filter) -> Sub {
     drop(old);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     eph.subscribe(filter).await
 }
 
 /// Whether none of the events already delivered to `subscription` carries `payload`, without
 /// waiting for any (a republished payload may be waiting several times, so a claim of silence is
 /// about one payload).
-fn never_heard(subscription: &Subscription, payload: &[u8]) -> bool {
+fn never_heard(subscription: &Sub, payload: &[u8]) -> bool {
     while let Some(Some(event)) = subscription.recv().now_or_never() {
         if event.payload == payload {
             return false;
@@ -170,8 +175,8 @@ async fn a_dropped_subscription_unsubscribes_and_a_new_one_hears_again() {
 }
 
 /// The members of a document hear its topic and nobody else does: a peer with no standing is
-/// refused its subscribe and its publications are dropped, a grant admits it (once it
-/// resubscribes), and a revocation stops what it is sent on a connection that stays up.
+/// refused its subscribe and its publications are dropped, a grant admits it (when the grant
+/// lands), and a revocation stops what it is sent on a connection that stays up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_documents_topic_is_its_members_and_a_revocation_stops_fan_out() {
     let pair = Pair::open().await;
@@ -180,16 +185,17 @@ async fn a_documents_topic_is_its_members_and_a_revocation_stops_fan_out() {
     let b_witness = b.subscribe(Filter::new(open)).await;
     let a_witness = a.subscribe(Filter::new(open)).await;
     let doc = pair.a.create_doc().await.expect("a founds a document");
+    write(&pair.a, doc).await;
     let topic = a.document_topic(doc).expect("a holds the document");
     assert_eq!(b.document_topic(doc), None, "b holds no such document");
-    let mut b_hears = b.subscribe(Filter::new(topic)).await;
+    let b_hears = b.subscribe(Filter::new(topic)).await;
     let a_hears = a.subscribe(Filter::new(topic)).await;
     let (ours, theirs) = ChannelTransport::pair();
     pair.connect(ours, theirs).await;
 
     // no standing: b's subscription is refused, and what b publishes is dropped by a
-    a.publish(topic, b"secret".to_vec()).await;
-    b.publish(topic, b"intruder".to_vec()).await;
+    a.publish(topic, b"secret".to_vec()).await.unwrap();
+    b.publish(topic, b"intruder".to_vec()).await.unwrap();
     publish_until_heard(&a, open, b"witness", &b_witness).await;
     publish_until_heard(&b, open, b"witness", &a_witness).await;
     assert!(
@@ -201,12 +207,14 @@ async fn a_documents_topic_is_its_members_and_a_revocation_stops_fan_out() {
         "a drops what a non-member publishes"
     );
 
-    // granted: b resubscribes (a refused the first, and says nothing to retry) and is heard
+    // granted: a refused b's subscription and remembered it, and admits it when the grant lands
+    // at a, so b does not subscribe again and is heard
     pair.a
         .grant_doc_access(doc, pair.b.local_peer_id(), Power::Read)
         .await
         .expect("a grants b");
-    b_hears = resubscribe(&b, b_hears, Filter::new(topic)).await;
+    // the grant blanked the group secret, and a write is what makes the next one
+    write(&pair.a, doc).await;
     let event = publish_until_heard(&a, topic, b"members", &b_hears).await;
     assert_eq!(event.topic, topic);
     publish_until_heard(&b, topic, b"member", &a_hears).await;
@@ -216,13 +224,14 @@ async fn a_documents_topic_is_its_members_and_a_revocation_stops_fan_out() {
         .revoke_doc_access(doc, pair.b.local_peer_id())
         .await
         .expect("a revokes b");
-    a.publish(topic, b"after".to_vec()).await;
+    write(&pair.a, doc).await;
+    a.publish(topic, b"after".to_vec()).await.unwrap();
     publish_until_heard(&a, open, b"witness two", &b_witness).await;
     assert!(
         never_heard(&b_hears, b"after"),
         "a revoked member is not fanned out to"
     );
-    b.publish(topic, b"after".to_vec()).await;
+    b.publish(topic, b"after".to_vec()).await.unwrap();
     publish_until_heard(&b, open, b"witness two", &a_witness).await;
     assert!(
         never_heard(&a_hears, b"after"),
@@ -260,7 +269,7 @@ async fn fan_out_is_to_the_directly_connected_and_relays_only_through_a_subscrib
     // b has not subscribed to the topic: a's publication has nowhere to go, though c is
     // subscribed at b (a subscription is never passed on to a hive's other peers), and b
     // publishing is heard by its direct peer c
-    ea.publish(topic, b"from a".to_vec()).await;
+    ea.publish(topic, b"from a".to_vec()).await.unwrap();
     publish_until_heard(&ea, to_b, b"witness", &b_witness).await;
     assert!(
         never_heard(&c_hears, b"from a"),
@@ -299,7 +308,7 @@ async fn fan_out_is_to_the_directly_connected_and_relays_only_through_a_subscrib
     loop {
         probes += 1;
         let probe = format!("probe {probes}").into_bytes();
-        ea.publish(topic, probe.clone()).await;
+        ea.publish(topic, probe.clone()).await.unwrap();
         let relayed = async {
             loop {
                 if c_hears.recv().await.expect("the router runs").payload == probe {
@@ -311,7 +320,7 @@ async fn fan_out_is_to_the_directly_connected_and_relays_only_through_a_subscrib
             break;
         }
     }
-    ea.publish(topic, b"dropped".to_vec()).await;
+    ea.publish(topic, b"dropped".to_vec()).await.unwrap();
     publish_until_heard(&ea, to_b, b"witness two", &b_witness).await;
     assert!(
         never_heard(&c_hears, b"dropped"),
@@ -438,4 +447,133 @@ async fn the_policy_follows_a_standing_that_moves_in_either_direction() {
             .await
             .is_empty()
     );
+}
+
+/// A write to `doc`, which `node` holds: what rotates the group secret after a membership change,
+/// so that the members can seal to each other again.
+async fn write(node: &Node, doc: DocumentId) {
+    use automerge::ROOT;
+    use automerge::transaction::Transactable as _;
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let handle = node
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("the node holds the document");
+    handle
+        .with_document(move |tx| tx.put(ROOT, format!("k{n}"), "v"))
+        .await
+        .expect("the write commits");
+}
+
+/// A payload on a document's topic is sealed for its members: one linked to the writer only
+/// through a relay hears it, and the relay, which may subscribe and forward, opens nothing. What
+/// a peer that is not a member (the relay, which holds only `Relay` standing) puts on the topic in
+/// the clear is dropped by the members.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_documents_payload_is_sealed_so_a_relay_forwards_what_it_cannot_read() {
+    let (owner, relay, reader) = (
+        Node::open(1).await,
+        Node::open(2).await,
+        Node::open(3).await,
+    );
+    link(&owner, &relay).await;
+    link(&reader, &relay).await;
+    introduce(&owner, &reader).await;
+    let doc = owner.create_doc().await.unwrap();
+    write(&owner, doc).await;
+    owner
+        .grant_doc_access(doc, relay.local_peer_id(), Power::Relay)
+        .await
+        .unwrap();
+    owner
+        .grant_doc_access(doc, reader.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    write(&owner, doc).await;
+    // the reader holds the new epoch once it reads what the owner wrote in it
+    until("the reader holds what the owner wrote", async || {
+        let handle = reader.get_doc(&doc).await.unwrap().into_ready(doc);
+        let Ok(handle) = handle else { return false };
+        handle
+            .with_document_read(|doc| doc.get_heads().len())
+            .await
+            .is_ok()
+    })
+    .await;
+
+    let (eo, er, ed) = (
+        owner.node().ephemeral(),
+        relay.node().ephemeral(),
+        reader.node().ephemeral(),
+    );
+    let topic = eo
+        .document_topic(doc)
+        .expect("the owner holds the document");
+    let relay_hears = er.subscribe(Filter::new(topic)).await;
+    let reader_hears = ed.subscribe(Filter::new(topic)).await;
+    let owner_id = peer_of(&owner);
+
+    let event = publish_until_heard(&eo, topic, b"cursor at 12", &reader_hears).await;
+    assert_eq!(event.sender, owner_id, "the signer, not the relay");
+    assert_eq!(
+        event.payload, b"cursor at 12",
+        "the reader opens what was sealed"
+    );
+    assert!(
+        never_heard(&relay_hears, b"cursor at 12"),
+        "the relay holds no key and hears nothing of it"
+    );
+
+    // a relay may stand on the topic but cannot seal, so its own publish is refused, and one that
+    // is modified to send in the clear is not believed by a member
+    assert!(matches!(
+        er.publish(topic, b"spoof".to_vec()).await,
+        Err(PublishError::NoKey { .. })
+    ));
+    er.publish_unsealed(topic, b"spoof".to_vec()).await;
+    publish_until_heard(&eo, topic, b"witness", &reader_hears).await;
+    assert!(
+        never_heard(&reader_hears, b"spoof"),
+        "an unsealed payload on a document's topic is dropped"
+    );
+
+    owner.shutdown().await;
+    relay.shutdown().await;
+    reader.shutdown().await;
+}
+
+/// After a membership change the group secret is not derivable until someone writes, and until
+/// then a payload on the document's topic is refused rather than sent in the clear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_documents_payload_is_never_sent_in_the_clear_when_there_is_no_key() {
+    let pair = Pair::open().await;
+    let a = pair.a.node().ephemeral();
+    let doc = pair.a.create_doc().await.unwrap();
+    write(&pair.a, doc).await;
+    let topic = a.document_topic(doc).unwrap();
+    a.publish(topic, b"first".to_vec())
+        .await
+        .expect("the owner wrote in this epoch, so it holds its key");
+
+    pair.a
+        .grant_doc_access(doc, pair.b.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            a.publish(topic, b"second".to_vec()).await,
+            Err(PublishError::NoKey { .. })
+        ),
+        "the grant blanked the group secret and nothing was written since"
+    );
+
+    write(&pair.a, doc).await;
+    a.publish(topic, b"third".to_vec())
+        .await
+        .expect("the write rotated a secret");
+
+    pair.close().await;
 }

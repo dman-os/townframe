@@ -1451,7 +1451,7 @@ dependencies = [
 [[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -9270,7 +9270,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -9279,7 +9279,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -9322,7 +9322,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -9372,7 +9372,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -9419,7 +9419,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -9436,7 +9436,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=d0e93acda5ed98764b726620762cbafd5975e387#d0e93acda5ed98764b726620762cbafd5975e387"
+source = "git+https://github.com/dman-os/keyhive?rev=8f330c059bfad661c348ec7e879cc00b0fbd4086#8f330c059bfad661c348ec7e879cc00b0fbd4086"
 dependencies = [
  "async-lock",
  "future_form",
@@ -14935,7 +14935,7 @@ dependencies = [
 [[package]]
 name = "sedimentree_core"
 version = "0.17.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -16271,7 +16271,7 @@ dependencies = [
 [[package]]
 name = "subduction_composed"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "future_form",
  "futures",
@@ -16306,7 +16306,7 @@ dependencies = [
 [[package]]
 name = "subduction_core"
 version = "0.21.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "arbitrary",
  "async-channel",
@@ -16345,7 +16345,7 @@ dependencies = [
 [[package]]
 name = "subduction_crypto"
 version = "0.12.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "arbitrary",
  "ed25519-dalek 2.2.0",
@@ -16378,7 +16378,7 @@ dependencies = [
 [[package]]
 name = "subduction_ephemeral"
 version = "0.11.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -16445,7 +16445,7 @@ dependencies = [
 [[package]]
 name = "subduction_keyhive"
 version = "0.13.0"
-source = "git+https://github.com/dman-os/subduction?rev=e1de706e7d3057583613d5c35ff0c0f564318d26#e1de706e7d3057583613d5c35ff0c0f564318d26"
+source = "git+https://github.com/dman-os/subduction?rev=75c4cbbb39e2123539526247e5d7e119e8d13310#75c4cbbb39e2123539526247e5d7e119e8d13310"
 dependencies = [
  "async-lock",
  "base64 0.22.1",

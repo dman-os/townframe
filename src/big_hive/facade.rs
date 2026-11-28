@@ -163,6 +163,7 @@ pub use net::NetError;
 pub use net::NodeEphemeral;
 #[cfg(test)]
 pub(crate) use net::NodeSpawn;
+pub use net::NodeSubscription;
 pub use net::ServingNode;
 mod edit;
 
@@ -869,6 +870,7 @@ async fn pump<D: SqliteDb>(
             notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
                 Notice::EpochMoved { docs } => {
                     hub.epoch_moved(docs.clone());
+                    slot.tell(net::Event::Reevaluate(docs.clone()));
                     slot.tell(net::Event::Standing(docs));
                 }
                 Notice::Notify { session, .. } => slot.tell(net::Event::Notified(session)),

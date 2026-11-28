@@ -139,10 +139,12 @@ use super::content::Content;
 use super::content::PeerRpc;
 use super::directory::DocDirectory;
 use crate::document::Outcome;
+use crate::ephemeral;
 use crate::ephemeral::Ephemeral;
 use crate::ephemeral::EphemeralConfig;
 use crate::ephemeral::Filter;
 use crate::ephemeral::KeylineEphemeralPolicy;
+use crate::ephemeral::PublishError;
 use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
 use crate::ephemeral::WallClock;
@@ -157,6 +159,7 @@ use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Sessions;
+use crate::keyhive_driver::WeakHandle;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
 use crate::sync::Timer;
@@ -344,6 +347,13 @@ where
         self.inner.handle(conn, message)
     }
 
+    /// The node's own wrapper must say what the handler under it says: the listener asks the
+    /// outermost handler, and an answer that is not forwarded leaves ordering off, which is how
+    /// a listener dropped and replaced at once came to be deaf one time in three.
+    fn is_ordered(&self, message: &Self::Message) -> bool {
+        self.inner.is_ordered(message)
+    }
+
     fn on_peer_disconnect(&self, session: Session) -> BoxFuture<'_, ()> {
         async move {
             self.inner.on_peer_disconnect(session).await;
@@ -520,6 +530,9 @@ struct Active<D: SqliteDb> {
 pub(super) enum Event {
     /// The documents whose key epoch or readers moved: who may serve them may have changed.
     Standing(Vec<DocId>),
+    /// The documents whose members may have changed: the ephemeral subscriptions refused on their
+    /// topics are judged again. Every node hears it, each has its own ephemeral handler.
+    Reevaluate(Vec<DocId>),
     /// Events were committed that the peer of the session may be interested in.
     Notified(SessionId),
 }
@@ -930,6 +943,16 @@ impl<D: SqliteDb> Peers<D> {
         }
     }
 
+    /// Judge again the subscriptions to the topics of `docs` that the policy refused: a grant that
+    /// had not reached us when the peer subscribed has now, and the peer is not told to ask again.
+    async fn reevaluate(&self, docs: &[DocId]) {
+        let topics: Vec<Topic> = docs
+            .iter()
+            .map(|doc| Topic::from(self.directory.names(*doc).tree))
+            .collect();
+        self.ephemeral.reevaluate(topics).await;
+    }
+
     /// Our keyhive committed events the keyhive driver judged the peer of `session` may be
     /// interested in: the Hub should run a round with it. A session that is gone is stale news.
     pub(super) fn notified(
@@ -1108,6 +1131,7 @@ async fn node_pump<D: SqliteDb>(
         futures::select! {
             event = events.recv().fuse() => match event.expect("the slot holds the sender until the pump has stopped") {
                 Event::Standing(docs) => peers.standing(&hub, &docs).await,
+                Event::Reevaluate(docs) => peers.reevaluate(&docs).await,
                 Event::Notified(session) => peers.notified(&hub, session),
             },
             session = lost.recv().fuse() => {
@@ -1143,6 +1167,7 @@ struct NodePumped {
 pub struct NodeEphemeral<D: SqliteDb> {
     ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
     directory: DocDirectory<D>,
+    keyhive: WeakHandle,
 }
 
 impl<D: SqliteDb> Clone for NodeEphemeral<D> {
@@ -1150,6 +1175,7 @@ impl<D: SqliteDb> Clone for NodeEphemeral<D> {
         Self {
             ephemeral: self.ephemeral.clone(),
             directory: self.directory.clone(),
+            keyhive: self.keyhive.clone(),
         }
     }
 }
@@ -1164,14 +1190,80 @@ impl<D: SqliteDb> NodeEphemeral<D> {
 
     /// Send `payload` on `topic` to the connected peers subscribed to it. Nothing says whether
     /// any heard it.
-    pub async fn publish(&self, topic: Topic, payload: Vec<u8>) {
+    ///
+    /// On a document's topic the payload is sealed for the document's members under the key of
+    /// its current epoch before it leaves, so a relay (which may subscribe and forward) carries
+    /// ciphertext it cannot open; if this hive holds no key for the epoch the payload is not sent
+    /// ([`PublishError::NoKey`]) and never goes out in the clear. Any other topic is sent as is.
+    pub async fn publish(&self, topic: Topic, payload: Vec<u8>) -> Result<(), PublishError> {
+        let Some(doc) = self.directory.doc_of(topic.into()) else {
+            self.ephemeral.publish(topic, payload).await;
+            return Ok(());
+        };
+        let keyed = self
+            .keyhive
+            .epoch_key(doc)
+            .await
+            .ok_or(PublishError::NoKey { topic })?;
+        self.ephemeral
+            .publish(topic, ephemeral::seal(topic, &keyed, &payload))
+            .await;
+        Ok(())
+    }
+
+    /// Publish `payload` exactly as given, as a peer that does not seal would (a modified relay
+    /// that holds no key, say), to show that members drop it.
+    #[cfg(test)]
+    pub(crate) async fn publish_unsealed(&self, topic: Topic, payload: Vec<u8>) {
         self.ephemeral.publish(topic, payload).await;
     }
 
     /// Listen to `filter`: yields what peers publish on its topic (from its sender, if it names
-    /// one) until dropped.
-    pub async fn subscribe(&self, filter: Filter) -> Subscription {
-        self.ephemeral.subscribe(filter).await
+    /// one) until dropped. On a document's topic a publication is opened with the key of the epoch
+    /// it names, and one that does not open (no key for the epoch yet, or never; not sealed by a
+    /// member; altered on the way) is dropped.
+    pub async fn subscribe(&self, filter: Filter) -> NodeSubscription<D> {
+        NodeSubscription {
+            inner: self.ephemeral.subscribe(filter).await,
+            directory: self.directory.clone(),
+            keyhive: self.keyhive.clone(),
+        }
+    }
+}
+
+/// The events of one [`Filter`] at a node, document payloads opened (see
+/// [`NodeEphemeral::subscribe`]). Dropping it unsubscribes.
+pub struct NodeSubscription<D: SqliteDb> {
+    inner: Subscription,
+    directory: DocDirectory<D>,
+    keyhive: WeakHandle,
+}
+
+impl<D: SqliteDb> NodeSubscription<D> {
+    /// The next event that opens, or `None` once the router has ended.
+    pub async fn recv(&self) -> Option<ephemeral::Event> {
+        loop {
+            let mut event = self.inner.recv().await?;
+            // a topic that names no document of this hive is open (see the policy), and its
+            // payload is what the sender made it
+            let Some(doc) = self.directory.doc_of(event.topic.into()) else {
+                return Some(event);
+            };
+            let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
+                tracing::debug!(topic = %event.topic, "dropped an unsealed payload on a document topic");
+                continue;
+            };
+            let Some(key) = self.keyhive.epoch_key_for(doc, epoch).await else {
+                tracing::debug!(topic = %event.topic, "dropped a payload of an epoch with no key here");
+                continue;
+            };
+            let Some(payload) = ephemeral::open(event.topic, epoch, &key, &event.payload) else {
+                tracing::debug!(topic = %event.topic, "dropped a payload that does not open");
+                continue;
+            };
+            event.payload = payload;
+            return Some(event);
+        }
     }
 }
 
@@ -1209,6 +1301,7 @@ impl<D: SqliteDb> ServingNode<D> {
         NodeEphemeral {
             ephemeral: self.peers.ephemeral.clone(),
             directory: self.peers.directory.clone(),
+            keyhive: self.peers.keyhive.downgrade(),
         }
     }
 

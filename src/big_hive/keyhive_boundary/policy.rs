@@ -51,6 +51,7 @@ impl KeyhiveBoundary {
             })
             .count()
             + self.decrypting.len()
+            + self.keying.len()
             + self.serving.len()
             + self
                 .docs
@@ -102,6 +103,7 @@ impl KeyhiveBoundary {
                 None => match request.work {
                     Work::Encrypt(_) => self.planted_skip_hydrate(),
                     Work::Decrypt(_) => self.planted_decrypt_without_hydrate(),
+                    Work::EpochKey(_) => self.planted_decrypt_without_hydrate(),
                 },
                 Some(Load::Loading(_)) => false,
             };
@@ -129,6 +131,14 @@ impl KeyhiveBoundary {
                             call,
                             doc: request.doc,
                             payload,
+                        });
+                    }
+                    Work::EpochKey(epoch) => {
+                        self.keying.insert(call, (request.call, request.doc));
+                        self.pending.push(Command::EpochKey {
+                            call,
+                            doc: request.doc,
+                            epoch,
                         });
                     }
                 }
@@ -172,7 +182,8 @@ impl KeyhiveBoundary {
                         .tokens
                         .values()
                         .any(|token| token.doc == doc && !token.lost)
-                        || self.decrypting.values().any(|(_, d)| *d == doc) =>
+                        || self.decrypting.values().any(|(_, d)| *d == doc)
+                        || self.keying.values().any(|(_, d)| *d == doc) =>
                 {
                     self.evict_wanted.insert(doc);
                 }

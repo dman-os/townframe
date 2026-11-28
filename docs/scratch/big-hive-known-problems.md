@@ -147,3 +147,7 @@ Every dropped tombstone is then either everywhere (at or below C) or held by the
 - Whether a cursor below a pruned floor can trigger a bucket walk, so that pruning is safe without unanimity. The replay protocol would have to be able to signal that; not verified.
 
 **Consumer: ADR 011** ("Local-First Task Pools over BigSync", Proposed). The operator names the parked distributed task system as the motivating user. Its routers, the star peers that own a pool, are the natural poll creators, and the readers of the pool's metadata document are the peer set. ADR 011 section 11 avoids the need where a domain has durable compact settlement, and retains terminal records or uses an execution deadline where it does not. The operator stated in conversation on 2026-11-28 that completed-task tombstones are what blocked the task-pool work; ADR 011's own text reasons differently (settlement makes a resurrected task inert), so the two are not reconciled.
+
+## Ephemeral presence is absent between a membership change and the next write
+
+A payload on a document's topic is sealed under the key of the document's current epoch, and keyhive can derive that key only after a member has written since the last membership change (the write rotates the group secret). Until then `NodeEphemeral::publish` answers `PublishError::NoKey` and sends nothing, never cleartext. A publish that triggered the one reconciling CGKA update itself was deferred: that update is an operation committed with a transaction, which a key read cannot make. See "Sealing" in `src/big_hive/ephemeral.rs`.

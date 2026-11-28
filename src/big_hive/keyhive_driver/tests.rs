@@ -7,6 +7,7 @@ mod cards;
 mod conformance;
 mod costs;
 pub(crate) mod documents;
+mod ephemeral_keys;
 mod founding;
 mod generative;
 pub(crate) mod keys;

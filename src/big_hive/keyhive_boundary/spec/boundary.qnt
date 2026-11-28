@@ -32,7 +32,9 @@ module boundary {
   const DOCS: Set[int]
   const SLOTS: Set[int]
   const MAX_LOCKED: int
-  // Whether there is a decryption slot.
+  // Whether there is a decryption slot. It stands for any read of a loaded document that changes
+  // none of keyhive: a decryption or an epoch-key read (`Command::EpochKey`), which the machine
+  // treats alike, so `conformance.rs` replays the slot's events as either.
   const DECRYPT: bool
   // Whether the commit executor refuses a plan whose epoch has moved. false is a mutant that
   // shows `s2NoStaleLand` is sensitive to it.

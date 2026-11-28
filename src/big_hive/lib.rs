@@ -51,6 +51,7 @@ pub use facade::DocHeadState;
 pub use facade::DocLookup;
 pub use facade::Embedder;
 pub use facade::NodeEphemeral;
+pub use facade::NodeSubscription;
 pub use facade::PeerRpc;
 pub use facade::ServingNode;
 pub use sqlite::queries::MIGRATION_TABLE;
