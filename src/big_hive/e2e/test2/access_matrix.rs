@@ -17,10 +17,11 @@ use super::super::nodes::link;
 use super::super::nodes::until;
 use super::peek;
 use super::stored_anywhere;
+use super::try_write;
 use super::write;
 use crate::DocLookup;
 use crate::SyncDocError;
-use crate::document::Rejected;
+use crate::coordinator::PlanError;
 
 /// How `b` comes by its power over the document of `a` that is read.
 #[derive(Debug, Clone, Copy)]
@@ -108,9 +109,10 @@ async fn found(
 }
 
 /// `b` holds `power` over `doc` of `a` and exactly that: it reads the content, writes back if
-/// and only if `power` is an editor's (what it writes reaches `a`, while what a reader writes
-/// reaches `a`'s tree and is never applied: a direct reader's write appears once `a` grants it
-/// `Edit`), and was told of nothing else `a` holds.
+/// and only if `power` is an editor's (what it writes reaches `a`; a reader's local write is
+/// refused as [`PlanError::Denied`], and a change a reader authored anyway, made to arrive at `a`
+/// as a remote one, reaches `a`'s tree and is never applied: a direct reader's change appears
+/// once `a` grants it `Edit`), and was told of nothing else `a` holds.
 async fn standing_is_exactly_its_power(
     standing: Standing,
     power: Power,
@@ -141,8 +143,27 @@ async fn standing_is_exactly_its_power(
         write(&b, doc, "note", "from-b").await;
         assert_eq!(read(&a, &doc, "note").await.as_deref(), Some("from-b"));
     } else {
-        // keyhive lets a reader encrypt, so `b` writes and its commit reaches the owner's tree,
-        // but the owner never applies a change whose author has never held `Edit`
+        // a reader's own write is refused before anything is stored (old `big_repo`: "local
+        // access is not writable")
+        let kept = b.doc_head_state(&doc).await.unwrap();
+        assert!(
+            matches!(
+                try_write(&b, doc, "note", "from-b").await,
+                Err(PlanError::Denied { .. })
+            ),
+            "a node that holds only Read refuses a local write"
+        );
+        let after = b.doc_head_state(&doc).await.unwrap();
+        // (the frontier may still be catching up with the tree: only what is stored is compared)
+        assert_eq!(
+            (after.tree_rev, after.loose_commits, after.fragments),
+            (kept.tree_rev, kept.loose_commits, kept.fragments),
+            "the refused write stored nothing"
+        );
+        // keyhive lets a reader encrypt, so with the refusal lifted `b`'s change reaches the
+        // owner's tree as a remote one, and the owner never applies a change whose author has
+        // never held `Edit`
+        b.write_regardless_of_standing();
         let before = a.doc_head_state(&doc).await.unwrap().loose_commits;
         write(&b, doc, "note", "from-b").await;
         until(
@@ -255,10 +276,9 @@ async fn a_stranger_learns_nothing(connected_first: bool) {
     // was connected before it), so here is a barrier that cannot: the stranger runs a keyhive
     // round with the owner and then **asks** for the owner's document and for one that does not
     // exist, which only returns once the ask was refused, and both are refused as the same kind
-    // (old `tier9_missing_doc_sync_returns_unauthorized`: no existence oracle). A pull names a
-    // document, so the ask registers its name with the stranger's hive (a refused ask leaves an
-    // empty document it was asked about: no tree, no revision); after it the stranger still
-    // holds nothing of what the owner wrote.
+    // (old `tier9_missing_doc_sync_returns_unauthorized`: no existence oracle). A refused ask
+    // leaves no row: the document it named is not registered, so the stranger still holds
+    // nothing of it, as the old tests asserted.
     stranger
         .node()
         .sync_keyhive_with_peer(a.local_peer_id())
@@ -286,22 +306,13 @@ async fn a_stranger_learns_nothing(connected_first: bool) {
         "{refusal_held:?}"
     );
     for asked in [held, absent] {
-        let state = stranger
-            .doc_head_state(&asked)
-            .await
-            .expect("the ask named the document");
-        assert_eq!(
-            (state.loose_commits, state.fragments),
-            (0, 0),
-            "the refused ask brought no tree"
+        assert!(
+            matches!(stranger.get_doc(&asked).await.unwrap(), DocLookup::Missing),
+            "a refused ask registered the document: {asked:?}"
         );
-        let handle = stranger.get_doc(&asked).await.unwrap().into_ready(asked);
-        let read = handle
-            .expect("the ask named the document")
-            .with_document_read(|doc| doc.get_heads())
-            .await;
-        assert!(matches!(read, Err(Rejected::Unreadable)), "{asked:?}");
+        assert!(stranger.doc_head_state(&asked).await.is_none(), "{asked:?}");
     }
+    assert_eq!(stranger.doc_ids(), vec![control]);
     assert!(!stored_anywhere(&stranger, SECRET.as_bytes()).await);
     a.shutdown().await;
     stranger.shutdown().await;

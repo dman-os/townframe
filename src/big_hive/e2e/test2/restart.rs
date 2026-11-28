@@ -119,11 +119,9 @@ async fn payload_asked_for_before_membership(owner_restarts: bool, reader_restar
         ),
         "{refusal:?}"
     );
-    let state = b.doc_head_state(&doc).await.expect("the ask named it");
-    assert_eq!(
-        (state.loose_commits, state.fragments),
-        (0, 0),
-        "nothing was stored"
+    assert!(
+        b.doc_head_state(&doc).await.is_none(),
+        "the refused ask left no row, as no tree"
     );
 
     if owner_restarts {

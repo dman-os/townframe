@@ -606,6 +606,9 @@ pub struct BigHive<D: SqliteDb> {
     /// Which group parts' documents publish heads, which the executor, the keyhive driver and the
     /// Hub's catalog read.
     heads: ScopeCell,
+    /// See [`BigHive::write_regardless_of_standing`].
+    #[cfg(test)]
+    ungated: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -661,11 +664,8 @@ impl<D: SqliteDb> BigHive<D> {
             PARTITIONS,
         );
         let keyhive_loop = n0_future::task::spawn(async move {
-            match keyhive_loop.await {
-                Exit::Closed => {}
-                Exit::Trapped { during, cause } => {
-                    panic!("the keyhive driver trapped during {during:?}: {cause:?}")
-                }
+            if let Exit::Trapped { during, cause } = keyhive_loop.await {
+                panic!("the keyhive driver trapped during {during:?}: {cause:?}")
             }
         });
 
@@ -729,6 +729,8 @@ impl<D: SqliteDb> BigHive<D> {
             parts.clone(),
             heads.watch(),
         ));
+        #[cfg(test)]
+        let ungated = catalog.ungate();
         let (hub, hub_loop) = HubHandle::start(
             Self::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
@@ -777,6 +779,8 @@ impl<D: SqliteDb> BigHive<D> {
             },
             backend,
             heads,
+            #[cfg(test)]
+            ungated,
         })
     }
 
@@ -817,6 +821,15 @@ impl<D: SqliteDb> BigHive<D> {
     /// The heads scope as it is now.
     pub fn heads_scope(&self) -> GroupScope {
         self.heads.get()
+    }
+
+    /// Test only: let the hive's individuals write what their standing refuses, so that a test
+    /// can have a reader author a change and see it arrive at another node as a remote one (the
+    /// author filter's case, which a refused local write would otherwise never produce).
+    #[cfg(test)]
+    pub(crate) fn write_regardless_of_standing(&self) {
+        self.ungated
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Wait until no document is loaded: every handle is dropped and every machine has gone idle

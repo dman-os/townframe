@@ -235,14 +235,10 @@ async fn a_revoked_editors_write_is_refused_and_leaves_nothing() {
     for key in ["ghost", "ghost2"] {
         let error = refused_write(&b, doc, key).await;
         assert!(
-            matches!(
-                error,
-                PlanError::Refused {
-                    why: Rejected::Unreadable,
-                    ..
-                }
-            ),
-            "the hive refuses a write of a document its node may not read: {error:?}"
+            matches!(error, PlanError::Denied { .. }),
+            "the hive refuses a write of a document its node holds no Edit over, before it asks \
+             whether the node can read it (old `big_repo`: \"local access is not writable\"): \
+             {error:?}"
         );
     }
     assert_eq!(
