@@ -1,7 +1,7 @@
 # ADR 068: Cross-node RPC is declared as a service protocol, never as raw irpc
 
 **Status:** Accepted (operator, 2026-11-28), recording decisions of 2026-11-18, 2026-11-25 and 2026-11-27.
-Decision 4 (removing the standalone irpc transport) belongs to the service-stack rework on another lane and had not landed on this stack at the time of writing.
+Decision 4 (removing the standalone irpc transport) belongs to the service-stack rework on another lane and had not landed on this stack at the time of writing. Checked 2026-11-28 at `7dcce3ed`: still not landed (`src/service_utils_rs/irpc_adapter.rs` exists and `big_cabinet` tests and the service e2e use `IrpcAdapter`).
 
 **Evidence:** [`docs/scratch/adr-evidence/068.md`](../scratch/adr-evidence/068.md).
 
@@ -34,7 +34,7 @@ big_automata was ported to the service stack in 2026-11 (`service_core_rs`, `ser
 
 - The replay protocol is `updateSession`, `pageSession`, `closeSession`, hosted by `big_automata_iroh`. A round is cancelled by the transport's request cancellation (there is no cancel
   message): safe because the server keeps no cursor (ADR 060 §5). **Which principal a caller acts as is decided by the embedder, not by the iroh endpoint**, so one transport can carry
-  several identities (ADR 066).
+  several identities (ADR 066). Revised 2026-11-28: that is now what the serving side does. `Sessions` holds, per peer, the principals it is connected as, with a default session per connection, so a peer may be connected as several of our individuals at once and a disconnect of one leaves the others (`0b7410e5`). The principal is still the embedder's word, not a field of each request.
 - The sync calls (summaries, bucket list and leaves) are a sibling protocol, `SyncRpcProtocol`, on the same hosts.
 - **This, over** an RPC that names a principal per request: the principal is a property of the connection/session the embedder establishes.
 
@@ -85,7 +85,7 @@ These are critique, not decisions.
 - **Cut A has not landed here.** `IrpcAdapter` still exists in `service_utils_rs` and is used by `big_cabinet` tests at this stack top. The ADR records it as decided; whether it is
   still wanted given the macro's in-process binding is the nodules lane's call.
 - **Two transports to one peer.** Having the keyhive rounds on subduction and the part-store sync on a second service connection doubles handshakes per peer. Under ADR 066's connection per identity that is
-  two connections per (identity, peer) unless the service protocol can ride the subduction connection. Not examined.
+  two connections per (identity, peer) unless the service protocol can ride the subduction connection. Not examined. Since 2026-11-28 the per-identity case exists (the Hub keys connections by (individual, peer, connection)), so the count is real and still unmeasured.
 - **The principal mapping is the embedder's and nothing checks it.** "Which principal a caller acts as is decided by the embedder" is also where authorization happens; a bug there exposes a part. There is a
   responder test per law but I found no test that two principals cannot see each other's sessions across the service boundary.
 - **Browser relay-only means every browser peer connection goes through an iroh relay.** That is a metadata exposure to the relay operator and a latency cost; it is a limit of the transport, not of this decision, but
