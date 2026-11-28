@@ -137,6 +137,33 @@ pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
 
 /// A signature that cannot be made is keyhive saying no; any other failure of a served read is the
 /// store's.
+/// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
+/// what each opened item lists as its ancestors to `listed`. Answers the references it opened,
+/// with the key. A key that does not open its item leaves it closed.
+fn open_with(
+    doc: DocumentId,
+    items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
+    plains: &mut [Option<Vec<u8>>],
+    listed: &mut BTreeMap<Ref, SymmetricKey>,
+    key_of: impl Fn(&Ref) -> Option<SymmetricKey>,
+) -> Vec<(Ref, SymmetricKey)> {
+    let mut opened = Vec::new();
+    for (plain, encrypted) in plains.iter_mut().zip(items) {
+        if plain.is_some() {
+            continue;
+        }
+        let Some(key) = key_of(&encrypted.content_ref) else {
+            continue;
+        };
+        if let Ok((envelope, _)) = Envelope::<Ref, Vec<u8>>::open(encrypted, &key, doc.into()) {
+            listed.extend(envelope.ancestors);
+            *plain = Some(envelope.plaintext);
+            opened.push((encrypted.content_ref, key));
+        }
+    }
+    opened
+}
+
 fn read_fault<E: Error + Send + Sync + 'static>(error: NativeKeyhiveError<E>) -> Fail {
     match error {
         NativeKeyhiveError::Sign(_) => Fail::Refused,
@@ -860,6 +887,7 @@ where
         let keyhive = &inst.keyhive;
         let mut plains: Vec<Option<Vec<u8>>> = vec![None; items.len()];
         let mut keys: Vec<(Ref, SymmetricKey)> = Vec::new();
+        let mut learned_out: Vec<(Ref, SymmetricKey)> = Vec::new();
         // A refusal ends the batch, and the keys of the items opened before it are still kept.
         let mut verdict: Result<(), Fail> = Ok(());
         // what opened items list as their ancestors
@@ -882,27 +910,33 @@ where
                 }
             }
         }
-        // What items of earlier batches listed (kept below) opens what is closed here: a
-        // descendant that was read first has no need to be in this batch.
         if verdict.is_ok() {
+            // A key learned before through a descendant, and kept, opens its content on its own
+            // (the learned keys are kept apart from the cached ones, see `Inst`).
+            let wanted: Vec<Ref> = items
+                .iter()
+                .zip(&plains)
+                .filter(|(_, plain)| plain.is_none())
+                .map(|(item, _)| item.content_ref)
+                .collect();
+            if !wanted.is_empty() {
+                let kept = self.kept_keys(&inst, doc, &wanted, true).await?;
+                open_with(doc, &items, &mut plains, &mut listed, |content_ref| {
+                    kept.get(content_ref).cloned()
+                });
+            }
+            // What items of earlier batches listed (kept below) opens what is closed here: a
+            // descendant that was read first has no need to be in this batch. A key a peer's
+            // envelope listed and nobody checked that does not open the content it was listed
+            // for leaves it closed, as a malformed walk does.
             let mut remembered = inst.listed.lock().expect("never held across a panic");
-            for (plain, encrypted) in plains.iter_mut().zip(&items) {
-                if plain.is_some() {
-                    continue;
-                }
-                let Some(key) = remembered.get(&(doc, encrypted.content_ref)) else {
-                    continue;
-                };
-                // a key a peer's envelope listed and nobody checked: one that does not open the
-                // content it was listed for leaves it closed, as a malformed walk does
-                if let Ok((envelope, _)) =
-                    Envelope::<Ref, Vec<u8>>::open(encrypted, key, doc.into())
-                {
-                    keys.push((encrypted.content_ref, key.clone()));
-                    listed.extend(envelope.ancestors);
-                    *plain = Some(envelope.plaintext);
-                    remembered.remove(&(doc, encrypted.content_ref));
-                }
+            let opened = open_with(doc, &items, &mut plains, &mut listed, |content_ref| {
+                remembered.get(&(doc, *content_ref)).cloned()
+            });
+            for (content_ref, key) in opened {
+                remembered.remove(&(doc, content_ref));
+                keys.push((content_ref, key.clone()));
+                learned_out.push((content_ref, key));
             }
         }
         let closed: Vec<usize> = (0..items.len())
@@ -945,6 +979,7 @@ where
                     break;
                 };
                 keys.push((encrypted.content_ref, learned.key_ref().clone()));
+                learned_out.push((encrypted.content_ref, learned.key_ref().clone()));
                 plains[at] = Some(envelope.plaintext);
             }
             // the walk's ancestors that no batch has
@@ -976,7 +1011,7 @@ where
         listed.retain(|content_ref, _| !in_batch.contains(content_ref));
         let unseen: Vec<Ref> = listed.keys().copied().collect();
         let known = if verdict.is_ok() && !unseen.is_empty() {
-            self.cached_keys(&inst, doc, &unseen).await?
+            self.kept_keys(&inst, doc, &unseen, false).await?
         } else {
             BTreeMap::new()
         };
@@ -989,7 +1024,7 @@ where
                     .filter(|(content_ref, _)| !known.contains_key(content_ref))
                     .map(|(content_ref, key)| ((doc, content_ref), key)),
             );
-        let stored = self.store_keys(&inst, doc, &keys).await;
+        let stored = self.store_keys(&inst, doc, &keys, &learned_out).await;
 
         verdict?;
         stored?;
@@ -1064,24 +1099,27 @@ where
         Ok(epoch)
     }
 
-    /// The cached keys of `doc`'s content among `refs`, in one read: what is closed in a batch,
-    /// so the cost is the closed set's, not the tree's.
-    async fn cached_keys(
+    /// The keys of `doc`'s content among `refs` the store holds, in one read: what is closed in a
+    /// batch, so the cost is the closed set's, not the tree's. The cached keys (those of content
+    /// written or read) or, with `learned`, the keys found through a descendant.
+    async fn kept_keys(
         &self,
         inst: &Inst<D, S, R>,
         doc: DocumentId,
         refs: &[Ref],
+        learned: bool,
     ) -> Result<BTreeMap<Ref, SymmetricKey>, Fail> {
         let mut found = BTreeMap::new();
         let reader = self.db.begin_read().await.map_err(fault)?;
         for content_ref in refs {
-            let cached = inst
-                .store
-                .session(&reader)
-                .get_cached_content_key(doc, content_ref)
-                .await
-                .map_err(fault)?;
-            if let Some(key) = cached {
+            let session = inst.store.session(&reader);
+            let kept = if learned {
+                session.get_learned_content_key(doc, content_ref).await
+            } else {
+                session.get_cached_content_key(doc, content_ref).await
+            }
+            .map_err(fault)?;
+            if let Some(key) = kept {
                 found.insert(*content_ref, key);
             }
         }
@@ -1089,14 +1127,15 @@ where
         Ok(found)
     }
 
-    /// Keep `keys` of `doc`'s content in the store. A read finds the ones it lacks first, so
-    /// that a batch that opened nothing new takes no write lock; those are put in one
-    /// transaction.
+    /// Keep `keys` of `doc`'s content in the store, and `learned` (those of them found through a
+    /// descendant) as learned keys too. A read finds the cached ones it lacks first, so that a
+    /// batch that opened nothing new takes no write lock; what is put goes in one transaction.
     async fn store_keys(
         &self,
         inst: &Inst<D, S, R>,
         doc: DocumentId,
         keys: &[(Ref, SymmetricKey)],
+        learned: &[(Ref, SymmetricKey)],
     ) -> Result<(), Fail> {
         let mut missing = Vec::new();
         let reader = self.db.begin_read().await.map_err(fault)?;
@@ -1112,7 +1151,7 @@ where
             }
         }
         D::end_read(reader).await.map_err(fault)?;
-        if missing.is_empty() {
+        if missing.is_empty() && learned.is_empty() {
             return Ok(());
         }
         let tx = self.db.begin_write().await.map_err(fault)?;
@@ -1120,6 +1159,14 @@ where
             inst.store
                 .session(&tx)
                 .cache_content_key(doc, content_ref, key)
+                .await
+                .map_err(fault)?;
+        }
+        // (a key already kept is ignored by the insert)
+        for (content_ref, key) in learned {
+            inst.store
+                .session(&tx)
+                .cache_learned_content_key(doc, content_ref, key)
                 .await
                 .map_err(fault)?;
         }

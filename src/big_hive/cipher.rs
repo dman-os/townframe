@@ -159,7 +159,9 @@
 //!     order of the batch does not matter, and the key learned is kept as any other (rule 10).
 //!     What an item that opened lists for content that has no key yet (and is in no batch) is
 //!     remembered while the cipher lives, so the content opens when it arrives in a later batch
-//!     that holds nothing that names it. Old big_repo did this with keyhive's causal decrypt over
+//!     that holds nothing that names it. A key that opened content this way is kept (apart from
+//!     the keys of content the cipher wrote, which open nothing until their rotation is applied,
+//!     rule 9) and opens that content on its own from then on, a reload included. Old big_repo did this with keyhive's causal decrypt over
 //!     the whole stored ciphertext set; per-item opening lost it.
 //!
 //! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
