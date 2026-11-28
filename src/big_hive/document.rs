@@ -486,6 +486,11 @@ pub struct Materialized {
     /// was written.
     pub frontier_rev: Rev,
     pub blocked: Vec<ContentRef>,
+    /// Whether the read left out stored items because their author has never held `Edit` over the
+    /// document. The machine does not park or block on them (the document is complete as far as
+    /// its writers go); it only reads again when the keyhive epoch moves, which is what the
+    /// local Keyline's new grants report, since a grant may have made an author an editor.
+    pub withheld: bool,
 }
 
 /// The changes of one write after the Keyhive boundary encrypted them, not yet applied there: one
@@ -672,6 +677,9 @@ struct Live {
     stuck: Stuck,
     applied_rev: Rev,
     remote: Remote,
+    /// The latest read left out items whose author has never held `Edit`
+    /// ([`Materialized::withheld`]): a keyhive epoch move reads again.
+    withheld: bool,
 }
 
 enum Phase {

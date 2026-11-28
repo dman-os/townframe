@@ -184,7 +184,9 @@ pub(crate) struct HubWorld<C = FakeCipher, K = TestCatalog> {
 impl HubWorld {
     pub(crate) async fn new(config: Config) -> Self {
         let db = fresh_db().await;
-        let rig = Arc::new(Rig::on(db.clone()).await);
+        // the node's own commits are signed by the fixture signer, which must be a writer of the
+        // documents for the Documents to show them
+        let rig = Arc::new(Rig::authored(db.clone()).await);
         Self::on(db, rig, config).await
     }
 

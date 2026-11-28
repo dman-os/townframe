@@ -635,6 +635,7 @@ impl Rig {
             rev: self.tree.len() as Rev,
             frontier_rev: self.wfrev,
             blocked,
+            withheld: false,
         }
     }
 
