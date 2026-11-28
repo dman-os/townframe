@@ -202,11 +202,11 @@ pub trait Individuals<S>: Send + Sync + 'static {
 #[derive(Clone, Copy)]
 pub struct Partitions {
     pub object: fn(DocumentId) -> ObjKey,
-    /// The document's frontier object, which is a member of the local frontier-scope part
-    /// (`frontier_part`) of each part the document's object is in.
-    pub frontier: fn(DocumentId) -> ObjKey,
-    /// The frontier-scope part that stands for a group part: no peer is ever granted it.
-    pub frontier_part: fn(&PartKey) -> PartKey,
+    /// The document's automerge_heads object, which is a member of the local automerge-heads-scope part
+    /// (`automerge_heads_part`) of each part the document's object is in.
+    pub automerge_heads: fn(DocumentId) -> ObjKey,
+    /// The automerge-heads-scope part that stands for a group part: no peer is ever granted it.
+    pub automerge_heads_part: fn(&PartKey) -> PartKey,
     pub part: fn(Identifier) -> PartKey,
     /// The part-store principal of a keyhive principal, which the access to its part is granted to.
     pub peer: fn(Identifier) -> PeerKey,
@@ -445,7 +445,7 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
-    /// Which group parts' frontier objects are members of the frontier scope ([`crate::scope`]).
+    /// Which group parts' automerge_heads objects are members of the automerge_heads scope ([`crate::scope`]).
     heads: ScopeWatch,
     /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
     /// driver's calls are futures in one pool of the loop, and the shared-lock ones run
@@ -1323,7 +1323,7 @@ where
         // A revocation records, for every document the revoked member may stand over, the content
         // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
         // follow content, so the heads each Document applied, which the executor persisted with
-        // the frontier that published them, are handed to it here, in the same run, for every
+        // the automerge_heads that published them, are handed to it here, in the same run, for every
         // document the hive names.
         if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
             // the documents this individual has views of: another's are ones this instance may
@@ -1579,8 +1579,8 @@ where
     /// transaction. The principals that gained a document are added to its object's part, and the
     /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
     /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
-    /// part names. The document's frontier object (automerge heads, local) follows its object into
-    /// the frontier scope's part of each group part **the heads scope admits** (when it has a
+    /// part names. The document's automerge_heads object (automerge heads, local) follows its object into
+    /// the automerge_heads scope's part of each group part **the heads scope admits** (when it has a
     /// payload: the executor joins one that is published later to the parts the object is in
     /// then), and into none a peer is
     /// granted. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
@@ -1597,22 +1597,22 @@ where
         before: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
         after: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
     ) -> Result<(), Fail> {
-        // which of the documents that changed have a frontier payload: only those frontiers are
+        // which of the documents that changed have an automerge_heads payload: only those automerge_heads are
         // members of parts
         let changed: Vec<DocumentId> = after
             .iter()
             .filter(|(doc, readers)| before.get(*doc) != Some(*readers))
             .map(|(doc, _)| *doc)
             .collect();
-        let frontiers: Vec<ObjKey> = changed
+        let heads_objs: Vec<ObjKey> = changed
             .iter()
-            .map(|doc| (self.partitions.frontier)(*doc))
+            .map(|doc| (self.partitions.automerge_heads)(*doc))
             .collect();
-        let published: BTreeSet<DocumentId> = if frontiers.is_empty() {
+        let published: BTreeSet<DocumentId> = if heads_objs.is_empty() {
             BTreeSet::new()
         } else {
             self.parts
-                .obj_states_in(tx, &frontiers)
+                .obj_states_in(tx, &heads_objs)
                 .await
                 .map_err(fault)?
                 .into_iter()
@@ -1641,23 +1641,27 @@ where
                 }
             }
             let object = (self.partitions.object)(*doc);
-            let frontier = (self.partitions.frontier)(*doc);
+            let automerge_heads = (self.partitions.automerge_heads)(*doc);
             for gained in readers.difference(&was) {
                 let part = (self.partitions.part)(*gained);
                 rows.add.push((object.clone(), part.clone()));
                 if published.contains(doc) && self.heads.admits_part(&part) {
-                    rows.add
-                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
+                    rows.add.push((
+                        automerge_heads.clone(),
+                        (self.partitions.automerge_heads_part)(&part),
+                    ));
                 }
-                // the principal's part counts the tree object; the frontier is in the local scope
+                // the principal's part counts the tree object; the automerge_heads is in the local scope
                 *net.entry(*gained).or_default() += 1;
             }
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
                 rows.remove.push((object.clone(), part.clone()));
                 if published.contains(doc) && self.heads.admits_part(&part) {
-                    rows.remove
-                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
+                    rows.remove.push((
+                        automerge_heads.clone(),
+                        (self.partitions.automerge_heads_part)(&part),
+                    ));
                 }
                 *net.entry(*lost).or_default() -= 1;
             }
@@ -1710,7 +1714,7 @@ where
         // to the hive or not: a document a peer granted us is not one the hive has registered yet,
         // and the membership is what lets the hive register it (a notification of it is held until
         // the membership exists). A subject that is a group gets rows for its own object, which
-        // nothing publishes a frontier for.
+        // nothing publishes an automerge_heads for.
         affected.extend(subjects.iter().map(|subject| DocumentId::from(*subject)));
         for doc in named.values() {
             if subjects.contains(&Identifier::from(*doc)) {
@@ -1812,10 +1816,10 @@ where
     }
 
     /// Tell `keyhive` the content heads each of `docs` last published (the rows the executor
-    /// writes with a frontier), so a revocation it signs records them. These are the heads of the
+    /// writes with an automerge_heads), so a revocation it signs records them. These are the heads of the
     /// *automerge* document the hive applied, which is the keyhive content reference: a
     /// change's hash is its commit id and the reference it was encrypted under. A document
-    /// that never published a frontier has none, and a revocation leaves it out.
+    /// that never published an automerge_heads has none, and a revocation leaves it out.
     async fn set_content_heads(
         &self,
         inst: &Inst<D, S, R>,
@@ -1834,12 +1838,12 @@ where
         }
         D::end_read(reader).await.map_err(fault)?;
         for (doc, heads) in published {
-            // The frontier rows are shared by every individual (they name the heads some view of
+            // The automerge_heads rows are shared by every individual (they name the heads some view of
             // the document applied), and the instance of an individual opened from its rows holds
             // no document until it is asked to. So hydrate it; and a document this individual's
             // replica never joined (it has a view of it and no standing) has no watermark of its
             // own to record: the revocation leaves it out, as it does a document that never
-            // published a frontier.
+            // published an automerge_heads.
             inst.keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
             match inst.keyhive.set_content_heads(doc, heads).await {
                 Ok(()) | Err(NotFound::Unknown(_)) => {}

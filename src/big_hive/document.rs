@@ -24,7 +24,7 @@
 //! caller's closure in a transaction on the live document, commits that transaction and takes
 //! the bytes of the change it made. From then until the write ends, the live document holds a
 //! change that is not yet committed to SQLite, so the machine lets nobody look: reads wait,
-//! remote content is not applied, the frontier is not published and the change feed is not
+//! remote content is not applied, the automerge_heads is not published and the change feed is not
 //! notified. The change is encrypted by the Keyhive boundary (which does not change memory),
 //! committed to SQLite together with its other rows, and only when the commit reports success
 //! does the write end: the document is released, held reads are served and the caller is
@@ -53,7 +53,7 @@
 //!
 //! **Phase** (`Phase`): whether there is a live document.
 //! - `Cold`: no live document. The machine hydrates when somebody wants it: a handle, an
-//!   interest, a queued write or read, or a published frontier that is behind the tree.
+//!   interest, a queued write or read, or a published automerge_heads that is behind the tree.
 //! - `Hydrating { call }`: a [`Command::Hydrate`] is out. Its answer is every change of the
 //!   document that can be read now. If some content has no key yet, the answer says which
 //!   ([`Materialized::blocked`]), and the machine does not guess: it parks.
@@ -84,7 +84,7 @@
 //! - `Idle`.
 //! - `Encrypting { call }`: the change is made (it is in the live document, which nobody may
 //!   look at) and out for encryption.
-//! - `Committing { call }`: the encrypted change, its frontier row and the epoch it was
+//! - `Committing { call }`: the encrypted change, its automerge_heads row and the epoch it was
 //!   encrypted under are out as a [`Command::Commit`]. If the commit reports the epoch stale (a
 //!   membership change landed since), nothing was written: the machine encrypts the same
 //!   change again, which is the only part that depends on the epoch, and commits again, up to
@@ -132,33 +132,33 @@
 //! - `Blocked { refs }`: the last attempt found content with no key. The document stays live and
 //!   usable; it tries again on the next epoch move or tree change.
 //!
-//! **Frontier publication** (`Frontier`): the published `(heads, rev)` of the document is a row
+//! **Automerge heads publication** (`HeadsPublication`): the published `(heads, rev)` of the document is a row
 //! downstream consumers follow. It is `Current` when it reflects the live heads at
 //! `applied_rev`, `Stale` when it does not, and `Publishing { call, rev, heads }` while a
-//! [`Command::PublishFrontier`] is out. A local write publishes its frontier in its own commit
-//! rather than in a second transaction. A document that is blocked is never published: a frontier
+//! [`Command::PublishAutomergeHeads`] is out. A local write publishes its automerge_heads in its own commit
+//! rather than in a second transaction. A document that is blocked is never published: an automerge_heads
 //! for half a document would stop the Hub from finding it stale once the keys arrive.
 //!
 //! These four are not fully independent. While a write is anywhere in the pipeline the live
 //! document holds a change that is not committed, so three things wait for it: reads, the
-//! publication of the frontier (its heads would include the change) and the notification of
+//! publication of the automerge_heads (its heads would include the change) and the notification of
 //! listeners (likewise). Remote materialization does not wait. automerge is a CRDT: remote
 //! changes may be applied to the live document while a local write is in flight, in either
 //! order, with the same result. If the write then fails, the machine hydrates again from
 //! committed state, which keeps every durable remote change and drops the local one. A write
-//! The frontier's rows are written one at a time: a write does not start while a publication
-//! is out, and the frontier is not published while a write is in flight. That ordering is the
+//! The automerge_heads's rows are written one at a time: a write does not start while a publication
+//! is out, and the automerge_heads is not published while a write is in flight. That ordering is the
 //! machine's own. It cannot be left to the document's driver, because the commit of a
 //! multi-document plan is run by the Write coordinator, outside it: a publication still in
-//! flight could land after the plan's row and take the frontier back (the simulation shows this,
+//! flight could land after the plan's row and take the automerge_heads back (the simulation shows this,
 //! `planted_write_while_publishing_is_caught`).
 //!
-//! The frontier row of a local write is the one place a compare-and-set stays. The row
+//! The automerge_heads row of a local write is the one place a compare-and-set stays. The row
 //! carries `if_prior_rev`, the revision the tree was at when the change was made, and the store
 //! writes the row only if the tree is still there. Ordering alone would keep the rows in order,
 //! but not truthful: remote content that landed in the tree and has not been applied here is
 //! missing from the row's heads, yet the row would claim a revision that contains it. The
-//! simulation shows this (`without_the_compare_and_set_a_frontier_row_claims_unapplied_content`).
+//! simulation shows this (`without_the_compare_and_set_a_automerge_heads_row_claims_unapplied_content`).
 //!
 //! # Fragments: a boundary change is committed with its fragment
 //!
@@ -181,9 +181,9 @@
 //! **What travels.** The change and its bundle are one [`Draft`]. They are encrypted by one call
 //! to the Keyhive boundary (the bundle under the change's own content key, so no second
 //! preparation, no second key and no second epoch) and commit as one [`Plan`]: the change's
-//! commit, its fragment, the frontier row and the keyhive rows in one transaction, and the tree's
+//! commit, its fragment, the automerge_heads row and the keyhive rows in one transaction, and the tree's
 //! minimization sees both together, so the head's loose commit is covered at once and the
-//! frontier never names a commit that was stored loose and covered later. Because the draft
+//! automerge_heads never names a commit that was stored loose and covered later. Because the draft
 //! stays in the machine until the commit lands, a stale epoch re-encrypts the change and its
 //! fragment together.
 //!
@@ -227,15 +227,15 @@
 //! carries a [`Plan`]: a plain value naming the rows by kind, never SQL. [`Command::SettleEncrypt`]
 //! tells the Keyhive boundary whether a prepared encryption was applied or dropped.
 //! [`Command::Prepared`] answers the Write coordinator. [`Command::Reply`] answers a handle.
-//! [`Command::Notify`] tells change listeners that heads moved. [`Command::PublishFrontier`]
-//! writes the frontier row. [`Command::Cancel`] asks the driver to abort a call, which still
+//! [`Command::Notify`] tells change listeners that heads moved. [`Command::PublishAutomergeHeads`]
+//! writes the automerge_heads row. [`Command::Cancel`] asks the driver to abort a call, which still
 //! reports. [`Command::Evictable`] reports an idle machine to the Hub.
 //!
 //! # Multi-document plans
 //!
 //! The Write coordinator sends [`Document::prepare`] to each document of a plan. The machine
 //! makes the change on the live document, as for a write, and answers
-//! [`Command::Prepared`] with the change bytes and the frontier row the plan must carry. It
+//! [`Command::Prepared`] with the change bytes and the automerge_heads row the plan must carry. It
 //! then holds the document until [`Document::apply`] (the plan committed: apply the change)
 //! or [`Document::abort`] (it did not). A single-document write is the same protocol run by
 //! the machine itself.
@@ -260,10 +260,10 @@
 //!    committed on the document; on `apply` or `abort` the held writes resume in order.
 //!    (Otherwise a plan's commit could be built on a state the plan's other documents never
 //!    saw.)
-//! 5. **Frontier.** `frontier_rev <= applied_rev <= known_rev`. A local write publishes its
-//!    frontier in its own commit; remote content publishes once applied. A readable document is
-//!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
-//!    A frontier is never ahead of what was applied.
+//! 5. **Automerge heads.** `automerge_heads_rev <= applied_rev <= known_rev`. A local write publishes its
+//!    automerge_heads in its own commit; remote content publishes once applied. A readable document is
+//!    never left with `automerge_heads_rev < known_rev` and nothing in flight, parked or blocked.
+//!    An automerge_heads is never ahead of what was applied.
 //! 6. **Parked means blocked.** A parked document lacks keys for some content, and leaves
 //!    `Parked` on `epoch_moved` or `tree_changed` by trying again (a hydration that answers
 //!    `blocked` for a revision older than the tree it has since been told of does not park, it
@@ -328,7 +328,7 @@
 //! latest revision, so a local commit at revision `R` may have replaced the feed row of a remote
 //! commit that landed just before it. The machine therefore advances `applied_rev` to `R` only
 //! when [`Landed::prior_rev`], the revision the tree had inside the commit's transaction, equals
-//! the `applied_rev` it had; otherwise it stays behind and fetches. The frontier row of a plan
+//! the `applied_rev` it had; otherwise it stays behind and fetches. The automerge_heads row of a plan
 //! carries `if_prior_rev` for the same reason: the store writes it only if the tree is still at
 //! that revision, so it can never claim content the machine has not applied.
 //!
@@ -345,7 +345,7 @@
 //! # Where the machine's neighbours come in
 //!
 //! The Hub starts and stops machines, forwards the feed and epoch moves, and owns the catch-up
-//! scheduler that wakes documents whose frontier is stale. The Write coordinator drives plans.
+//! scheduler that wakes documents whose automerge_heads is stale. The Write coordinator drives plans.
 //! The Keyhive boundary does hydration decryption and encryption, and the driver runs the SQL.
 //! None of them is in this module. Their interfaces here are the commands and inputs above,
 //! kept abstract so each lane can change its side without touching the machine's logic.
@@ -461,12 +461,12 @@ pub struct Start {
     pub actor: ActorId,
     pub readable: bool,
     /// Whether the document is in the node's heads scope ([`crate::scope`]): only then does the
-    /// machine owe a frontier, so only then does it hydrate for one and publish one.
+    /// machine owe an automerge_heads, so only then does it hydrate for one and publish one.
     pub heads: bool,
     /// The tree's revision now.
     pub known_rev: Rev,
-    /// The revision the document's published frontier reflects.
-    pub frontier_rev: Rev,
+    /// The revision the document's published automerge_heads reflects.
+    pub automerge_heads_rev: Rev,
 }
 
 /// A handle to the machine that issued it.
@@ -511,10 +511,10 @@ pub struct Materialized {
     /// Applied before `changes`, which may depend on them.
     pub bundles: Vec<Vec<u8>>,
     pub rev: Rev,
-    /// The revision the published frontier row reflects, read in the same snapshot. After a
-    /// commit that was left undecided this is how the machine learns whether its frontier row
+    /// The revision the published automerge_heads row reflects, read in the same snapshot. After a
+    /// commit that was left undecided this is how the machine learns whether its automerge_heads row
     /// was written.
-    pub frontier_rev: Rev,
+    pub automerge_heads_rev: Rev,
     pub blocked: Vec<ContentRef>,
     /// Whether the read left out stored items because their author has never held `Edit` over the
     /// document. The machine does not park or block on them (the document is complete as far as
@@ -546,10 +546,10 @@ pub struct Landed {
     pub prior_rev: Rev,
 }
 
-/// The frontier row that goes with a change: the heads after it, written only if the tree's
+/// The automerge_heads row that goes with a change: the heads after it, written only if the tree's
 /// revision before the batch is `if_prior_rev`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrontierRow {
+pub struct AutomergeHeadsRow {
     pub heads: Vec<ChangeHash>,
     pub if_prior_rev: Rev,
 }
@@ -560,7 +560,7 @@ pub struct FrontierRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub batch: EncryptedBatch,
-    pub frontier: Option<FrontierRow>,
+    pub automerge_heads: Option<AutomergeHeadsRow>,
     /// The commit is refused ([`Outcome::Stale`]) if the document's epoch is no longer this.
     /// Only the plan's own documents are checked.
     pub if_epoch: Option<Epoch>,
@@ -572,7 +572,7 @@ pub struct PlanPrepared<O> {
     /// The changes the work made, in the order they were made, each with the fragment it heads
     /// if its hash is a boundary; empty if nothing changed.
     pub changes: Vec<Draft>,
-    pub frontier: Option<FrontierRow>,
+    pub automerge_heads: Option<AutomergeHeadsRow>,
     /// The closure's output; `None` for an ingest.
     pub out: Option<O>,
 }
@@ -682,7 +682,7 @@ pub enum Command<O> {
         origin: Origin,
         heads: Vec<ChangeHash>,
     },
-    PublishFrontier {
+    PublishAutomergeHeads {
         call: CallId,
         heads: Vec<ChangeHash>,
         rev: Rev,
@@ -733,7 +733,7 @@ enum Remote {
     Blocked { refs: Vec<ContentRef> },
 }
 
-enum Frontier {
+enum HeadsPublication {
     Current,
     Stale,
     Publishing {
@@ -765,8 +765,8 @@ struct Built<O> {
     /// The changes and their fragments, which an encryption that has to be repeated is made from
     /// again.
     drafts: Vec<Draft>,
-    /// The frontier row the commit carries, if the document was in a state to publish.
-    frontier: Option<FrontierRow>,
+    /// The automerge_heads row the commit carries, if the document was in a state to publish.
+    automerge_heads: Option<AutomergeHeadsRow>,
     /// The closure's output; `None` for an ingest, which has no closure.
     out: Option<O>,
 }
@@ -775,7 +775,7 @@ struct Built<O> {
 struct Drafted<O> {
     /// Each change to commit with its fragment, in order; empty if nothing changed.
     drafts: Vec<Draft>,
-    frontier: Option<FrontierRow>,
+    automerge_heads: Option<AutomergeHeadsRow>,
     out: Option<O>,
 }
 
@@ -798,7 +798,7 @@ enum Writes<O> {
     /// Prepared for `plan`. The change is already in the live document.
     HeldForPlan {
         plan: PlanId,
-        frontier: Option<FrontierRow>,
+        automerge_heads: Option<AutomergeHeadsRow>,
         /// Whether the work changed anything: a plan that did not has nothing to apply, and
         /// aborting it costs nothing.
         changed: bool,
@@ -834,8 +834,8 @@ pub(crate) enum Plant {
     ServeReadsDuringWrite,
     /// The queue is served last in, first out (law 2).
     LifoQueue,
-    /// The frontier is published at the newest known revision (law 5).
-    FrontierAhead,
+    /// The automerge_heads is published at the newest known revision (law 5).
+    AutomergeHeadsAhead,
     /// A prepared plan does not hold the document (law 4).
     PlanDoesNotHold,
     /// An unreadable document is hydrated (law 8).
@@ -845,7 +845,7 @@ pub(crate) enum Plant {
     TrustLandedRev,
     /// A commit found stale is applied as if it had landed (law 7).
     ApplyOnStale,
-    /// The frontier is published while a write is in flight, so its heads include a change that
+    /// The automerge_heads is published while a write is in flight, so its heads include a change that
     /// is not committed (law 1).
     PublishDuringWrite,
     /// A remote change applied during a write notifies listeners of heads that include the
@@ -854,11 +854,11 @@ pub(crate) enum Plant {
     /// The machine keeps its actor after a failed commit, so the next change reuses the failed
     /// one's sequence number (laws 1 and 2).
     ReuseActor,
-    /// A commit's frontier row is taken to be written when the tree is at the machine's current
+    /// A commit's automerge_heads row is taken to be written when the tree is at the machine's current
     /// applied revision, not at the revision the row expected: remote content applied during
     /// the write makes the two differ (law 5).
-    FrontierByCurrentRev,
-    /// A write starts while the frontier is being published, so a plan's commit can land before
+    AutomergeHeadsByCurrentRev,
+    /// A write starts while the automerge_heads is being published, so a plan's commit can land before
     /// the publication and the row goes back (law 5).
     WriteWhilePublishing,
     /// A write at heads the live document does not hold is made at the current heads (law 10).
@@ -886,7 +886,7 @@ pub struct Document<O> {
     actor: ActorId,
     readable: bool,
     /// Whether the document is in the heads scope: out of it the machine hydrates for its
-    /// handles and interests only, and publishes no frontier ([`Document::heads_moved`]).
+    /// handles and interests only, and publishes no automerge_heads ([`Document::heads_moved`]).
     publishes: bool,
     handles: BTreeSet<u64>,
     next_handle: u64,
@@ -894,10 +894,10 @@ pub struct Document<O> {
     idle: IdleClock,
     /// The newest tree revision reported.
     known_rev: Rev,
-    /// The revision the published frontier reflects.
-    frontier_rev: Rev,
+    /// The revision the published automerge_heads reflects.
+    automerge_heads_rev: Rev,
     phase: Phase,
-    frontier: Frontier,
+    automerge_heads: HeadsPublication,
     writes: Writes<O>,
     queue: VecDeque<Queued<O>>,
     /// Reads waiting for a live document, each with the handle that asked: a dropped handle's
@@ -921,8 +921,8 @@ pub struct Document<O> {
 impl<O> Document<O> {
     pub fn new(config: Config, start: Start) -> Self {
         assert!(
-            start.frontier_rev <= start.known_rev,
-            "a frontier cannot be ahead of the tree"
+            start.automerge_heads_rev <= start.known_rev,
+            "an automerge_heads cannot be ahead of the tree"
         );
         #[cfg(test)]
         let plant = config.plant;
@@ -937,12 +937,12 @@ impl<O> Document<O> {
             interest: 0,
             idle: IdleClock::Busy,
             known_rev: start.known_rev,
-            frontier_rev: start.frontier_rev,
+            automerge_heads_rev: start.automerge_heads_rev,
             phase: Phase::Cold,
-            frontier: if start.frontier_rev == start.known_rev {
-                Frontier::Current
+            automerge_heads: if start.automerge_heads_rev == start.known_rev {
+                HeadsPublication::Current
             } else {
-                Frontier::Stale
+                HeadsPublication::Stale
             },
             writes: Writes::Idle,
             queue: VecDeque::new(),

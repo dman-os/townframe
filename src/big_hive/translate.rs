@@ -1,7 +1,7 @@
 //! Plan translation: the one place the machines' abstract rows become the stores' concrete ones,
 //! and the other way round. The [Document](crate::document) and
 //! [Write coordinator](crate::coordinator) machines name what a write is by kind (an opaque
-//! ciphertext, a frontier row, an epoch) and never see an id, a signature or a SQL row. The
+//! ciphertext, an automerge_heads row, an epoch) and never see an id, a signature or a SQL row. The
 //! [executor](crate::executor) takes the resolved form. This module is the difference, used by
 //! both drivers so the two cannot disagree.
 //!
@@ -29,9 +29,9 @@
 //!   checked against it at read time), so it is made here, once, over exactly the bytes stored.
 //! - **The names** come from the [`Directory`]: the machine's [`DocId`] is the hub's, and the
 //!   store needs the sedimentree id (the tree), the keyhive document id (whose key epoch is
-//!   checked) and the frontier object's key.
-//! - **The frontier row** keeps its `if_prior_rev` and names the document's own object, whose
-//!   parts the frontier joins, in the local frontier scope (`executor::frontier_part`: executor
+//!   checked) and the automerge_heads object's key.
+//! - **The automerge_heads row** keeps its `if_prior_rev` and names the document's own object, whose
+//!   parts the automerge_heads joins, in the local automerge_heads scope (`executor::automerge_heads_part`: executor
 //!   law 6). The parts themselves are resolved by the executor *inside* its transaction (after
 //!   the plan's own membership rows), so a membership change that lands between translating a
 //!   plan and running it is followed, not raced.
@@ -46,7 +46,7 @@
 //! - **The keyhive rows** of every encryption (content keys, rotations) are merged into the one
 //!   plan-wide set.
 //!
-//! A write with no change is a frontier-only commit, which is how the frontier of remote content
+//! A write with no change is a automerge-heads-only commit, which is how the automerge_heads of remote content
 //! is published.
 //!
 //! # Reading back ([`materialize`])
@@ -65,7 +65,7 @@
 //!
 //! 1. A change's commit id is its hash, and its parents are the automerge change's dependencies.
 //! 2. Every commit is signed by the node's signer over its blob, its id and its parents.
-//! 3. A plan's commit carries the epoch of its encryption and the frontier row's `if_prior_rev`
+//! 3. A plan's commit carries the epoch of its encryption and the automerge_heads row's `if_prior_rev`
 //!    unchanged.
 //! 4. A change's fragment is sealed under the change's own id and PCS update hash, in the same
 //!    [`DocCommit`] as the change, or not at all.
@@ -100,16 +100,16 @@ use crate::cipher::Ref;
 use crate::cipher::Refused;
 use crate::cipher::SealedId;
 use crate::coordinator::DocId;
+use crate::document::AutomergeHeadsRow;
 use crate::document::ContentRef;
 use crate::document::Draft;
 use crate::document::EncryptedBatch;
 use crate::document::Epoch;
-use crate::document::FrontierRow;
 use crate::document::Landed;
 use crate::document::Materialized;
 use crate::document::Outcome;
+use crate::executor::AutomergeHeadsWrite;
 use crate::executor::DocCommit;
-use crate::executor::FrontierWrite;
 use crate::executor::KeyhiveRows;
 use crate::executor::Verdict;
 use crate::sedimentree::Save;
@@ -125,11 +125,11 @@ pub struct DocNames {
     pub tree: SedimentreeId,
     /// The keyhive document whose key epoch a commit is validated against.
     pub keyhive: DocumentId,
-    /// The frontier object in the part store: a member of the frontier scope's parts only.
-    pub frontier: ObjKey,
+    /// The automerge_heads object in the part store: a member of the automerge_heads scope's parts only.
+    pub automerge_heads: ObjKey,
     /// The document's own (tree) object in the part store: a member of the parts of the
-    /// principals served the document, with the sedimentree heads as its payload. Its frontier
-    /// joins the frontier-scope parts of the parts it is in.
+    /// principals served the document, with the sedimentree heads as its payload. Its automerge_heads
+    /// joins the automerge-heads-scope parts of the parts it is in.
     pub object: ObjKey,
 }
 
@@ -138,7 +138,7 @@ pub struct DocNames {
 /// sync's keyline policy. Implemented by whatever owns the registry of documents.
 ///
 /// A [`DocId`] names a *view*: one keyhive document as one of our individuals acts on it. A
-/// document held by several individuals is several views, which share its tree, its frontier and
+/// document held by several individuals is several views, which share its tree, its automerge_heads and
 /// its keyhive document and differ in everything the individual decides.
 pub trait Directory {
     /// The store's names for the view `doc`.
@@ -185,9 +185,9 @@ pub struct FragmentShape {
 pub struct Write {
     pub doc: DocId,
     /// The encryption (each change's ciphertext, and the fragment's where the change heads one)
-    /// and what it left; `None` for a frontier-only write.
+    /// and what it left; `None` for a automerge-heads-only write.
     pub changes: Option<(EncryptedBatch, Box<Extras>)>,
-    pub frontier: Option<FrontierRow>,
+    pub automerge_heads: Option<AutomergeHeadsRow>,
     pub if_epoch: Option<Epoch>,
 }
 
@@ -291,15 +291,15 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
             }
             // The heads the document has applied are the content heads keyhive records in a
             // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
-            // the frontier that publishes them, in the same transaction, and a change's hash is
+            // the automerge_heads that publishes them, in the same transaction, and a change's hash is
             // its content reference.
-            if let Some(row) = &write.frontier {
+            if let Some(row) = &write.automerge_heads {
                 keyhive
                     .content_heads
                     .push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
             }
-            let frontier = write.frontier.map(|row| FrontierWrite {
-                obj: names.frontier,
+            let automerge_heads = write.automerge_heads.map(|row| AutomergeHeadsWrite {
+                obj: names.automerge_heads,
                 like: names.object,
                 heads: row.heads,
                 if_prior_rev: row.if_prior_rev,
@@ -309,7 +309,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                 tree: names.tree,
                 commits,
                 fragments,
-                frontier,
+                automerge_heads,
                 keyhive_doc: names.keyhive,
                 if_epoch: write.if_epoch,
             });
@@ -482,7 +482,7 @@ pub(crate) struct Found {
 /// skipped instead of crashing the machine.
 pub(crate) fn materialize(
     rev: Rev,
-    frontier_rev: Rev,
+    automerge_heads_rev: Rev,
     ids: &[SealedId],
     opened: Vec<Opened>,
 ) -> Found {
@@ -521,7 +521,7 @@ pub(crate) fn materialize(
             changes,
             bundles,
             rev,
-            frontier_rev,
+            automerge_heads_rev,
             blocked,
             // the backend left items out before they were opened: the driver says so
             withheld: false,

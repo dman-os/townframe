@@ -38,7 +38,7 @@
 //!
 //! **Catch-up** (`Pursuit`, per document): `None`, `Queued`, `Running` or `Parked`. A readable
 //! document **in the node's heads scope** ([`scope`](crate::scope)) whose tree revision is ahead of
-//! its frontier revision is *stale*, and the Hub owes it a Document that materializes and
+//! its automerge_heads revision is *stale*, and the Hub owes it a Document that materializes and
 //! publishes. A document out of the scope owes nothing: it is stored and relayed, and never
 //! caught up. The scope is read with each feed row and epoch move ([`FeedRow::heads`],
 //! [`EpochMove::heads`]); a change of the scope is an epoch move of every document, so a document
@@ -94,7 +94,7 @@
 //! events). When one commits, the driver sends [`Notice::EpochMoved`](crate::keyhive_driver::Notice)
 //! with the named documents whose CGKA operations grew or whose readers changed, once per commit
 //! and after it landed. The composition forwards the list to [`HubHandle::epoch_moved`](driver::HubHandle::epoch_moved),
-//! whose loop reads each document's readability, tree revision and frontier revision into an
+//! whose loop reads each document's readability, tree revision and automerge_heads revision into an
 //! [`EpochMove`] and gives it to [`Hub::epoch_moved`]. A key that arrives by this path is what
 //! unparks a document (law 4) and what makes a newly readable stale document run (law 3). An
 //! encryption's own rotation is committed by the executor, not a locked operation, and is not
@@ -183,7 +183,7 @@
 //!     in the leading bytes (big_cabinet's node key, which its attribution gate reads back out of
 //!     a change) survives, and so does the actor's length.
 //! 15. **A scoped-out document is never caught up.** A document the Hub was told is out of the
-//!     heads scope has no catch-up, whatever its tree and frontier revisions, and so no Document
+//!     heads scope has no catch-up, whatever its tree and automerge_heads revisions, and so no Document
 //!     is started for it by the feed or by an epoch move; a change of the scope that brings it in
 //!     queues it if it is stale, and one that takes it out ends its pursuit.
 //! 14. **A stale connection's end changes nothing.** A peer that connects again as a principal it
@@ -350,12 +350,12 @@ pub struct Boot {
 pub struct FeedRow {
     pub doc: DocId,
     pub rev: Rev,
-    /// The revision the document's published frontier reflects, read with the row.
-    pub frontier_rev: Rev,
+    /// The revision the document's published automerge_heads reflects, read with the row.
+    pub automerge_heads_rev: Rev,
     /// Whether this node can read the document, read with the row.
     pub readable: bool,
     /// Whether the document is in the node's heads scope ([`crate::scope`]), read with the row.
-    /// A document out of it owes the node no frontier, so it is never caught up.
+    /// A document out of it owes the node no automerge_heads, so it is never caught up.
     pub heads: bool,
 }
 
@@ -370,7 +370,7 @@ pub struct EpochMove {
     /// how the Hub hears the scope change.
     pub heads: bool,
     pub tree_rev: Rev,
-    pub frontier_rev: Rev,
+    pub automerge_heads_rev: Rev,
 }
 
 /// What a Document says about itself after a flush.
@@ -378,7 +378,7 @@ pub struct EpochMove {
 pub struct Status {
     /// How many notices (and actor replies) the machine has consumed.
     pub consumed: u64,
-    /// A readable document with remote content or a frontier still to bring up to date.
+    /// A readable document with remote content or an automerge_heads still to bring up to date.
     pub catching_up: bool,
     /// The content that has no key yet, if any: nothing more to do until the epoch moves. (The
     /// refs are what a sync's receipt names as blocked, as the old `MaterializationBlocker`s
@@ -887,7 +887,7 @@ where
         } else {
             self.docs.entry(row.doc).or_insert_with(Doc::new);
         }
-        let stale = row.readable && row.heads && row.frontier_rev < row.rev;
+        let stale = row.readable && row.heads && row.automerge_heads_rev < row.rev;
         if stale
             && !(self.planted(Plant::DropStale)
                 && self
@@ -926,7 +926,7 @@ where
             self.leave_catch_up(moved.doc);
             self.settle_job(moved.doc);
         } else if self.life == Life::Open {
-            let stale = moved.heads && moved.frontier_rev < moved.tree_rev;
+            let stale = moved.heads && moved.automerge_heads_rev < moved.tree_rev;
             let parked = self
                 .docs
                 .get(&moved.doc)

@@ -144,8 +144,8 @@ fn planted_lifo_queue_is_caught() {
 }
 
 #[test]
-fn planted_frontier_ahead_of_applied_is_caught() {
-    caught(Plant::FrontierAhead, "law 5");
+fn planted_automerge_heads_ahead_of_applied_is_caught() {
+    caught(Plant::AutomergeHeadsAhead, "law 5");
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn planted_publication_during_a_write_is_caught() {
 
 #[test]
 fn planted_write_while_publishing_is_caught() {
-    caught(Plant::WriteWhilePublishing, "frontier");
+    caught(Plant::WriteWhilePublishing, "automerge_heads");
 }
 
 #[test]
@@ -174,14 +174,14 @@ fn planted_notification_during_a_write_is_caught() {
 }
 
 #[test]
-fn planted_frontier_row_by_the_current_revision_is_caught() {
-    caught(Plant::FrontierByCurrentRev, "law 5");
+fn planted_automerge_heads_row_by_the_current_revision_is_caught() {
+    caught(Plant::AutomergeHeadsByCurrentRev, "law 5");
 }
 
-/// The compare-and-set on a frontier row is needed: ordering the writes keeps rows in order,
+/// The compare-and-set on a automerge_heads row is needed: ordering the writes keeps rows in order,
 /// but a store without it writes a row that claims remote content the machine never applied.
 #[test]
-fn without_the_compare_and_set_a_frontier_row_claims_unapplied_content() {
+fn without_the_compare_and_set_a_automerge_heads_row_claims_unapplied_content() {
     let mut caught = None;
     'cases: for seed in 0..16u8 {
         for (at, ops) in cases(seed, 24, 200).into_iter().enumerate() {
@@ -201,8 +201,8 @@ fn without_the_compare_and_set_a_frontier_row_claims_unapplied_content() {
     }
     let (seed, at, message) = caught.expect("a store without the compare-and-set was not caught");
     assert!(
-        message.contains("frontier"),
-        "seed {seed} case {at} failed, but not on the frontier: {message}"
+        message.contains("automerge_heads"),
+        "seed {seed} case {at} failed, but not on the automerge_heads: {message}"
     );
 }
 
@@ -218,7 +218,7 @@ fn planted_apply_on_stale_is_caught() {
 
 #[test]
 fn planted_trust_in_the_landed_revision_is_caught() {
-    caught(Plant::TrustLandedRev, "frontier");
+    caught(Plant::TrustLandedRev, "automerge_heads");
 }
 
 #[test]

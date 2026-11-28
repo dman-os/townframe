@@ -14,7 +14,7 @@
 //!   too, with their keys arriving later or never, and a document can become unreadable and
 //!   readable again.
 //! - **The Hub.** Feed rows (`tree_changed`) and epoch moves are mail that ops deliver in any
-//!   order, and duplicate. It starts a machine for a document whose frontier is stale and which
+//!   order, and duplicate. It starts a machine for a document whose automerge_heads is stale and which
 //!   is readable and not parked, and stops a machine when it reports itself evictable.
 //! - **The Write coordinator.** Plans over one or two documents: prepared on each, committed
 //!   together or aborted, in any order the ops pick.
@@ -37,13 +37,13 @@
 //! landing order is submission order and each change is built on the previous one (law 2); a
 //! reply's write is applied and committed (law 3) and a read sees every write acknowledged before
 //! it was asked and nothing uncommitted (laws 1 and 3); a document prepared for a plan starts
-//! nothing else (law 4); a published frontier holds the heads of the tree at its revision and
+//! nothing else (law 4); a published automerge_heads holds the heads of the tree at its revision and
 //! is never ahead of the tree or the machine (law 5); a parked document has a reason (law 6); an
 //! evictable machine has nothing left (law 7); no command reads an unreadable document (law 8).
 //!
 //! After a quiet drain (reliable calls, all mail delivered, plans finished): no machine has
 //! anything in flight, every live readable document holds exactly what a reader may see, and
-//! every readable document whose content is all keyed has its frontier at the tree. Every case
+//! every readable document whose content is all keyed has its automerge_heads at the tree. Every case
 //! then crashes, restarts and drains again.
 //!
 //! `SIM_TRACE=1` prints each op and the commands it caused.
@@ -90,8 +90,8 @@ struct Machine {
 }
 
 /// One document's part of a commit in the simulated world: its changes, each with whether it
-/// landed with its fragment, and the frontier row.
-type Landing = (usize, Vec<(Change, bool)>, Option<FrontierRow>);
+/// landed with its fragment, and the automerge_heads row.
+type Landing = (usize, Vec<(Change, bool)>, Option<AutomergeHeadsRow>);
 
 /// The changes of a batch's ciphertexts (the simulation's cipher leaves them as they are), each
 /// with whether it landed with its fragment, in order.
@@ -219,7 +219,7 @@ pub(super) struct Sim {
     /// The last change an external author sent for each document, and the key it adds.
     last_ingest: Vec<Option<(Vec<Change>, Vec<String>)>>,
     next_author: Vec<u64>,
-    /// Documents whose last commit was left undecided and landed: the machine's frontier may be
+    /// Documents whose last commit was left undecided and landed: the machine's automerge_heads may be
     /// behind the store's until it hydrates.
     undecided: BTreeMap<usize, Rev>,
     /// Commits reported failed whose transactions have not run yet.
@@ -327,7 +327,7 @@ impl Sim {
                 readable: model.readable,
                 heads: true,
                 known_rev: model.tree_rev,
-                frontier_rev: self.world.frontier_rev(doc),
+                automerge_heads_rev: self.world.automerge_heads_rev(doc),
             },
         );
         #[cfg(test)]
@@ -427,7 +427,7 @@ impl Sim {
                     "doc {doc}: a notification names an uncommitted change (law 1)"
                 );
             }
-            Command::PublishFrontier { call, heads, rev } => {
+            Command::PublishAutomergeHeads { call, heads, rev } => {
                 self.check_publish(doc, rev);
                 self.fly(doc, call, Ask::Publish { heads, rev });
             }
@@ -484,13 +484,13 @@ impl Sim {
             .extend(machine.handles.iter().map(|handle| (doc, *handle)));
     }
 
-    /// The Hub starts a machine for every readable document whose frontier is stale and that
+    /// The Hub starts a machine for every readable document whose automerge_heads is stale and that
     /// it has not parked. Answers whether it started any.
     pub fn hub(&mut self) -> bool {
         let mut started = false;
         for doc in 0..DOCS {
             let model = &self.world.docs[doc];
-            let stale = self.world.frontier_rev(doc) < model.tree_rev;
+            let stale = self.world.automerge_heads_rev(doc) < model.tree_rev;
             if self.machines[doc].is_none()
                 && model.readable
                 && stale
@@ -776,8 +776,8 @@ impl Sim {
                 plan.batch.fragments.iter().map(Option::is_some),
             );
             if now {
-                let before = self.world.frontier_rev(doc);
-                self.land(vec![(doc, changes, plan.frontier.clone())]);
+                let before = self.world.automerge_heads_rev(doc);
+                self.land(vec![(doc, changes, plan.automerge_heads.clone())]);
                 self.undecided.insert(doc, before);
             } else {
                 self.zombies.push((doc, changes));
@@ -872,7 +872,7 @@ impl Sim {
                         &plan.batch.ciphertexts,
                         plan.batch.fragments.iter().map(Option::is_some),
                     ),
-                    plan.frontier,
+                    plan.automerge_heads,
                 )]);
                 self.machines[doc]
                     .as_mut()
@@ -967,7 +967,7 @@ impl Sim {
         landed
     }
 
-    /// A commit reported failed earlier now runs. It carries no frontier row (the machine was
+    /// A commit reported failed earlier now runs. It carries no automerge_heads row (the machine was
     /// told it failed), and keeps no order: it is the anomaly the fresh actor guards against.
     pub fn land_zombie(&mut self, pick: usize) {
         if self.zombies.is_empty() {
@@ -1122,7 +1122,7 @@ impl Sim {
                                 .iter()
                                 .map(|draft| draft.fragment.is_some()),
                         ),
-                        prepared.frontier.clone(),
+                        prepared.automerge_heads.clone(),
                     )
                 })
                 .collect()
@@ -1188,7 +1188,7 @@ impl Sim {
                     if self.plant == Some(Plant::PartialBurstLanding) {
                         changes.truncate(1);
                     }
-                    batch.push((flight.doc, changes, plan.frontier.clone()));
+                    batch.push((flight.doc, changes, plan.automerge_heads.clone()));
                 }
                 Ask::Publish { heads, rev } => publishes.push((flight.doc, heads.clone(), *rev)),
                 _ => unreachable!("filtered"),
@@ -1283,13 +1283,13 @@ impl Sim {
             })
             .collect();
         format!(
-            "machines={machines:?} flights={} mail={} plans={} now={:?} frontiers={:?} trees={:?}",
+            "machines={machines:?} flights={} mail={} plans={} now={:?} automerge_headss={:?} trees={:?}",
             self.flights.len(),
             self.mail.len(),
             self.plans.len(),
             self.now - self.start,
             (0..DOCS)
-                .map(|doc| self.world.frontier_rev(doc))
+                .map(|doc| self.world.automerge_heads_rev(doc))
                 .collect::<Vec<_>>(),
             (0..DOCS)
                 .map(|doc| self.world.tree_rev(doc))

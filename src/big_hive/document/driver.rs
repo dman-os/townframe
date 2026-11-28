@@ -23,12 +23,12 @@
 //!
 //! | Command | Execution |
 //! |---|---|
-//! | `Hydrate` | read the tree's commits and the frontier's revision ([`Backend::read`]), open them ([`Cipher::decrypt`]), answer the changes and the content that has no key yet |
+//! | `Hydrate` | read the tree's commits and the automerge_heads's revision ([`Backend::read`]), open them ([`Cipher::decrypt`]), answer the changes and the content that has no key yet |
 //! | `Decrypt` | the same, for the commits not yet given to the machine (below) |
 //! | `PrepareEncrypt` | each change's hash is its commit id, its dependencies are its parents ([`translate::encrypt`]), then [`Cipher::prepare_encrypt`] once for the whole batch |
-//! | `Commit` | translate the plan into the batch's signed commits and the frontier row and run it in one transaction ([`Backend::commit`]) |
+//! | `Commit` | translate the plan into the batch's signed commits and the automerge_heads row and run it in one transaction ([`Backend::commit`]) |
 //! | `SettleEncrypt` | [`Cipher::settle`] |
-//! | `PublishFrontier` | a frontier-only commit, conditional on the tree still being at the revision the heads were read at |
+//! | `PublishAutomergeHeads` | a automerge-heads-only commit, conditional on the tree still being at the revision the heads were read at |
 //! | `Reply`, `Ingested` | answer the caller's one-shot |
 //! | `Notify` | broadcast to subscribers ([`DocumentHandle::subscribe`]) |
 //! | `Prepared` | forward to the Write coordinator ([`CoordinatorHandle::prepared`]) |
@@ -135,8 +135,8 @@ use crate::cipher::Kind as ItemKind;
 use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
-use crate::document::FrontierRow;
-use crate::executor::FrontierOutcome;
+use crate::document::AutomergeHeadsRow;
+use crate::executor::AutomergeHeadsOutcome;
 use crate::executor::Verdict;
 use crate::hub::Notice;
 use crate::hub::Report;
@@ -448,12 +448,12 @@ async fn run_call<B: Backend, C: Cipher>(
             outcome: match backend.commit(vec![write]).await {
                 // The store refused the row: the document is out of the heads scope now, which
                 // the machine is about to be told. Nothing was published, so the machine must not
-                // take the frontier for current; a failure keeps it from asking again at once.
+                // take the automerge_heads for current; a failure keeps it from asking again at once.
                 Ok(Verdict::Committed(executed))
                     if executed
                         .docs
                         .iter()
-                        .any(|doc| doc.frontier == FrontierOutcome::OutOfScope) =>
+                        .any(|doc| doc.automerge_heads == AutomergeHeadsOutcome::OutOfScope) =>
                 {
                     Outcome::Failed
                 }
@@ -463,7 +463,7 @@ async fn run_call<B: Backend, C: Cipher>(
                     Outcome::Cancelled => Outcome::Cancelled,
                     Outcome::Denied => unreachable!("only an encryption is denied"),
                     Outcome::Stale { .. } => {
-                        unreachable!("a frontier-only commit checks no epoch")
+                        unreachable!("a automerge-heads-only commit checks no epoch")
                     }
                 },
             },
@@ -482,7 +482,7 @@ async fn read<B: Backend, C: Cipher>(
 ) -> Done {
     let crate::backend::Read {
         rev,
-        frontier_rev,
+        automerge_heads_rev,
         sealed,
         withheld,
     } = backend.read(doc, seen).await;
@@ -501,7 +501,7 @@ async fn read<B: Backend, C: Cipher>(
             skipped: Vec::new(),
         },
         Ok(opened) => {
-            let mut found = translate::materialize(rev, frontier_rev, &ids, opened);
+            let mut found = translate::materialize(rev, automerge_heads_rev, &ids, opened);
             found.materialized.withheld = withheld > 0;
             Done::Read {
                 call,
@@ -810,18 +810,18 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     let write = Write {
                         doc: self.doc,
                         changes: Some((plan.batch, extras)),
-                        frontier: plan.frontier,
+                        automerge_heads: plan.automerge_heads,
                         if_epoch: plan.if_epoch,
                     };
                     issued.push(self.issue(call, Kind::Commit, Call::Commit { write }));
                 }
-                Command::PublishFrontier { call, heads, rev } => {
+                Command::PublishAutomergeHeads { call, heads, rev } => {
                     let write = Write {
                         doc: self.doc,
                         changes: None,
                         // the heads are the document's at `rev`, so the row is only true while
                         // the tree is still there
-                        frontier: Some(FrontierRow {
+                        automerge_heads: Some(AutomergeHeadsRow {
                             heads,
                             if_prior_rev: rev,
                         }),

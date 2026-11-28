@@ -107,7 +107,7 @@ pub(super) async fn arrive(
         tree: tree(doc),
         commits,
         fragments,
-        frontier: None,
+        automerge_heads: None,
         keyhive_doc: doc_key(doc),
         if_epoch: None,
     });

@@ -72,7 +72,7 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     keyhive: Handle,
     /// The part store, whose group-part rows say which scope a document is in.
     parts: SqlitePartStore<D>,
-    /// Which group parts' documents owe the node a frontier ([`crate::scope`]).
+    /// Which group parts' documents owe the node a automerge_heads ([`crate::scope`]).
     heads: ScopeWatch,
     /// The documents already named. `readable` takes `&self` and the Hub driver issues its calls
     /// as futures that overlap (the feed's and an epoch move's), so the memo is shared; it is

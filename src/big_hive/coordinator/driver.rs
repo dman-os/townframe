@@ -305,7 +305,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                             |DocRows {
                                  doc,
                                  batch,
-                                 frontier,
+                                 automerge_heads,
                                  if_epoch,
                              }| {
                                 let extras = self
@@ -316,7 +316,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                                 Write {
                                     doc,
                                     changes: Some((batch, extras)),
-                                    frontier,
+                                    automerge_heads,
                                     if_epoch,
                                 }
                             },

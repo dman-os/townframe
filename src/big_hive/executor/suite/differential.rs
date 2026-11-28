@@ -1,9 +1,9 @@
 //! The executor against a naive model of all four stores, after every step of generated plans.
 //!
 //! The model keeps, per document, what a plan can change: the tree's revision and commit heads,
-//! the published frontier, the key epoch; and per hive the certificates, the content keys, the
+//! the published automerge_heads, the key epoch; and per hive the certificates, the content keys, the
 //! group-part membership and the revision counter. It decides the verdict, every `Landed` and every
-//! frontier outcome from the plan alone, with no SQL, and then each store is read back and held to
+//! automerge_heads outcome from the plan alone, with no SQL, and then each store is read back and held to
 //! it. Steps that break a write (a fault at the n-th statement) must change nothing.
 
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ use sqlite_rs::SqliteDb;
 
 use super::Doc;
 use super::Rig;
+use super::automerge_heads_obj;
 use super::certificate;
 use super::cgka_chain;
 use super::content_key;
@@ -28,17 +29,16 @@ use super::extra_part;
 use super::flaky::Break;
 use super::flaky::Flaky;
 use super::fresh_db;
-use super::frontier_obj;
 use super::group;
 use super::head;
 use super::plan;
 use super::tree;
 use crate::document::Landed;
+use crate::executor::AutomergeHeads;
+use crate::executor::AutomergeHeadsOutcome;
 use crate::executor::DocReport;
-use crate::executor::Frontier;
-use crate::executor::FrontierOutcome;
 use crate::executor::Verdict;
-use crate::executor::frontier_part;
+use crate::executor::automerge_heads_part;
 use crate::sedimentree::suite::pooled;
 use crate::sqlite::queries;
 
@@ -49,7 +49,7 @@ struct DocStep {
     id: u8,
     commits: Vec<u8>,
     /// Heads to publish, and whether the row is computed against a revision the tree is not at.
-    frontier: Option<(Vec<u8>, bool)>,
+    automerge_heads: Option<(Vec<u8>, bool)>,
     /// Whether the expected key epoch is one the document is not at.
     stale_epoch: Option<bool>,
 }
@@ -61,7 +61,7 @@ struct Step {
     content_keys: Vec<(u8, u8)>,
     /// Documents whose CGKA history the plan extends by one operation.
     rotate: Vec<u8>,
-    /// Documents whose frontier object the plan also puts in the extra part.
+    /// Documents whose automerge_heads object the plan also puts in the extra part.
     extra: Vec<u8>,
     /// Break the n-th write statement, if the plan has that many.
     fault_at: Option<usize>,
@@ -74,10 +74,10 @@ fn doc_step() -> impl Strategy<Value = DocStep> {
         option::of((vec(0u8..4, 1..3), any::<bool>())),
         option::of(any::<bool>()),
     )
-        .prop_map(|(id, commits, frontier, stale_epoch)| DocStep {
+        .prop_map(|(id, commits, automerge_heads, stale_epoch)| DocStep {
             id,
             commits,
-            frontier,
+            automerge_heads,
             stale_epoch,
         })
 }
@@ -119,7 +119,7 @@ struct Model {
     rev: u64,
     tree_rev: BTreeMap<u8, u64>,
     heads: BTreeMap<u8, BTreeSet<u8>>,
-    frontier: BTreeMap<u8, (Vec<u8>, u64)>,
+    automerge_heads: BTreeMap<u8, (Vec<u8>, u64)>,
     epoch: BTreeMap<u8, u64>,
     certificates: BTreeSet<u8>,
     content_keys: BTreeSet<(u8, u8)>,
@@ -147,8 +147,9 @@ impl Model {
             .into_iter()
             .map(|doc| {
                 let mut out = Doc::new(doc.id).commits(&doc.commits);
-                if let Some((heads, stale)) = &doc.frontier {
-                    out = out.frontier(heads, self.prior(doc.id) + if *stale { 1000 } else { 0 });
+                if let Some((heads, stale)) = &doc.automerge_heads {
+                    out = out
+                        .automerge_heads(heads, self.prior(doc.id) + if *stale { 1000 } else { 0 });
                 }
                 if let Some(stale) = doc.stale_epoch {
                     out = out.if_epoch(self.epoch_of(doc.id) + u64::from(stale));
@@ -178,7 +179,7 @@ impl Model {
         plan.parts.add.extend(
             extra
                 .into_iter()
-                .map(|doc| (frontier_obj(doc), extra_part())),
+                .map(|doc| (automerge_heads_obj(doc), extra_part())),
         );
         plan
     }
@@ -204,12 +205,12 @@ impl Model {
             if fresh {
                 self.tree_rev.insert(doc.id, rev);
             }
-            let frontier = match &doc.frontier {
-                None => FrontierOutcome::Absent,
-                Some((_, true)) => FrontierOutcome::Stale,
+            let automerge_heads = match &doc.automerge_heads {
+                None => AutomergeHeadsOutcome::Absent,
+                Some((_, true)) => AutomergeHeadsOutcome::Stale,
                 Some((heads, false)) => {
-                    self.frontier.insert(doc.id, (heads.clone(), rev));
-                    FrontierOutcome::Written
+                    self.automerge_heads.insert(doc.id, (heads.clone(), rev));
+                    AutomergeHeadsOutcome::Written
                 }
             };
             reports.push(DocReport {
@@ -218,7 +219,7 @@ impl Model {
                     rev,
                     prior_rev: prior,
                 },
-                frontier,
+                automerge_heads,
             });
         }
         self.rev = batch.unwrap_or(self.rev);
@@ -298,22 +299,26 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
     D::end_read(snapshot).await.unwrap();
 
     for doc in 0..DOCS {
-        let wanted = model.frontier.get(&doc).map(|(heads, rev)| {
-            // the frontier follows the document's object into the frontier scope (law 6), plus
+        let wanted = model.automerge_heads.get(&doc).map(|(heads, rev)| {
+            // the automerge_heads follows the document's object into the automerge_heads scope (law 6), plus
             // what a plan says
-            let mut parts = BTreeSet::from([frontier_part(&group())]);
+            let mut parts = BTreeSet::from([automerge_heads_part(&group())]);
             if model.extra.contains(&doc) {
                 parts.insert(extra_part());
             }
             (
-                Frontier {
+                AutomergeHeads {
                     heads: heads.iter().copied().map(head).collect(),
                     rev: *rev,
                 },
                 parts,
             )
         });
-        assert_eq!(rig.frontier(doc).await, wanted, "{at}: frontier of {doc}");
+        assert_eq!(
+            rig.automerge_heads(doc).await,
+            wanted,
+            "{at}: automerge_heads of {doc}"
+        );
     }
 }
 

@@ -491,13 +491,13 @@ pub enum DocLookup<T> {
     Ready(T),
 }
 
-/// Where a document's tree and published frontier stand: see [`BigHive::doc_head_state`].
+/// Where a document's tree and published automerge_heads stand: see [`BigHive::doc_head_state`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocHeadState {
     /// The revision of the document's tree now (0 if it was never written).
     pub tree_rev: Rev,
-    /// The tree revision the document's published frontier reflects (0 if it never published).
-    pub frontier_rev: Rev,
+    /// The tree revision the document's published automerge_heads reflects (0 if it never published).
+    pub automerge_heads_rev: Rev,
     /// The loose commits the tree holds. The tree is stored minimal, so a document of many changes
     /// holds about as many as its history since its last fragment boundary.
     pub loose_commits: usize,
@@ -564,8 +564,8 @@ struct Pumped {
 /// How the hive names its objects and parts in the part store, for the keyhive driver.
 const PARTITIONS: Partitions = Partitions {
     object: directory::object_key,
-    frontier: directory::frontier_key,
-    frontier_part: crate::executor::frontier_part,
+    automerge_heads: directory::automerge_heads_key,
+    automerge_heads_part: crate::executor::automerge_heads_part,
     part: |who| PartKey::new(&who.to_bytes()),
     peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
 };
@@ -729,22 +729,8 @@ impl<D: SqliteDb> BigHive<D> {
             parts.clone(),
             heads.watch(),
         ));
-        let mut hub_config = config.hub;
-        if let Some(ActorBase(base)) = config.actor_base {
-            assert!(
-                hub_config.hub.actor_base.is_none(),
-                "the hive's actor base is the facade's: the Hub's is set from it"
-            );
-            let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
-                let (keyhive, individual) = directory
-                    .view_of(doc)
-                    .expect("a view the Hub starts is registered");
-                base(individual, keyhive)
-            }));
-        }
         let (hub, hub_loop) = HubHandle::start(
-            hub_config,
+            Self::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
             Arc::clone(&backend),
             cipher,
@@ -794,6 +780,29 @@ impl<D: SqliteDb> BigHive<D> {
         })
     }
 
+    /// The Hub's config, with the actor base the embedder chose for a view (if it did) as the
+    /// Hub's.
+    fn hub_config(
+        mut hub_config: crate::hub::driver::Config,
+        actor_base: Option<ActorBase>,
+        directory: &DocDirectory<D>,
+    ) -> crate::hub::driver::Config {
+        if let Some(ActorBase(base)) = actor_base {
+            assert!(
+                hub_config.hub.actor_base.is_none(),
+                "the hive's actor base is the facade's: the Hub's is set from it"
+            );
+            let directory = directory.clone();
+            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
+                let (keyhive, individual) = directory
+                    .view_of(doc)
+                    .expect("a view the Hub starts is registered");
+                base(individual, keyhive)
+            }));
+        }
+        hub_config
+    }
+
     /// Change which group parts' documents the hive materializes and publishes heads for
     /// ([`Config::heads_scope`], and [`crate::scope`] for what a scoped-out document still does).
     /// The work follows at once: a document that entered the scope and is behind is caught up, and
@@ -821,21 +830,21 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
-    /// The part store a local consumer lists **frontiers** from (`big_repo`'s
-    /// `frontier_part_store`): a document's frontier object (the automerge heads of its
+    /// The part store a local consumer lists **automerge_heads** from (`big_repo`'s
+    /// `frontier_part_store`): a document's automerge_heads object (the automerge heads of its
     /// materialized copy, with the tree revision they reflect) is a member of the
-    /// [`frontier_part`](Self::frontier_part) of every group part the document's object is in, so
+    /// [`automerge_heads_part`](Self::automerge_heads_part) of every group part the document's object is in, so
     /// the consumer knows which group parts a document comes from. The parts are local: nobody is
-    /// ever granted them, so no peer is served or replays a frontier (executor law 6). Read it, do
+    /// ever granted them, so no peer is served or replays an automerge_heads (executor law 6). Read it, do
     /// not write it.
-    pub fn frontier_part_store(&self) -> SqlitePartStore<D> {
+    pub fn automerge_heads_store(&self) -> SqlitePartStore<D> {
         self.parts.clone()
     }
 
-    /// The frontier-scope part that lists the frontiers of the documents in the group part
-    /// `group`, in [`frontier_part_store`](Self::frontier_part_store).
-    pub fn frontier_part(group: &PartKey) -> PartKey {
-        crate::executor::frontier_part(group)
+    /// The automerge-heads-scope part that lists the automerge_heads of the documents in the group part
+    /// `group`, in [`automerge_heads_store`](Self::automerge_heads_store).
+    pub fn automerge_heads_part(group: &PartKey) -> PartKey {
+        crate::executor::automerge_heads_part(group)
     }
 
     /// How many Document loops run now: none, for a hive that holds documents it cannot read and
@@ -1090,24 +1099,24 @@ impl<D: SqliteDb> BigHive<D> {
         }))
     }
 
-    /// Where the document's tree and its published frontier stand, without starting the document.
+    /// Where the document's tree and its published automerge_heads stand, without starting the document.
     /// `None` if the hive holds no such document. This is `big_repo`'s `doc_head_state` with
     /// revisions in place of heads: the heads of a document are what its live automerge object
     /// says, and reading them starts it (see [`BigDocHandle::with_document_read`]).
     ///
-    /// The frontier is read before the tree, so it can only be older than the tree it is compared
-    /// with, never ahead of it: `frontier_rev == tree_rev` is the public condition for "the
+    /// The automerge_heads is read before the tree, so it can only be older than the tree it is compared
+    /// with, never ahead of it: `automerge_heads_rev == tree_rev` is the public condition for "the
     /// document has caught up to everything stored" (what `wait_for_quiescence` was used to wait
     /// for), and `0` is a revision never written.
     pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
-        // the tree and the frontier are the document's, shared by its views: any one names them
+        // the tree and the automerge_heads are the document's, shared by its views: any one names them
         let doc = self.directory.any_view(*document_id)?;
-        let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+        let automerge_heads_rev = self.backend.automerge_heads_revs(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
         let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
         Some(DocHeadState {
             tree_rev,
-            frontier_rev,
+            automerge_heads_rev,
             loose_commits,
             fragments,
         })

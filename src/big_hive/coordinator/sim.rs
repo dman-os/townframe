@@ -243,7 +243,7 @@ impl Sim {
                     readable: model.readable,
                     heads: true,
                     known_rev: model.tree_rev,
-                    frontier_rev: self.world.frontier_rev(doc),
+                    automerge_heads_rev: self.world.automerge_heads_rev(doc),
                 },
             );
             machine.interest_acquired();
@@ -267,7 +267,7 @@ impl Sim {
             match command {
                 DocCommand::Hydrate { call } => self.fly(Owner::Doc(doc), call, Ask::Hydrate),
                 DocCommand::Decrypt { call, .. } => self.fly(Owner::Doc(doc), call, Ask::Decrypt),
-                DocCommand::PublishFrontier { call, heads, rev } => {
+                DocCommand::PublishAutomergeHeads { call, heads, rev } => {
                     self.fly(Owner::Doc(doc), call, Ask::Publish { heads, rev })
                 }
                 DocCommand::NewActor { call } => self.fly(Owner::Doc(doc), call, Ask::Actor),
@@ -727,7 +727,7 @@ impl Sim {
                             .iter()
                             .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
                             .collect();
-                        (row.doc as usize, changes, row.frontier.clone())
+                        (row.doc as usize, changes, row.automerge_heads.clone())
                     })
                     .collect();
                 let docs: Vec<DocId> = rows.iter().map(|row| row.doc).collect();
@@ -780,7 +780,7 @@ impl Sim {
     }
 
     /// Commit rows of several documents in one transaction of the world.
-    fn land(&mut self, batch: Vec<(usize, Vec<Change>, Option<FrontierRow>)>) -> Vec<Landed> {
+    fn land(&mut self, batch: Vec<(usize, Vec<Change>, Option<AutomergeHeadsRow>)>) -> Vec<Landed> {
         let docs: Vec<usize> = batch.iter().map(|(doc, ..)| *doc).collect();
         let landed = self.world.commit(batch);
         for (doc, landed) in docs.into_iter().zip(&landed) {
@@ -789,7 +789,7 @@ impl Sim {
         landed
     }
 
-    /// A commit that was reported failed runs now (with no frontier rows).
+    /// A commit that was reported failed runs now (with no automerge_heads rows).
     pub fn land_zombie(&mut self, pick: usize) {
         if self.zombies.is_empty() {
             return;
@@ -828,7 +828,7 @@ impl Sim {
                             .iter()
                             .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
                             .collect();
-                        (row.doc as usize, changes, row.frontier)
+                        (row.doc as usize, changes, row.automerge_heads)
                     })
                     .collect();
                 self.land(batch);
@@ -900,7 +900,7 @@ impl Sim {
 
     pub fn snapshot(&self) -> String {
         format!(
-            "running={:?} queued={} flights={} mail={} docs={:?} trees={:?} frontiers={:?} now={:?}",
+            "running={:?} queued={} flights={} mail={} docs={:?} trees={:?} automerge_headss={:?} now={:?}",
             self.coordinator.running.keys().collect::<Vec<_>>(),
             self.coordinator.queue.len(),
             self.flights.len(),
@@ -910,7 +910,7 @@ impl Sim {
                 .map(|d| self.world.tree_rev(d))
                 .collect::<Vec<_>>(),
             (0..DOCS)
-                .map(|d| self.world.frontier_rev(d))
+                .map(|d| self.world.automerge_heads_rev(d))
                 .collect::<Vec<_>>(),
             self.now - self.start,
         )

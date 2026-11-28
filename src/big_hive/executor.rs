@@ -7,20 +7,20 @@
 //! # What a plan carries
 //!
 //! The machines' plans name rows by kind ([`Plan`](crate::document::Plan),
-//! [`DocRows`](crate::coordinator::DocRows)): an opaque ciphertext and a frontier row. A storage
+//! [`DocRows`](crate::coordinator::DocRows)): an opaque ciphertext and an automerge_heads row. A storage
 //! transaction needs more than that: the signed sedimentree commit and its blob, the tree it
 //! belongs to, the keyhive rows that go with it, the part store's keys. Resolving the one into the
 //! other is the driver's job (it holds the signer, the Keyhive boundary's output and the
 //! document's keys), so the executor's input is the resolved form, [`CommitPlan`]:
 //!
-//! - one [`DocCommit`] per document: the sedimentree rows to save in its tree, the frontier row
+//! - one [`DocCommit`] per document: the sedimentree rows to save in its tree, the automerge_heads row
 //!   to publish, and the key epoch its content was encrypted under;
 //! - the plan-wide rows: Keyline certificates, [`KeyhiveRows`] (content keys, CGKA operations and
 //!   the secrets of a rotation, prekey operations, pending events) and [`PartRows`] (group-part
 //!   membership).
 //!
-//! A plan with no sedimentree rows for a document, only a frontier row, is how the frontier of
-//! remote content is published (the machine's `PublishFrontier`). A plan with no documents is a
+//! A plan with no sedimentree rows for a document, only an automerge_heads row, is how the automerge_heads of
+//! remote content is published (the machine's `PublishAutomergeHeads`). A plan with no documents is a
 //! membership or ingest transaction.
 //!
 //! # What an execution does
@@ -30,7 +30,7 @@
 //!    points), so all the rows commit together or not at all.
 //! 2. **Validates** the plan's key epochs before writing anything (below).
 //! 3. Writes the rows: certificates, keyhive rows, then each document's tree and last the part
-//!    store (the frontier payloads and the trees' heads, then membership).
+//!    store (the automerge_heads payloads and the trees' heads, then membership).
 //! 4. Commits, then tells each store it committed, which warms the caches and moves the change
 //!    feed (the sedimentree watch, the part store's long polls and watch).
 //! 5. Answers with a [`Verdict`]: [`Executed`] (a [`Landed`] per document, the machine's own
@@ -47,18 +47,18 @@
 //! plan's own documents are read, so a change to any other document can never fail a plan. A
 //! stale plan wrote nothing; the caller re-encrypts and tries again.
 //!
-//! # Frontier compare-and-set
+//! # Automerge heads compare-and-set
 //!
-//! A document's [`FrontierWrite`] carries `if_prior_rev`, the tree revision the heads were
-//! computed against. The frontier is written only if the tree's revision **before this plan's
+//! A document's [`AutomergeHeadsWrite`] carries `if_prior_rev`, the tree revision the heads were
+//! computed against. The automerge_heads is written only if the tree's revision **before this plan's
 //! batch** is still that revision, that is, the revision [`Landed::prior_rev`] reports. If remote
-//! content landed in the tree meanwhile, the row is skipped ([`FrontierOutcome::Stale`]) and the
+//! content landed in the tree meanwhile, the row is skipped ([`AutomergeHeadsOutcome::Stale`]) and the
 //! rest of the plan still commits: the row would have claimed a revision that contains content
-//! the heads do not. (The task statement for this executor says "`frontier_rev` equals
+//! the heads do not. (The task statement for this executor says "`automerge_heads_rev` equals
 //! `if_prior_rev`"; the machine's own contract, in its module docs, is the tree's revision, which
-//! is what is implemented. The stored frontier carries its revision, see [`Frontier`].)
+//! is what is implemented. The stored automerge_heads carries its revision, see [`AutomergeHeads`].)
 //!
-//! The payload written is a [`Frontier`]: the heads and the revision the row reflects, which is
+//! The payload written is a [`AutomergeHeads`]: the heads and the revision the row reflects, which is
 //! the revision of this plan's batch if the document's tree changed in it, and the tree's current
 //! one if not.
 //!
@@ -67,7 +67,7 @@
 //! Every tree the plan changes takes the same revision, one batch of the sedimentree store, so a
 //! multi-document plan is one step on the change feed. [`Landed::rev`] is that revision.
 //! A document whose tree the plan did not change (a duplicate or covered commit, or a
-//! frontier-only plan) reports `rev == prior_rev`: the tree is still where it was.
+//! automerge_heads-only plan) reports `rev == prior_rev`: the tree is still where it was.
 //!
 //! # Failures
 //!
@@ -90,19 +90,19 @@
 //! 2. **One revision per plan** for the trees it changes, and it is the next one: what
 //!    [`Landed::rev`] reports is what the change feed shows.
 //! 3. **Validation reads only the plan's documents** and happens before any write.
-//! 4. **Frontier compare-and-set**: the row is written exactly when the tree's prior revision
+//! 4. **Automerge heads compare-and-set**: the row is written exactly when the tree's prior revision
 //!    equals `if_prior_rev`.
 //! 5. **Observers move after the commit**, never before: a store's `committed` is called only
 //!    once the transaction is durable.
-//! 6. **A frontier is local, and follows its document's parts there.** A frontier object is a
-//!    member of exactly the frontier-scope parts ([`frontier_part`]) of the parts its document's
+//! 6. **An automerge_heads is local, and follows its document's parts there.** An automerge_heads object is a
+//!    member of exactly the automerge-heads-scope parts ([`automerge_heads_part`]) of the parts its document's
 //!    object is in **that the heads scope admits** ([`GroupScope`]), and of no part a peer is
 //!    granted, so a peer is never served or replayed one.
 //!    What peers replay is each changed tree's object, whose payload is the tree's sedimentree
 //!    heads, written in the same transaction as the tree
 //!    ([`SedimentreeStore::head_payloads`](crate::sedimentree::SedimentreeStore::head_payloads)).
-//! 7. **No heads for a document out of the scope.** A frontier row of a document none of whose
-//!    parts the heads scope admits is not written ([`FrontierOutcome::OutOfScope`]), the scope
+//! 7. **No heads for a document out of the scope.** An automerge_heads row of a document none of whose
+//!    parts the heads scope admits is not written ([`AutomergeHeadsOutcome::OutOfScope`]), the scope
 //!    being read in the transaction, which holds the writer. A publication in flight when the
 //!    scope narrows therefore cannot land after [`Executor::align_heads`] retracted what the
 //!    document had published.
@@ -162,29 +162,29 @@ use crate::sqlite::queries;
 #[cfg(test)]
 pub(crate) mod suite;
 
-/// The local part that stands for the group part `group` in the frontier scope. The part store
-/// has one namespace of parts, so the scope is made by key: a frontier object is a member of
-/// `frontier_part(g)` for each group part `g` its document's object is in, and **nobody is ever
-/// granted access to a frontier-scope part**, so no peer can be served one (a replay is of a
-/// part the peer has access to). Local consumers list frontiers by group part through
-/// [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store).
-pub fn frontier_part(group: &PartKey) -> PartKey {
-    PartKey::new(&[FRONTIER_SCOPE, group.as_bytes()].concat())
+/// The local part that stands for the group part `group` in the automerge_heads scope. The part store
+/// has one namespace of parts, so the scope is made by key: an automerge_heads object is a member of
+/// `automerge_heads_part(g)` for each group part `g` its document's object is in, and **nobody is ever
+/// granted access to an automerge-heads-scope part**, so no peer can be served one (a replay is of a
+/// part the peer has access to). Local consumers list automerge_heads by group part through
+/// [`BigHive::automerge_heads_store`](crate::BigHive::automerge_heads_store).
+pub fn automerge_heads_part(group: &PartKey) -> PartKey {
+    PartKey::new(&[AUTOMERGE_HEADS_SCOPE, group.as_bytes()].concat())
 }
 
-const FRONTIER_SCOPE: &[u8] = b"frontier-scope/";
+const AUTOMERGE_HEADS_SCOPE: &[u8] = b"automerge-heads-scope/";
 
-/// A document's frontier row: `heads` (the automerge heads of the materialized document) published
-/// as the payload of `obj`, which is made a member of the frontier-scope part
-/// ([`frontier_part`]) of every part `like` (the document's own object) is a member of, so a
+/// A document's automerge_heads row: `heads` (the automerge heads of the materialized document) published
+/// as the payload of `obj`, which is made a member of the automerge-heads-scope part
+/// ([`automerge_heads_part`]) of every part `like` (the document's own object) is a member of, so a
 /// local consumer knows which group parts a document comes from. The parts are read **inside the
 /// transaction, after the plan's own membership rows are written**, so a membership change that
-/// landed between building the plan and running it (or that is part of it) is what the frontier
+/// landed between building the plan and running it (or that is part of it) is what the automerge_heads
 /// follows. The caller names the two objects; the executor does not derive them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrontierWrite {
+pub struct AutomergeHeadsWrite {
     pub obj: ObjKey,
-    /// The object whose parts the frontier joins, in the frontier scope.
+    /// The object whose parts the automerge_heads joins, in the automerge_heads scope.
     pub like: ObjKey,
     pub heads: Vec<ChangeHash>,
     /// Written only if the tree's revision before this plan is this one.
@@ -198,7 +198,7 @@ pub struct DocCommit {
     pub tree: SedimentreeId,
     pub commits: Vec<Save<LooseCommit>>,
     pub fragments: Vec<Save<Fragment>>,
-    pub frontier: Option<FrontierWrite>,
+    pub automerge_heads: Option<AutomergeHeadsWrite>,
     /// The keyhive document whose key epoch [`DocCommit::if_epoch`] is checked against.
     pub keyhive_doc: DocumentId,
     /// The key epoch the content was encrypted under (the coordinator's
@@ -265,15 +265,15 @@ impl<T: ContentRef, W> CommitPlan<T, W> {
     }
 }
 
-/// The payload of a frontier object in the part store: the heads, and the tree revision they
-/// reflect (`frontier_rev`).
+/// The payload of an automerge_heads object in the part store: the heads, and the tree revision they
+/// reflect (`automerge_heads_rev`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Frontier {
+pub struct AutomergeHeads {
     pub heads: Vec<ChangeHash>,
     pub rev: Rev,
 }
 
-impl Frontier {
+impl AutomergeHeads {
     pub fn to_payload(&self) -> ObjPayload {
         serde_json::json!({
             "heads": self.heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -285,26 +285,26 @@ impl Frontier {
     pub fn from_payload(payload: &ObjPayload) -> Self {
         let heads = payload["heads"]
             .as_array()
-            .expect("a frontier payload has heads")
+            .expect("an automerge_heads payload has heads")
             .iter()
             .map(|head| {
                 head.as_str()
                     .and_then(|head| head.parse().ok())
-                    .expect("a frontier head is a change hash")
+                    .expect("an automerge_heads head is a change hash")
             })
             .collect();
         Self {
             heads,
             rev: payload["rev"]
                 .as_u64()
-                .expect("a frontier payload has a revision"),
+                .expect("an automerge_heads payload has a revision"),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrontierOutcome {
-    /// The document had no frontier row.
+pub enum AutomergeHeadsOutcome {
+    /// The document had no automerge_heads row.
     Absent,
     Written,
     /// The tree was no longer at `if_prior_rev`: the row was skipped.
@@ -317,7 +317,7 @@ pub enum FrontierOutcome {
 pub struct DocReport {
     pub doc: DocId,
     pub landed: Landed,
-    pub frontier: FrontierOutcome,
+    pub automerge_heads: AutomergeHeadsOutcome,
 }
 
 /// What a committed plan did.
@@ -358,7 +358,7 @@ pub enum Stage {
     Certificates,
     Keyhive,
     Tree,
-    Frontier,
+    AutomergeHeads,
     Membership,
     Commit,
     Rollback,
@@ -484,10 +484,10 @@ where
         }
     }
 
-    /// Make the heads published for each of `docs` (its tree object, and its frontier object)
-    /// what the scope admits now, in one transaction: the frontier object is a member of the
-    /// frontier-scope part of exactly the parts of the tree object that the scope admits, and a
-    /// frontier that is left with none is dropped altogether. A document with no frontier is
+    /// Make the heads published for each of `docs` (its tree object, and its automerge_heads object)
+    /// what the scope admits now, in one transaction: the automerge_heads object is a member of the
+    /// automerge-heads-scope part of exactly the parts of the tree object that the scope admits, and a
+    /// automerge_heads that is left with none is dropped altogether. A document with no automerge_heads is
     /// left alone, and what the scope admits is only what publishes again: the catch-up of a
     /// document that entered the scope is the Hub's.
     pub async fn align_heads(&self, docs: &[(ObjKey, ObjKey)]) -> Result<(), Fault> {
@@ -510,7 +510,10 @@ where
         docs: &[(ObjKey, ObjKey)],
     ) -> Result<(), Fault> {
         let objects: Vec<_> = docs.iter().map(|(object, _)| object.clone()).collect();
-        let frontiers: Vec<_> = docs.iter().map(|(_, frontier)| frontier.clone()).collect();
+        let heads_objs: Vec<_> = docs
+            .iter()
+            .map(|(_, heads_obj)| heads_obj.clone())
+            .collect();
         let of = self
             .parts
             .obj_states_in(tx, &objects)
@@ -518,31 +521,31 @@ where
             .map_err(at(Stage::Membership))?;
         let held = self
             .parts
-            .obj_states_in(tx, &frontiers)
+            .obj_states_in(tx, &heads_objs)
             .await
             .map_err(at(Stage::Membership))?;
         let (mut add, mut remove, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
-        for (((_, frontier), of), held) in docs.iter().zip(of).zip(held) {
+        for (((_, heads_obj), of), held) in docs.iter().zip(of).zip(held) {
             let Some(held) = held else { continue };
             let parts = of.map(|state| state.parts).unwrap_or_default();
             let in_scope = self.heads.admits(&parts);
             let desired: BTreeSet<PartKey> = parts
                 .iter()
                 .filter(|part| self.heads.admits_part(part))
-                .map(frontier_part)
+                .map(automerge_heads_part)
                 .collect();
             add.extend(
                 desired
                     .difference(&held.parts)
-                    .map(|part| (frontier.clone(), part.clone())),
+                    .map(|part| (heads_obj.clone(), part.clone())),
             );
             remove.extend(
                 held.parts
                     .difference(&desired)
-                    .map(|part| (frontier.clone(), part.clone())),
+                    .map(|part| (heads_obj.clone(), part.clone())),
             );
             if !in_scope && held.content.is_some() {
-                dropped.push(frontier.clone());
+                dropped.push(heads_obj.clone());
             }
         }
         if !add.is_empty() {
@@ -561,7 +564,7 @@ where
             self.parts
                 .drop_payloads(tx, &dropped)
                 .await
-                .map_err(at(Stage::Frontier))?;
+                .map_err(at(Stage::AutomergeHeads))?;
         }
         Ok(())
     }
@@ -717,7 +720,7 @@ where
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
         let mut payloads = Vec::new();
-        // the frontiers to write: the report each is of, the frontier object, the object whose
+        // the automerge_heads to write: the report each is of, the automerge_heads object, the object whose
         // parts it joins, and its payload
         let mut heads = Vec::new();
         for doc in docs {
@@ -755,22 +758,27 @@ where
                 },
                 prior_rev: prior,
             };
-            let frontier = match doc.frontier {
-                None => FrontierOutcome::Absent,
-                Some(row) if row.if_prior_rev != prior => FrontierOutcome::Stale,
+            let automerge_heads = match doc.automerge_heads {
+                None => AutomergeHeadsOutcome::Absent,
+                Some(row) if row.if_prior_rev != prior => AutomergeHeadsOutcome::Stale,
                 Some(row) => {
-                    let frontier = Frontier {
+                    let automerge_heads = AutomergeHeads {
                         heads: row.heads,
                         rev: landed.rev,
                     };
-                    heads.push((reports.len(), row.obj, row.like, frontier.to_payload()));
-                    FrontierOutcome::Written
+                    heads.push((
+                        reports.len(),
+                        row.obj,
+                        row.like,
+                        automerge_heads.to_payload(),
+                    ));
+                    AutomergeHeadsOutcome::Written
                 }
             };
             reports.push(DocReport {
                 doc: doc.doc,
                 landed,
-                frontier,
+                automerge_heads,
             });
         }
 
@@ -783,7 +791,7 @@ where
                 .map_err(at(Stage::Tree))?,
         );
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
-            reports[refused].frontier = FrontierOutcome::OutOfScope;
+            reports[refused].automerge_heads = AutomergeHeadsOutcome::OutOfScope;
         }
 
         Ok(Written {
@@ -794,10 +802,10 @@ where
     }
 
     /// The part store's rows of a plan: its own membership first (additions before removals), so
-    /// that the parts the frontiers join are read after them, in this transaction; then the
-    /// payloads (the frontiers', and the trees' heads); then each frontier's membership, which is
-    /// that of the object it is `like` that the heads scope admits, in the frontier scope
-    /// ([`frontier_part`]). A frontier none of whose parts the scope admits is not written (law
+    /// that the parts the automerge_heads join are read after them, in this transaction; then the
+    /// payloads (the automerge_heads', and the trees' heads); then each automerge_heads's membership, which is
+    /// that of the object it is `like` that the heads scope admits, in the automerge_heads scope
+    /// ([`automerge_heads_part`]). An automerge_heads none of whose parts the scope admits is not written (law
     /// 7): the indexes into the plan's reports of those are what this answers.
     async fn write_parts(
         &self,
@@ -837,7 +845,7 @@ where
             members.extend(
                 like.iter()
                     .filter(|part| self.heads.admits_part(part))
-                    .map(|part| (obj.clone(), frontier_part(part))),
+                    .map(|part| (obj.clone(), automerge_heads_part(part))),
             );
             payloads.push((obj, payload));
         }
@@ -845,7 +853,7 @@ where
             self.parts
                 .set_payloads(tx, payloads)
                 .await
-                .map_err(at(Stage::Frontier))?;
+                .map_err(at(Stage::AutomergeHeads))?;
         }
         if !members.is_empty() {
             self.parts

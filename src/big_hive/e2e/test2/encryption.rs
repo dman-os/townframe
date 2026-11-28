@@ -54,7 +54,7 @@ async fn converged_with_a_relay() -> (
 async fn no_disk_holds_what_was_written_in_the_clear() {
     let (a, b, relay, doc) = converged_with_a_relay().await;
     until("the relay holds both writes' tree", async || {
-        // a relay's tree catches up with the owner's, whose frontier it was told of
+        // a relay's tree catches up with the owner's, whose automerge_heads it was told of
         relay
             .doc_head_state(&doc)
             .await

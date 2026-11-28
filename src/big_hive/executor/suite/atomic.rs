@@ -22,11 +22,11 @@ use super::rich_plan;
 use crate::executor::Stage;
 
 /// A rig on `db` that already holds one committed plan (revision 1), so a failing plan changes
-/// state that exists (trees with rows, a frontier) and not just an empty file.
+/// state that exists (trees with rows, a automerge_heads) and not just an empty file.
 async fn with_history(db: &Database) -> Rig<Flaky> {
     let rig = Rig::on(Flaky::new(db.clone())).await;
     let earlier = plan(vec![
-        Doc::new(0).commits(&[5]).frontier(&[9], 0),
+        Doc::new(0).commits(&[5]).automerge_heads(&[9], 0),
         Doc::new(2).commits(&[6]),
     ])
     .await;
@@ -81,7 +81,13 @@ fn a_failure_at_every_write_of_a_plan_leaves_nothing_behind() {
             assert_eq!(executed.tree_rev, Some(2), "after a fault at write {at}");
         }
         // Every store's write was among the ones broken.
-        for stage in ["Certificates", "Keyhive", "Tree", "Frontier", "Membership"] {
+        for stage in [
+            "Certificates",
+            "Keyhive",
+            "Tree",
+            "AutomergeHeads",
+            "Membership",
+        ] {
             assert!(stages.contains(stage), "no fault hit {stage}: {stages:?}");
         }
     });

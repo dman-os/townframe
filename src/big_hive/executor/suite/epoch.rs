@@ -34,7 +34,10 @@ fn a_membership_change_between_encrypt_and_commit_makes_the_plan_stale_and_it_le
         let (before, feed) = (dump(&db).await, rig.feed().await);
 
         let mut stale = plan(vec![
-            Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+            Doc::new(0)
+                .commits(&[0])
+                .automerge_heads(&[1], 0)
+                .if_epoch(0),
             Doc::new(1).commits(&[0]).if_epoch(0),
         ])
         .await;
@@ -55,7 +58,10 @@ fn a_membership_change_between_encrypt_and_commit_makes_the_plan_stale_and_it_le
         // Encrypted again under the epoch it is now, the same plan commits.
         let again = rig
             .run(vec![
-                Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+                Doc::new(0)
+                    .commits(&[0])
+                    .automerge_heads(&[1], 0)
+                    .if_epoch(0),
                 Doc::new(1).commits(&[0]).if_epoch(1),
             ])
             .await;

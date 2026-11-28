@@ -39,15 +39,15 @@
 //! publishes them, a relay included**, and a reader behind a relay learns the document and pulls
 //! its tree from it.
 //!
-//! **The frontier law (executor law 6): a frontier is local, and follows its document's parts
-//! there.** The frontier object (`DocNames::frontier`, the automerge heads of a materialized
-//! document, `executor::Frontier`) is a member of the frontier scope's parts only
-//! (`executor::frontier_part`: one per group part its document's object is in, so a local
-//! consumer lists frontiers by group part, as the group-part worker has it), and nobody is
+//! **The automerge_heads law (executor law 6): a automerge_heads is local, and follows its document's parts
+//! there.** The automerge_heads object (`DocNames::automerge_heads`, the automerge heads of a materialized
+//! document, `executor::AutomergeHeads`) is a member of the automerge_heads scope's parts only
+//! (`executor::automerge_heads_part`: one per group part its document's object is in, so a local
+//! consumer lists automerge_heads by group part, as the group-part worker has it), and nobody is
 //! granted those parts, so a peer is never served, replayed or told of one. Automerge heads need a
 //! materialized document, which a relay has none of, so a protocol built on them cannot cross
-//! one. The frontier is the local signal for local consumers (the Hub's catch-up, a cabinet
-//! index following [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store)).
+//! one. The automerge_heads is the local signal for local consumers (the Hub's catch-up, a cabinet
+//! index following [`BigHive::automerge_heads_store`](crate::BigHive::automerge_heads_store)).
 //!
 //! ## The notification side: [`PeerBackend`] (`SyncBackend`)
 //!

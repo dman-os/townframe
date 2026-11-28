@@ -18,7 +18,7 @@
 //! same transaction, so there is nothing else to wait for. The receipt is the answer:
 //!
 //! - [`Applied`](SyncDocReceipt::Applied): the Document applied the content and published its
-//!   frontier. Stronger than the old `Ready`, which only said a live worker had merged it: a
+//!   automerge_heads. Stronger than the old `Ready`, which only said a live worker had merged it: a
 //!   readable document is always caught up here, held or not.
 //! - [`Stored`](SyncDocReceipt::Stored): the content is stored and this replica cannot read the
 //!   document (a relay, or a grant that has not arrived: the Hub applies it when it flips
@@ -61,7 +61,7 @@ use crate::translate::Directory as _;
 /// What a sync of a document learned once the Document settled. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncDocReceipt {
-    /// The Document applied the content and published its frontier.
+    /// The Document applied the content and published its automerge_heads.
     Applied,
     /// The content is stored, and this replica cannot read the document.
     Stored,

@@ -18,8 +18,8 @@
 //! view of the document: its own object is [`object_key`] (the object the keyhive driver
 //! publishes group-part membership of, whose payload the sedimentree store writes as the tree's
 //! heads: the same bytes as the tree's id, so the store needs no registry to name it), and its
-//! frontier object is the same bytes under a prefix. The frontier is local: it is a member of the
-//! frontier scope's parts only (`executor::frontier_part`).
+//! automerge_heads object is the same bytes under a prefix. The automerge_heads is local: it is a member of the
+//! automerge_heads scope's parts only (`executor::automerge_heads_part`).
 //!
 //! # Registering
 //!
@@ -68,10 +68,10 @@ pub(crate) fn object_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&doc.to_bytes())
 }
 
-const FRONTIER_PREFIX: &[u8] = b"frontier/";
+const AUTOMERGE_HEADS_PREFIX: &[u8] = b"automerge-heads/";
 
-pub(crate) fn frontier_key(doc: DocumentId) -> ObjKey {
-    ObjKey::new(&[FRONTIER_PREFIX, &doc.to_bytes()].concat())
+pub(crate) fn automerge_heads_key(doc: DocumentId) -> ObjKey {
+    ObjKey::new(&[AUTOMERGE_HEADS_PREFIX, &doc.to_bytes()].concat())
 }
 
 /// Every name of a view, which are all functions of its keyhive document and individual: the
@@ -82,7 +82,7 @@ pub(crate) fn names_of(keyhive: DocumentId, individual: IndividualId) -> DocName
         individual,
         tree: SedimentreeId::new(keyhive.to_bytes()),
         keyhive,
-        frontier: frontier_key(keyhive),
+        automerge_heads: automerge_heads_key(keyhive),
         object: object_key(keyhive),
     }
 }
@@ -266,7 +266,7 @@ impl<D: SqliteDb> DocDirectory<D> {
             .is_some_and(|views| views.values().any(|doc| !index.reserved.contains(doc)))
     }
 
-    /// Any registered view of `keyhive`, for what the views share (the tree and the frontier).
+    /// Any registered view of `keyhive`, for what the views share (the tree and the automerge_heads).
     pub(crate) fn any_view(&self, keyhive: DocumentId) -> Option<DocId> {
         self.index
             .read()
@@ -362,7 +362,7 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
     /// The names of the document a tree object belongs to, told from the key alone: a peer's
     /// notification names a document before we have registered it, and what we do with the
     /// notification (hold it, or want it) is decided by keyhive's membership, not by the
-    /// registry. A key that is not a document's id names none. (A frontier object, whose key has
+    /// registry. A key that is not a document's id names none. (A automerge_heads object, whose key has
     /// a prefix, is never in a part, so it never reaches here.)
     fn by_object(&self, object: &ObjKey) -> Option<DocNames> {
         let keyhive = Identifier::from_bytes(object.as_bytes().try_into().ok()?).ok()?;

@@ -24,15 +24,15 @@
 //!
 //! - **It is never hydrated for its heads.** The Hub starts a Document for a stale document to
 //!   catch it up only if the document is in scope; a document that is out of scope owes the node
-//!   nothing, however far its tree is ahead of its frontier ([`Hub`](crate::hub::Hub)'s catch-up).
+//!   nothing, however far its tree is ahead of its heads ([`Hub`](crate::hub::Hub)'s catch-up).
 //!   A Document that runs anyway, because a caller holds a handle on it or an interest, serves
 //!   that caller and nothing more.
 //! - **It never publishes heads.** A Document that is out of scope neither starts a publication
-//!   nor puts a frontier row in its commits ([`Document::heads_moved`](crate::document::Document::heads_moved)),
-//!   and the [executor](crate::executor) refuses a frontier row for a document out of scope
-//!   ([`FrontierOutcome::OutOfScope`](crate::executor::FrontierOutcome)), so a publication that
-//!   was in flight when the scope narrowed cannot land after it. The frontier object of a document
-//!   is a member of the frontier-scope part ([`frontier_part`](crate::executor::frontier_part)) of
+//!   nor puts an automerge heads row in its commits ([`Document::heads_moved`](crate::document::Document::heads_moved)),
+//!   and the [executor](crate::executor) refuses a heads row for a document out of scope
+//!   ([`AutomergeHeadsOutcome::OutOfScope`](crate::executor::AutomergeHeadsOutcome)), so a publication that
+//!   was in flight when the scope narrowed cannot land after it. The heads object of a document
+//!   is a member of the automerge-heads-scope part ([`automerge_heads_part`](crate::executor::automerge_heads_part)) of
 //!   its in-scope group parts only.
 //!
 //! # Changing the scope
@@ -45,7 +45,7 @@
 //! caught up (so its Document starts and publishes); one that *left* it stops being caught up, a
 //! running Document is told ([`Notice::heads`](crate::hub::Notice)) and stops publishing, and the
 //! heads already published are retracted ([`Backend::align_heads`](crate::backend::Backend::align_heads):
-//! a frontier object leaves the frontier-scope parts of the group parts that left the scope, and
+//! a heads object leaves the automerge-heads-scope parts of the group parts that left the scope, and
 //! its payload is dropped when none is left). Scope changes are rare (a relay's client churn), so
 //! the enumeration of every document is the cost, as it was for the old worker's rescan
 //! (`on_scope_changed`, `automerge_frontier_worker.rs:1035`).
@@ -55,7 +55,7 @@
 //! 1. **A scoped-out document is never hydrated for its heads.** The Hub never starts a Document
 //!    for catch-up of a document that is out of scope.
 //! 2. **A scoped-out document never publishes heads.** A Document that is out of scope issues no
-//!    publication and no frontier row, and the executor writes none for it.
+//!    publication and no heads row, and the executor writes none for it.
 //! 3. **A change of scope starts or stops the work.** A document that enters the scope and is
 //!    stale is caught up; one that leaves it is no longer, and what it had published is retracted.
 //!
@@ -69,7 +69,7 @@
 //!   parts, so it could be told which to maintain. Here the keyhive driver writes the memberships
 //!   in the transaction of the keyhive operation that changes them, from the Keyline, and what
 //!   peers are served is exactly that membership: a relay narrowing it would serve fewer documents
-//!   than its policy admits. What a scope can save there is only the frontier memberships, which
+//!   than its policy admits. What a scope can save there is only the heads memberships, which
 //!   follow the heads scope ([`write_parts`](crate::keyhive_driver)).
 
 use std::collections::BTreeSet;

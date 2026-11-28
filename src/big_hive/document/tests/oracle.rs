@@ -1,6 +1,6 @@
 //! The naive world the machine is checked against: for each document, every committed change
 //! with the revision it landed at and whether its key has arrived, the tree's revision, whether
-//! the document is readable, and the published frontier row. No indexes and no caches: what a
+//! the document is readable, and the published automerge_heads row. No indexes and no caches: what a
 //! reader may see is recomputed from the changes each time, by loading them into a fresh
 //! automerge document.
 //!
@@ -29,8 +29,8 @@ pub(crate) struct DocModel {
     pub changes: Vec<Stored>,
     pub tree_rev: Rev,
     pub readable: bool,
-    /// The published frontier row: its heads (sorted) and the revision they reflect.
-    pub frontier: Option<(Vec<ChangeHash>, Rev)>,
+    /// The published automerge_heads row: its heads (sorted) and the revision they reflect.
+    pub automerge_heads: Option<(Vec<ChangeHash>, Rev)>,
     /// The remote node's replica, which its next change builds on.
     remote: Automerge,
     remote_writes: u64,
@@ -40,7 +40,7 @@ pub(crate) struct DocModel {
 
 pub(crate) struct World {
     pub docs: Vec<DocModel>,
-    /// Whether a commit's frontier row is checked against the revision it expects. Off, it is
+    /// Whether a commit's automerge_heads row is checked against the revision it expects. Off, it is
     /// written whatever the tree held (a store without the compare-and-set).
     pub cas: bool,
     rev: Rev,
@@ -96,7 +96,7 @@ impl World {
                     changes: vec![],
                     tree_rev: 0,
                     readable: true,
-                    frontier: None,
+                    automerge_heads: None,
                     remote: Automerge::new().with_actor(ActorId::from(vec![0xb0, at as u8])),
                     remote_writes: 0,
                     epoch: 0,
@@ -257,9 +257,12 @@ impl World {
     }
 
     /// One transaction commits the changes of several documents at one revision, each with the
-    /// frontier row it carries (written only if the tree was at the revision the row expects).
+    /// automerge_heads row it carries (written only if the tree was at the revision the row expects).
     /// Answers what each document's commit reports.
-    pub fn commit(&mut self, batch: Vec<(usize, Vec<Change>, Option<FrontierRow>)>) -> Vec<Landed> {
+    pub fn commit(
+        &mut self,
+        batch: Vec<(usize, Vec<Change>, Option<AutomergeHeadsRow>)>,
+    ) -> Vec<Landed> {
         self.rev += 1;
         let rev = self.rev;
         let mut landed = vec![];
@@ -296,39 +299,42 @@ impl World {
             assert_eq!(
                 sorted(row.heads),
                 wanted,
-                "doc {doc}: a frontier row written at rev {rev} holds the heads of the tree at {rev}"
+                "doc {doc}: a automerge_heads row written at rev {rev} holds the heads of the tree at {rev}"
             );
-            self.write_frontier(doc, wanted, rev);
+            self.write_automerge_heads(doc, wanted, rev);
         }
         landed
     }
 
-    fn write_frontier(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev) {
+    fn write_automerge_heads(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev) {
         assert!(
-            rev >= self.frontier_rev(doc),
-            "doc {doc}: the frontier went back from {} to {rev}",
-            self.frontier_rev(doc)
+            rev >= self.automerge_heads_rev(doc),
+            "doc {doc}: the automerge_heads went back from {} to {rev}",
+            self.automerge_heads_rev(doc)
         );
-        self.docs[doc].frontier = Some((heads, rev));
+        self.docs[doc].automerge_heads = Some((heads, rev));
     }
 
-    /// The machine publishes a frontier row on its own.
+    /// The machine publishes a automerge_heads row on its own.
     pub fn publish(&mut self, doc: usize, heads: Vec<ChangeHash>, rev: Rev) {
         assert!(
             rev <= self.docs[doc].tree_rev,
-            "doc {doc}: a frontier at {rev} is ahead of the tree"
+            "doc {doc}: a automerge_heads at {rev} is ahead of the tree"
         );
         assert_eq!(
             sorted(heads),
             self.heads_at(doc, rev),
-            "doc {doc}: a frontier published at {rev} holds the heads of the tree at {rev}"
+            "doc {doc}: a automerge_heads published at {rev} holds the heads of the tree at {rev}"
         );
         let wanted = self.heads_at(doc, rev);
-        self.write_frontier(doc, wanted, rev);
+        self.write_automerge_heads(doc, wanted, rev);
     }
 
-    pub fn frontier_rev(&self, doc: usize) -> Rev {
-        self.docs[doc].frontier.as_ref().map_or(0, |(_, rev)| *rev)
+    pub fn automerge_heads_rev(&self, doc: usize) -> Rev {
+        self.docs[doc]
+            .automerge_heads
+            .as_ref()
+            .map_or(0, |(_, rev)| *rev)
     }
 
     /// What reading the document finds: the changes with keys, the revision, and what has none.
@@ -354,7 +360,7 @@ impl World {
                 .collect(),
             bundles: Vec::new(),
             rev: model.tree_rev,
-            frontier_rev: self.frontier_rev(doc),
+            automerge_heads_rev: self.automerge_heads_rev(doc),
             blocked: model
                 .changes
                 .iter()

@@ -141,8 +141,8 @@ impl<O> Document<O> {
             return;
         }
         self.known_rev = rev;
-        if let Frontier::Current = self.frontier {
-            self.frontier = Frontier::Stale;
+        if let HeadsPublication::Current = self.automerge_heads {
+            self.automerge_heads = HeadsPublication::Stale;
         }
         match &mut self.phase {
             Phase::Live(live) => match live.remote {
@@ -195,10 +195,10 @@ impl<O> Document<O> {
     }
 
     /// Whether the document is in the node's heads scope now ([`crate::scope`]). Out of it the
-    /// machine owes no frontier: it hydrates for nobody's heads, starts no publication and puts
-    /// no frontier row in a commit. A publication already out is not recalled (the executor
+    /// machine owes no automerge_heads: it hydrates for nobody's heads, starts no publication and puts
+    /// no automerge_heads row in a commit. A publication already out is not recalled (the executor
     /// refuses a row for a document out of the scope, and the Hub retracts what had landed). In
-    /// it again, a frontier that is behind is brought up to date as for any document.
+    /// it again, an automerge_heads that is behind is brought up to date as for any document.
     pub fn heads_moved(&mut self, publishes: bool) {
         if publishes && !self.publishes {
             // a publication the store refused while the document was out of the scope backed the
@@ -265,14 +265,14 @@ impl<O> Document<O> {
     pub fn apply(&mut self, plan: PlanId, landed: Landed) {
         let Writes::HeldForPlan {
             plan: held,
-            frontier,
+            automerge_heads,
             ..
         } = std::mem::replace(&mut self.writes, Writes::Idle)
         else {
             panic!("apply for plan {plan}, which holds no document");
         };
         assert_eq!(held, plan, "apply names the plan that holds the document");
-        self.land(frontier.map(|row| row.if_prior_rev), landed);
+        self.land(automerge_heads.map(|row| row.if_prior_rev), landed);
     }
 
     /// The plan did not commit: its change is thrown away with the live document, which is
@@ -328,13 +328,13 @@ impl<O> Document<O> {
                 let mut stuck = Stuck::default();
                 apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
                 self.known_rev = self.known_rev.max(found.rev);
-                self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
+                self.automerge_heads_rev = self.automerge_heads_rev.max(found.automerge_heads_rev);
                 // (a publication still out settles itself when it reports)
-                if !matches!(self.frontier, Frontier::Publishing { .. }) {
-                    self.frontier = if self.frontier_rev >= found.rev {
-                        Frontier::Current
+                if !matches!(self.automerge_heads, HeadsPublication::Publishing { .. }) {
+                    self.automerge_heads = if self.automerge_heads_rev >= found.rev {
+                        HeadsPublication::Current
                     } else {
-                        Frontier::Stale
+                        HeadsPublication::Stale
                     };
                 }
                 let mut live = Live {
@@ -403,10 +403,10 @@ impl<O> Document<O> {
                     Remote::UpToDate
                 };
                 let heads = live.doc.get_heads();
-                if matches!(self.frontier, Frontier::Current)
-                    && (heads != before || live.applied_rev > self.frontier_rev)
+                if matches!(self.automerge_heads, HeadsPublication::Current)
+                    && (heads != before || live.applied_rev > self.automerge_heads_rev)
                 {
-                    self.frontier = Frontier::Stale;
+                    self.automerge_heads = HeadsPublication::Stale;
                 }
                 // While a write is in flight the heads include its uncommitted change, so
                 // nobody is told; the write's end (or the hydration after its failure) tells.
@@ -466,7 +466,7 @@ impl<O> Document<O> {
             call,
             plan: Plan {
                 batch: enc.clone(),
-                frontier: built.frontier.clone(),
+                automerge_heads: built.automerge_heads.clone(),
                 if_epoch: Some(enc.epoch),
             },
         });
@@ -501,7 +501,10 @@ impl<O> Document<O> {
                     token,
                     applied: true,
                 });
-                self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
+                self.land(
+                    built.automerge_heads.as_ref().map(|row| row.if_prior_rev),
+                    landed,
+                );
                 // the change is committed before the caller hears of it (law 3)
                 self.end_write(ticket, built, Ok(()));
             }
@@ -534,7 +537,10 @@ impl<O> Document<O> {
                 },
                 _ => unreachable!("a write holds a live document"),
             };
-            self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
+            self.land(
+                built.automerge_heads.as_ref().map(|row| row.if_prior_rev),
+                landed,
+            );
             self.end_write(ticket, built, Ok(()));
             return;
         }
@@ -565,11 +571,11 @@ impl<O> Document<O> {
     }
 
     pub fn published(&mut self, call: CallId, outcome: Outcome<()>) {
-        let Frontier::Publishing {
+        let HeadsPublication::Publishing {
             call: c,
             rev,
             heads,
-        } = &self.frontier
+        } = &self.automerge_heads
         else {
             return;
         };
@@ -580,24 +586,24 @@ impl<O> Document<O> {
         match outcome {
             Outcome::Done(()) => {
                 self.retry.failures = 0;
-                self.frontier_rev = rev;
+                self.automerge_heads_rev = rev;
                 // What was published is current only if the document is still exactly that: a
                 // write may have started, or remote content been applied, since it was issued.
                 let unchanged = matches!(
                     &self.phase,
                     Phase::Live(live) if live.applied_rev == rev && live.doc.get_heads() == heads
                 );
-                self.frontier = if unchanged {
-                    Frontier::Current
+                self.automerge_heads = if unchanged {
+                    HeadsPublication::Current
                 } else {
-                    Frontier::Stale
+                    HeadsPublication::Stale
                 };
             }
             Outcome::Failed => {
-                self.frontier = Frontier::Stale;
+                self.automerge_heads = HeadsPublication::Stale;
                 self.failed();
             }
-            Outcome::Cancelled => self.frontier = Frontier::Stale,
+            Outcome::Cancelled => self.automerge_heads = HeadsPublication::Stale,
             Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
@@ -606,7 +612,7 @@ impl<O> Document<O> {
     // ── shared transitions ──────────────────────────────────────────────────────────────────
 
     /// The change in the live document is now committed. `row` is the `if_prior_rev` of the
-    /// frontier row the commit carried, if it carried one: the store wrote it exactly if the
+    /// automerge_heads row the commit carried, if it carried one: the store wrote it exactly if the
     /// tree was at that revision before the batch.
     fn land(&mut self, row: Option<Rev>, landed: Landed) {
         let Phase::Live(live) = &mut self.phase else {
@@ -614,7 +620,7 @@ impl<O> Document<O> {
         };
         let wrote = row == Some(landed.prior_rev);
         #[cfg(test)]
-        let wrote = if self.plant == Some(Plant::FrontierByCurrentRev) {
+        let wrote = if self.plant == Some(Plant::AutomergeHeadsByCurrentRev) {
             row.is_some() && landed.prior_rev == live.applied_rev
         } else {
             wrote
@@ -632,14 +638,14 @@ impl<O> Document<O> {
         }
         settle(live, self.known_rev);
         if wrote {
-            self.frontier_rev = landed.rev;
-            self.frontier = if live.applied_rev == landed.rev {
-                Frontier::Current
+            self.automerge_heads_rev = landed.rev;
+            self.automerge_heads = if live.applied_rev == landed.rev {
+                HeadsPublication::Current
             } else {
-                Frontier::Stale
+                HeadsPublication::Stale
             };
-        } else if matches!(self.frontier, Frontier::Current) {
-            self.frontier = Frontier::Stale;
+        } else if matches!(self.automerge_heads, HeadsPublication::Current) {
+            self.automerge_heads = HeadsPublication::Stale;
         }
         let heads = live.doc.get_heads();
         self.told.clone_from(&heads);

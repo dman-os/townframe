@@ -1,7 +1,7 @@
 //! The simulation of the Hub together with the real Document machines, the real Write
 //! coordinator, and the `Interest` and `Sessions` machines the Hub holds, in one deterministic
 //! test. A fake world (the oracle of the Document simulation: committed changes with their
-//! revisions, key arrivals, readability and frontier rows), a fake driver and a fake keyhive
+//! revisions, key arrivals, readability and automerge_heads rows), a fake driver and a fake keyhive
 //! boundary answer everything else.
 //!
 //! # What is modelled
@@ -15,7 +15,7 @@
 //! - **The world.** Plans through the coordinator and remote writes commit changes at revisions
 //!   of one sequence; keys arrive later or never; documents turn unreadable and readable. The
 //!   change feed is the log of tree bumps, and an op delivers its next row (as its latest
-//!   revision, with the frontier and readability read at delivery). Keyhive epoch moves are mail
+//!   revision, with the automerge_heads and readability read at delivery). Keyhive epoch moves are mail
 //!   delivered in any order.
 //! - **Sessions.** A fake Keyline says who stands where (peers and our principals, as in the
 //!   `big_automata::sessions` simulation); dials succeed or fail; sessions are lost; remotes
@@ -39,7 +39,7 @@
 //! session whose peer and principal stand (law 11); a machine starts under the document's base
 //! actor until an undecided commit gives the document another, which is new (law 12).
 //!
-//! After a quiet drain: every readable document whose content is keyed has its frontier at the
+//! After a quiet drain: every readable document whose content is keyed has its automerge_heads at the
 //! tree, nothing is queued or running, no machine runs, every waiter is resolved. Every case
 //! then restarts and drains again.
 //!
@@ -504,7 +504,7 @@ impl Sim {
                 readable: model.readable,
                 heads: true,
                 known_rev: model.tree_rev,
-                frontier_rev: self.world.frontier_rev(doc),
+                automerge_heads_rev: self.world.automerge_heads_rev(doc),
             },
         );
         self.machines.insert(
@@ -632,7 +632,7 @@ impl Sim {
         match command {
             C::Hydrate { call } => self.fly(doc, call, Ask::Hydrate),
             C::Decrypt { call, .. } => self.fly(doc, call, Ask::Decrypt),
-            C::PublishFrontier { call, heads, rev } => {
+            C::PublishAutomergeHeads { call, heads, rev } => {
                 self.fly(doc, call, Ask::Publish { heads, rev });
             }
             C::NewActor { call } => {
@@ -855,7 +855,7 @@ impl Sim {
                                 .iter()
                                 .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
                                 .collect();
-                            (row.doc as usize, changes, row.frontier.clone())
+                            (row.doc as usize, changes, row.automerge_heads.clone())
                         })
                         .collect();
                     let landed: Vec<Landed> = self.world.commit(batch);
@@ -942,7 +942,7 @@ impl Sim {
         let mut rows: BTreeMap<usize, Rev> = BTreeMap::new();
         for doc in 0..DOCS {
             let tree = self.world.tree_rev(doc);
-            let stale = self.world.docs[doc].readable && self.world.frontier_rev(doc) < tree;
+            let stale = self.world.docs[doc].readable && self.world.automerge_heads_rev(doc) < tree;
             if tree > self.saved_cursor || stale {
                 rows.insert(doc, tree);
             }

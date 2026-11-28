@@ -1,4 +1,4 @@
-//! A document's own writes through its driver: the commit, the frontier, a reader, and what a
+//! A document's own writes through its driver: the commit, the automerge_heads, a reader, and what a
 //! failed or stale commit leaves behind.
 
 use automerge::Change;
@@ -9,7 +9,7 @@ use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
 use crate::e2e::author_chain;
-use crate::executor::frontier_part;
+use crate::executor::automerge_heads_part;
 use crate::hub::Notice;
 use crate::translate;
 
@@ -24,7 +24,7 @@ async fn remote_commit<C: Cipher + 'static>(world: &World<C>, doc: u8, change: &
 }
 
 #[test]
-fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
+fn a_write_lands_as_a_signed_commit_with_its_automerge_heads_and_a_reader_sees_it() {
     local(async {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
@@ -36,7 +36,7 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .expect("the write commits");
         assert_eq!(out.as_deref(), Some("v"));
 
-        // one commit, signed by the node, whose id is the change's hash (which its frontier
+        // one commit, signed by the node, whose id is the change's hash (which its automerge_heads
         // names)
         let commits = world.commits(0).await;
         assert_eq!(commits.len(), 1);
@@ -51,14 +51,17 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             "the first commit has no parents"
         );
 
-        // its frontier is published at the tree's revision, in the frontier scope of the group
-        let (heads, rev, parts) = world.frontier(0).await.expect("the frontier is published");
+        // its automerge_heads is published at the tree's revision, in the automerge_heads scope of the group
+        let (heads, rev, parts) = world
+            .automerge_heads(0)
+            .await
+            .expect("the automerge_heads is published");
         assert_eq!(
             heads,
             vec![automerge::ChangeHash(*commit.payload().head().as_bytes())]
         );
         assert_eq!(rev, world.tree_rev(0).await);
-        assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
+        assert_eq!(parts, BTreeSet::from([automerge_heads_part(&group())]));
 
         // the encryption was settled as applied, and the writer reads its own write
         let settled: Vec<_> = world
@@ -163,9 +166,9 @@ fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
         );
         // the machine already held its own write: the decryption opened the one new commit
         assert_eq!(*world.cipher.opened.lock().unwrap(), [(0, 1)]);
-        // and the frontier was published at the tree's revision, with both concurrent heads
-        let (heads, frontier_rev, _) = world.frontier(0).await.unwrap();
-        assert_eq!(frontier_rev, rev);
+        // and the automerge_heads was published at the tree's revision, with both concurrent heads
+        let (heads, automerge_heads_rev, _) = world.automerge_heads(0).await.unwrap();
+        assert_eq!(automerge_heads_rev, rev);
         assert_eq!(heads.len(), 2);
 
         doc.close(handle);
@@ -279,7 +282,7 @@ fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
         let refused = doc.write(handle, put("k", "v")).await;
         assert_eq!(refused, Err(Rejected::Failed));
         assert!(world.commits(0).await.is_empty());
-        assert!(world.frontier(0).await.is_none());
+        assert!(world.automerge_heads(0).await.is_none());
 
         // the live document held the change; it was thrown away and read again from storage
         assert_eq!(value(doc.read(handle, get("k")).await), None);
@@ -397,8 +400,8 @@ fn a_stale_epoch_encrypts_again_and_commits_once() {
 }
 
 #[test]
-fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
-    use crate::document::FrontierRow;
+fn a_automerge_heads_joins_the_parts_its_document_is_in_when_the_commit_runs() {
+    use crate::document::AutomergeHeadsRow;
     use crate::executor::CommitPlan;
     use crate::executor::PartRows;
     use crate::executor::suite::doc_obj;
@@ -433,7 +436,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             .plan(vec![Write {
                 doc: did,
                 changes: Some((encrypted.clone(), extras)),
-                frontier: Some(FrontierRow {
+                automerge_heads: Some(AutomergeHeadsRow {
                     heads: vec![change.hash()],
                     if_prior_rev: 0,
                 }),
@@ -463,11 +466,14 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         );
         world.cipher.settle(encrypted.token, true);
 
-        let (_, _, parts) = world.frontier(0).await.expect("the frontier is published");
+        let (_, _, parts) = world
+            .automerge_heads(0)
+            .await
+            .expect("the automerge_heads is published");
         assert_eq!(
             parts,
-            BTreeSet::from([frontier_part(&extra_part())]),
-            "the frontier follows the document's parts as of its own transaction, in the frontier scope"
+            BTreeSet::from([automerge_heads_part(&extra_part())]),
+            "the automerge_heads follows the document's parts as of its own transaction, in the automerge_heads scope"
         );
         world.finish().await;
     });

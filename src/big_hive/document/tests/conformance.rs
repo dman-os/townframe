@@ -219,7 +219,7 @@ struct Rig {
     unsettled: BTreeSet<u64>,
     next_actor: u8,
     // The world: the tree (the committed changes in order, a change's revision being its index
-    // plus one), the keys, the published frontier revision, the epoch and the Hub's view of it.
+    // plus one), the keys, the published automerge_heads revision, the epoch and the Hub's view of it.
     tree: Vec<Vec<usize>>,
     keys: BTreeSet<usize>,
     wfrev: Rev,
@@ -263,7 +263,7 @@ impl Rig {
                 readable: true,
                 heads: true,
                 known_rev: 0,
-                frontier_rev: 0,
+                automerge_heads_rev: 0,
             },
         );
         let mut rig = Self {
@@ -382,10 +382,10 @@ impl Rig {
                 ('l', rm, live.applied_rev, missing)
             }
         };
-        let (fr, pub_text) = match &self.m.frontier {
-            Frontier::Current => ('c', String::new()),
-            Frontier::Stale => ('s', String::new()),
-            Frontier::Publishing { rev, heads, .. } => {
+        let (fr, pub_text) = match &self.m.automerge_heads {
+            HeadsPublication::Current => ('c', String::new()),
+            HeadsPublication::Stale => ('s', String::new()),
+            HeadsPublication::Publishing { rev, heads, .. } => {
                 ('p', format!("[{rev}:{}]", ids_text(&self.closure(heads))))
             }
         };
@@ -454,7 +454,7 @@ impl Rig {
              |T{} k{} w{} e{}/{} s{}/{} H{}/{} d{} n{} m{} q{}",
             ids_text(&self.live_ids()),
             self.m.known_rev,
-            self.m.frontier_rev,
+            self.m.automerge_heads_rev,
             ids_text(&missing),
             flag(!self.m.reads.is_empty()),
             flag(!self.m.handles.is_empty()),
@@ -490,7 +490,7 @@ impl Rig {
             "[{ticket}.{}.{}.{}.{attempts}]",
             seq_text(&ids),
             built
-                .frontier
+                .automerge_heads
                 .as_ref()
                 .map_or(-1, |row| row.if_prior_rev as i64),
             if built.out.is_none() { 'i' } else { 'w' },
@@ -578,7 +578,7 @@ impl Rig {
                 events.push(json!({"kind": "com", "res": "failLanded"}));
             }
         }
-        if matches!(self.m.frontier, Frontier::Publishing { .. }) {
+        if matches!(self.m.automerge_heads, HeadsPublication::Publishing { .. }) {
             events.extend(answers("pub", &["done", "fail"]));
         }
         if !self.m.stopping.is_empty() {
@@ -635,7 +635,7 @@ impl Rig {
             changes,
             bundles: vec![],
             rev: self.tree.len() as Rev,
-            frontier_rev: self.wfrev,
+            automerge_heads_rev: self.wfrev,
             blocked,
             withheld: false,
         }
@@ -695,9 +695,9 @@ impl Rig {
                     // the whole batch is one revision of the tree, or none is (law 14)
                     self.tree.push(ids);
                     let rev = self.tree.len() as Rev;
-                    // the store writes the frontier row only if the tree was where it expected
+                    // the store writes the automerge_heads row only if the tree was where it expected
                     if plan
-                        .frontier
+                        .automerge_heads
                         .as_ref()
                         .is_some_and(|row| row.if_prior_rev == prior)
                     {
@@ -912,7 +912,7 @@ impl Rig {
                 let value = json!({
                     "kind": "Commit",
                     "set": ids,
-                    "b": plan.frontier.as_ref().map_or(-1, |row| row.if_prior_rev as i64),
+                    "b": plan.automerge_heads.as_ref().map_or(-1, |row| row.if_prior_rev as i64),
                     "c": plan.if_epoch.unwrap(),
                 });
                 self.committing = Some((call, ids, plan));
@@ -948,7 +948,7 @@ impl Rig {
                 "s": match origin { Origin::Local => "local", Origin::Remote => "remote" },
                 "set": self.closure(&heads),
             }),
-            Command::PublishFrontier { call, heads, rev } => {
+            Command::PublishAutomergeHeads { call, heads, rev } => {
                 let value = json!({"kind": "Publish", "a": rev, "set": self.closure(&heads)});
                 self.publishing = Some((call, heads, rev));
                 value

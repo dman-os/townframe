@@ -9,25 +9,25 @@ use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead as _;
 use keyhive_core::principal::document::id::DocumentId;
 
-use super::hub_keyhive::TestEmbedder;
-use super::nodes::Acting;
-use super::nodes::Node;
-use super::nodes::until;
 use crate::Config;
 use crate::GroupScope;
-use crate::executor::Frontier;
+use crate::e2e::hub_keyhive::TestEmbedder;
+use crate::e2e::nodes::Acting;
+use crate::e2e::nodes::Node;
+use crate::e2e::nodes::until;
+use crate::executor::AutomergeHeads;
 
 /// The heads the hive has published for `doc`, if any.
-async fn published(hive: &Acting, doc: DocumentId) -> Option<Frontier> {
-    let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+async fn published(hive: &Acting, doc: DocumentId) -> Option<AutomergeHeads> {
+    let heads_obj = ObjKey::new(&[b"automerge-heads/".as_slice(), &doc.to_bytes()].concat());
     let state = hive
-        .frontier_part_store()
-        .obj_states(&[frontier])
+        .automerge_heads_store()
+        .obj_states(&[heads_obj])
         .await
         .unwrap()
         .remove(0)?;
     let (payload, _) = state.content?;
-    Some(Frontier::from_payload(&payload))
+    Some(AutomergeHeads::from_payload(&payload))
 }
 
 /// The group parts the document's tree object is a member of.
@@ -35,7 +35,7 @@ async fn parts_of(
     hive: &Acting,
     doc: DocumentId,
 ) -> std::collections::BTreeSet<big_automata::PartKey> {
-    hive.frontier_part_store()
+    hive.automerge_heads_store()
         .obj_states(&[ObjKey::new(&doc.to_bytes())])
         .await
         .unwrap()
@@ -78,7 +78,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     }
 
     // out of the scope: the write published nothing, and once the document is evicted nothing
-    // starts it again to catch it up, though its tree is ahead of its (absent) frontier
+    // starts it again to catch it up, though its tree is ahead of its (absent) automerge heads
     hive.until_evicted().await;
     assert_eq!(published(&hive, doc).await, None);
     assert_eq!(hive.documents_running(), 0);

@@ -188,11 +188,11 @@ impl Backend for LocalForm {
         }
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+    async fn automerge_heads_revs(&self, docs: &[DocId]) -> Vec<Rev> {
         let turn = self.0.turn.lock().unwrap().clone();
         match turn {
-            Some((turn, _)) => turn.take(self.0.frontier_revs(docs)).await,
-            None => self.0.frontier_revs(docs).await,
+            Some((turn, _)) => turn.take(self.0.automerge_heads_revs(docs)).await,
+            None => self.0.automerge_heads_revs(docs).await,
         }
     }
 
@@ -241,7 +241,7 @@ impl Spawn<Local> for LocalSpawn {
     }
 }
 
-/// The document's own object joins the group its frontier is published in.
+/// The document's own object joins the group its automerge_heads is published in.
 async fn enroll(rig: &Rig<Database>, doc: u8) {
     let mut join = plan(vec![]).await;
     join.parts.add = vec![(doc_obj(doc), group())];
@@ -425,7 +425,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
         }
     }
 
-    /// The document's own object joins the group its frontier is published in, as the hub's
+    /// The document's own object joins the group its automerge_heads is published in, as the hub's
     /// directory would have it before anything starts.
     pub(crate) async fn enroll(&self, doc: u8) {
         enroll(&self.rig, doc).await;
@@ -450,12 +450,12 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
         self.rig.feed().await[&tree(doc)]
     }
 
-    /// The revision the document's published frontier reflects, if it published one.
-    pub(super) async fn frontier_rev(&self, doc: u8) -> Option<Rev> {
+    /// The revision the document's published automerge_heads reflects, if it published one.
+    pub(super) async fn automerge_heads_rev(&self, doc: u8) -> Option<Rev> {
         self.rig
-            .frontier(doc)
+            .automerge_heads(doc)
             .await
-            .map(|(frontier, _)| frontier.rev)
+            .map(|(automerge_heads, _)| automerge_heads.rev)
     }
 
     /// Wait, in small steps of real time, for `condition` to hold.
@@ -629,7 +629,7 @@ fn the_cursor_is_saved_only_past_settled_rows() {
         world.cursor_at(rev).await;
         assert_eq!(world.backend.load_cursor().await, rev);
         assert_eq!(
-            world.frontier_rev(0).await,
+            world.automerge_heads_rev(0).await,
             Some(rev),
             "the document caught up first"
         );
@@ -651,9 +651,9 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
         remote_put(&world, 3, "k", "three").await;
         let (rev_two, rev_three) = (world.tree_rev_of(2).await, world.tree_rev_of(3).await);
         world.cursor_at(rev_three).await;
-        assert_eq!(world.frontier_rev(3).await, Some(rev_three));
+        assert_eq!(world.automerge_heads_rev(3).await, Some(rev_three));
         assert_eq!(
-            world.frontier_rev(2).await,
+            world.automerge_heads_rev(2).await,
             None,
             "no key, nothing published"
         );
@@ -663,7 +663,7 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
         assert_eq!(world.backend.load_cursor().await, rev_three);
         // the startup query finds the parked document; the settled one is not asked about
         world
-            .until(async || world.frontier_rev(2).await == Some(rev_two))
+            .until(async || world.automerge_heads_rev(2).await == Some(rev_two))
             .await;
         let asked: BTreeSet<DocId> = world
             .catalog
@@ -684,7 +684,7 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
         remote_put(&world, 3, "k2", "later").await;
         let rev_later = world.tree_rev_of(3).await;
         world
-            .until(async || world.frontier_rev(3).await == Some(rev_later))
+            .until(async || world.automerge_heads_rev(3).await == Some(rev_later))
             .await;
         world.cursor_at(rev_later).await;
         world.finish().await;
@@ -806,7 +806,7 @@ fn catch_up_is_bounded_by_the_config() {
         for doc in 0..DOCS {
             let rev = world.tree_rev_of(doc).await;
             world
-                .until(async || world.frontier_rev(doc).await == Some(rev))
+                .until(async || world.automerge_heads_rev(doc).await == Some(rev))
                 .await;
         }
         let most = world.backend.most_reading.load(Ordering::SeqCst);
@@ -861,7 +861,7 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
 
 /// The wait of `sync_doc_with_peer` (D-2 of the waiters design): after a pull stored content the
 /// Document has not applied, `settled` answers `Applied` only once the Document applied it and
-/// published its frontier through the tree revision it was registered behind, and answers
+/// published its automerge_heads through the tree revision it was registered behind, and answers
 /// `Stored` for a document this node cannot read. (Missed before: nothing could wait for the
 /// Hub's catch-up; `ready` is only a poll for `Applied`.)
 #[test]
@@ -876,8 +876,11 @@ fn a_settled_wait_answers_applied_after_the_document_applied_and_stored_when_it_
         let tree = world.tree_rev_of(0).await;
         assert_eq!(world.hub.settled(0).await, Ok(Settled::Applied));
         assert!(
-            world.frontier_rev(0).await.is_some_and(|rev| rev >= tree),
-            "applied means the frontier reached the tree the wait was registered behind"
+            world
+                .automerge_heads_rev(0)
+                .await
+                .is_some_and(|rev| rev >= tree),
+            "applied means the automerge_heads reached the tree the wait was registered behind"
         );
 
         // a document that is already caught up is applied at once
@@ -1122,7 +1125,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
     }
     for doc in 0..4 {
         assert!(
-            rig.frontier(doc).await.is_some(),
+            rig.automerge_heads(doc).await.is_some(),
             "document {doc} published"
         );
     }

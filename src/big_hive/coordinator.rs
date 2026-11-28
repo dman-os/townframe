@@ -47,14 +47,14 @@
 //!    around it have a known size.)
 //! 2. **Prepare.** [`Command::Prepare`] goes to each Document, with the work. The Document runs
 //!    it on its live document, answers with the change (its bytes and, for a boundary change, its
-//!    fragment's bundle) and the frontier row the commit
+//!    fragment's bundle) and the automerge_heads row the commit
 //!    must carry, and holds itself until it is told the plan's fate. A Document that cannot
 //!    prepare (it is parked on keys that have not arrived, or the node may not read it) refuses.
 //! 3. **Encrypt.** [`Command::PrepareEncrypt`] goes to the Keyhive boundary for each document that
 //!    changed. Encrypting changes no memory, and a prepared encryption that is not committed must
 //!    be dropped: [`Command::SettleEncrypt`] says which.
 //! 4. **Commit.** One [`Command::Commit`] carries the whole plan: for each document its encrypted
-//!    change and its frontier row (with `if_prior_rev`). The driver runs it as one transaction,
+//!    change and its automerge_heads row (with `if_prior_rev`). The driver runs it as one transaction,
 //!    so the plan's rows land together or not at all, and answers with what each document's tree
 //!    reported ([`Landed`]).
 //! 5. **Release.** On a commit, each changed document gets [`Command::Apply`] with its `Landed`;
@@ -122,11 +122,11 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
+use crate::document::AutomergeHeadsRow;
 use crate::document::CallId;
 use crate::document::Draft;
 use crate::document::EncryptedBatch;
 use crate::document::Epoch;
-use crate::document::FrontierRow;
 use crate::document::Landed;
 use crate::document::Outcome;
 use crate::document::PlanId;
@@ -200,7 +200,7 @@ pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
 pub struct DocRows {
     pub doc: DocId,
     pub batch: EncryptedBatch,
-    pub frontier: Option<FrontierRow>,
+    pub automerge_heads: Option<AutomergeHeadsRow>,
     /// The store refuses the commit if this document's epoch is no longer this. Only the
     /// plan's own documents are checked.
     pub if_epoch: Option<Epoch>,
@@ -255,7 +255,7 @@ struct Queued<O> {
 struct Prepared<O> {
     /// The document's changes with their fragments, in order; empty if it changed nothing.
     changes: Vec<Draft>,
-    frontier: Option<FrontierRow>,
+    automerge_heads: Option<AutomergeHeadsRow>,
     out: Option<O>,
 }
 
@@ -382,7 +382,7 @@ impl<O> Coordinator<O> {
                     doc,
                     Prepared {
                         changes: answer.changes,
-                        frontier: answer.frontier,
+                        automerge_heads: answer.automerge_heads,
                         out: answer.out,
                     },
                 );
@@ -686,7 +686,7 @@ impl<O> Coordinator<O> {
                 Some(DocRows {
                     doc: *doc,
                     batch: encrypted.get(doc)?.clone(),
-                    frontier: prepared[doc].frontier.clone(),
+                    automerge_heads: prepared[doc].automerge_heads.clone(),
                     if_epoch: Some(encrypted[doc].epoch),
                 })
             })

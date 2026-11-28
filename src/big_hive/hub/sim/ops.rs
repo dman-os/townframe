@@ -325,7 +325,7 @@ impl Sim {
             self.hub.feed(FeedRow {
                 doc: doc as u64,
                 rev,
-                frontier_rev: self.world.frontier_rev(doc),
+                automerge_heads_rev: self.world.automerge_heads_rev(doc),
                 readable,
                 heads: true,
             });
@@ -350,20 +350,24 @@ impl Sim {
         let doc = self.epoch_mail.remove(pick % self.epoch_mail.len());
         let readable = self.world.docs[doc].readable;
         let tree_rev = self.world.tree_rev(doc);
-        let frontier_rev = self.world.frontier_rev(doc);
+        let automerge_heads_rev = self.world.automerge_heads_rev(doc);
         let before = self.hub.doc(doc as u64).catch;
         self.hub.epoch_moved(EpochMove {
             doc: doc as u64,
             readable,
             heads: true,
             tree_rev,
-            frontier_rev,
+            automerge_heads_rev,
         });
         let seen = self.delivered_tree.entry(doc).or_default();
         *seen = (*seen).max(tree_rev);
         self.told_readable.insert(doc, readable);
         // law 4: the epoch move of a parked document that is now readable and stale wakes it
-        if before == Some(Catch::Parked) && readable && frontier_rev < tree_rev && !self.draining {
+        if before == Some(Catch::Parked)
+            && readable
+            && automerge_heads_rev < tree_rev
+            && !self.draining
+        {
             assert_ne!(
                 self.hub.doc(doc as u64).catch,
                 Some(Catch::Parked),

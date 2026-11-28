@@ -27,7 +27,7 @@ pub enum Availability {
 /// [`HubHandle::settled`]: super::driver::HubHandle::settled
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settled {
-    /// The Document applied the content and published its frontier: nothing is owed to it.
+    /// The Document applied the content and published its automerge_heads: nothing is owed to it.
     Applied,
     /// The content is stored, and this replica cannot read the document (a relay, or a grant
     /// that has not arrived: the Hub applies it when it flips readable).

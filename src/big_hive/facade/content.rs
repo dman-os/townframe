@@ -16,8 +16,8 @@
 //!   group part per principal, holding the tree object (payload: the sedimentree heads) of every
 //!   document it serves that principal, which any node holding the ciphertext publishes, a
 //!   relay included (the keyhive driver writes the membership, and the principal's access to the
-//!   part, in the transaction that changes keyhive's membership). The part carries no frontier:
-//!   a frontier is in the frontier scope's parts, which nobody is granted, so the replay never
+//!   part, in the transaction that changes keyhive's membership). The part carries no automerge_heads:
+//!   a automerge_heads is in the automerge_heads scope's parts, which nobody is granted, so the replay never
 //!   names one.
 //!
 //! The same driver fetches what it replays: a replayed tree object is a fetch of that document's

@@ -63,8 +63,10 @@ pub(crate) fn kek() -> Kek {
 pub(crate) fn partitions() -> Partitions {
     Partitions {
         object: |doc| ObjKey::new(&doc.to_bytes()),
-        frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
-        frontier_part: crate::executor::frontier_part,
+        automerge_heads: |doc| {
+            ObjKey::new(&[b"automerge-heads/".as_slice(), &doc.to_bytes()].concat())
+        },
+        automerge_heads_part: crate::executor::automerge_heads_part,
         part: |who| PartKey::new(&who.to_bytes()),
         peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }

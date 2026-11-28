@@ -3,7 +3,7 @@
 //! the Keyhive boundary ([`World::real`], the default) or, for a test that needs a fault real
 //! keyhive cannot produce on demand, the [`FakeCipher`] (a comment on the test names the fault).
 //! The machines' own laws are tested in their modules; what is tested here is what the drivers
-//! add: translation into signed commits and frontier rows, one transaction for a plan, the
+//! add: translation into signed commits and automerge_heads rows, one transaction for a plan, the
 //! failure paths (a commit that fails, a stale epoch, a cancelled call) and the driver laws.
 //!
 //! # The harness
@@ -28,7 +28,6 @@ mod content;
 mod costs;
 mod ephemeral;
 mod fragments;
-mod heads_scope;
 pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
@@ -105,6 +104,7 @@ use crate::executor::KeyhiveRows;
 use crate::executor::Trap;
 use crate::executor::Verdict;
 use crate::executor::suite::Rig;
+use crate::executor::suite::automerge_heads_obj;
 use crate::executor::suite::cgka_chain;
 use crate::executor::suite::committed;
 use crate::executor::suite::content_key;
@@ -112,7 +112,6 @@ use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
 use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
-use crate::executor::suite::frontier_obj;
 use crate::executor::suite::group;
 use crate::executor::suite::plan;
 use crate::executor::suite::tree;
@@ -213,7 +212,7 @@ impl Directory for TestDirectory {
                 .get(&doc)
                 .copied()
                 .unwrap_or_else(|| doc_key(doc)),
-            frontier: frontier_obj(doc),
+            automerge_heads: automerge_heads_obj(doc),
             object: doc_obj(doc),
         }
     }
@@ -308,7 +307,7 @@ impl Faulty {
         (backend, faults)
     }
 
-    /// From now on the Hub's feed reads and its frontier reads share one turn, which a feed read
+    /// From now on the Hub's feed reads and its automerge_heads reads share one turn, which a feed read
     /// holds until the returned sender opens the gate (and, with the gate open, across the polls
     /// it takes to finish): the fixture of law 9 of the driver skeleton.
     pub(crate) fn one_turn(
@@ -359,8 +358,8 @@ impl Backend for Faulty {
         self.inner.trees()
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
-        self.inner.frontier_revs(docs).await
+    async fn automerge_heads_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+        self.inner.automerge_heads_revs(docs).await
     }
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
@@ -1085,12 +1084,12 @@ impl<C: Cipher + 'static> World<C> {
             .get(&tree(doc))
             .copied()
             .unwrap_or_default();
-        let frontier_rev = self
+        let automerge_heads_rev = self
             .rig
-            .frontier(doc)
+            .automerge_heads(doc)
             .await
-            .map_or(0, |(frontier, _)| frontier.rev);
-        // the document's own object is in the group, which its frontier joins
+            .map_or(0, |(automerge_heads, _)| automerge_heads.rev);
+        // the document's own object is in the group, which its automerge_heads joins
         let mut join = plan(vec![]).await;
         join.parts.add = vec![(doc_obj(doc), group())];
         committed(self.rig.exec.execute(join).await.unwrap());
@@ -1115,7 +1114,7 @@ impl<C: Cipher + 'static> World<C> {
                 readable: true,
                 heads: true,
                 known_rev,
-                frontier_rev,
+                automerge_heads_rev,
             },
             Arc::clone(&self.backend),
             Arc::clone(&self.cipher),
@@ -1133,7 +1132,7 @@ impl<C: Cipher + 'static> World<C> {
     }
 
     /// Stop the document's loop the way the Hub does, once nothing holds it, and wait for it to
-    /// end. A machine that is not evictable yet (a frontier is being published, content is being
+    /// end. A machine that is not evictable yet (an automerge_heads is being published, content is being
     /// caught up) refuses, and is asked again, as the Hub asks again on the refusal's status.
     pub(crate) async fn stop(&mut self, doc: u8, handle: DocumentHandle<Out>) {
         let mut ended = self
@@ -1300,8 +1299,8 @@ impl<C: Cipher + 'static> World<C> {
         );
     }
 
-    /// The published frontier of `doc`: its heads, the revision it reflects and its parts.
-    pub(crate) async fn frontier(
+    /// The published automerge_heads of `doc`: its heads, the revision it reflects and its parts.
+    pub(crate) async fn automerge_heads(
         &self,
         doc: u8,
     ) -> Option<(
@@ -1310,9 +1309,9 @@ impl<C: Cipher + 'static> World<C> {
         BTreeSet<big_automata::PartKey>,
     )> {
         self.rig
-            .frontier(doc)
+            .automerge_heads(doc)
             .await
-            .map(|(frontier, parts)| (frontier.heads, frontier.rev, parts))
+            .map(|(automerge_heads, parts)| (automerge_heads.heads, automerge_heads.rev, parts))
     }
 
     /// Wind the loops down and check that every loop ended without a panic and that no storage

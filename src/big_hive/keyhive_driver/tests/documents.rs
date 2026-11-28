@@ -281,7 +281,7 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
             },
             Box::new(extras),
         )),
-        frontier: None,
+        automerge_heads: None,
         if_epoch: None,
     }
 }

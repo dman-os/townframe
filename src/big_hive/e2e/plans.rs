@@ -6,7 +6,7 @@ use super::*;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
 use crate::document::Work;
-use crate::executor::frontier_part;
+use crate::executor::automerge_heads_part;
 use crate::executor::suite::dump;
 
 fn put_in(key: &'static str, val: &'static str) -> Work<Out> {
@@ -48,10 +48,10 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
                 .try_verify()
                 .expect("the signature verifies");
             assert_eq!(commits[0].issuer(), World::signer_key());
-            let (heads, frontier_rev, parts) = world.frontier(doc).await.unwrap();
+            let (heads, automerge_heads_rev, parts) = world.automerge_heads(doc).await.unwrap();
             assert_eq!(heads.len(), 1);
-            assert_eq!(frontier_rev, rev0);
-            assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
+            assert_eq!(automerge_heads_rev, rev0);
+            assert_eq!(parts, BTreeSet::from([automerge_heads_part(&group())]));
         }
 
         // each document applied its change

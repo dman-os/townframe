@@ -18,7 +18,7 @@
 //!
 //! | Command | Execution |
 //! |---|---|
-//! | `StartDocument` | read the document's tree revision, frontier revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`], boxed in the backend's future form |
+//! | `StartDocument` | read the document's tree revision, automerge_heads revision and readability from storage, build its `Start`, start the Document loop ([`DocumentHandle::start`]), register it, and hand the loop to the embedder's [`Spawn`], boxed in the backend's future form |
 //! | `StopDocument` | send the Document its `Stop` input; it answers `Stopped` or `StopRefused` itself, through its reports |
 //! | `ToDocument` | send the input to the Document the [`Registry`] holds, checking that its generation is the one the Hub means |
 //! | `SaveCursor` | [`Backend::save_cursor`] |
@@ -45,7 +45,7 @@
 //! there is never more than one and the feed has no queue. A step reads a page, then reads the
 //! two things the Hub wants with each row ([`FeedRow`]):
 //!
-//! - `frontier_rev`: [`Backend::frontier_revs`], read *after* the page, so it can only be newer
+//! - `automerge_heads_rev`: [`Backend::automerge_heads_revs`], read *after* the page, so it can only be newer
 //!   than the row's revision if the tree moved since, in which case a later row follows;
 //! - `readable`: [`Catalog::readable`].
 //!
@@ -61,7 +61,7 @@
 //! **Startup.** The feed is a stream *after the Hub's saved cursor*, so a restart replays only
 //! rows the cursor did not settle. When it has replayed to the revision the hive was at when the
 //! loop started, the driver runs the **startup stale query**: the documents whose tree is at or
-//! below the cursor and ahead of their frontier (the parked ones, whose marks settled while they
+//! below the cursor and ahead of their automerge_heads (the parked ones, whose marks settled while they
 //! waited for keys), read as a scan of `(0, cursor]` that gives the Hub only the readable, stale
 //! rows. While it runs the live feed waits (it is one step at a time), which delays a commit
 //! made during startup by the scan. Only after both is the feed live.
@@ -79,8 +79,8 @@
 //! [`HubHandle::epoch_moved`] takes the documents whose keyhive epoch or readers moved, which the
 //! keyhive driver reports as [`Notice::EpochMoved`](crate::keyhive_driver::Notice) when a locked
 //! operation commits; the composition forwards the list (see the Hub's module docs, "Where epoch
-//! moves come from"). The loop handles it inline, between steps: it reads the frontier revisions
-//! (before the trees, so a frontier can only be older), the tree revisions and [`Catalog::readable`]
+//! moves come from"). The loop handles it inline, between steps: it reads the automerge_heads revisions
+//! (before the trees, so an automerge_heads can only be older), the tree revisions and [`Catalog::readable`]
 //! for the documents, hands the Hub one [`EpochMove`] each, and only then takes the next input. So
 //! moves reach the Hub in the order keyhive committed them, and what is read is at least as new as
 //! the commit that moved it.
@@ -174,7 +174,7 @@ pub trait Catalog: Directory {
     fn readable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 
     /// Whether each document is in the node's heads scope now ([`crate::scope`]), in the order
-    /// asked: whether it owes the node a frontier. Read with the readability, so the two answers
+    /// asked: whether it owes the node an automerge_heads. Read with the readability, so the two answers
     /// are of the same moment as nearly as the stores allow.
     fn heads(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 }
@@ -702,7 +702,7 @@ impl<O, P, L> HubHandle<O, P, L> {
 
     /// Wait until the Document has applied what the tree holds **now**, or knows it cannot, and
     /// say which ([`Settled`]). The loop first reads where the document stands, as an epoch move
-    /// does (frontier before tree, then readability), and gives the Hub that move, so the wait is
+    /// does (automerge_heads before tree, then readability), and gives the Hub that move, so the wait is
     /// registered behind the tree revision a pull has just stored: a status that predates it
     /// cannot answer it (the Hub holds the notice back until the Document consumes it). It is the
     /// wait of `sync_doc_with_peer`, and it ends only for a document that settles: a Document
@@ -716,7 +716,7 @@ impl<O, P, L> HubHandle<O, P, L> {
 
     /// The keyhive epoch or readers of these documents moved (the keyhive driver's
     /// [`Notice::EpochMoved`](crate::keyhive_driver::Notice), which the composition forwards here).
-    /// The loop reads where each stands (readability, tree and frontier revisions) and gives the
+    /// The loop reads where each stands (readability, tree and automerge_heads revisions) and gives the
     /// Hub an [`EpochMove`] each.
     pub fn epoch_moved(&self, docs: Vec<DocId>) {
         self.send(Input::Epoch(docs));
@@ -904,9 +904,9 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, 
     }
 }
 
-/// The Hub's rows for a page: each entry's document, with its frontier revision and readability
+/// The Hub's rows for a page: each entry's document, with its automerge_heads revision and readability
 /// read alongside (one batch each). A deleted tree is a row that is not readable and costs no
-/// read. For the startup scan (`stale_only`) only the readable rows whose frontier is behind
+/// read. For the startup scan (`stale_only`) only the readable rows whose automerge_heads is behind
 /// their tree are kept, which are the only ones the Hub owes anything, and readability is asked
 /// only of those.
 async fn rows_of<B: Backend, K: Catalog>(
@@ -924,7 +924,7 @@ async fn rows_of<B: Backend, K: Catalog>(
                 let row = FeedRow {
                     doc,
                     rev: entry.rev,
-                    frontier_rev: 0,
+                    automerge_heads_rev: 0,
                     readable: false,
                     heads: false,
                 };
@@ -940,22 +940,22 @@ async fn rows_of<B: Backend, K: Catalog>(
     if live.is_empty() {
         return rows.into_iter().map(|(row, _)| row).collect();
     }
-    let frontier_revs = backend.frontier_revs(&live).await;
+    let automerge_heads_revs = backend.automerge_heads_revs(&live).await;
     assert_eq!(
-        frontier_revs.len(),
+        automerge_heads_revs.len(),
         live.len(),
         "one answer per document asked"
     );
-    let mut frontier_revs = frontier_revs.into_iter();
+    let mut automerge_heads_revs = automerge_heads_revs.into_iter();
     for (row, live) in &mut rows {
         if *live {
-            row.frontier_rev = frontier_revs.next().expect("counted above");
+            row.automerge_heads_rev = automerge_heads_revs.next().expect("counted above");
         }
     }
     // the rows readability is asked of
     let asked: Vec<&mut FeedRow> = rows
         .iter_mut()
-        .filter(|(row, live)| *live && (!stale_only || row.frontier_rev < row.rev))
+        .filter(|(row, live)| *live && (!stale_only || row.automerge_heads_rev < row.rev))
         .map(|(row, _)| row)
         .collect();
     let docs: Vec<DocId> = asked.iter().map(|row| row.doc).collect();
@@ -971,7 +971,9 @@ async fn rows_of<B: Backend, K: Catalog>(
     }
     rows.into_iter()
         .map(|(row, _)| row)
-        .filter(|row| !stale_only || (row.readable && row.heads && row.frontier_rev < row.rev))
+        .filter(|row| {
+            !stale_only || (row.readable && row.heads && row.automerge_heads_rev < row.rev)
+        })
         .collect()
 }
 
@@ -1290,10 +1292,10 @@ where
     /// Where each of `docs` stands now: [`epoch_moves`](Self::epoch_moves) without the rejudging,
     /// which only a keyhive move calls for.
     async fn moves_of(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
-        // the frontier before the tree, so it can only be older than the tree
-        let frontier_revs = self.backend.frontier_revs(&docs).await;
+        // the automerge_heads before the tree, so it can only be older than the tree
+        let automerge_heads_revs = self.backend.automerge_heads_revs(&docs).await;
         assert_eq!(
-            frontier_revs.len(),
+            automerge_heads_revs.len(),
             docs.len(),
             "one answer per document asked"
         );
@@ -1307,14 +1309,14 @@ where
         assert_eq!(heads.len(), docs.len(), "one answer per document asked");
         docs.into_iter()
             .zip(readable.into_iter().zip(heads))
-            .zip(tree_revs.into_iter().zip(frontier_revs))
+            .zip(tree_revs.into_iter().zip(automerge_heads_revs))
             .map(
-                |((doc, (readable, heads)), (tree_rev, frontier_rev))| EpochMove {
+                |((doc, (readable, heads)), (tree_rev, automerge_heads_rev))| EpochMove {
                     doc,
                     readable,
                     heads,
                     tree_rev,
-                    frontier_rev,
+                    automerge_heads_rev,
                 },
             )
             .collect()
@@ -1430,8 +1432,9 @@ where
                     generation,
                     actor,
                 } => {
-                    // the frontier before the tree, so it can only be older than the tree
-                    let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+                    // the automerge_heads before the tree, so it can only be older than the tree
+                    let automerge_heads_rev =
+                        self.backend.automerge_heads_revs(&[doc]).await.remove(0);
                     let known_rev = self.backend.tree_rev(doc).await;
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
                     let heads = self.catalog.heads(&[doc]).await.remove(0);
@@ -1445,7 +1448,7 @@ where
                             readable,
                             heads,
                             known_rev,
-                            frontier_rev,
+                            automerge_heads_rev,
                         },
                         Arc::clone(&self.backend),
                         Arc::clone(&self.cipher),

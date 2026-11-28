@@ -337,7 +337,7 @@ fn law_1_remote_changes_are_applied_during_a_write_and_survive_its_failure() {
     assert_eq!(sim.unanswered(), 0);
 }
 
-/// The frontier's rows are written one at a time: a write waits for the publication in flight.
+/// The automerge_heads's rows are written one at a time: a write waits for the publication in flight.
 #[test]
 fn law_5_a_write_waits_for_the_publication_in_flight() {
     let mut sim = live();
@@ -350,7 +350,7 @@ fn law_5_a_write_waits_for_the_publication_in_flight() {
     assert!(sim.complete_kind(0, "publish", false));
     assert_eq!(sim.in_flight(0), ["encrypt"]);
     sim.quiesce();
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0));
 }
 
 #[test]
@@ -412,47 +412,47 @@ fn law_4_plans_hold_the_document() {
 }
 
 #[test]
-fn law_5_frontier() {
+fn law_5_automerge_heads() {
     let mut sim = live();
-    // a local write publishes its frontier in its own commit: no publish call
+    // a local write publishes its automerge_heads in its own commit: no publish call
     sim.write(0, WriteKind::Normal);
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0));
     sim.deliver_all();
     assert!(sim.in_flight(0).is_empty());
     // remote content publishes once applied, and never before
     sim.remote_write(0, true);
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0) - 1);
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0) - 1);
     sim.deliver_all();
     assert_eq!(sim.in_flight(0), ["decrypt"]);
     assert!(sim.complete_kind(0, "decrypt", false));
     assert_eq!(sim.in_flight(0), ["publish"]);
     assert!(sim.complete_kind(0, "publish", false));
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0));
     // content that landed between the machine's last look and its own commit is not claimed
     sim.write(0, WriteKind::Normal);
     sim.remote_write(0, true);
     assert!(sim.complete_kind(0, "encrypt", false));
     assert!(sim.complete_kind(0, "commit", false));
     assert!(
-        sim.world.frontier_rev(0) < sim.world.tree_rev(0),
-        "the commit's frontier row is refused: the tree held content the machine had not applied"
+        sim.world.automerge_heads_rev(0) < sim.world.tree_rev(0),
+        "the commit's automerge_heads row is refused: the tree held content the machine had not applied"
     );
     sim.quiesce();
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0));
 }
 
-/// Found by the simulation: a frontier that was current for what was applied, in a document the
+/// Found by the simulation: a automerge_heads that was current for what was applied, in a document the
 /// tree had moved ahead of, was left current when the live copy was dropped.
 #[test]
-fn law_5_a_dropped_document_that_was_behind_has_a_stale_frontier() {
+fn law_5_a_dropped_document_that_was_behind_has_a_stale_automerge_heads() {
     let mut sim = live();
     sim.remote_write(0, true);
     sim.deliver_all();
     assert!(sim.complete_kind(0, "decrypt", false));
     assert_eq!(sim.in_flight(0), ["publish"]);
-    // the tree moves on while the frontier is being published
+    // the tree moves on while the automerge_heads is being published
     sim.remote_write(0, true);
     sim.deliver_all();
     assert!(sim.complete_kind(0, "publish", false));
@@ -462,7 +462,7 @@ fn law_5_a_dropped_document_that_was_behind_has_a_stale_frontier() {
     assert_eq!(sim.describe(0).split(' ').next(), Some("cold"));
     sim.set_readable(0, true);
     sim.quiesce();
-    assert_eq!(sim.world.frontier_rev(0), sim.world.tree_rev(0));
+    assert_eq!(sim.world.automerge_heads_rev(0), sim.world.tree_rev(0));
 }
 
 /// Found by the Write coordinator's simulation: a commit that finds content in the tree it has
@@ -556,7 +556,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             readable: true,
             heads: true,
             known_rev: 1,
-            frontier_rev: 0,
+            automerge_heads_rev: 0,
         },
     );
     let now = web_time::Instant::now();
@@ -579,7 +579,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             changes: vec![],
             bundles: vec![],
             rev: 1,
-            frontier_rev: 0,
+            automerge_heads_rev: 0,
             blocked: vec![ContentRef([1; 32])],
             withheld: false,
         }),
@@ -870,9 +870,9 @@ fn law_10_a_write_at_heads_is_built_on_them_and_lands_beside_what_came_after() {
     sim.quiesce();
 }
 
-/// The heads scope ([`crate::scope`]), at the machine. Out of it a document owes no frontier: it
+/// The heads scope ([`crate::scope`]), at the machine. Out of it a document owes no automerge_heads: it
 /// is not hydrated for one (law 1 of the scope), and one that runs for a handle or an interest
-/// publishes none (law 2), though its tree is ahead of its frontier. Back in, it catches up as
+/// publishes none (law 2), though its tree is ahead of its automerge_heads. Back in, it catches up as
 /// any stale document does (law 3).
 #[test]
 fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes_none() {
@@ -891,7 +891,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             readable: true,
             heads: false,
             known_rev: 1,
-            frontier_rev: 0,
+            automerge_heads_rev: 0,
         },
     );
     let now = web_time::Instant::now();
@@ -915,7 +915,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             changes: vec![],
             bundles: vec![],
             rev: 1,
-            frontier_rev: 0,
+            automerge_heads_rev: 0,
             blocked: vec![],
             withheld: false,
         }),
@@ -924,8 +924,8 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
     doc.flush(now, &mut out);
     assert!(
         !out.iter()
-            .any(|command| matches!(command, Command::PublishFrontier { .. })),
-        "a document out of the scope publishes no frontier: {out:?}"
+            .any(|command| matches!(command, Command::PublishAutomergeHeads { .. })),
+        "a document out of the scope publishes no automerge_heads: {out:?}"
     );
     assert!(!doc.catching_up());
 
@@ -936,7 +936,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
     doc.flush(now, &mut out);
     assert!(
         out.iter()
-            .any(|command| matches!(command, Command::PublishFrontier { .. })),
-        "a document in the scope publishes its stale frontier: {out:?}"
+            .any(|command| matches!(command, Command::PublishAutomergeHeads { .. })),
+        "a document in the scope publishes its stale automerge_heads: {out:?}"
     );
 }

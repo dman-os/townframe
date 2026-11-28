@@ -38,12 +38,12 @@ impl<O> Document<O> {
             && self.stopping.is_empty()
             && self.awaiting_actor.is_none()
             && self.pending.is_empty()
-            && !matches!(self.frontier, Frontier::Publishing { .. })
+            && !matches!(self.automerge_heads, HeadsPublication::Publishing { .. })
             && !matches!(self.phase, Phase::Hydrating { .. })
             && !self.has_catch_up()
     }
 
-    /// Whether a readable document still has remote content or a frontier to bring up to date.
+    /// Whether a readable document still has remote content or an automerge_heads to bring up to date.
     /// A parked or blocked document does not: it waits for keys, which the Hub wakes it for.
     /// The content a parked or blocked document waits on, for the Hub to park it by.
     pub fn missing(&self) -> &[ContentRef] {
@@ -57,12 +57,13 @@ impl<O> Document<O> {
         }
     }
 
-    /// Whether a readable document still has remote content or a frontier to bring up to date,
-    /// or a frontier row in flight that has not landed: what the Hub's catch-up waits on. A
+    /// Whether a readable document still has remote content or an automerge_heads to bring up to date,
+    /// or an automerge_heads row in flight that has not landed: what the Hub's catch-up waits on. A
     /// parked or blocked document does not (see [`Document::missing`]).
     pub fn catching_up(&self) -> bool {
         self.readable
-            && (self.has_catch_up() || matches!(self.frontier, Frontier::Publishing { .. }))
+            && (self.has_catch_up()
+                || matches!(self.automerge_heads, HeadsPublication::Publishing { .. }))
     }
 
     fn has_catch_up(&self) -> bool {
@@ -70,10 +71,12 @@ impl<O> Document<O> {
             return false;
         }
         match &self.phase {
-            Phase::Cold => self.publishes && self.known_rev > self.frontier_rev,
+            Phase::Cold => self.publishes && self.known_rev > self.automerge_heads_rev,
             Phase::Live(live) => match live.remote {
                 Remote::Behind | Remote::Applying { .. } => true,
-                Remote::UpToDate => self.publishes && matches!(self.frontier, Frontier::Stale),
+                Remote::UpToDate => {
+                    self.publishes && matches!(self.automerge_heads, HeadsPublication::Stale)
+                }
                 Remote::Blocked { .. } => false,
             },
             Phase::Hydrating { .. } => true,
@@ -127,7 +130,7 @@ impl<O> Document<O> {
                 || self.interest > 0
                 || !self.queue.is_empty()
                 || !self.reads.is_empty()
-                || (self.publishes && self.known_rev > self.frontier_rev))
+                || (self.publishes && self.known_rev > self.automerge_heads_rev))
     }
 
     fn pump(&mut self) {
@@ -203,7 +206,7 @@ impl<O> Document<O> {
         };
         let idle = matches!(self.writes, Writes::Idle)
             && !matches!(live.remote, Remote::Applying { .. })
-            && !matches!(self.frontier, Frontier::Publishing { .. });
+            && !matches!(self.automerge_heads, HeadsPublication::Publishing { .. });
         if idle {
             self.go_cold();
         }
@@ -236,10 +239,12 @@ impl<O> Document<O> {
             self.pending.push(Command::Cancel { call });
         }
         self.phase = Phase::Cold;
-        // A frontier that was current for what was applied is stale for the tree. (One being
+        // An automerge_heads that was current for what was applied is stale for the tree. (One being
         // published stays: its call is still out, and its outcome settles it.)
-        if self.known_rev > self.frontier_rev && matches!(self.frontier, Frontier::Current) {
-            self.frontier = Frontier::Stale;
+        if self.known_rev > self.automerge_heads_rev
+            && matches!(self.automerge_heads, HeadsPublication::Current)
+        {
+            self.automerge_heads = HeadsPublication::Stale;
         }
     }
 
@@ -273,10 +278,10 @@ impl<O> Document<O> {
     }
 
     /// Start what can start on a live document. Remote materialization runs alongside a write.
-    /// A write starts when none is in flight and no publication is out; the frontier is
+    /// A write starts when none is in flight and no publication is out; the automerge_heads is
     /// published only when no write is in flight and none is queued, since its heads would
     /// otherwise include an uncommitted change. The two never overlap, so the rows of the
-    /// frontier are ordered by the machine itself and not by any driver: a plan's commit is
+    /// automerge_heads are ordered by the machine itself and not by any driver: a plan's commit is
     /// run by the Write coordinator, not by this document's driver.
     /// Answers whether a write finished at once, so the next may start in the same flush.
     fn step_pipeline(&mut self) -> bool {
@@ -288,17 +293,22 @@ impl<O> Document<O> {
             Writes::HeldForPlan { .. } => self.plan_holds(),
             Writes::Encrypting { .. } | Writes::Committing { .. } => true,
         };
-        let publishing = matches!(self.frontier, Frontier::Publishing { .. });
+        let publishing = matches!(self.automerge_heads, HeadsPublication::Publishing { .. });
         let applying = matches!(live.remote, Remote::Applying { .. });
         let behind = matches!(live.remote, Remote::Behind);
         let up_to_date = matches!(live.remote, Remote::UpToDate);
-        let stale = matches!(self.frontier, Frontier::Stale);
+        let stale = matches!(self.automerge_heads, HeadsPublication::Stale);
         #[cfg(test)]
         let publish_while_writing = self.plant == Some(Plant::PublishDuringWrite);
         #[cfg(not(test))]
         let publish_while_writing = false;
         #[cfg(test)]
-        if self.plant == Some(Plant::FrontierAhead) && behind && stale && !publishing && !writing {
+        if self.plant == Some(Plant::AutomergeHeadsAhead)
+            && behind
+            && stale
+            && !publishing
+            && !writing
+        {
             self.start_publish();
             return false;
         }
@@ -340,18 +350,18 @@ impl<O> Document<O> {
         };
         let rev = live.applied_rev;
         #[cfg(test)]
-        let rev = if self.plant == Some(Plant::FrontierAhead) {
+        let rev = if self.plant == Some(Plant::AutomergeHeadsAhead) {
             self.known_rev
         } else {
             rev
         };
         let heads = live.doc.get_heads();
-        self.pending.push(Command::PublishFrontier {
+        self.pending.push(Command::PublishAutomergeHeads {
             call,
             heads: heads.clone(),
             rev,
         });
-        self.frontier = Frontier::Publishing { call, rev, heads };
+        self.automerge_heads = HeadsPublication::Publishing { call, rev, heads };
     }
 
     /// Make the front of the queue on the live document and start its commit (or answer the
@@ -379,10 +389,10 @@ impl<O> Document<O> {
                     }
                     Ok(Drafted {
                         drafts,
-                        frontier,
+                        automerge_heads,
                         out,
                     }) => {
-                        self.start_encrypt(ticket, drafts, frontier, out);
+                        self.start_encrypt(ticket, drafts, automerge_heads, out);
                         false
                     }
                 }
@@ -397,7 +407,7 @@ impl<O> Document<O> {
                 }
                 Ok(Drafted {
                     drafts,
-                    frontier,
+                    automerge_heads,
                     out,
                 }) => {
                     let changed = !drafts.is_empty();
@@ -405,13 +415,13 @@ impl<O> Document<O> {
                         plan,
                         result: Ok(PlanPrepared {
                             changes: drafts,
-                            frontier: frontier.clone(),
+                            automerge_heads: automerge_heads.clone(),
                             out,
                         }),
                     });
                     self.writes = Writes::HeldForPlan {
                         plan,
-                        frontier,
+                        automerge_heads,
                         changed,
                     };
                     false
@@ -426,7 +436,7 @@ impl<O> Document<O> {
         &mut self,
         ticket: Ticket,
         drafts: Vec<Draft>,
-        frontier: Option<FrontierRow>,
+        automerge_heads: Option<AutomergeHeadsRow>,
         out: Option<O>,
     ) {
         let call = self.fresh_call();
@@ -439,7 +449,7 @@ impl<O> Document<O> {
             ticket,
             built: Built {
                 drafts,
-                frontier,
+                automerge_heads,
                 out,
             },
             attempts: 0,
@@ -520,7 +530,7 @@ impl<O> Document<O> {
                 let Some(hash) = hash else {
                     return Ok(Drafted {
                         drafts: Vec::new(),
-                        frontier: None,
+                        automerge_heads: None,
                         out: Some(out),
                     });
                 };
@@ -544,7 +554,7 @@ impl<O> Document<O> {
                 if fresh.is_empty() {
                     return Ok(Drafted {
                         drafts: Vec::new(),
-                        frontier: None,
+                        automerge_heads: None,
                         out: None,
                     });
                 }
@@ -583,14 +593,16 @@ impl<O> Document<O> {
         };
         // A document that is behind or blocked has heads that are not the heads at a revision,
         // and one out of the heads scope publishes none, in its commits as anywhere.
-        let frontier =
-            (self.publishes && matches!(live.remote, Remote::UpToDate)).then(|| FrontierRow {
-                heads: live.doc.get_heads(),
-                if_prior_rev: live.applied_rev,
+        let automerge_heads =
+            (self.publishes && matches!(live.remote, Remote::UpToDate)).then(|| {
+                AutomergeHeadsRow {
+                    heads: live.doc.get_heads(),
+                    if_prior_rev: live.applied_rev,
+                }
             });
         Ok(Drafted {
             drafts,
-            frontier,
+            automerge_heads,
             out,
         })
     }

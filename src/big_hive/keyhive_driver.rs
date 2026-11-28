@@ -276,7 +276,7 @@
 //!   hydrated, so the machine can evict them. A document keyhive holds only as an unjoined group
 //!   is not reported, and the machine hydrates it again, which does nothing.
 //! - The group-part rows follow the readers of the named documents; a document is named before the
-//!   events that give someone standing arrive, or its rows are written by its first frontier
+//!   events that give someone standing arrive, or its rows are written by its first automerge_heads
 //!   commit and kept by the changes after it.
 //!
 //! # Errors
@@ -379,8 +379,8 @@ pub struct Config {
     /// closed (it opens again, from the rows, when it is next asked for). Nothing is closed that
     /// has a call, a preparation or a locked operation out.
     pub idle: Duration,
-    /// Which group parts' documents publish heads ([`crate::scope`]): a document's frontier
-    /// object is made a member of the frontier-scope parts of the group parts the scope admits
+    /// Which group parts' documents publish heads ([`crate::scope`]): a document's automerge_heads
+    /// object is made a member of the automerge-heads-scope parts of the group parts the scope admits
     /// only, as the executor does when it publishes one. The membership of the tree object in
     /// the group parts, which is what peers are served, is not narrowed by it.
     pub heads: crate::scope::ScopeWatch,

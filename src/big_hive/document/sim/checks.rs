@@ -20,7 +20,7 @@ impl Sim {
         }
     }
 
-    /// Law 5: a frontier is never ahead of what the machine applied.
+    /// Law 5: a automerge_heads is never ahead of what the machine applied.
     pub(super) fn check_publish(&self, doc: usize, rev: Rev) {
         let machine = self.machines[doc].as_ref().expect("a machine publishes");
         let Phase::Live(live) = &machine.doc.phase else {
@@ -28,14 +28,14 @@ impl Sim {
         };
         assert!(
             rev <= live.applied_rev,
-            "doc {doc}: frontier published at {rev}, ahead of the applied {} (law 5)",
+            "doc {doc}: automerge_heads published at {rev}, ahead of the applied {} (law 5)",
             live.applied_rev
         );
         // its heads are committed ones: a write in flight has a change nobody may publish
         let known = self.world.committed_hashes(doc);
         assert!(
             live.doc.get_heads().iter().all(|head| known.contains(head)),
-            "doc {doc}: a frontier was published with an uncommitted change in its heads (law 1)"
+            "doc {doc}: a automerge_heads was published with an uncommitted change in its heads (law 1)"
         );
     }
 
@@ -235,7 +235,7 @@ impl Sim {
                 hashes.len()
             );
         }
-        // a machine that has hydrated again has learned the frontier row: nothing is excused
+        // a machine that has hydrated again has learned the automerge_heads row: nothing is excused
         let live: Vec<usize> = (0..DOCS)
             .filter(|doc| {
                 self.machines[*doc]
@@ -247,25 +247,29 @@ impl Sim {
             self.undecided.remove(&doc);
         }
         for doc in 0..DOCS {
-            let revs = (self.world.frontier_rev(doc), self.world.tree_rev(doc));
+            let revs = (
+                self.world.automerge_heads_rev(doc),
+                self.world.tree_rev(doc),
+            );
             assert!(
                 revs.0 <= revs.1,
-                "doc {doc}: frontier {} ahead of the tree {}",
+                "doc {doc}: automerge_heads {} ahead of the tree {}",
                 revs.0,
                 revs.1
             );
             let Some(machine) = self.machines[doc].as_ref() else {
                 continue;
             };
-            // the machine's idea of the frontier is the row in the store: both change only when
+            // the machine's idea of the automerge_heads is the row in the store: both change only when
             // a publication or a commit lands, in the same step
             // Exactly: the store's, or, until it hydrates again, what it was before a commit it
             // was told failed wrote its row.
             let lost = self.undecided.get(&doc).copied();
             assert!(
-                machine.doc.frontier_rev == revs.0 || lost == Some(machine.doc.frontier_rev),
-                "doc {doc}: the machine thinks the frontier is at {}, the store has it at {} (law 5)",
-                machine.doc.frontier_rev,
+                machine.doc.automerge_heads_rev == revs.0
+                    || lost == Some(machine.doc.automerge_heads_rev),
+                "doc {doc}: the machine thinks the automerge_heads is at {}, the store has it at {} (law 5)",
+                machine.doc.automerge_heads_rev,
                 revs.0
             );
             if let Phase::Live(live) = &machine.doc.phase {
@@ -373,9 +377,9 @@ impl Sim {
             }
             if model.readable && model.keyless().is_empty() {
                 assert_eq!(
-                    self.world.frontier_rev(doc),
+                    self.world.automerge_heads_rev(doc),
                     self.world.tree_rev(doc),
-                    "doc {doc}: a readable document is left with a stale frontier (law 5)"
+                    "doc {doc}: a readable document is left with a stale automerge_heads (law 5)"
                 );
             }
         }

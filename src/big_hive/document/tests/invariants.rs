@@ -5,10 +5,10 @@ use super::*;
 impl<O> Document<O> {
     pub(in crate::document) fn check(&self) {
         assert!(
-            self.frontier_rev <= self.known_rev,
-            "frontier ahead of the tree"
+            self.automerge_heads_rev <= self.known_rev,
+            "automerge_heads ahead of the tree"
         );
-        if matches!(self.frontier, Frontier::Current) {
+        if matches!(self.automerge_heads, HeadsPublication::Current) {
             // current means nothing to publish now: it reflects what is applied, or, with
             // nothing applied, the tree
             let reflected = match &self.phase {
@@ -16,8 +16,8 @@ impl<O> Document<O> {
                 _ => self.known_rev,
             };
             assert_eq!(
-                self.frontier_rev, reflected,
-                "a current frontier reflects the document"
+                self.automerge_heads_rev, reflected,
+                "a current automerge_heads reflects the document"
             );
         }
         let mut calls = vec![];
@@ -25,8 +25,9 @@ impl<O> Document<O> {
             Phase::Hydrating { call } => calls.push(*call),
             Phase::Live(live) => {
                 assert!(
-                    self.frontier_rev <= live.applied_rev && live.applied_rev <= self.known_rev,
-                    "frontier_rev <= applied_rev <= known_rev"
+                    self.automerge_heads_rev <= live.applied_rev
+                        && live.applied_rev <= self.known_rev,
+                    "automerge_heads_rev <= applied_rev <= known_rev"
                 );
                 match &live.remote {
                     Remote::UpToDate => assert_eq!(live.applied_rev, self.known_rev),
@@ -38,7 +39,7 @@ impl<O> Document<O> {
             Phase::Parked { missing } => assert!(!missing.is_empty()),
             Phase::Cold => {}
         }
-        if let Frontier::Publishing { call, rev, .. } = &self.frontier {
+        if let HeadsPublication::Publishing { call, rev, .. } = &self.automerge_heads {
             // (a failed write may have thrown the live document away since)
             calls.push(*call);
             assert!(self.plant.is_some() || *rev <= self.known_rev);
@@ -66,7 +67,7 @@ impl<O> Document<O> {
                 );
                 if matches!(self.writes, Writes::Idle)
                     && self.readable
-                    && !matches!(self.frontier, Frontier::Publishing { .. })
+                    && !matches!(self.automerge_heads, HeadsPublication::Publishing { .. })
                 {
                     assert!(self.queue.is_empty(), "no write in flight starts the queue");
                 }
@@ -135,15 +136,15 @@ impl<O> Document<O> {
             Writes::Committing { .. } => "committing",
             Writes::HeldForPlan { .. } => "held",
         };
-        let frontier = match self.frontier {
-            Frontier::Current => "current",
-            Frontier::Stale => "stale",
-            Frontier::Publishing { .. } => "publishing",
+        let automerge_heads = match self.automerge_heads {
+            HeadsPublication::Current => "current",
+            HeadsPublication::Stale => "stale",
+            HeadsPublication::Publishing { .. } => "publishing",
         };
         format!(
-            "{phase} {writes} {frontier} k{} f{} q{} h{} i{}",
+            "{phase} {writes} {automerge_heads} k{} f{} q{} h{} i{}",
             self.known_rev,
-            self.frontier_rev,
+            self.automerge_heads_rev,
             self.queue.len(),
             self.handles.len(),
             self.interest

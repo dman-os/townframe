@@ -79,7 +79,7 @@ pub(super) fn plan(
             tree: SedimentreeId::new([9; 32]),
             commits: vec![],
             fragments: vec![],
-            frontier: None,
+            automerge_heads: None,
             keyhive_doc: doc,
             if_epoch: Some(change.epoch),
         }],
@@ -473,7 +473,7 @@ async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydra
             })
             .await
             .unwrap();
-        // the Document published a frontier: its heads are stored with it
+        // the Document published a automerge_heads: its heads are stored with it
         let prepared = handle
             .prepare_encrypt(DOC, vec![Author::new().change("a")])
             .await

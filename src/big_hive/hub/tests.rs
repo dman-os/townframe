@@ -47,7 +47,7 @@ fn stale(doc: DocId, rev: Rev) -> FeedRow {
     FeedRow {
         doc,
         rev,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
         readable: true,
         heads: true,
     }
@@ -175,14 +175,14 @@ fn law_3_a_stale_readable_document_is_started_and_caught_up() {
     h.feed(FeedRow {
         doc: 2,
         rev: 6,
-        frontier_rev: 6,
+        automerge_heads_rev: 6,
         readable: true,
         heads: true,
     });
     h.feed(FeedRow {
         doc: 3,
         rev: 7,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
         readable: false,
         heads: true,
     });
@@ -234,7 +234,7 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
         readable: true,
         heads: true,
         tree_rev: 5,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
     });
     assert_eq!(h.doc(1).catch, Some(Catch::Queued));
     let out = flush(&mut h, now);
@@ -245,7 +245,7 @@ fn law_4_a_parked_document_wakes_on_its_epoch_move_and_not_before() {
         readable: false,
         heads: true,
         tree_rev: 5,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
     });
     assert_eq!(h.doc(1).catch, None);
 }
@@ -259,7 +259,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
     h.feed(FeedRow {
         doc: 1,
         rev: 3,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
         readable: true,
         heads: false,
     });
@@ -273,7 +273,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
         readable: true,
         heads: true,
         tree_rev: 3,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
     });
     let out = flush(&mut h, now);
     let [(1, generation)] = starts(&out)[..] else {
@@ -287,7 +287,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
         readable: true,
         heads: false,
         tree_rev: 3,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
     });
     assert_eq!(h.doc(1).catch, None);
     assert_eq!(h.catching_up(), 0);
@@ -313,7 +313,7 @@ fn law_15_a_document_out_of_the_heads_scope_is_never_caught_up_and_the_scope_mov
     h.feed(FeedRow {
         doc: 1,
         rev: 4,
-        frontier_rev: 0,
+        automerge_heads_rev: 0,
         readable: true,
         heads: false,
     });
@@ -330,7 +330,7 @@ fn law_5_a_keyhive_epoch_starts_nothing() {
         readable: true,
         heads: true,
         tree_rev: 5,
-        frontier_rev: 5,
+        automerge_heads_rev: 5,
     });
     assert!(flush(&mut h, now).is_empty());
     assert_eq!(h.doc(1).generation, None);
@@ -344,7 +344,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
     h.feed(FeedRow {
         doc: 2,
         rev: 2,
-        frontier_rev: 2,
+        automerge_heads_rev: 2,
         readable: true,
         heads: true,
     });
@@ -362,7 +362,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
     h.feed(FeedRow {
         doc: 4,
         rev: 3,
-        frontier_rev: 3,
+        automerge_heads_rev: 3,
         readable: true,
         heads: true,
     });
@@ -370,7 +370,7 @@ fn law_7_the_cursor_waits_for_the_oldest_unsettled_row() {
     h.feed(FeedRow {
         doc: 5,
         rev: 3,
-        frontier_rev: 3,
+        automerge_heads_rev: 3,
         readable: true,
         heads: true,
     });

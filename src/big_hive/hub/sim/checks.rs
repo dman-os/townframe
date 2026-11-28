@@ -49,7 +49,7 @@ impl Sim {
         for doc in 0..DOCS {
             let told_tree = self.delivered_tree.get(&doc).copied().unwrap_or(0);
             let readable = self.told_readable.get(&doc).copied().unwrap_or(false);
-            if !readable || self.world.frontier_rev(doc) >= told_tree {
+            if !readable || self.world.automerge_heads_rev(doc) >= told_tree {
                 continue;
             }
             // The world can move ahead of what the Hub was told: a machine reads the catalog when
@@ -65,8 +65,8 @@ impl Sim {
             let catch = self.hub.doc(doc as u64).catch;
             assert!(
                 catch.is_some(),
-                "doc {doc}: stale and readable (tree {told_tree}, frontier {}), and neither running, queued nor parked (law 3)",
-                self.world.frontier_rev(doc)
+                "doc {doc}: stale and readable (tree {told_tree}, automerge_heads {}), and neither running, queued nor parked (law 3)",
+                self.world.automerge_heads_rev(doc)
             );
             // D-2: a stale readable document is never read as applied, so a settled wait cannot
             // answer `Applied` for it
@@ -163,9 +163,9 @@ impl Sim {
             let model = &self.world.docs[doc];
             if !self.draining && model.readable && model.keyless().is_empty() {
                 assert_eq!(
-                    self.world.frontier_rev(doc),
+                    self.world.automerge_heads_rev(doc),
                     model.tree_rev,
-                    "doc {doc}: a readable keyed document whose frontier is not at the tree"
+                    "doc {doc}: a readable keyed document whose automerge_heads is not at the tree"
                 );
             }
         }

@@ -14,7 +14,7 @@
 //! Per run ([`Trace`]): each submit's answer (the output, or the [`PlanError`]); what a live read
 //! sees after every step (including keys of writes that failed, which must read nothing); the
 //! notifications of each document, in order; the stored history of each document, read after a
-//! restart (its changes, its content and its heads); the published frontier's heads; the number
+//! restart (its changes, its content and its heads); the published automerge_heads's heads; the number
 //! of commits the backend ran; and the row count of every table that does not hold the sedimentree
 //! (whose loose commits and fragments depend on the hashes, which depend on a random actor).
 //! What is not compared: change hashes (so heads are compared by number), the answers of reads that
@@ -28,7 +28,7 @@
 //! faults are deterministic, so what each does to a write is known), a failed write leaves nothing,
 //! a read that raced a write is the state before or after it and never anything in between, a read
 //! issued while the keyhive is locked waits for the commit, local writes land in the order of their
-//! steps, and the frontier and the last notification name the heads the stored document has. The
+//! steps, and the automerge_heads and the last notification name the heads the stored document has. The
 //! oracle runs on each of the two runs, so the paths are also each checked alone.
 //!
 //! # Differences that are real
@@ -369,8 +369,8 @@ struct Trace {
     /// Per document: each notification's origin and the heads it carried.
     notified: BTreeMap<u8, Vec<(String, BTreeSet<String>)>>,
     stored: BTreeMap<u8, Stored>,
-    /// Per document: the heads of the published frontier.
-    frontier: BTreeMap<u8, Option<BTreeSet<String>>>,
+    /// Per document: the heads of the published automerge_heads.
+    automerge_heads: BTreeMap<u8, Option<BTreeSet<String>>>,
     /// Rows per table, the sedimentree's aside.
     tables: BTreeMap<String, usize>,
     commit_calls: usize,
@@ -654,13 +654,17 @@ async fn run(steps: &[Step], route: Route, plant: Option<Plant>) -> Trace {
         }
         notified.insert(doc as u8, seen);
     }
-    let mut frontier = BTreeMap::new();
+    let mut automerge_heads = BTreeMap::new();
     for doc in 0..DOCS {
-        frontier.insert(
+        automerge_heads.insert(
             doc,
-            rig.frontier(doc)
-                .await
-                .map(|(frontier, _)| frontier.heads.iter().map(ToString::to_string).collect()),
+            rig.automerge_heads(doc).await.map(|(automerge_heads, _)| {
+                automerge_heads
+                    .heads
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            }),
         );
     }
     let tables = dump(&db)
@@ -694,7 +698,7 @@ async fn run(steps: &[Step], route: Route, plant: Option<Plant>) -> Trace {
         steps: traces,
         notified,
         stored,
-        frontier,
+        automerge_heads,
         tables,
         commit_calls,
     }
@@ -943,11 +947,11 @@ fn check(steps: &[Step], trace: &Trace) -> Result<(), String> {
                 stored.messages
             ));
         }
-        if let Some(Some(frontier)) = trace.frontier.get(&doc)
-            && *frontier != stored.heads
+        if let Some(Some(automerge_heads)) = trace.automerge_heads.get(&doc)
+            && *automerge_heads != stored.heads
         {
             return Err(format!(
-                "document {doc}: the frontier names {frontier:?}, the stored document has heads {:?}",
+                "document {doc}: the automerge_heads names {automerge_heads:?}, the stored document has heads {:?}",
                 stored.heads
             ));
         }
@@ -1031,17 +1035,17 @@ fn agree(routed: &Trace, forced: &Trace) -> Result<(), String> {
             routed.stored, forced.stored
         ));
     }
-    let frontier = |trace: &Trace| -> BTreeMap<u8, Option<usize>> {
+    let automerge_heads = |trace: &Trace| -> BTreeMap<u8, Option<usize>> {
         trace
-            .frontier
+            .automerge_heads
             .iter()
             .map(|(doc, heads)| (*doc, heads.as_ref().map(|_| 0)))
             .collect()
     };
-    if frontier(routed) != frontier(forced) {
+    if automerge_heads(routed) != automerge_heads(forced) {
         return Err(format!(
-            "frontiers differ:\n routed: {:?}\n forced: {:?}",
-            routed.frontier, forced.frontier
+            "automerge_heads differ:\n routed: {:?}\n forced: {:?}",
+            routed.automerge_heads, forced.automerge_heads
         ));
     }
     if routed.tables != forced.tables {

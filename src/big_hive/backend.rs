@@ -4,7 +4,7 @@
 //! and the drivers themselves hold no store.
 //!
 //! - **[`Backend::read`]** reads what a Document lacks of its tree: the tree's `rev`, the
-//!   revision its published frontier reflects, and the stored commits and fragments the caller
+//!   revision its published automerge_heads reflects, and the stored commits and fragments the caller
 //!   has not seen. It is the "reads committed commits" half of hydration; opening them is the
 //!   [`Cipher`](crate::cipher::Cipher)'s.
 //!   **Who may write what a Document shows.** Every item is stored, served and relayed as
@@ -30,8 +30,8 @@
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
 //!   them (see [`crate::translate`]) and hands the rows to the [executor](crate::executor).
 //!
-//! - **[`Backend::frontier_revs`]** and **[`Backend::tree_rev`]** are the two revisions the Hub
-//!   compares to know that a document is stale (its tree is ahead of its published frontier),
+//! - **[`Backend::automerge_heads_revs`]** and **[`Backend::tree_rev`]** are the two revisions the Hub
+//!   compares to know that a document is stale (its tree is ahead of its published automerge_heads),
 //!   without reading any commit.
 //! - **[`Backend::trees`]** is the change feed the Hub follows, and **[`Backend::load_cursor`]** and
 //!   **[`Backend::save_cursor`]** are where it keeps its place.
@@ -66,9 +66,9 @@ use crate::cipher::Ref;
 use crate::cipher::Sealed;
 use crate::cipher::SealedId;
 use crate::coordinator::DocId;
+use crate::executor::AutomergeHeads;
 use crate::executor::CommitPlan;
 use crate::executor::Executor;
-use crate::executor::Frontier;
 use crate::executor::PartRows;
 use crate::executor::Trap;
 use crate::executor::Verdict;
@@ -127,9 +127,9 @@ impl Extend<SealedId> for Seen {
 pub struct Read {
     /// The tree's revision, read in the same snapshot as the commits.
     pub rev: Rev,
-    /// The revision the document's published frontier reflects. Read before the tree, so it can
+    /// The revision the document's published automerge_heads reflects. Read before the tree, so it can
     /// only be older than the tree, never ahead of it.
-    pub frontier_rev: Rev,
+    pub automerge_heads_rev: Rev,
     /// The stored commits and fragments the caller had not seen, and may materialize: those
     /// whose author has held `Edit` over the document.
     pub sealed: Vec<Sealed>,
@@ -154,9 +154,9 @@ pub trait Backend {
     /// The change feed. A clone of the store's own, so every stream shares its commit watch.
     fn trees(&self) -> Self::Trees;
 
-    /// The revision each document's published frontier reflects, in the order asked (0 for a
+    /// The revision each document's published automerge_heads reflects, in the order asked (0 for a
     /// document that never published one). One batched read.
-    fn frontier_revs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Rev>>;
+    fn automerge_heads_revs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Rev>>;
 
     /// The revision of `doc`'s tree now (0 if it was never written).
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
@@ -168,7 +168,7 @@ pub trait Backend {
     fn rejudge_covering(&self, docs: &[DocId]) -> impl Future<Output = ()>;
 
     /// Make the heads published for `docs` what the heads scope admits now ([`crate::scope`]):
-    /// retract the frontier of a document that left it, and move the frontier of one that kept
+    /// retract the automerge_heads of a document that left it, and move the automerge_heads of one that kept
     /// only some of its parts to those. It publishes nothing; catching a document that entered
     /// the scope up is the Hub's.
     fn align_heads(&self, docs: &[DocId]) -> impl Future<Output = ()>;
@@ -324,20 +324,20 @@ where
         self.trees.clone()
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
-        let frontiers: Vec<_> = docs
+    async fn automerge_heads_revs(&self, docs: &[DocId]) -> Vec<Rev> {
+        let heads_objs: Vec<_> = docs
             .iter()
-            .map(|doc| self.translator.names(*doc).frontier)
+            .map(|doc| self.translator.names(*doc).automerge_heads)
             .collect();
         self.parts
-            .obj_states(&frontiers)
+            .obj_states(&heads_objs)
             .await
             .expect("the part store failed a read")
             .into_iter()
             .map(|state| {
                 state
                     .and_then(|state| state.content)
-                    .map_or(0, |(payload, _)| Frontier::from_payload(&payload).rev)
+                    .map_or(0, |(payload, _)| AutomergeHeads::from_payload(&payload).rev)
             })
             .collect()
     }
@@ -355,7 +355,7 @@ where
             .iter()
             .map(|doc| {
                 let names = self.translator.names(*doc);
-                (names.object, names.frontier)
+                (names.object, names.automerge_heads)
             })
             .collect();
         let objects: Vec<_> = objects.into_iter().collect();
@@ -391,7 +391,7 @@ where
 
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         let names = self.translator.names(doc);
-        let frontier_rev = self.frontier_revs(&[doc]).await.remove(0);
+        let automerge_heads_rev = self.automerge_heads_revs(&[doc]).await.remove(0);
         let unseen = self
             .trees
             .unseen(names.tree, &seen.commits, &seen.fragments)
@@ -432,7 +432,7 @@ where
             .collect();
         Read {
             rev: unseen.rev,
-            frontier_rev,
+            automerge_heads_rev,
             withheld: total - sealed.len(),
             sealed,
         }

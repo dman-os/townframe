@@ -1,4 +1,4 @@
-//! The executor held to its laws: atomicity at every write of a plan, the frontier compare-and-set,
+//! The executor held to its laws: atomicity at every write of a plan, the automerge_heads compare-and-set,
 //! one revision per plan, optimistic key-epoch validation, an interrupted write, and a
 //! differential against a naive in-memory model of all four stores over random plans.
 //!
@@ -50,12 +50,12 @@ use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::SqliteRuntime;
 
+use super::AutomergeHeads;
+use super::AutomergeHeadsWrite;
 use super::CommitPlan;
 use super::DocCommit;
 use super::Executed;
 use super::Executor;
-use super::Frontier;
-use super::FrontierWrite;
 use super::Verdict;
 use crate::coordinator::DocId;
 use crate::sedimentree::SedimentreeStore;
@@ -63,10 +63,10 @@ use crate::sedimentree::suite::pooled;
 use crate::sedimentree::suite::seal_commit;
 
 mod atomic;
+mod automerge_heads;
 mod differential;
 mod epoch;
 pub(crate) mod flaky;
-mod frontier;
 
 pub(crate) type Ref = [u8; 32];
 pub(crate) type Exec<D> = Executor<D, CountLeadingZeroBytes, Ref, ()>;
@@ -237,16 +237,19 @@ impl<D: SqliteDb> Rig<D> {
         epoch
     }
 
-    /// The published frontier of a document and the parts its object is in.
-    pub(crate) async fn frontier(&self, doc: u8) -> Option<(Frontier, BTreeSet<PartKey>)> {
+    /// The published automerge_heads of a document and the parts its object is in.
+    pub(crate) async fn automerge_heads(
+        &self,
+        doc: u8,
+    ) -> Option<(AutomergeHeads, BTreeSet<PartKey>)> {
         let state = self
             .parts
-            .obj_states(&[frontier_obj(doc)])
+            .obj_states(&[automerge_heads_obj(doc)])
             .await
             .unwrap()
             .remove(0)?;
         let (payload, _) = state.content?;
-        Some((Frontier::from_payload(&payload), state.parts))
+        Some((AutomergeHeads::from_payload(&payload), state.parts))
     }
 
     pub(crate) async fn trees_latest(&self) -> Rev {
@@ -298,11 +301,11 @@ pub(crate) fn doc_key(doc: u8) -> DocumentId {
     )))
 }
 
-pub(crate) fn frontier_obj(doc: u8) -> ObjKey {
+pub(crate) fn automerge_heads_obj(doc: u8) -> ObjKey {
     ObjKey::new(&[b'f', doc])
 }
 
-/// The document's own object in the part store, whose parts its frontier joins.
+/// The document's own object in the part store, whose parts its automerge_heads joins.
 pub(crate) fn doc_obj(doc: u8) -> ObjKey {
     ObjKey::new(&[b'd', doc])
 }
@@ -371,7 +374,7 @@ pub(crate) struct Doc {
     /// Heads of loose commits to save in the document's tree.
     pub commits: Vec<u8>,
     /// Heads to publish, and the revision they are conditional on.
-    pub frontier: Option<(Vec<u8>, Rev)>,
+    pub automerge_heads: Option<(Vec<u8>, Rev)>,
     pub if_epoch: Option<u64>,
 }
 
@@ -388,8 +391,8 @@ impl Doc {
         self
     }
 
-    pub(crate) fn frontier(mut self, heads: &[u8], if_prior_rev: Rev) -> Self {
-        self.frontier = Some((heads.to_vec(), if_prior_rev));
+    pub(crate) fn automerge_heads(mut self, heads: &[u8], if_prior_rev: Rev) -> Self {
+        self.automerge_heads = Some((heads.to_vec(), if_prior_rev));
         self
     }
 
@@ -409,15 +412,14 @@ impl Doc {
             tree: tree(self.id),
             commits,
             fragments: Vec::new(),
-            frontier: self
-                .frontier
-                .as_ref()
-                .map(|(heads, if_prior_rev)| FrontierWrite {
-                    obj: frontier_obj(self.id),
+            automerge_heads: self.automerge_heads.as_ref().map(|(heads, if_prior_rev)| {
+                AutomergeHeadsWrite {
+                    obj: automerge_heads_obj(self.id),
                     like: doc_obj(self.id),
                     heads: heads.iter().copied().map(head).collect(),
                     if_prior_rev: *if_prior_rev,
-                }),
+                }
+            }),
             keyhive_doc: doc_key(self.id),
             if_epoch: self.if_epoch,
         }
@@ -428,19 +430,22 @@ impl Doc {
 pub(crate) async fn plan(docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
     let mut plan = CommitPlan::new(fixture_individual());
     for doc in docs {
-        // every document's object is in the group, which its frontier then joins
+        // every document's object is in the group, which its automerge_heads then joins
         plan.parts.add.push((doc_obj(doc.id), group()));
         plan.docs.push(doc.build().await);
     }
     plan
 }
 
-/// A plan that writes to every store: two documents (commits, frontier rows), two certificates,
+/// A plan that writes to every store: two documents (commits, automerge_heads rows), two certificates,
 /// a rotation's secret and CGKA operations, a content key, content heads and group membership.
 pub(crate) async fn rich_plan() -> CommitPlan<Ref, ()> {
     let mut plan = plan(vec![
-        Doc::new(0).commits(&[0, 1]).frontier(&[1], 0).if_epoch(0),
-        Doc::new(1).commits(&[2]).frontier(&[2], 0),
+        Doc::new(0)
+            .commits(&[0, 1])
+            .automerge_heads(&[1], 0)
+            .if_epoch(0),
+        Doc::new(1).commits(&[2]).automerge_heads(&[2], 0),
     ])
     .await;
     plan.certificates = vec![certificate(3), certificate(4)];

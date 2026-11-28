@@ -117,7 +117,7 @@ async fn until_stores_what_the_owner_does(node: &Node, owner: &Node, doc: Docume
 
 /// A node that holds only `Relay` over a document stores and follows its tree and never
 /// materializes it: the hive refuses every read of it, and the document never publishes a
-/// frontier from there (it has none to publish: a frontier is the heads of a live document).
+/// automerge_heads from there (it has none to publish: an automerge_heads is the heads of a live document).
 #[tokio::test]
 async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     let (a, relay) = (Node::open(1).await, Node::open(2).await);
@@ -140,7 +140,10 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     );
     drop(handle);
     let state = relay.doc_head_state(&doc).await.unwrap();
-    assert_eq!(state.frontier_rev, 0, "a relay never publishes a frontier");
+    assert_eq!(
+        state.automerge_heads_rev, 0,
+        "a relay never publishes an automerge_heads"
+    );
     assert!(state.tree_rev > 0);
     a.shutdown().await;
     relay.shutdown().await;
@@ -197,15 +200,15 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         "the relay holds ciphertext only"
     );
 
-    // a frontier (automerge heads, which only a node that materializes has) is local. The owner
-    // and the reader publish one, listed by the frontier scope of the document's group parts; the
+    // an automerge_heads (automerge heads, which only a node that materializes has) is local. The owner
+    // and the reader publish one, listed by the automerge_heads scope of the document's group parts; the
     // relay, which has no heads, publishes none
-    let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+    let automerge_heads = ObjKey::new(&[b"automerge-heads/".as_slice(), &doc.to_bytes()].concat());
     let object = ObjKey::new(&doc.to_bytes());
     for node in [&owner, &relay, &reader] {
-        let store = node.frontier_part_store();
-        let frontier_state = store
-            .obj_states(std::slice::from_ref(&frontier))
+        let store = node.automerge_heads_store();
+        let automerge_heads_state = store
+            .obj_states(std::slice::from_ref(&automerge_heads))
             .await
             .unwrap()
             .remove(0);
@@ -216,20 +219,21 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             .remove(0)
             .map(|state| state.parts)
             .unwrap_or_default();
-        let listed: std::collections::BTreeSet<_> =
-            frontier_state.map(|state| state.parts).unwrap_or_default();
+        let listed: std::collections::BTreeSet<_> = automerge_heads_state
+            .map(|state| state.parts)
+            .unwrap_or_default();
         if std::ptr::eq(node, &relay) {
-            assert!(listed.is_empty(), "a relay publishes no frontier");
+            assert!(listed.is_empty(), "a relay publishes no automerge_heads");
         } else {
             let wanted: std::collections::BTreeSet<_> = object_parts
                 .iter()
-                .map(crate::BigHive::<sqlite_rs::Database>::frontier_part)
+                .map(crate::BigHive::<sqlite_rs::Database>::automerge_heads_part)
                 .collect();
-            assert_eq!(listed, wanted, "frontiers are listed by group part");
+            assert_eq!(listed, wanted, "automerge_heads are listed by group part");
             assert!(!wanted.is_empty());
         }
     }
-    // and no peer is served one: the owner's own part is served to the reader, a frontier-scope
+    // and no peer is served one: the owner's own part is served to the reader, a automerge-heads-scope
     // part is not (nobody is granted it), whoever asks
     let ask = async |from: &Node, asker: &Node, part: big_automata::PartKey| {
         let client = super::super::nodes::Client::to(from.node(), asker.local_peer_id());
@@ -244,7 +248,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         .expect("the request is well formed")
     };
     let group_part: Vec<big_automata::PartKey> = owner
-        .frontier_part_store()
+        .automerge_heads_store()
         .obj_states(std::slice::from_ref(&object))
         .await
         .unwrap()
@@ -262,10 +266,10 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     for node in [&owner, &relay] {
         for asker in [&reader, &relay] {
             for part in &group_part {
-                let local = crate::BigHive::<sqlite_rs::Database>::frontier_part(part);
+                let local = crate::BigHive::<sqlite_rs::Database>::automerge_heads_part(part);
                 assert!(
                     ask(node, asker, local).await.is_empty(),
-                    "a peer was told of a frontier-scope part"
+                    "a peer was told of a automerge-heads-scope part"
                 );
             }
         }

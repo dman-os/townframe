@@ -83,10 +83,10 @@ use super::SubductionPull;
 use super::SyncRefusal;
 use super::Timer;
 use crate::coordinator::DocId;
+use crate::executor::suite::automerge_heads_obj;
 use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
 use crate::executor::suite::file_db;
-use crate::executor::suite::frontier_obj;
 use crate::executor::suite::group;
 use crate::executor::suite::head;
 use crate::executor::suite::tree;
@@ -162,7 +162,7 @@ fn names(doc: u8) -> DocNames {
         individual: IndividualId::from(id(200)),
         tree: tree(doc),
         keyhive: doc_key(doc),
-        frontier: frontier_obj(doc),
+        automerge_heads: automerge_heads_obj(doc),
         object: doc_obj(doc),
     }
 }

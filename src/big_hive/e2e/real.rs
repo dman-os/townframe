@@ -242,7 +242,7 @@ pub(crate) async fn commit_remote<C: Cipher>(
         .commit(vec![Write {
             doc,
             changes: Some((encrypted.clone(), extras)),
-            frontier: None,
+            automerge_heads: None,
             if_epoch: Some(encrypted.epoch),
         }])
         .await
