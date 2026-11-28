@@ -1,29 +1,17 @@
-//! [`HiveSync`]: the wants table over the hive's part store, and the two backends built on it.
-//! The mechanism is in the [module docs](super).
+//! [`HiveSync`]: the hive's sync backend, and the [`PeerBackend`] each peer connection's driver
+//! runs. The mechanism is in the [module docs](super).
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use big_automata::ByteKey;
 use big_automata::ObjKey;
 use big_automata::PeerKey;
 use big_automata::driver::ObjJob;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
-use big_automata::durable_outbox::Advert;
-use big_automata::durable_outbox::Fetched;
-use big_automata::durable_outbox::Job;
-use big_automata::durable_outbox::OutboxBackend;
-use big_automata::durable_outbox::Version;
-use big_automata::durable_outbox::WantsTable;
 use big_automata::part_store::ObjPayload;
-use big_automata_sqlite::SqliteOkv;
-use big_automata_sqlite::SqlitePartStore;
 use sedimentree_core::loose_commit::id::CommitId;
-use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
@@ -38,11 +26,14 @@ pub trait Documents {
     /// document: a notification of it is a peer's malformed input.
     fn by_object(&self, object: &ObjKey) -> Option<DocNames>;
 
-    /// Whether every one of `ends` holds [`serves`](crate::sync::serves)-level standing over the
-    /// document in **our** Keyline: what our own policy asks of both ends of a pull before it
-    /// exchanges a tree. A pull that is not served while this is false was withheld by us, not
-    /// refused by the provider.
-    fn serving(&self, names: &DocNames, ends: &[PeerKey]) -> impl Future<Output = bool> + Send;
+    /// What **our** Keyline says of `who`'s standing over the document: the state a fetch
+    /// classifies a refusal by (old `sync_obj`, `big_repo/backend.rs:168`, which asked our
+    /// keyhive the same of the local peer).
+    fn entitlement(
+        &self,
+        names: &DocNames,
+        who: &PeerKey,
+    ) -> impl Future<Output = Entitlement> + Send;
 
     /// The document `names` is the hive's from now on, before a tree of it is pulled: the
     /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
@@ -50,30 +41,68 @@ pub trait Documents {
     fn register(&self, names: &DocNames) -> impl Future<Output = ()> + Send;
 }
 
-/// The writer's clock in milliseconds since the Unix epoch: a want's age, which outlives a
-/// process.
-pub type NowMs = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// What our Keyline says of an identity's standing over a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entitlement {
+    /// No delegation to the identity over the document has ever reached our Keyline: the grant
+    /// may still be in flight (the race with our keyhive's pull).
+    Unknown,
+    /// It holds [`serves`](crate::sync::serves)-level standing now.
+    Entitled,
+    /// It was delegated standing, and holds none now: a processed revocation.
+    Revoked,
+}
 
-struct Inner<D: SqliteDb, P, N> {
-    parts: SqlitePartStore<D>,
-    wants: WantsTable<SqliteOkv<D>>,
+/// Our keyhive's pull of a peer, asked for when a refusal needs the membership view reconciled
+/// before it can be classified (old `sync_obj` called `sync_keyhive_with_peer`, `backend.rs:222`).
+pub trait Reconcile {
+    /// Run a keyhive round with `peer` that began after this call and wait for it; `false` if it
+    /// did not complete (the peer is not connected, the round failed).
+    fn reconcile(&self, peer: &PeerKey) -> impl Future<Output = bool>;
+}
+
+/// A fetch that was not served and that our own state does not call final: it holds the part's
+/// cursor and is retried on the driver's backoff ("good old failure and backoff"; old
+/// `runtime2` failed the task and `big_sync` rescheduled it).
+///
+/// Subduction answers three different things as one "not served": **our own policy** denying the
+/// request before it discloses anything (our Keyline does not yet give the provider the
+/// standing), the peer's `NotFound`, and the peer's `Unauthorized`. The pinned fork does not say
+/// which, so the fetch asks our Keyline after reconciling with the peer, as the old backend did
+/// for `Unauthorized`.
+#[derive(Debug, thiserror::Error)]
+pub enum Refusal {
+    /// Our Keyline has never heard of a delegation to us over the document: admission lag, or
+    /// a broken admission pipeline, and not proof of a revocation.
+    #[error("{provider} did not serve {obj}, and our Keyline holds no delegation to us yet")]
+    Unknown { obj: ObjKey, provider: PeerKey },
+    /// Our Keyline grants us access and the pull was not served all the same: a peer that is
+    /// behind on our grant, or our policy waiting on the provider's standing. An inconsistency
+    /// that a later retry resolves, and that stays visible.
+    #[error("{provider} did not serve {obj} though our Keyline grants us access")]
+    Entitled { obj: ObjKey, provider: PeerKey },
+    /// The reconciliation with the provider did not complete.
+    #[error("keyhive reconciliation with {provider} after it did not serve {obj} failed")]
+    Unreconciled { obj: ObjKey, provider: PeerKey },
+}
+
+struct Inner<P, N, R> {
     pull: P,
     docs: N,
-    /// The identity the node serves as, if it is not the hive's own: our policy asks standing of
-    /// it too.
-    local: PeerKey,
-    now_ms: NowMs,
+    reconcile: R,
+    /// The identity the node serves as: whose entitlement a refusal is classified by.
+    us: PeerKey,
     /// Notifications rejected for a malformed payload, over the hive's life.
     rejected: AtomicU64,
 }
 
-/// The hive's sync backend, shared by every peer connection: the outbox's [`OutboxBackend`], and
-/// [`peer`](Self::peer) for each connection's `SyncBackend`. Clones share it.
-pub struct HiveSync<D: SqliteDb, P, N> {
-    inner: Arc<Inner<D, P, N>>,
+/// The hive's sync backend, shared by every peer connection of a node: [`peer`](Self::peer) is
+/// the `SyncBackend` of each connection's driver. Clones share it.
+pub struct HiveSync<P, N, R> {
+    inner: Arc<Inner<P, N, R>>,
 }
 
-impl<D: SqliteDb, P, N> Clone for HiveSync<D, P, N> {
+impl<P, N, R> Clone for HiveSync<P, N, R> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -81,340 +110,233 @@ impl<D: SqliteDb, P, N> Clone for HiveSync<D, P, N> {
     }
 }
 
-/// What a tree object's payload says to fetch, as a want's identity: the sorted **sedimentree**
-/// heads the advertiser's tree has. A notification with no payload is the empty identity (a pull
-/// fetches whatever the peer has).
+/// What a tree object's payload says to fetch: the sorted **sedimentree** heads the advertiser's
+/// tree has, as commit ids. A notification with no payload names none (a pull fetches whatever
+/// the peer has).
 ///
-/// A payload whose `heads` is not an array of strings is a peer's malformed input, not ours to
+/// A payload whose `heads` is not an array of commit ids is a peer's malformed input, not ours to
 /// retry: the `Err` names what is wrong with it, and [`PeerBackend`] rejects the notification
 /// at the edge (settles it, so the part's cursor passes it, and counts it).
-pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str> {
+pub fn heads_of(payload: Option<&ObjPayload>) -> Result<Vec<CommitId>, &'static str> {
     let Some(payload) = payload else {
-        return Ok(ByteKey::new(&[]));
+        return Ok(vec![]);
     };
     let heads = payload
         .get("heads")
         .and_then(|heads| heads.as_array())
         .ok_or("a tree payload has no heads array")?;
-    let heads = heads
+    let mut ids = heads
         .iter()
         .map(|head| {
-            head.as_str()
-                .ok_or("a tree head is not a string")
-                .and_then(|head| {
-                    (head.len() == 64 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                        .then_some(head)
-                        .ok_or("a tree head is not a commit id")
-                })
+            let head = head.as_str().ok_or("a tree head is not a string")?;
+            if head.len() != 64 || !head.is_ascii() {
+                return Err("a tree head is not a commit id");
+            }
+            let mut bytes = [0u8; 32];
+            for (at, byte) in bytes.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&head[at * 2..at * 2 + 2], 16)
+                    .map_err(|_| "a tree head is not a commit id")?;
+            }
+            Ok(CommitId::new(bytes))
         })
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    Ok(ByteKey::new(
-        heads.into_iter().collect::<Vec<_>>().join(",").as_bytes(),
-    ))
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
-/// A want's identity as the hive records it: each advertising peer with the heads **it**
-/// advertised, `peer=heads;peer=heads` (heads as [`identity_of`] makes them, the peers sorted).
-/// Heads are not a content identity: two peers advertising different heads of one tree (a writer
-/// and a relay behind it, or a peer that was revoked and holds what it held then) do not obsolete
-/// each other, so the want names what each present provider advertised, and dropping a provider
-/// takes its heads with it.
-fn compose(heads: &BTreeMap<String, String>) -> ByteKey {
-    let entries: Vec<String> = heads
-        .iter()
-        .map(|(peer, heads)| format!("{peer}={heads}"))
-        .collect();
-    ByteKey::new(entries.join(";").as_bytes())
-}
-
-/// The per-peer heads of a want's identity, see [`compose`].
-fn parse(identity: &ByteKey) -> BTreeMap<String, String> {
-    std::str::from_utf8(identity.as_bytes())
-        .expect("an identity is utf-8")
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let (peer, heads) = entry
-                .split_once('=')
-                .expect("an identity entry is peer=heads");
-            (peer.to_owned(), heads.to_owned())
-        })
-        .collect()
-}
-
-impl<D, P, N> HiveSync<D, P, N>
+impl<P, N, R> HiveSync<P, N, R>
 where
-    D: SqliteDb,
     P: Pull,
     N: Documents,
+    R: Reconcile,
 {
-    /// The hive's sync backend over `parts`' database: opens (or reopens) the `wants` okv table
-    /// there, so a want and the rows it is recorded beside share transactions. `scope` is
-    /// appended to the table's name: the empty scope is the hive's own identity's, and a node
-    /// serving another identity of the hive keeps a table of its own. `local` is that individual
-    /// (the peer key it serves as), whose standing our policy asks beside the provider's.
-    pub async fn open(
-        parts: SqlitePartStore<D>,
-        pull: P,
-        docs: N,
-        local: PeerKey,
-        now_ms: NowMs,
-        scope: &str,
-    ) -> Res<Self> {
-        let wants = WantsTable::new(SqliteOkv::open(&parts, &format!("wants{scope}")).await?);
-        Ok(Self {
+    /// The hive's sync backend of the node that serves as `us`, whose entitlement a refusal is
+    /// classified by.
+    pub fn new(pull: P, docs: N, reconcile: R, us: PeerKey) -> Self {
+        Self {
             inner: Arc::new(Inner {
-                parts,
-                wants,
                 pull,
                 docs,
-                local,
-                now_ms,
+                reconcile,
+                us,
                 rejected: AtomicU64::new(0),
             }),
-        })
+        }
     }
 
-    /// The wants table the outbox follows: hand it to `OutboxHandle::start`.
-    pub fn wants_store(&self) -> SqliteOkv<D> {
-        self.inner.wants.store().clone()
-    }
-
-    /// How many peer notifications were rejected for a malformed frontier payload since this
-    /// hive's sync opened: each was settled (its part's cursor passed it) and recorded nowhere.
+    /// How many peer notifications were rejected for a malformed payload since this hive's sync
+    /// opened: each was settled (its part's cursor passed it) and fetched nowhere.
     pub fn rejected_payloads(&self) -> u64 {
         self.inner.rejected.load(Ordering::Relaxed)
     }
 
     /// The `SyncBackend` of the driver that pulls from `peer`.
-    pub fn peer(&self, peer: PeerKey) -> PeerBackend<D, P, N> {
+    pub fn peer(&self, peer: PeerKey) -> PeerBackend<P, N, R> {
         PeerBackend {
             sync: self.clone(),
             peer,
         }
     }
-
-    /// Whether the local tree already holds the heads a want's `identity` names (see
-    /// [`identity_of`]): an advert of heads we hold has nothing to fetch, and a fetch is not done
-    /// until we hold them.
-    async fn holds<'a>(&self, names: &DocNames, heads: impl Iterator<Item = &'a str>) -> bool {
-        let heads: Vec<CommitId> = heads
-            .flat_map(|heads| heads.split(','))
-            .filter(|head| !head.is_empty())
-            .map(|head| {
-                let mut bytes = [0u8; 32];
-                assert_eq!(head.len(), 64, "a head is 32 bytes of hex");
-                for (at, byte) in bytes.iter_mut().enumerate() {
-                    *byte =
-                        u8::from_str_radix(&head[at * 2..at * 2 + 2], 16).expect("a head is hex");
-                }
-                CommitId::new(bytes)
-            })
-            .collect();
-        self.inner.pull.holds(names.tree, &heads).await
-    }
 }
 
-impl<D, P, N> OutboxBackend for HiveSync<D, P, N>
-where
-    D: SqliteDb,
-    P: Pull,
-    N: Documents,
-{
-    async fn fetch(&self, job: &Job) -> Res<Fetched> {
-        // A document the registry has forgotten since the want was recorded is a failed fetch,
-        // not a bug: the want is withdrawn or released again with the registry.
-        let names = self
-            .inner
-            .docs
-            .by_object(&job.obj)
-            .ok_or_else(|| eyre::eyre!("no document for the tree object {}", job.obj))?;
-        self.inner.docs.register(&names).await;
-        // Not served is ambiguous: the provider refused (a revocation can land between its replay
-        // and our fetch), or our own policy withheld the exchange because our Keyline has not
-        // yet heard of the standing it asks of both ends, the race with our keyhive's pull of the
-        // grant. Only the first is the provider's answer: it is final for that provider (law 16),
-        // and its next notification of the object brings it back. The second is a gap of ours,
-        // so it is a retry (the outbox's next provider, then its backoff), which the keyhive
-        // pull closes. Our Keyline is asked **before** the pull: asked after, a grant that landed
-        // meanwhile would make our own refusal look like the provider's.
-        let ends = [job.provider.clone(), self.inner.local.clone()];
-        let serving = self.inner.docs.serving(&names, &ends).await;
-        let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
-        match pulled {
-            Ok(()) => {
-                // The provider advertised heads, and a want settles only once we hold them: a
-                // pull that served less (its tree lagged its advert) is a failed fetch, retried
-                // after a backoff, never a landing that drops the want and with it the only
-                // record that the heads exist.
-                let advertised = parse(&job.identity);
-                eyre::ensure!(
-                    self.holds(&names, advertised.values().map(String::as_str))
-                        .await,
-                    "{} advertised heads of {} that its pull did not bring",
-                    job.provider,
-                    job.obj
-                );
-                Ok(Fetched::Durable)
-            }
-            Err(error) if error.downcast_ref::<NotServed>().is_some() => {
-                if serving {
-                    tracing::debug!(%error, "a provider refused a want; dropping it for the object");
-                    Ok(Fetched::Refused)
-                } else {
-                    Err(error)
-                }
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn refuse(&self, obj: &ObjKey, version: Version, provider: &PeerKey) -> Res<bool> {
-        let inner = &self.inner;
-        let mut tx = inner.parts.begin().await?;
-        let Some(old) = inner.wants.get(&mut tx, obj).await? else {
-            return Ok(false);
-        };
-        if old.version != version || !old.providers.contains(provider) {
-            return Ok(false);
-        }
-        // The provider's heads go with it: a want that still named heads only the refused
-        // provider had could never land from the others. That is a new identity, so a new
-        // version (no fetch of the object is running: the refused one has just ended), and the
-        // last provider's drop is a withdrawal as before.
-        let mut heads = parse(&old.identity);
-        heads.remove(&provider.to_string());
-        if heads.is_empty() {
-            inner
-                .wants
-                .drop_provider(&mut tx, obj, version, provider)
-                .await?;
-        } else {
-            let identity = compose(&heads);
-            for remaining in old.providers.iter().filter(|peer| *peer != provider) {
-                let advert = Advert::new(remaining.clone(), old.priority, identity.clone());
-                inner
-                    .wants
-                    .record(&mut tx, obj, advert, (inner.now_ms)())
-                    .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(true)
-    }
-
-    async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
-        let inner = &self.inner;
-        let mut tx = inner.parts.begin().await?;
-        let deleted = inner.wants.land(&mut tx, obj, version).await?;
-        tx.commit().await?;
-        Ok(deleted)
-    }
-}
-
-/// The `SyncBackend` of one peer's driver: a peer's notifications become wants of the hive (see
-/// the [module docs](super)).
-pub struct PeerBackend<D: SqliteDb, P, N> {
-    sync: HiveSync<D, P, N>,
+/// The `SyncBackend` of one peer's driver: a peer's notifications of a tree object are fetches of
+/// its tree (see the [module docs](super)).
+pub struct PeerBackend<P, N, R> {
+    sync: HiveSync<P, N, R>,
     peer: PeerKey,
 }
 
-impl<D, P, N> SyncBackend for PeerBackend<D, P, N>
+impl<P, N, R> PeerBackend<P, N, R>
 where
-    D: SqliteDb,
     P: Pull,
     N: Documents,
+    R: Reconcile,
 {
-    async fn record(&self, job: ObjJob) -> Res<Settle> {
-        if job.add.is_empty() {
-            // A removal moves nothing, and a membership is not ours to change.
-            if job.remove.is_empty() {
-                unimplemented!("content jobs: the hive opens no object routes yet");
-            }
-            return Ok(Settle::Done);
-        }
+    /// What `job` asks to fetch, or `None` after rejecting it: a payload that is not a tree's
+    /// heads, or an object that is no document's, is the peer's malformed input (counted, and
+    /// logged with the peer and the object).
+    fn parse(&self, job: &ObjJob) -> Option<(DocNames, Vec<CommitId>)> {
         let inner = &self.sync.inner;
-        // The payload is a peer's input: a malformed one is settled here, not failed, because a
-        // failed `record` holds the part's cursor and the peer's next replay would send the same
-        // entry again, wedging every entry behind it.
-        let identity = match identity_of(job.payload.as_ref()) {
-            Ok(identity) => identity,
-            Err(reason) => {
-                inner.rejected.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(
-                    peer = ?self.peer,
-                    obj = ?job.obj,
-                    parts = ?job.add,
-                    reason,
-                    "rejected a peer's malformed tree payload"
-                );
-                return Ok(Settle::Done);
-            }
-        };
-        // A key that names no document is a peer's malformed input too.
-        let Some(names) = inner.docs.by_object(&job.obj) else {
+        let reject = |reason: &str| {
             inner.rejected.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 peer = ?self.peer,
                 obj = ?job.obj,
-                "rejected a peer's notification of an object that is no document's"
+                parts = ?job.add,
+                reason,
+                "rejected a peer's malformed tree notification"
             );
+        };
+        let heads = match heads_of(job.payload.as_ref()) {
+            Ok(heads) => heads,
+            Err(reason) => {
+                reject(reason);
+                return None;
+            }
+        };
+        let Some(names) = inner.docs.by_object(&job.obj) else {
+            reject("an object that is no document's");
+            return None;
+        };
+        Some((names, heads))
+    }
+}
+
+impl<P, N, R> SyncBackend for PeerBackend<P, N, R>
+where
+    P: Pull,
+    N: Documents,
+    R: Reconcile,
+{
+    /// Short, and reads no bytes of the peer: `Done` for what needs no fetch, `Fetch` for the
+    /// rest, so the part's cursor passes a notification only once its fetch has finished (old
+    /// `sync_obj`'s place in `big_sync`, `big_repo/backend.rs:99`).
+    async fn record(&self, job: ObjJob) -> Res<Settle> {
+        if job.add.is_empty() {
+            // A removal moves nothing, and a membership is not ours to change.
+            if job.remove.is_empty() {
+                // A job with neither adds nor removes is a *route-only* job: the machine builds
+                // one only from an object route of ours (`ObjectJobs::build` yields a job when a
+                // want of a part or the object's content route exists, and every part want is an
+                // add or a remove). A content want is made by `ObjectJobs::want_content`, which
+                // `PeerDriver::apply_round` calls only for an event whose target id resolves, in
+                // *our own* route table, to a `Route::Object`. The hive adds parts only
+                // (`Content::attach` sends `RouteUpdate { added_parts }`, and `Network::add_route`
+                // is a no-op), so no such route exists, and the peer cannot make one: it names
+                // targets by ids we registered, and an id of ours that is a part route is a part
+                // event. A payload-only change, a re-stamp (same payload, new revision) and a
+                // malformed replay all arrive as `Changed` events on the part route, hence as
+                // an add (a payload that is malformed is rejected below). So this is an
+                // invariant of the hive, not a peer's input; the day the hive opens object
+                // routes, this is where their content wants are handled.
+                unimplemented!("content jobs: the hive opens no object routes yet");
+            }
+            return Ok(Settle::Done);
+        }
+        // A malformed notification is settled here, not failed, because a failed call holds the
+        // part's cursor and the peer's next replay would send the same entry again, wedging
+        // every entry behind it.
+        let Some((names, heads)) = self.parse(&job) else {
             return Ok(Settle::Done);
         };
-        // An advert of heads we hold says nothing new, and recording it would replace (and
-        // cancel the fetch of) a want of another peer whose heads we do not hold yet: a relay
-        // echoing what it learned from us must not supersede a writer's advert. (A notification
-        // with no heads names nothing we could hold: it is always a pull.)
-        let heads = String::from_utf8(identity.as_bytes().to_vec()).expect("heads are hex");
-        if !heads.is_empty()
-            && self
-                .sync
-                .holds(&names, std::iter::once(heads.as_str()))
-                .await
-        {
+        // The head-equality shortcut (old `sync_obj`, `backend.rs:121`): an advert of heads we
+        // already hold says nothing new. Held means stored (an indexed lookup of the commits and
+        // fragment heads, where a reference is not a hold): applying what is stored is the Hub's
+        // catch-up, which is durable, so it is not part of "fetched". An advert with no heads
+        // names nothing we could hold: it is always a pull.
+        //
+        // No materialization condition. Old `sync_obj` skipped only when the document was also
+        // `MaterializationState::Materialized` (`big_repo/backend.rs:125-140`, with a comment
+        // that equal heads "only prove logical convergence"), but that state is about
+        // *decryption* (`runtime2/mod.rs:177-188`: Pending is "not decryptable",
+        // PartiallyMaterialized "some branches undecryptable"), not about missing blobs. Heads
+        // are computed from the stored graph (commits and fragments, with their blobs), so equal
+        // sedimentree heads that we hold are the same minimized tree: minimization only ever
+        // makes heads unequal. The gate was a workaround, because re-running the sync made the
+        // old doc worker reconsider its blocked refs; here a parked Document wakes on a tree
+        // change or an epoch move instead (Hub law 4).
+        if !heads.is_empty() && self.sync.inner.pull.holds(names.tree, &heads).await {
             return Ok(Settle::Done);
         }
-        // Every notification is a want, whether or not our own keyhive has made us a member yet:
-        // the peer replayed the part to us because, by its Keyline, we may read it, and the pull
-        // is authorized by that same Keyline, so a fetch that succeeds proves the grant. Waiting
-        // for our own group-part worker adds nothing, and what lands for a document we never
-        // read costs disk only (no Document starts on an unreadable one).
-        let now_ms = (inner.now_ms)();
-        let mut tx = inner.parts.begin().await?;
-        // The advert joins the want under its own entry (see [`compose`]) instead of replacing
-        // the others', which outbox law 2 would do for any change of identity: the later
-        // provider would be the want's only one, and if it cannot serve us the earlier one, who
-        // has everything, is never asked. The advertiser's own earlier heads are replaced, so a
-        // writer's superseded heads do not pile up. Every present provider is re-recorded under
-        // the composed identity: the first record of a changed identity supersedes the row (a
-        // new version), the rest union into it, and an unchanged identity writes nothing.
-        let old = inner.wants.get(&mut tx, &job.obj).await?;
-        let mut advertised = old
-            .as_ref()
-            .map(|old| parse(&old.identity))
-            .unwrap_or_default();
-        advertised.insert(self.peer.to_string(), heads);
-        let composed = compose(&advertised);
-        let (priority, others) = old
-            .map(|old| (old.priority, old.providers))
-            .unwrap_or_default();
-        for provider in others.into_iter().filter(|peer| *peer != self.peer) {
-            let advert = Advert::new(provider, priority, composed.clone());
-            inner
-                .wants
-                .record(&mut tx, &job.obj, advert, now_ms)
-                .await?;
-        }
-        let advert = Advert::new(self.peer.clone(), priority, composed);
-        inner
-            .wants
-            .record(&mut tx, &job.obj, advert, now_ms)
-            .await?;
-        tx.commit().await?;
-        Ok(Settle::Done)
+        Ok(Settle::Fetch)
     }
 
-    async fn fetch(&self, _job: ObjJob) -> Res<()> {
-        unreachable!("record always answers Done: the outbox does the fetching");
+    /// Pull the tree from the peer, and fail if it did not bring what the peer advertised. An
+    /// `Err` holds the notification's cursor and is retried on the driver's backoff; `Ok`
+    /// settles it. May be long; cancel-safe (the pull is) and idempotent.
+    ///
+    /// 1. **The pull.** Subduction checks the node's own policy (our Keyline's standing of the
+    ///    provider) *before* it sends the document id or its inventory, so a pull that our own
+    ///    Keyline is not ready for discloses and fetches nothing: that is the short-circuit, and
+    ///    it is not a second gate of the hive's. It answers "not served" for that, for the
+    ///    peer's `NotFound` and for the peer's `Unauthorized` alike (the pinned fork's
+    ///    `SyncStats` does not say which).
+    /// 2. **A pull that was not served** is classified as old `sync_obj` classified the remote's
+    ///    `Unauthorized` (`big_repo/backend.rs:168-290`): reconcile keyhive with the provider
+    ///    ([`Reconcile`]; our grant may be in its admission log, or its grant of the provider in
+    ///    ours), then ask our Keyline of our own standing: [`Entitlement::Revoked`] is a
+    ///    revocation we processed, and the refusal is final for this notification (the provider's
+    ///    next notification of the object brings the fetch back), so it settles; anything else
+    ///    ([`Refusal`]) fails and is retried on the backoff, by which time the race has resolved
+    ///    and the delegation has landed ("good old failure and backoff").
+    /// 3. **A transport error or a timeout** is an `Err`, retried.
+    /// 4. A pull that served less than the advert named (its tree lagged its part) is a failed
+    ///    fetch: settling it would drop the only record that the heads exist.
+    async fn fetch(&self, job: ObjJob) -> Res<()> {
+        let inner = &self.sync.inner;
+        // (a notification `record` accepted: the same payload, and a registry that has not
+        // forgotten the document since; a registry that did is the peer's malformed input too)
+        let Some((names, heads)) = self.parse(&job) else {
+            return Ok(());
+        };
+        inner.docs.register(&names).await;
+        match inner.pull.pull(&self.peer, names.tree).await {
+            Ok(()) => {
+                eyre::ensure!(
+                    heads.is_empty() || inner.pull.holds(names.tree, &heads).await,
+                    "{} advertised heads of {} that its pull did not bring",
+                    self.peer,
+                    job.obj
+                );
+                Ok(())
+            }
+            Err(error) if error.downcast_ref::<NotServed>().is_some() => {
+                let obj = job.obj;
+                let provider = self.peer.clone();
+                if !inner.reconcile.reconcile(&self.peer).await {
+                    return Err(Refusal::Unreconciled { obj, provider }.into());
+                }
+                match inner.docs.entitlement(&names, &inner.us).await {
+                    Entitlement::Revoked => {
+                        tracing::debug!(%error, "a provider refused a fetch we are revoked from; settling it");
+                        Ok(())
+                    }
+                    Entitlement::Unknown => Err(Refusal::Unknown { obj, provider }.into()),
+                    Entitlement::Entitled => Err(Refusal::Entitled { obj, provider }.into()),
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 }

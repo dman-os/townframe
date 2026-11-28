@@ -733,6 +733,7 @@ impl<D: SqliteDb> Peers<D> {
         directory: DocDirectory<D>,
         keyhive: Handle,
         me: IndividualId,
+        hub: HubHandle<super::Output, PeerId, PeerId>,
     ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Session>) {
         let us = PeerId::from(signer.verifying_key());
         let policy = KeylinePolicy::new(
@@ -801,9 +802,10 @@ impl<D: SqliteDb> Peers<D> {
             trees,
             us,
             PartKey::new(us.as_bytes()),
+            keyhive.clone(),
+            hub,
             backoff,
-        )
-        .await;
+        );
         let rounds = NetRounds {
             handler: handler.clone(),
             access: access.dupe(),
@@ -1089,6 +1091,7 @@ impl<D: SqliteDb> BigHive<D> {
             self.directory.clone(),
             self.keyhive.clone(),
             me,
+            self.hub.clone(),
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();

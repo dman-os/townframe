@@ -105,7 +105,19 @@ impl<D: SqliteDb> BigHive<D> {
 - **`sync_doc_with_peer` stays**, with the old pair: the short name returns `()`, `_receipt` returns the receipt. (Old `BigRepo::sync_doc_with_peer` returned the receipt under the short name while the runtime and connection ones returned `()`; I follow the runtime. Open question 2.)
 - A call for a peer that is not connected answers `Disconnected` from the pull (no session), as the old per-connection `is_closed` gate did for a stopped connection.
 
-## 4. The pipeline: a want lands at "stored" (deliberate, not a gap)
+## 4. The pipeline: a fetch lands at "stored" (deliberate, not a gap)
+
+> **Superseded by lane 85 phase 0 (the operator's correction).** The hive no longer uses the
+> durable outbox, wants, per-provider heads (lane 80b) or P15. `PeerBackend::record` returns
+> `Settle::Fetch` and the `PeerDriver` calls `PeerBackend::fetch`, which is the subduction pull;
+> the part's cursor passes an item only after its fetch returned `Ok`, a failed fetch holds it
+> and is retried on the driver's backoff, and a restart resumes from the cursor with the
+> head-equality shortcut (in `record`, stored-based) skipping what is held. A refusal is
+> classified as old `sync_obj` did (keyhive round with the provider, then our Keyline's word of
+> our standing): see `sync.rs` "The notification side" and ledger 9.1a. "Stored, not applied" and
+> everything below about what the landing means still holds, with "fetch returns `Ok`" for "the
+> outbox lands the want", and "`sync_doc_with_peer` and the driver share the pull" for "and the
+> outbox".
 
 `HiveSync::fetch` pulls and checks `holds(union of providers' heads)`, answers `Fetched::Durable`, and the outbox lands the want. That is the right landing, for the reasons the operator gave, which I checked against the code:
 - A want is "this object's content, from one of these peers" (`durable_outbox.rs` module docs, `Want`); the outbox's job ends when the content is durable (law 12). The backend's content is the payload in the part store, and the pull writes it **in the transaction** that stores the tree (`sync.rs`; `SedimentreeStore::head_payloads`).

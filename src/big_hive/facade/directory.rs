@@ -53,6 +53,7 @@ use big_automata::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
@@ -368,25 +369,37 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
             .await;
     }
 
-    async fn serving(&self, names: &DocNames, ends: &[big_automata::PeerKey]) -> bool {
+    async fn entitlement(
+        &self,
+        names: &DocNames,
+        who: &big_automata::PeerKey,
+    ) -> crate::sync::Entitlement {
+        use crate::sync::Entitlement;
         let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        // a peer key is a handshake-verified key; every end is asked in one Keyline snapshot
-        let asks: Vec<_> = ends
-            .iter()
-            .map(|end| {
-                let end = Identifier::from_bytes(
-                    end.as_bytes().try_into().expect("a peer key is 32 bytes"),
-                )
+        // a peer key is a handshake-verified key
+        let who =
+            Identifier::from_bytes(who.as_bytes().try_into().expect("a peer key is 32 bytes"))
                 .expect("a peer key is a valid key");
-                (end, subject)
-            })
-            .collect();
-        keyline
-            .effective_powers(&asks)
+        let power = keyline
+            .effective_powers(&[(who, subject)])
             .await
             .expect("Keyline answers an effective power")
-            .into_iter()
-            .all(crate::sync::serves)
+            .remove(0);
+        if crate::sync::serves(power) {
+            return Entitlement::Entitled;
+        }
+        // no standing now: a revocation we processed if a delegation to it ever reached us, or a
+        // grant that has not
+        let delegated = !Keyline::<future_form::Sendable>::delegations_to(&keyline, subject, who)
+            .await
+            .expect("Keyline answers the delegations to an audience")
+            .value
+            .is_empty();
+        if delegated {
+            Entitlement::Revoked
+        } else {
+            Entitlement::Unknown
+        }
     }
 }
