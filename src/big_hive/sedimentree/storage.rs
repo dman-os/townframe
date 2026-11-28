@@ -58,41 +58,46 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     }
 
     /// The heads of tree `id`: the loose commits and fragment heads that no stored commit names
-    /// as a parent and no fragment as a boundary, each with the hash of the PCS update its
-    /// ciphertext was made under (`None` for a plaintext item, which a checkpoint has no use for
-    /// and is left out). Checkpoints are left out too: they are not content.
-    pub async fn heads_with_epochs(
+    /// as a parent and no fragment as a boundary, each with its stored ciphertext (whose header
+    /// names the CGKA operation it was made under: a commit that arrived by sync has no PCS
+    /// update column, so the header is the one place that always says). Only the heads' blobs are
+    /// read, not the tree's. Checkpoints are left out: they are not content.
+    pub async fn heads_with_blobs(
         &self,
         id: SedimentreeId,
-    ) -> Result<Vec<(CommitId, [u8; 32])>, Error> {
+    ) -> Result<Vec<(CommitId, Vec<u8>)>, Error> {
         self.snapshot(async |tx| {
             let tree_id = id.as_bytes().to_vec();
-            let mut candidates: Vec<(CommitId, Option<Vec<u8>>)> = Vec::new();
+            let mut candidates: Vec<(CommitId, bool)> = Vec::new();
             let mut named: BTreeSet<CommitId> = BTreeSet::new();
-            for row in queries::commit_epochs(tx, tree_id.clone()).await? {
-                let commit = commit_of(&row.signed, Vec::new())?;
+            for signed in queries::commit_metas(tx, tree_id.clone()).await? {
+                let commit = commit_of(&signed, Vec::new())?;
                 named.extend(commit.payload().parents().iter().copied());
-                candidates.push((commit_id_of(&row.commit_id), row.pcs_update_hash));
+                candidates.push((commit.payload().head(), false));
             }
-            for row in queries::fragment_epochs(tx, tree_id).await? {
-                let fragment = fragment_of(&row.signed, Vec::new())?;
+            for signed in queries::fragment_metas(tx, tree_id.clone()).await? {
+                let fragment = fragment_of(&signed, Vec::new())?;
                 named.extend(fragment.payload().boundary().iter().copied());
-                candidates.push((commit_id_of(&row.fragment_head), row.pcs_update_hash));
+                candidates.push((fragment.payload().head(), true));
             }
-            Ok(candidates
-                .into_iter()
-                .filter(|(head, _)| !named.contains(head) && !head.as_bytes().starts_with(b"ckpt"))
-                .filter_map(|(head, epoch)| {
-                    epoch.map(|epoch| {
-                        (
-                            head,
-                            epoch
-                                .try_into()
-                                .expect("a PCS update hash is 32 bytes (CHECK)"),
-                        )
-                    })
-                })
-                .collect())
+            let mut heads = Vec::new();
+            for (head, fragment) in candidates {
+                if named.contains(&head) || head.as_bytes().starts_with(b"ckpt") {
+                    continue;
+                }
+                let key = head.as_bytes().to_vec();
+                let blob = if fragment {
+                    queries::fragment_row(tx, tree_id.clone(), key)
+                        .await?
+                        .map(|row| row.blob)
+                } else {
+                    queries::commit_row(tx, tree_id.clone(), key)
+                        .await?
+                        .map(|row| row.blob)
+                };
+                heads.push((head, blob.expect("a head listed in the snapshot is in it")));
+            }
+            Ok(heads)
         })
         .await
     }

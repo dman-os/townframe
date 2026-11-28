@@ -318,12 +318,12 @@ pub trait Cipher {
     ) -> impl Future<Output = Result<Vec<Opened>, Refused>>;
 
     /// The checkpoint `doc` is due, if any (rule 13): `heads` are the heads of the document's
-    /// tree, each with the hash of the CGKA operation its ciphertext was encrypted under. Changes
-    /// nothing; the checkpoint is encrypted and committed like a write.
+    /// tree, each with its stored ciphertext (whose header names the CGKA operation it was
+    /// encrypted under). Changes nothing; the checkpoint is encrypted and committed like a write.
     fn checkpoint(
         &self,
         doc: DocId,
-        heads: Vec<(CommitId, [u8; 32])>,
+        heads: Vec<(CommitId, Vec<u8>)>,
     ) -> impl Future<Output = Result<Option<Plain>, Refused>>;
 }
 

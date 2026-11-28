@@ -364,7 +364,12 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
     let (closed, due) = driven(&world, quick(), async |handle, _| {
         joined(&handle, &scene).await;
         let closed = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
-        (closed, handle.checkpoint(DOC, vec![(a.head, origin)]).await)
+        (
+            closed,
+            handle
+                .checkpoint(DOC, vec![(a.head, sealed_a.blob.clone())])
+                .await,
+        )
     })
     .await
     .0;
@@ -414,7 +419,9 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
         handle.name_doc(DOC, scene.doc).await;
         handle.ingest(SOURCE, &later).await.unwrap();
         assert_eq!(
-            handle.checkpoint(DOC, vec![(a.head, origin)]).await,
+            handle
+                .checkpoint(DOC, vec![(a.head, sealed_a.blob.clone())])
+                .await,
             Ok(None),
             "nothing is due once an update follows both"
         );
