@@ -593,12 +593,11 @@ async fn content_under_an_epoch_we_cannot_derive_opens_through_a_descendant_in_e
     }
 }
 
-/// What a later decryption of the old content alone says once the batch has taught the node its
-/// key (the cipher contract's "Limit": only the batch is searched, and a listing in an item
-/// delivered earlier is not remembered). The two subjects must agree, whichever way keyhive
-/// answers.
+/// Once a batch has taught the node the key of old content (through a descendant's listing), the
+/// content opens on its own from the learned key, and after a read again from the rows. The key is
+/// durable, so it is not the batch that opens it. Real and the fake agree.
 #[tokio::test(flavor = "current_thread")]
-async fn old_content_alone_after_its_key_was_learned_is_answered_alike() {
+async fn old_content_opens_alone_once_its_key_was_learned_even_after_a_reload() {
     let said = both(&[
         Fo::WriteConcurrent,
         Fo::Grant,
@@ -611,13 +610,16 @@ async fn old_content_alone_after_its_key_was_learned_is_answered_alike() {
     ])
     .await;
     assert_eq!(said[4], Said::Opened(vec![Some(true), Some(true)]));
-    // Both answer no key, though the key is stored (a write can name the content, see the test
-    // above): `decrypt` opens under the CGKA group and the keys the batch lists, and does not look
-    // up the keys it learned earlier. Content whose only key is a descendant's listing therefore
-    // opens only in a batch with that descendant. Pinned as it is; if decryption starts to use the
-    // stored keys, both answers become `Some(true)`.
-    assert_eq!(said[5], Said::Opened(vec![None]));
-    assert_eq!(said[7], Said::Opened(vec![None]), "after a reload too");
+    assert_eq!(
+        said[5],
+        Said::Opened(vec![Some(true)]),
+        "from the learned key"
+    );
+    assert_eq!(
+        said[7],
+        Said::Opened(vec![Some(true)]),
+        "after a reload too"
+    );
 }
 
 /// With no descendant the node ever read, content under an epoch it cannot derive stays closed,
@@ -643,9 +645,8 @@ async fn without_any_descendant_the_old_content_stays_closed_and_unlearned() {
 }
 
 /// A descendant read in an earlier batch opens its ancestor when the ancestor arrives in a later
-/// batch (the listing it carried is remembered), and the key is then held for a write. The
-/// listing is spent by opening: asked alone again, the content is closed again (both answer
-/// alike).
+/// batch (the listing it carried is remembered), and the key is then held for a write. The key
+/// learned is durable: asked alone again, and after a reload, the content stays open.
 #[tokio::test(flavor = "current_thread")]
 async fn a_descendant_read_earlier_opens_its_ancestor_when_that_arrives_later() {
     let said = both(&[
@@ -658,6 +659,8 @@ async fn a_descendant_read_earlier_opens_its_ancestor_when_that_arrives_later() 
         decrypt(&[0]),
         prepare(&[0]),
         decrypt(&[0]),
+        Fo::Reload,
+        decrypt(&[0]),
     ])
     .await;
     assert_eq!(said[4], Said::Opened(vec![Some(true)]));
@@ -668,7 +671,16 @@ async fn a_descendant_read_earlier_opens_its_ancestor_when_that_arrives_later() 
         "the listing opens it"
     );
     assert_eq!(said[7], Said::Prepared(true));
-    assert_eq!(said[8], Said::Opened(vec![None]), "the listing is spent");
+    assert_eq!(
+        said[8],
+        Said::Opened(vec![Some(true)]),
+        "the key stays learned"
+    );
+    assert_eq!(
+        said[10],
+        Said::Opened(vec![Some(true)]),
+        "after a reload too"
+    );
 }
 
 /// Several closed items open through the one descendant that names them all, in any of the six
