@@ -13,6 +13,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
+use big_automata::kit::Instant;
+
 use super::Command;
 use super::Hub;
 use super::Plant;
@@ -83,6 +85,10 @@ pub struct PeerRound {
     waiting: BTreeSet<Waiter>,
     /// A want with no waiter arrived during the round.
     notify: bool,
+    /// When the round in flight was first seen by a flush (the Hub reads no clock between them).
+    started: Option<Instant>,
+    /// The round in flight was reported as slow ([`Command::RoundSlow`]): once per round.
+    slow_reported: bool,
 }
 
 impl PeerRound {
@@ -92,6 +98,8 @@ impl PeerRound {
             admitted: BTreeSet::new(),
             waiting: BTreeSet::new(),
             notify: false,
+            started: None,
+            slow_reported: false,
         }
     }
 }
@@ -212,6 +220,50 @@ where
             .map(|round| round.state)
     }
 
+    /// Report each round that has been in flight (active, or deferred on the admitted head) for
+    /// [`Config::slow_round`], **once per round**. There is deliberately no deadline: a round
+    /// may run over a slow network, and an application-level deadline belongs to the caller, who
+    /// can drop its wait safely (law 9b). A round that outlives the threshold is suspicious, so
+    /// it is reported and waited on (old `KEYHIVE_SYNC_SLOW_ROUND_WARN`, `hub.rs:161-175`,
+    /// `report_unresolved_keyhive_round`, `hub.rs:3480`).
+    pub(super) fn tick_rounds(&mut self, now: Instant) {
+        let slow = self.config.slow_round;
+        let mut reports = Vec::new();
+        for ((peer, principal), round) in &mut self.peers {
+            let call = match round.state {
+                RoundState::Idle => continue,
+                RoundState::Active { call } | RoundState::Deferred { call, .. } => call,
+            };
+            let Some(started) = round.started else {
+                round.started = Some(now);
+                continue;
+            };
+            let age = now.saturating_duration_since(started);
+            if !round.slow_reported && age >= slow {
+                round.slow_reported = true;
+                reports.push(Command::RoundSlow {
+                    call,
+                    peer: peer.clone(),
+                    principal: principal.clone(),
+                    age,
+                    admitted: round.admitted.len(),
+                    waiting: round.waiting.len(),
+                });
+            }
+        }
+        self.pending.extend(reports);
+    }
+
+    /// When the earliest round in flight that was not reported yet becomes slow.
+    pub(super) fn rounds_next_due(&self) -> Option<Instant> {
+        self.peers
+            .values()
+            .filter(|round| !round.slow_reported)
+            .filter_map(|round| round.started)
+            .map(|started| started + self.config.slow_round)
+            .min()
+    }
+
     pub(super) fn rounds_quiet(&self) -> bool {
         self.cancelled.is_empty()
             && self
@@ -254,6 +306,8 @@ where
         let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Active { call };
         round.admitted = admitted;
+        round.started = None;
+        round.slow_reported = false;
         self.pending.push(Command::StartRound {
             call,
             peer: key.0.clone(),

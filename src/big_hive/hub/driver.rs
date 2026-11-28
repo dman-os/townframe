@@ -1350,6 +1350,24 @@ where
                         .send(end)
                         .ok();
                 }
+                Command::RoundSlow {
+                    call,
+                    peer,
+                    principal,
+                    age,
+                    admitted,
+                    waiting,
+                } => {
+                    tracing::warn!(
+                        call,
+                        ?peer,
+                        ?principal,
+                        age_secs = age.as_secs(),
+                        admitted_waiters = admitted,
+                        queued_waiters = waiting,
+                        "keyhive round unresolved; still waiting"
+                    );
+                }
                 Command::Drained => {
                     for reply in std::mem::take(&mut self.drains) {
                         // a caller that stopped waiting needs no answer
