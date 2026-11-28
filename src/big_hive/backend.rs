@@ -21,11 +21,41 @@
 //!   including an upgrade of an existing reader (the powers of the readers are part of what it
 //!   diffs). Only "is an editor" is cached per (document, author): that answer never flips, while
 //!   "not yet" is asked again. Nothing is rechecked per change, only per distinct unseen author.
-//!   **What this does not do:** a write by an editor made *after* its revocation is still
-//!   applied. That needs a causal cut by the revocation's `retain` watermark (a revoked author's
-//!   changes not descending from the heads it retained are excluded), which is not enforced when
-//!   reading (known problem P2). The watermark itself is recorded
-//!   now: the heads each Document publishes are handed to keyhive before it signs a revocation.
+//!   **The watermark.** An author that held `Edit` and holds it no more (positive power of at
+//!   least `Edit`, effective power below it) is *revoked*, and only the changes it made before
+//!   the revocation count. Keyline's `retain` watermark says which: each revocation records, for
+//!   the document, the content heads its signer had applied (the heads each Document publishes
+//!   are handed to keyhive before it signs one), and a revoked author's change applies only if
+//!   it is an ancestor of (or equal to) those heads. A change that is not came after the
+//!   revocation as far as the revoker could see, whether it truly did or was backdated or only
+//!   arrived late: keyhive cannot tell them apart (`threat_model.md`, T5), so **the whiteout is
+//!   Keyline's semantics, not a choice of big_hive's**. A change outside the watermark is
+//!   withheld like a never-editor's (stored, relayed, not applied, not marked seen), so a later
+//!   grant or re-issued delegation (the author is an editor again) applies it at the next read.
+//!   The rules, all of them functions of the certificate set and the stored tree, so every
+//!   replica that holds the same sets reaches the same verdict in whatever order they arrived:
+//!   - *Whose revocation:* the revocations of delegations that conveyed `Edit` or more to the
+//!     author or to a node the author is a positive member of, that no re-issued delegation
+//!     cites (a citing delegation is the re-grant that supersedes it).
+//!   - *Concurrent revocations combine by intersection:* the change must precede the heads of
+//!     every one of them, the fail-closed choice (Keyline leaves the combination to the content
+//!     layer, `implementation.md`, "retain").
+//!   - *A document the watermark does not name,* and an author cut off with no revocation of
+//!     its own (a cascade: its issuer was revoked), **fail closed: none of that author's changes
+//!     on the document apply**, those from before the revocation included. Whoever may revoke an
+//!     admin stands at or above them, and a revocation that names no heads for a document has
+//!     nothing to say the changes are before it, so it is the stale-write case applied across
+//!     documents; an empty watermark (heads named, none) retains nothing in the same way.
+//!   - *A late revocation:* a keyhive move makes the Document's driver ask
+//!     [`Backend::retracted`]; if some change the Document already applied is no longer
+//!     admissible, the Document throws the live document away and hydrates again from storage,
+//!     and the hydration leaves those changes out. A revocation is rare, and the cost is one
+//!     closure read per live document on every keyhive move, plus, when someone *is* revoked,
+//!     one scan of the tree's item rows (metadata, no blobs) and a full re-hydration.
+//!
+//!   Holes that remain are in known problem P2 (a watermark head that a fragment has absorbed is
+//!   resolved to the fragment's boundary, so the verdict depends on how a replica fragmented the
+//!   tree; a re-granted author's earlier revocation counts unless the re-issue cites it).
 //! - **[`Backend::heads`]** is the tree's heads, which are the parents of a new commit.
 //! - **[`Backend::commit`]** runs the [`Write`]s of one plan in one transaction: it translates
 //!   them (see [`crate::translate`]) and hands the rows to the [executor](crate::executor).
@@ -41,9 +71,9 @@
 //! as in the other drivers (a store error is a bug or a dead database, and the embedder's spawn
 //! surfaces it).
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
@@ -52,10 +82,15 @@ use big_automata_sqlite::SqlitePartStore;
 use future_form::FutureForm;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
+use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::identifier::Identifier;
+use keyline::certificate::Certificate;
+use keyline::delegation::Delegation;
 use keyline::power::Power;
+use keyline::revocation::Revocation;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::fragment::checkpoint::Checkpoint;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
@@ -73,6 +108,7 @@ use crate::executor::PartRows;
 use crate::executor::Trap;
 use crate::executor::Verdict;
 use crate::sedimentree::SedimentreeStore;
+use crate::sedimentree::Skeleton;
 use crate::sqlite::queries;
 use crate::translate::Directory;
 use crate::translate::Translator;
@@ -131,12 +167,121 @@ pub struct Read {
     /// only be older than the tree, never ahead of it.
     pub frontier_rev: Rev,
     /// The stored commits and fragments the caller had not seen, and may materialize: those
-    /// whose author has held `Edit` over the document.
+    /// whose author holds `Edit`, or held it and made them before its revocation's watermark.
     pub sealed: Vec<Sealed>,
-    /// How many unseen items were left out because their author has never held `Edit` over the
-    /// document. They are not in `sealed`, so the caller has not seen them and a later read
-    /// finds them again; the caller asks again when the Keyline moves.
+    /// How many unseen items were left out because their author may not write them (never held
+    /// `Edit`, or was revoked and the item is outside the watermark). They are not in `sealed`,
+    /// so the caller has not seen them and a later read finds them again; the caller asks again
+    /// when the Keyline moves.
     pub withheld: usize,
+}
+
+/// How the Keyline judges one author of a document, at the set it holds now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Standing {
+    /// Holds `Edit` or more now: everything it wrote applies.
+    Editor,
+    /// Never held `Edit`: nothing it wrote applies.
+    Never,
+    /// Held `Edit` and holds it no more, and no revocation names a watermark for the document
+    /// (or none covers it): nothing it wrote applies.
+    Unnamed,
+    /// Held `Edit` and holds it no more: a change applies only if it is an ancestor of, or one
+    /// of, every one of these watermarks' heads (one per revocation, intersected).
+    Cut(Vec<Vec<CommitId>>),
+}
+
+/// The verdicts on a document's authors, with what a watermark needs to be read against.
+struct Admission {
+    standings: BTreeMap<[u8; 32], Standing>,
+    /// For each author `Cut` by watermarks, the commits that precede each of them.
+    reach: BTreeMap<[u8; 32], Vec<BTreeSet<CommitId>>>,
+}
+
+impl Admission {
+    fn needs_skeleton(&self) -> bool {
+        self.standings
+            .values()
+            .any(|standing| matches!(standing, Standing::Cut(_)))
+    }
+
+    fn any_revoked(&self) -> bool {
+        self.standings.keys().any(|author| self.revoked(author))
+    }
+
+    fn revoked(&self, author: &[u8; 32]) -> bool {
+        matches!(
+            self.standings.get(author),
+            Some(Standing::Unnamed | Standing::Cut(_))
+        )
+    }
+
+    /// Resolve every watermark against the tree's causal skeleton.
+    fn resolve(&mut self, skeleton: &Skeleton) {
+        let commits: BTreeMap<_, _> = skeleton
+            .commits
+            .iter()
+            .map(|item| (item.head, item))
+            .collect();
+        let fragments: BTreeMap<_, _> = skeleton
+            .fragments
+            .iter()
+            .map(|item| (item.head, item))
+            .collect();
+        let mut absorbed: BTreeMap<Checkpoint, Vec<&crate::sedimentree::Authored>> =
+            BTreeMap::new();
+        for fragment in &skeleton.fragments {
+            for checkpoint in &fragment.checkpoints {
+                absorbed.entry(*checkpoint).or_default().push(fragment);
+            }
+        }
+        for (author, standing) in &self.standings {
+            let Standing::Cut(cuts) = standing else {
+                continue;
+            };
+            let reach = cuts
+                .iter()
+                .map(|heads| {
+                    // Walk back from the heads. A commit inside a fragment is not a node of
+                    // the tree: the fragment's boundary stands for what it depends on (over
+                    // the true ancestors, by whatever the fragment's other commits depend on;
+                    // known problem P2), and the fragment's own head is not reached by it.
+                    let mut reached = BTreeSet::new();
+                    let mut queue = heads.clone();
+                    while let Some(id) = queue.pop() {
+                        if !reached.insert(id) {
+                            continue;
+                        }
+                        if let Some(commit) = commits.get(&id) {
+                            queue.extend(commit.parents.iter().copied());
+                        }
+                        if let Some(fragment) = fragments.get(&id) {
+                            queue.extend(fragment.parents.iter().copied());
+                        }
+                        for fragment in absorbed.get(&Checkpoint::new(id)).into_iter().flatten() {
+                            queue.extend(fragment.parents.iter().copied());
+                        }
+                    }
+                    reached
+                })
+                .collect();
+            self.reach.insert(*author, reach);
+        }
+    }
+
+    /// Whether the item `head` signed by `author` may be applied.
+    fn admits(&self, author: &[u8; 32], head: CommitId) -> bool {
+        match self.standings.get(author) {
+            Some(Standing::Editor) => true,
+            None | Some(Standing::Never | Standing::Unnamed) => false,
+            Some(Standing::Cut(_)) => self
+                .reach
+                .get(author)
+                .expect("a cut author was resolved against the tree")
+                .iter()
+                .all(|precedes| precedes.contains(&head)),
+        }
+    }
 }
 
 /// The hive's storage, as the drivers use it. No `Send` bound on the futures, as for the other
@@ -184,8 +329,14 @@ pub trait Backend {
     fn save_cursor(&self, rev: Rev) -> impl Future<Output = ()>;
 
     /// The commits and fragments of `doc`'s tree that are not in `seen`, less those whose author
-    /// has never held `Edit` over the document ([`Read::withheld`]).
+    /// may not write them ([`Read::withheld`]).
     fn read(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = Read>;
+
+    /// Whether an item in `seen` (one the caller has applied) is no longer admissible: its
+    /// author was revoked and the item is outside the revocation's watermark. The caller asks
+    /// after the local Keyline moved, and rebuilds from storage if so. Costs one closure read of
+    /// the document's Keyline, and only if someone is revoked, one scan of the tree's rows.
+    fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> impl Future<Output = bool>;
 
     /// Run the writes of one plan in one transaction.
     fn commit(&self, writes: Vec<Write>) -> impl Future<Output = Result<Verdict, CommitFailed>>;
@@ -199,21 +350,20 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     parts: SqlitePartStore<D>,
     translator: Translator<K, S, N>,
     trap: Trap,
-    /// The Keyline of the same database, asked who may write a document.
-    keyline: SqliteKeyline<(), D>,
-    /// The `(keyhive document, author)` pairs found to have held `Edit`. Only "is an editor" is
-    /// kept: positive power never goes down, so that answer never flips, while "is not yet" is
-    /// asked again (a grant may have arrived). Shared by the concurrent authorizations of a
-    /// backend used through `&self` (several writers' commits), read and extended in a few
-    /// non-await statements around the Keyline read, so a `std` mutex; two overlapping checks may
-    /// both ask Keyline for the same pair, which is only a repeated read.
-    editors: Mutex<BTreeSet<([u8; 32], [u8; 32])>>,
+    /// The Keyline of the same database, asked who may write a document and what its
+    /// revocations retained. Nothing of it is cached: every verdict is a function of the
+    /// certificates as they are now, and the backend is used through `&self` by concurrent
+    /// readers, each of which reads its own snapshots.
+    keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     /// A planted bug (see the laws in `e2e/authors.rs`): every author is an editor.
     #[cfg(test)]
     pub(crate) everyone_edits: std::sync::atomic::AtomicBool,
+    /// A planted bug: a revoked author is an editor (the watermark is not enforced).
+    #[cfg(test)]
+    pub(crate) ignore_watermark: std::sync::atomic::AtomicBool,
 }
 
-impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
+impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
     /// `trees` and `parts` are the stores `executor` writes through (clones of its own).
     pub fn new(
         db: D,
@@ -225,9 +375,10 @@ impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
     ) -> Self {
         Self {
             keyline: SqliteKeyline::new(db.clone()),
-            editors: Mutex::default(),
             #[cfg(test)]
             everyone_edits: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            ignore_watermark: std::sync::atomic::AtomicBool::new(false),
             db,
             executor,
             trees,
@@ -237,56 +388,197 @@ impl<D: SqliteDb, M, W, S, N, K> SqliteBackend<D, M, W, S, N, K> {
         }
     }
 
-    /// The authors among `authors` that have ever held `Edit` or more over the keyhive document
-    /// `document`: Keyline's `positive_power`, which a revocation never lowers, so the answer
-    /// only grows as certificates arrive, in whatever order. A known editor is answered from
-    /// memory; the others are asked in one read snapshot.
-    async fn editors_among(
+    /// Judge `authors` over the keyhive document `document` against the Keyline's certificates
+    /// as this replica holds them (see the module docs for the rules). Per author: one
+    /// effective-power lookup, and only for one that is not an editor now, one
+    /// positive-power lookup. The closure of the document (every delegation and revocation about
+    /// it) is read only if someone is revoked, or with `audit`, which also judges every
+    /// audience the closure names so that the caller can find what it already applied.
+    ///
+    /// A key that is no identifier holds no standing over anything.
+    async fn admission(
         &self,
         document: Identifier,
-        authors: BTreeSet<[u8; 32]>,
-    ) -> BTreeSet<[u8; 32]> {
+        mut authors: BTreeSet<[u8; 32]>,
+        audit: bool,
+    ) -> Admission {
         #[cfg(test)]
         if self
             .everyone_edits
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return authors;
-        }
-        let key = document.to_bytes();
-        let (known, unknown): (Vec<_>, Vec<_>) = {
-            let known = self.editors.lock().expect("never held across a panic");
-            authors
-                .into_iter()
-                .partition(|author| known.contains(&(key, *author)))
-        };
-        let mut editors: BTreeSet<_> = known.into_iter().collect();
-        if unknown.is_empty() {
-            return editors;
-        }
-        let tx = self.db.begin_read().await.expect("a read begins");
-        let mut found = Vec::new();
-        for author in unknown {
-            // A key that is no identifier holds no standing over anything.
-            let Ok(identifier) = Identifier::from_bytes(author) else {
-                continue;
+            return Admission {
+                standings: authors
+                    .into_iter()
+                    .map(|author| (author, Standing::Editor))
+                    .collect(),
+                reach: BTreeMap::new(),
             };
-            let power = self
-                .keyline
-                .positive_power_in(&tx, document, identifier)
-                .await
-                .expect("the keyline failed a read");
-            if power.is_some_and(Power::is_editor) {
-                found.push(author);
+        }
+        let mut closure = None;
+        if audit {
+            let read = self.closure(document).await;
+            authors.extend(
+                read.0
+                    .values()
+                    .map(|delegation| delegation.audience.to_bytes()),
+            );
+            closure = Some(read);
+        }
+        let identifiers: Vec<_> = authors
+            .iter()
+            .filter_map(|author| Identifier::from_bytes(*author).ok().map(|id| (*author, id)))
+            .collect();
+        let asks: Vec<_> = identifiers.iter().map(|(_, id)| (*id, document)).collect();
+        let effective = self
+            .keyline
+            .effective_powers(&asks)
+            .await
+            .expect("the keyline failed a read");
+        let mut standings: BTreeMap<[u8; 32], Standing> = authors
+            .into_iter()
+            .map(|author| (author, Standing::Never))
+            .collect();
+        let mut revoked = Vec::new();
+        {
+            let tx = self.db.begin_read().await.expect("a read begins");
+            for ((author, id), power) in identifiers.iter().zip(effective) {
+                if power.is_some_and(Power::is_editor) {
+                    standings.insert(*author, Standing::Editor);
+                    continue;
+                }
+                // Positive power is monotone: held once, held in every later set.
+                let ever = self
+                    .keyline
+                    .positive_power_in(&tx, document, *id)
+                    .await
+                    .expect("the keyline failed a read");
+                if ever.is_some_and(Power::is_editor) {
+                    revoked.push((*author, *id));
+                }
+            }
+            D::end_read(tx).await.expect("a read ends");
+        }
+        if !revoked.is_empty() {
+            let (delegations, revocations) = match closure {
+                Some(closure) => closure,
+                None => self.closure(document).await,
+            };
+            // A re-issued delegation names the revocation it is issued past: that revocation
+            // is the one a re-grant supersedes.
+            let cited: BTreeSet<_> = delegations
+                .values()
+                .filter_map(|delegation| delegation.citation)
+                .collect();
+            let tx = self.db.begin_read().await.expect("a read begins");
+            for (author, id) in revoked {
+                let mut cuts = Vec::new();
+                // A revocation of an `Edit` delegation reaches the author when the delegation
+                // was to it, or to a node it is a member of.
+                let mut covered = false;
+                let mut unnamed = false;
+                for (revocation_id, revocation) in &revocations {
+                    if cited.contains(revocation_id) {
+                        continue;
+                    }
+                    let Some(delegation) = delegations.get(&revocation.revoke) else {
+                        continue;
+                    };
+                    if !delegation.power.is_editor() {
+                        continue;
+                    }
+                    let reaches = delegation.audience == id
+                        || self
+                            .keyline
+                            .positive_power_in(&tx, delegation.audience, id)
+                            .await
+                            .expect("the keyline failed a read")
+                            .is_some();
+                    if !reaches {
+                        continue;
+                    }
+                    covered = true;
+                    match revocation.retain.get(&document) {
+                        Some(heads) => cuts.push(
+                            heads
+                                .as_slice()
+                                .iter()
+                                .copied()
+                                .map(CommitId::new)
+                                .collect::<Vec<_>>(),
+                        ),
+                        None => unnamed = true,
+                    }
+                }
+                standings.insert(
+                    author,
+                    // A cascade (no revocation of its own) fails closed like an unnamed one.
+                    if !covered || unnamed {
+                        Standing::Unnamed
+                    } else {
+                        Standing::Cut(cuts)
+                    },
+                );
+            }
+            D::end_read(tx).await.expect("a read ends");
+        }
+        #[cfg(test)]
+        if self
+            .ignore_watermark
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            for standing in standings.values_mut() {
+                if matches!(standing, Standing::Unnamed | Standing::Cut(_)) {
+                    *standing = Standing::Editor;
+                }
             }
         }
+        Admission {
+            standings,
+            reach: BTreeMap::new(),
+        }
+    }
+
+    /// Every delegation (by digest) and revocation (by id) about `document` and the nodes with
+    /// standing over it, as this replica holds them.
+    async fn closure(
+        &self,
+        document: Identifier,
+    ) -> (
+        BTreeMap<keyhive_crypto::digest::Digest<Delegation>, Delegation>,
+        Vec<(
+            keyhive_crypto::digest::Digest<keyline::revocation::RevocationId>,
+            Revocation<ContentHeads<Ref>>,
+        )>,
+    ) {
+        let mut delegations = BTreeMap::new();
+        let mut revocations = Vec::new();
+        let tx = self.db.begin_read().await.expect("a read begins");
+        let closure = SqliteKeyline::<ContentHeads<Ref>, D>::closure_in(&tx, document)
+            .await
+            .expect("the keyline failed a read");
         D::end_read(tx).await.expect("a read ends");
-        self.editors
-            .lock()
-            .expect("never held across a panic")
-            .extend(found.iter().map(|author| (key, *author)));
-        editors.extend(found);
-        editors
+        for certificate in closure {
+            match certificate {
+                Certificate::Delegation(signed) => {
+                    delegations.insert(
+                        signed.digest(),
+                        signed
+                            .encoded()
+                            .decode()
+                            .expect("a stored delegation decodes"),
+                    );
+                }
+                Certificate::Revocation(signed) => revocations.push((
+                    signed.digest().coerce(),
+                    signed
+                        .encoded()
+                        .decode()
+                        .expect("a stored revocation decodes"),
+                )),
+            }
+        }
+        (delegations, revocations)
     }
 }
 
@@ -400,6 +692,36 @@ where
             .expect("the cursor saves");
     }
 
+    async fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> bool {
+        let names = self.translator.names(doc);
+        let mut admission = self
+            .admission(names.keyhive.into(), BTreeSet::new(), true)
+            .await;
+        if !admission.any_revoked() {
+            return false;
+        }
+        let skeleton = self
+            .trees
+            .authored(names.tree)
+            .await
+            .expect("the sedimentree store failed a read");
+        admission.resolve(&skeleton);
+        // an item the caller has seen, by a revoked author, now outside the watermark
+        skeleton
+            .commits
+            .iter()
+            .filter(|item| seen.commits.contains(&item.head))
+            .chain(
+                skeleton
+                    .fragments
+                    .iter()
+                    .filter(|item| seen.fragments.contains(&item.head)),
+            )
+            .any(|item| {
+                admission.revoked(&item.author) && !admission.admits(&item.author, item.head)
+            })
+    }
+
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         let names = self.translator.names(doc);
         let frontier_rev = self.frontier_revs(&[doc]).await.remove(0);
@@ -429,16 +751,28 @@ where
             (author, sealed)
         });
         let items: Vec<_> = commits.chain(fragments).collect();
-        let editors = self
-            .editors_among(
+        let mut admission = self
+            .admission(
                 names.keyhive.into(),
                 items.iter().map(|(author, _)| *author).collect(),
+                false,
             )
             .await;
+        // A watermark is read against the tree's causal graph: one scan, only when an author is
+        // cut by one. (The tree may have grown since `unseen` read it; a later tree only adds
+        // commits to what a watermark reaches, so a verdict never turns against an item.)
+        if admission.needs_skeleton() {
+            let skeleton = self
+                .trees
+                .authored(names.tree)
+                .await
+                .expect("the sedimentree store failed a read");
+            admission.resolve(&skeleton);
+        }
         let total = items.len();
         let sealed: Vec<_> = items
             .into_iter()
-            .filter(|(author, _)| editors.contains(author))
+            .filter(|(author, sealed)| admission.admits(author, sealed.head))
             .map(|(_, sealed)| sealed)
             .collect();
         Read {

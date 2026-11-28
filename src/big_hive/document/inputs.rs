@@ -208,6 +208,16 @@ impl<O> Document<O> {
         self.publishes = publishes;
     }
 
+    /// The driver's audit after a keyhive move found that a change the live document applied is
+    /// no longer admissible (a revocation arrived whose watermark does not reach it). The
+    /// document is rebuilt from storage, which leaves the change out. A document that is not
+    /// live holds nothing applied: whatever it hydrates next is judged afresh.
+    pub fn retracted(&mut self) {
+        if let Phase::Live(live) = &mut self.phase {
+            live.rebuild = true;
+        }
+    }
+
     fn cancel_reading(&mut self) {
         let call = match &mut self.phase {
             Phase::Hydrating { call } => {
@@ -343,6 +353,7 @@ impl<O> Document<O> {
                     applied_rev: found.rev,
                     remote: Remote::UpToDate,
                     withheld: found.withheld,
+                    rebuild: false,
                 };
                 settle(&mut live, self.known_rev);
                 // A hydration is a document appearing, or reappearing after a park, a failed

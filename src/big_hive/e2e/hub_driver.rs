@@ -230,6 +230,10 @@ impl Backend for LocalForm {
         self.0.save_cursor(rev).await
     }
 
+    async fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> bool {
+        self.0.retracted(doc, seen).await
+    }
+
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         self.0.read(doc, seen).await
     }

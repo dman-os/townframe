@@ -627,14 +627,22 @@ async fn an_offline_editors_write_after_its_revocation_is_not_admitted() {
 }
 
 /// An editor writes `valid` (synced), goes offline and writes `stale` while it still holds
-/// `Edit`, and the owner downgrades it to `Read` before they meet: the owner **admits** `stale`,
-/// because its author held `Edit` over the document (ADR 070's order-independent rule: a late
-/// revocation or downgrade does not make the owner's view depend on what arrived first). That is
-/// what the old ignored `tier6_concurrent_offline_write_survives_downgrade` asked for, and the
-/// opposite of the old active `tier6_offline_downgrade_stale_write_rejected`, which pinned the
-/// current-membership policy that ADR 070 replaced. The editor reads everything throughout.
+/// `Edit`, and the owner downgrades it to `Read` before they meet: the owner **withholds**
+/// `stale`. The downgrade's revocation retains the heads the owner had applied (`valid`), and a
+/// change by the revoked editor that does not precede them came after the revocation as far as
+/// the revoker can tell: `stale` was written offline and unseen by the owner, which Keyline
+/// cannot tell from a backdated or a post-revocation write (`threat_model.md`, T5). **The
+/// whiteout is Keyline's semantics, not a choice of big_hive's** (ADR 070, decision 4): the
+/// revoker is powerful, and the price of being conservative is that an admin's downgrade also
+/// takes the writes it had not seen. This replaces the earlier pin, which admitted `stale`
+/// because its author had held `Edit` (ADR 070's first rule, before the watermark was
+/// enforced), and agrees with the old `tier6_offline_downgrade_stale_write_rejected` on the
+/// outcome. The write is stored and relayed everywhere, never dropped: only what a replica
+/// applies is cut, and the editor's own replica cuts it too (a rebuild from its storage once its
+/// keyhive learns of the downgrade), so the two converge. The editor still reads everything
+/// else.
 #[tokio::test]
-async fn an_offline_write_made_under_edit_survives_a_downgrade_that_arrives_after_it() {
+async fn an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrives_after_it() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
     let mut wire = Wire::open(&a, &b).await;
     let doc = shared(&a, &b, Power::Edit, "offline-downgrade").await;
@@ -664,9 +672,9 @@ async fn an_offline_write_made_under_edit_survives_a_downgrade_that_arrives_afte
         SyncDocReceipt::Applied
     );
     assert_eq!(
-        peek(&a, doc, "stale").await.as_deref(),
-        Some("offline-write"),
-        "the write was made under Edit"
+        peek(&a, doc, "stale").await,
+        None,
+        "the write is outside the downgrade's watermark"
     );
     assert_eq!(
         peek(&a, doc, "valid").await.as_deref(),
@@ -680,7 +688,53 @@ async fn an_offline_write_made_under_edit_survives_a_downgrade_that_arrives_afte
         read(&b, &doc, "valid").await.as_deref(),
         Some("pre-downgrade")
     );
+    until("the editor's own replica withholds it too", async || {
+        peek(&b, doc, "stale").await.is_none()
+    })
+    .await;
     until_converged(&[&a, &b], doc).await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// old `tier6_downgrade_edit_to_read`: "post-downgrade write must not propagate to the owner".
+/// The editor writes after it has learned of its downgrade, **with its node's local refusal
+/// lifted** (old `big_repo` refused it there, `has_doc_write_access` in
+/// `runtime2/doc_worker.rs`, and that was its only check: no author filter on remote commits).
+/// This is the remote half: whatever reaches the owner's tree is not applied, because the revoked
+/// editor's change does not precede the heads the downgrade retained.
+#[tokio::test]
+async fn a_downgraded_editors_next_write_never_reaches_the_owner_even_bypassing_the_local_refusal()
+{
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    link(&a, &b).await;
+    let doc = shared(&a, &b, Power::Edit, "downgrade-base").await;
+    write(&b, doc, "phase", "editor-writes").await;
+    until_converged(&[&a, &b], doc).await;
+    a.revoke_doc_access(doc, b.local_peer_id()).await.unwrap();
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    until_power(&b, b.local_peer_id(), doc, Some(Power::Read)).await;
+    b.write_regardless_of_standing();
+    write(&b, doc, "status", "downgraded-try-write").await;
+    a.node()
+        .sync_keyhive_with_peer(b.local_peer_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        a.node()
+            .sync_doc_with_peer(doc, b.local_peer_id())
+            .await
+            .unwrap(),
+        SyncDocReceipt::Applied
+    );
+    assert_eq!(peek(&a, doc, "status").await, None);
+    assert_eq!(
+        peek(&a, doc, "phase").await.as_deref(),
+        Some("editor-writes"),
+        "what the editor wrote before the downgrade stands"
+    );
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -859,8 +913,8 @@ async fn conflicting_grants_through_different_peers_leave_the_strongest() {
 /// The downgraded editor's next write is refused where it is made (see
 /// [`a_node_that_holds_only_read_refuses_a_new_local_write`]), so there is nothing to propagate
 /// and the owner pulls what is there and shows nothing of it. (A change authored regardless, by
-/// an author that once held `Edit`, would still be applied: the revocation's `retain` watermark
-/// is not enforced at read, known problem P2.)
+/// an author that once held `Edit`, is the remote half:
+/// [`a_downgraded_editors_next_write_never_reaches_the_owner_even_bypassing_the_local_refusal`].)
 #[tokio::test]
 async fn a_downgraded_editors_next_write_never_reaches_the_owner() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
