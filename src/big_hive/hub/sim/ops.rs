@@ -417,11 +417,12 @@ impl Sim {
             .expect("the picked one is there");
         let (doc, generation, report) = self.reports.remove(at).expect("in range");
         let answered = matches!(report, Report::Stopped | Report::StopRefused);
+        let refused = report == Report::StopRefused;
         if answered {
             self.stopping.remove(&doc);
         }
         self.hub.reported(doc as u64, generation, report);
-        if report == Report::StopRefused {
+        if refused {
             self.serve_opening(doc);
         }
     }

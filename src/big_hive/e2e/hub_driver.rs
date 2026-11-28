@@ -19,7 +19,9 @@ use sedimentree_core::id::SedimentreeId;
 
 use super::*;
 use crate::document::Work;
+use crate::hub::Draining;
 use crate::hub::RoundEnd;
+use crate::hub::Settled;
 use crate::hub::driver::Catalog;
 use crate::hub::driver::Config;
 use crate::hub::driver::HubHandle;
@@ -842,6 +844,63 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
             peer: 1,
             principal: 7,
         });
+        world.finish().await;
+    });
+}
+
+/// The wait of `sync_doc_with_peer` (D-2 of the waiters design): after a pull stored content the
+/// Document has not applied, `settled` answers `Applied` only once the Document applied it and
+/// published its frontier through the tree revision it was registered behind, and answers
+/// `Stored` for a document this node cannot read. (Missed before: nothing could wait for the
+/// Hub's catch-up; `ready` is only a poll for `Applied`.)
+#[test]
+fn a_settled_wait_answers_applied_after_the_document_applied_and_stored_when_it_is_unreadable() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0, 1]).await;
+        world.enroll(0).await;
+        world.enroll(1).await;
+        world.catalog.unreadable.lock().unwrap().insert(1);
+
+        remote_put(&world, 0, "remote", "a").await;
+        let tree = world.tree_rev_of(0).await;
+        assert_eq!(world.hub.settled(0).await, Ok(Settled::Applied));
+        assert!(
+            world.frontier_rev(0).await.is_some_and(|rev| rev >= tree),
+            "applied means the frontier reached the tree the wait was registered behind"
+        );
+
+        // a document that is already caught up is applied at once
+        assert_eq!(world.hub.settled(0).await, Ok(Settled::Applied));
+
+        // content of a document this node cannot read is stored, and nothing is owed to it
+        remote_put(&world, 1, "remote", "b").await;
+        assert_eq!(world.hub.settled(1).await, Ok(Settled::Stored));
+        assert_eq!(world.started(), 1, "and no Document was started for it");
+
+        world.finish().await;
+    });
+}
+
+/// D-4 and D-5: a caller that drops its wait changes nothing, and a drain answers every wait that
+/// is still out.
+#[test]
+fn a_dropped_settled_wait_changes_nothing_and_a_drain_answers_the_rest() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        remote_put(&world, 0, "remote", "a").await;
+        // a caller that polled its wait once (so the loop took it) and left: nothing is held for
+        // it, and the loop's next answer to nobody is skipped
+        {
+            let dropped = world.hub.settled(0);
+            let mut dropped = std::pin::pin!(dropped);
+            assert!(futures::poll!(dropped.as_mut()).is_pending());
+        }
+        // the Hub still serves the document
+        assert_eq!(world.hub.settled(0).await, Ok(Settled::Applied));
+        world.hub.drain().await;
+        // a wait that arrives once the Hub drains is answered `Draining`, not left out
+        assert_eq!(world.hub.settled(0).await, Err(Draining));
         world.finish().await;
     });
 }
