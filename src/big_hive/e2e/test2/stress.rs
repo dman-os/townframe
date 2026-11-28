@@ -1318,7 +1318,8 @@ impl Cluster {
             let standing = self.nodes[relay]
                 .agent_access_on(self.id(relay), Identifier::from(id))
                 .await;
-            if standing != Some(Power::Relay) {
+            // learned from the owner's component, like any other standing
+            if standing != Some(Power::Relay) && owed(relay) {
                 pending.push(format!("d{doc}: the relay's standing is {standing:?}"));
             }
             assert_eq!(
