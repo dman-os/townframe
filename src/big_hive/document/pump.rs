@@ -180,7 +180,7 @@ impl<O> Document<O> {
 
     /// Unreadable: nothing waiting can ever be served, so it is refused.
     fn refuse_waiting(&mut self) {
-        for (ticket, _) in std::mem::take(&mut self.reads) {
+        for (ticket, _, _) in std::mem::take(&mut self.reads) {
             self.reply(ticket, Err(Rejected::Unreadable));
         }
         for queued in std::mem::take(&mut self.queue) {
@@ -275,7 +275,7 @@ impl<O> Document<O> {
         let Phase::Live(live) = &self.phase else {
             unreachable!("reads are served from a live document");
         };
-        for (ticket, op) in std::mem::take(&mut self.reads) {
+        for (ticket, _, op) in std::mem::take(&mut self.reads) {
             self.pending.push(Command::Reply {
                 ticket,
                 result: Ok(op(&live.doc)),

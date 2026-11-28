@@ -480,7 +480,11 @@ module document {
     if (k == "none") x0
     else if (k == "open") pump(upd(x0, { ...s, h: true, hasHeard: GHOSTS and s.phase == "live" and s.writes == "idle",
                                           heard: if (GHOSTS and s.phase == "live" and s.writes == "idle") s.applied else Set() }))
-    else if (k == "drop") pump(upd(x0, { ...s, h: false }))
+    // `handle_dropped`: the read the handle asked for, if it still waits, is refused with it
+    else if (k == "drop") {
+      val x1 = if (s.reads) emit(x0, { ...cmd("Reply"), a: -1, s: "stale_handle" }) else x0
+      pump(upd(x1, { ...s, h: false, reads: false }))
+    }
     else if (k == "acq") pump(upd(x0, { ...s, interest: true }))
     else if (k == "rel") pump(upd(x0, { ...s, interest: false }))
     else if (k == "req_write") {
