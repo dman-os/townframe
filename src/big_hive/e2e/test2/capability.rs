@@ -29,6 +29,7 @@ use super::until_converged;
 use super::until_power;
 use super::write;
 use crate::SyncDocReceipt;
+use crate::coordinator::PlanError;
 use crate::keyhive_driver::LockedError;
 
 /// The events `node`'s keyhive would send each of `agents`: the keyhive state as far as a peer can
@@ -46,11 +47,9 @@ async fn keyhive_state(node: &Node, agents: &[Identifier]) -> Vec<BTreeSet<[u8; 
 /// keyhive round and then a document round, whose receipt says the Document applied what the
 /// round brought) leaves as it was.
 ///
-/// Not asserted, and not true of the hive: that the downgraded editor's *next* write never
-/// reaches the owner (old `tier6_downgrade_edit_to_read`): the hive lets a reader's write commit
-/// and the owner applies it because its author *has held* `Edit` (ADR 070; the revocation's
-/// `retain` watermark is recorded and not enforced, known problem P2). See the coverage ledger,
-/// row CP1.
+/// That the downgraded editor's *next* write never reaches the owner (old
+/// `tier6_downgrade_edit_to_read`) is
+/// [`a_downgraded_editors_next_write_never_reaches_the_owner`]: the node refuses it itself.
 #[tokio::test]
 async fn a_downgraded_editor_keeps_the_past_and_the_owner_keeps_its_own() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
@@ -854,4 +853,113 @@ async fn conflicting_grants_through_different_peers_leave_the_strongest() {
     alice.shutdown().await;
     bob.shutdown().await;
     charlie.shutdown().await;
+}
+
+/// old `tier6_downgrade_edit_to_read`: "post-downgrade write must not propagate to the owner".
+/// The downgraded editor's next write is refused where it is made (see
+/// [`a_node_that_holds_only_read_refuses_a_new_local_write`]), so there is nothing to propagate
+/// and the owner pulls what is there and shows nothing of it. (A change authored regardless, by
+/// an author that once held `Edit`, would still be applied: the revocation's `retain` watermark
+/// is not enforced at read, known problem P2.)
+#[tokio::test]
+async fn a_downgraded_editors_next_write_never_reaches_the_owner() {
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    link(&a, &b).await;
+    let doc = shared(&a, &b, Power::Edit, "downgrade-base").await;
+    write(&b, doc, "phase", "editor-writes").await;
+    a.revoke_doc_access(doc, b.local_peer_id()).await.unwrap();
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    until_power(&b, b.local_peer_id(), doc, Some(Power::Read)).await;
+    let outcome = try_write(&b, doc, "status", "downgraded-try-write").await;
+    assert!(
+        matches!(outcome, Err(PlanError::Denied { .. })),
+        "{outcome:?}"
+    );
+    a.node()
+        .sync_keyhive_with_peer(b.local_peer_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        a.node()
+            .sync_doc_with_peer(doc, b.local_peer_id())
+            .await
+            .unwrap(),
+        SyncDocReceipt::Applied
+    );
+    assert_eq!(peek(&a, doc, "status").await, None);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// old `tier6_offline_downgrade_stale_write_rejected` (last step): "a node that has observed Read
+/// access must reject a new local write before persisting it" (old `big_repo`:
+/// `has_doc_write_access`, "local access is not writable"). The refusal is
+/// [`PlanError::Denied`] and stores nothing, for a reader the node has observed being downgraded
+/// and for one that was only ever a reader or a relay.
+#[tokio::test]
+async fn a_node_that_holds_only_read_refuses_a_new_local_write() {
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    link(&a, &b).await;
+    let doc = shared(&a, &b, Power::Edit, "downgrade-base").await;
+    a.revoke_doc_access(doc, b.local_peer_id()).await.unwrap();
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    until_power(&b, b.local_peer_id(), doc, Some(Power::Read)).await;
+    let kept = b.doc_head_state(&doc).await.unwrap();
+    let outcome = try_write(&b, doc, "attempt", "post-downgrade").await;
+    assert!(
+        matches!(outcome, Err(PlanError::Denied { .. })),
+        "{outcome:?}"
+    );
+    let after = b.doc_head_state(&doc).await.unwrap();
+    assert_eq!(
+        (after.tree_rev, after.loose_commits, after.fragments),
+        (kept.tree_rev, kept.loose_commits, kept.fragments),
+        "nothing stored"
+    );
+    assert_eq!(peek(&b, doc, "attempt").await, None);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A node that holds `Relay` (it may carry the ciphertext and cannot read it) or `Read` over a
+/// document is refused a local write the same way, and an `Edit` holder's write lands.
+#[tokio::test]
+async fn a_relay_and_a_reader_are_refused_a_local_write_and_an_editor_is_not() {
+    for (power, may_write) in [
+        (Power::Relay, false),
+        (Power::Read, false),
+        (Power::Edit, true),
+    ] {
+        let (a, b) = (Node::open(1).await, Node::open(2).await);
+        link(&a, &b).await;
+        let doc = a.create_doc().await.unwrap();
+        write(&a, doc, "title", "held").await;
+        a.grant_doc_access(doc, b.local_peer_id(), power)
+            .await
+            .unwrap();
+        until(
+            &format!("b holds the document of its {power:?}"),
+            async || {
+                b.doc_head_state(&doc)
+                    .await
+                    .is_some_and(|state| state.tree_rev > 0)
+            },
+        )
+        .await;
+        let outcome = try_write(&b, doc, "from-b", "value").await;
+        if may_write {
+            outcome.expect("an editor writes");
+        } else {
+            assert!(
+                matches!(outcome, Err(PlanError::Denied { .. })),
+                "{power:?}: {outcome:?}"
+            );
+        }
+        a.shutdown().await;
+        b.shutdown().await;
+    }
 }
