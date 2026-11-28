@@ -140,10 +140,10 @@ pub(crate) fn open(
     open_under(&dek.key, aad, nonce, sealed)
 }
 
-/// What binds a wrapped DEK to its row, and so to its identity.
-fn dek_aad(identity: &[u8; 32], id: &str, version: i64) -> Vec<u8> {
+/// What binds a wrapped DEK to its row, and so to its individual.
+fn dek_aad(individual: &[u8; 32], id: &str, version: i64) -> Vec<u8> {
     let mut aad = b"kh_dek\0".to_vec();
-    aad.extend_from_slice(identity);
+    aad.extend_from_slice(individual);
     aad.extend_from_slice(id.as_bytes());
     aad.push(0);
     aad.extend_from_slice(&version.to_be_bytes());
@@ -152,7 +152,7 @@ fn dek_aad(identity: &[u8; 32], id: &str, version: i64) -> Vec<u8> {
 
 fn unwrap_dek(
     keks: &dyn KekSource,
-    identity: &[u8; 32],
+    individual: &[u8; 32],
     id: &str,
     version: i64,
     row: (&str, &[u8], &[u8], i64),
@@ -165,7 +165,7 @@ fn unwrap_dek(
     let kek = keks
         .get(kek_version)
         .ok_or(SecretFault::NoKek(kek_version))?;
-    let key = open_under(&kek.key, &dek_aad(identity, id, version), nonce, wrapped)?;
+    let key = open_under(&kek.key, &dek_aad(individual, id, version), nonce, wrapped)?;
     let key: [u8; 32] = key.try_into().map_err(|_| SecretFault::Shape)?;
     Ok(Dek {
         id: id.to_owned(),
@@ -192,7 +192,7 @@ impl<T, E: QueryExecutor> Session<'_, T, E> {
         };
         unwrap_dek(
             self.keks,
-            &self.identity,
+            &self.individual,
             id,
             version,
             (
@@ -219,7 +219,7 @@ impl<T, E: Executor> Session<'_, T, E> {
         if let Some(row) = queries::dek_latest(self.tx, self.who(), id.to_owned()).await? {
             return unwrap_dek(
                 self.keks,
-                &self.identity,
+                &self.individual,
                 id,
                 row.dek_version,
                 (
@@ -233,7 +233,7 @@ impl<T, E: Executor> Session<'_, T, E> {
         }
         let key: [u8; 32] = ChaCha20Poly1305::generate_key(&mut OsRng).into();
         let kek = self.keks.current();
-        let (wrapped, nonce) = seal_under(&kek.key, &dek_aad(&self.identity, id, 1), &key);
+        let (wrapped, nonce) = seal_under(&kek.key, &dek_aad(&self.individual, id, 1), &key);
         queries::dek_insert(
             self.tx,
             self.who(),
@@ -263,7 +263,7 @@ impl<T, E: Executor> Session<'_, T, E> {
         for row in &stale {
             let dek = unwrap_dek(
                 self.keks,
-                &self.identity,
+                &self.individual,
                 &row.dek_id,
                 row.dek_version,
                 (
@@ -277,7 +277,7 @@ impl<T, E: Executor> Session<'_, T, E> {
                 table: "kh_dek",
                 source,
             })?;
-            let aad = dek_aad(&self.identity, &row.dek_id, row.dek_version);
+            let aad = dek_aad(&self.individual, &row.dek_id, row.dek_version);
             let (wrapped, nonce) = seal_under(&current.key, &aad, &dek.key);
             queries::dek_rewrap(
                 self.tx,

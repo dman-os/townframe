@@ -165,7 +165,7 @@ pub(crate) async fn provision<D: SqliteDb>(db: &D, signer: &MemorySigner) -> Ind
         .append_prekey_ops(keyhive.id(), &identity.prekey_ops)
         .await
         .unwrap();
-    session.register_identity().await.unwrap();
+    session.register_individual().await.unwrap();
     D::commit(tx).await.unwrap();
     keyhive.id()
 }

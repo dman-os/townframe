@@ -991,7 +991,7 @@ async fn ensure_identity<D: SqliteDb>(
                 .await
                 .expect("the prekey operations are kept");
             session
-                .register_identity()
+                .register_individual()
                 .await
                 .expect("the identity is registered");
         }
