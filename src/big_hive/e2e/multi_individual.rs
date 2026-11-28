@@ -205,7 +205,7 @@ impl Prober {
         );
         let (authenticated, ()) = dialed.expect("the prober dials the endpoint");
         assert_eq!(
-            accepted.expect("the endpoint accepts"),
+            accepted.expect("the endpoint accepts").peer,
             self.identity(),
             "the endpoint knows who dialed"
         );

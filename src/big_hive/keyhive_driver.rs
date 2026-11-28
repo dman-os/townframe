@@ -316,6 +316,7 @@ use sqlite_rs::SqliteDb;
 
 pub use access::Access;
 pub use access::AccessError;
+pub use access::Closed;
 pub use access::Sessions;
 pub use wire::KeyhiveChanged;
 pub use wire::KeyhiveNotifyClient;

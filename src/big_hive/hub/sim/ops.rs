@@ -22,7 +22,9 @@ pub(in super::super) enum Op {
     PeerStanding(u8, usize, bool),
     LocalStanding(u8, usize, bool),
     Connect(u8),
-    Disconnect(u8),
+    /// One of the peer's connections ends (`pick` of those it has, oldest first); a pick past
+    /// them is a connection the Hub has already forgotten.
+    Disconnect(u8, usize),
     Dial(usize, bool),
     Lose(usize),
     Refuse(usize, usize),
@@ -55,7 +57,7 @@ pub(in super::super) fn op() -> impl Strategy<Value = Op> {
         3 => (0..PEERS, doc.clone(), any::<bool>()).prop_map(|(p, d, on)| Op::PeerStanding(p, d, on)),
         3 => (0..PRINCIPALS, doc.clone(), any::<bool>()).prop_map(|(l, d, on)| Op::LocalStanding(l, d, on)),
         2 => (0..PEERS).prop_map(Op::Connect),
-        1 => (0..PEERS).prop_map(Op::Disconnect),
+        2 => (0..PEERS, any::<usize>()).prop_map(|(p, i)| Op::Disconnect(p, i)),
         4 => (any::<usize>(), prop::bool::weighted(0.75)).prop_map(|(i, ok)| Op::Dial(i, ok)),
         1 => any::<usize>().prop_map(Op::Lose),
         2 => (doc, any::<usize>()).prop_map(|(d, i)| Op::Refuse(d, i)),
@@ -134,16 +136,31 @@ impl Sim {
                 }
                 self.restand();
             }
+            // a connection of the peer, which replaces the one it has if it has one (a reconnect
+            // that lands before the old end is reported)
             Op::Connect(p) => {
-                if self.connected.insert(p) {
-                    self.hub.peer_connected(p, 0);
-                }
+                self.next_conn += 1;
+                self.conns.entry(p).or_default().push(self.next_conn);
+                self.connected.insert(p);
+                self.hub.peer_connected(p, 0, self.next_conn);
             }
-            Op::Disconnect(p) => {
-                if self.connected.remove(&p) {
-                    self.asks.remove(&p);
-                    self.hub.peer_disconnected(&p, &0);
+            // one of the peer's connections ends: the current one, a replaced one, or one the
+            // Hub already forgot (reported again); the peer goes only with its last
+            Op::Disconnect(p, pick) => {
+                let held = self.conns.get(&p).cloned().unwrap_or_default();
+                let ended = held
+                    .get(pick % held.len().max(1))
+                    .copied()
+                    .unwrap_or(self.next_conn + 1000);
+                if let Some(open) = self.conns.get_mut(&p) {
+                    open.retain(|conn| *conn != ended);
+                    if open.is_empty() {
+                        self.conns.remove(&p);
+                        self.connected.remove(&p);
+                        self.asks.remove(&p);
+                    }
                 }
+                self.hub.peer_disconnected(&p, &0, ended);
             }
             Op::Dial(pick, ok) => self.dial(pick, ok),
             Op::Lose(pick) => {

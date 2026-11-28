@@ -179,3 +179,78 @@ async fn a_keyhive_sync_returns_when_the_peers_events_have_landed() {
 
     pair.close().await;
 }
+
+/// One more connection between the pair, over a transport of its own, with the connection handles.
+async fn dial(pair: &Pair) -> (crate::Connection, crate::Connection) {
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    let (dialed, accepted) = tokio::join!(
+        a.node().connect(
+            ours,
+            super::nodes::Client::to(b.node(), a.local_peer_id()),
+            b.local_peer_id()
+        ),
+        b.node().accept(
+            theirs,
+            super::nodes::Client::to(a.node(), b.local_peer_id())
+        )
+    );
+    (dialed.expect("a dials b"), accepted.expect("b accepts"))
+}
+
+/// A peer's second connection that lands before the first one's end is reported **replaces** it
+/// (old `tier5_conn_two_live_conns_same_peer_both_sync` and
+/// `tier5_conn_stop_of_superseded_conn_keeps_replacement_alive`, `big_repo/test2/conn_lifecycle.rs`):
+/// it used to panic ("a peer has one session at a time", "a peer has one connection at a time").
+/// Closing the replaced connection leaves the replacement, and closing the current one, with no
+/// other left, takes the peer down at once.
+#[tokio::test]
+async fn a_reconnect_that_lands_before_the_old_connection_ends_replaces_it() {
+    let pair = Pair::open().await;
+    let (a, b) = (&pair.a, &pair.b);
+    let doc = a_document_granted_to_b(&pair, "k", "v").await;
+    let (first_a, first_b) = dial(&pair).await;
+    // the second connection while the first is up: the old end has not been reported
+    let (second_a, second_b) = dial(&pair).await;
+
+    // both ends serve over the replacement
+    b.node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .expect("b reconciles keyhive with a over the second connection");
+    assert_eq!(
+        b.node()
+            .sync_doc_with_peer(doc, a.local_peer_id())
+            .await
+            .expect("b syncs over the second connection"),
+        SyncDocReceipt::Applied
+    );
+
+    // closing the replaced connection (on both sides) leaves the replacement alone
+    a.node().close_connection(&first_a).await;
+    b.node().close_connection(&first_b).await;
+    b.node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .expect("the replacement survived the end of the first connection");
+    assert!(
+        b.node().has_session(a.local_peer_id()),
+        "the peer is still connected"
+    );
+
+    // closing the current one takes the peer down before the call returns
+    b.node().close_connection(&second_b).await;
+    assert_eq!(
+        b.node()
+            .sync_keyhive_with_peer(a.local_peer_id())
+            .await
+            .expect_err("b has no connection left to a"),
+        SyncKeyhiveError::NotConnected
+    );
+    assert!(!b.node().has_session(a.local_peer_id()));
+    // (closing it again is no second end)
+    b.node().close_connection(&second_b).await;
+    a.node().close_connection(&second_a).await;
+
+    pair.close().await;
+}

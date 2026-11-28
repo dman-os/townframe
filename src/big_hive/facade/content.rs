@@ -82,6 +82,7 @@ use super::directory::NodeDocs;
 use super::net::Node;
 use crate::hub::RoundEnd;
 use crate::hub::driver::HubHandle;
+use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Handle;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::Documents;
@@ -264,6 +265,15 @@ impl<D: SqliteDb> Documents for Naming<D> {
 
 type SyncOf<D> = HiveSync<Puller<D>, Naming<D>, HubReconcile>;
 
+/// What the content path holds of one peer: the part-store service of each of its connections
+/// (oldest first, the last is the newest), and the driver pulling over one of them, with that
+/// connection's id.
+#[derive(Default)]
+struct PeerLinks {
+    rpcs: Vec<(SessionId, Arc<dyn PeerRpc>)>,
+    driver: Option<(SessionId, PeerDriver<Rpc>)>,
+}
+
 /// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
     sync: SyncOf<D>,
@@ -273,7 +283,7 @@ pub(super) struct Content<D: SqliteDb> {
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
-    drivers: Mutex<BTreeMap<[u8; 32], PeerDriver<Rpc>>>,
+    drivers: Mutex<BTreeMap<[u8; 32], PeerLinks>>,
     /// The loops, to be joined at shutdown: a panic in one is reported there.
     loops: Mutex<JoinSet<()>>,
 }
@@ -334,8 +344,9 @@ impl<D: SqliteDb> Content<D> {
             .await
     }
 
-    /// A connection to `peer` is up, with `rpc` to its part store: pull our part from it.
-    pub(super) async fn attach(&self, peer: PeerId, rpc: Arc<dyn PeerRpc>) {
+    /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
+    /// cursors are one row per part, and two drivers would race on it.
+    async fn start_driver(&self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
         let key = PeerKey::new(peer.as_bytes());
         let mut config = DriverConfig::new(key.clone(), "hive");
         config.min_backoff = self.backoff.min;
@@ -359,24 +370,68 @@ impl<D: SqliteDb> Content<D> {
                 ..RouteUpdate::default()
             })
             .await;
-        let previous = self
-            .drivers
-            .lock()
-            .expect("never held across a panic")
-            .insert(*peer.as_bytes(), driver);
-        assert!(previous.is_none(), "a peer has one connection at a time");
+        driver
     }
 
-    /// The connection to `peer` is gone: its driver ends, with the fetches in flight (a
-    /// cancelled fetch is cancel-safe, and the next connection's replay resumes from the cursor).
-    pub(super) fn detach(&self, peer: PeerId) {
-        let driver = self
-            .drivers
-            .lock()
-            .expect("never held across a panic")
-            .remove(peer.as_bytes());
-        if let Some(driver) = driver {
+    /// A connection `connection` to `peer` is up, with `rpc` to its part store: pull our part
+    /// from it. A peer that already has a connection (a reconnect that lands before the old end
+    /// is reported) is **replaced**: the new connection's driver takes over, the old driver ends,
+    /// and the old connection's `rpc` is kept so that, if the new one ends first, the old one
+    /// is pulled from again (old `native.rs` `close`: "closing the owning connection while
+    /// another transport remains, immediately install that transport"). Callers are serialized
+    /// (the node's lifecycle).
+    pub(super) async fn attach(&self, peer: PeerId, connection: SessionId, rpc: Arc<dyn PeerRpc>) {
+        let driver = self.start_driver(peer, Arc::clone(&rpc)).await;
+        let replaced = {
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let links = drivers.entry(*peer.as_bytes()).or_default();
+            links.rpcs.push((connection, rpc));
+            links.driver.replace((connection, driver))
+        };
+        if let Some((_, old)) = replaced {
+            old.disconnect();
+        }
+    }
+
+    /// Connection `connection` to `peer` ended. If its driver was the peer's, it ends, with the
+    /// fetches in flight (a cancelled fetch is cancel-safe, and the next replay resumes from the
+    /// cursor), and the newest connection that remains, if any, is pulled from. The end of a
+    /// connection that was replaced changes nothing.
+    pub(super) async fn detach(&self, peer: PeerId, connection: SessionId) {
+        let (ended, survivor) = {
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let Some(links) = drivers.get_mut(peer.as_bytes()) else {
+                return;
+            };
+            links.rpcs.retain(|(held, _)| *held != connection);
+            let driving = links
+                .driver
+                .as_ref()
+                .is_some_and(|(held, _)| *held == connection);
+            let ended = driving.then(|| links.driver.take()).flatten();
+            let survivor = driving
+                .then(|| {
+                    links
+                        .rpcs
+                        .last()
+                        .map(|(held, rpc)| (*held, Arc::clone(rpc)))
+                })
+                .flatten();
+            if links.rpcs.is_empty() {
+                drivers.remove(peer.as_bytes());
+            }
+            (ended, survivor)
+        };
+        if let Some((_, driver)) = ended {
             driver.disconnect();
+        }
+        if let Some((held, rpc)) = survivor {
+            let driver = self.start_driver(peer, rpc).await;
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let links = drivers
+                .get_mut(peer.as_bytes())
+                .expect("the survivor's peer is still held: callers are serialized");
+            links.driver = Some((held, driver));
         }
     }
 

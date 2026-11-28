@@ -821,6 +821,7 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
+            connection: 1,
         });
         assert_eq!(
             world.hub.reconcile(1, 7).await,
@@ -844,6 +845,7 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
         world.hub.peering(Peering::Disconnected {
             peer: 1,
             principal: 7,
+            connection: 1,
         });
         world.finish().await;
     });
@@ -919,6 +921,7 @@ fn a_reconcile_that_is_dropped_while_a_round_runs_starts_no_follow_up_round() {
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
+            connection: 1,
         });
         // the first caller's round is out, held at the gate
         let first_end = {
@@ -954,6 +957,7 @@ fn a_reconcile_that_is_dropped_while_a_round_runs_starts_no_follow_up_round() {
         world.hub.peering(Peering::Disconnected {
             peer: 1,
             principal: 7,
+            connection: 1,
         });
         world.finish().await;
     });
@@ -968,6 +972,7 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
+            connection: 1,
         });
         // the inputs are taken in order, so the stranger's notification was dropped before this
         // reconcile's round started
@@ -986,6 +991,7 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
         world.hub.peering(Peering::Disconnected {
             peer: 1,
             principal: 7,
+            connection: 1,
         });
         world.finish().await;
     });
@@ -1010,6 +1016,7 @@ fn a_notify_notice_forwarded_as_a_hint_starts_a_round_on_the_receiving_hub() {
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
+            connection: 1,
         });
         let client = DirectClient(&world.hub);
 
@@ -1031,6 +1038,7 @@ fn a_notify_notice_forwarded_as_a_hint_starts_a_round_on_the_receiving_hub() {
         world.hub.peering(Peering::Disconnected {
             peer: 1,
             principal: 7,
+            connection: 1,
         });
         world.finish().await;
     });

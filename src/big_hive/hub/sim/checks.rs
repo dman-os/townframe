@@ -35,6 +35,7 @@ impl Sim {
             self.hub.catching_up()
         );
         self.check_stale();
+        self.check_connections();
         self.check_routes();
         self.check_drain();
     }
@@ -85,6 +86,22 @@ impl Sim {
                 ),
                 _ => {}
             }
+        }
+    }
+
+    /// Law 14: a peer is connected exactly while it has a connection, and its current connection
+    /// is its newest: the end of a replaced connection, or of one reported twice, changes
+    /// nothing, and the end of the current one promotes the newest that remains.
+    fn check_connections(&self) {
+        if self.draining {
+            return;
+        }
+        for peer in 0..PEERS {
+            assert_eq!(
+                self.hub.connection_of(&peer, &0),
+                self.conns.get(&peer).and_then(|open| open.last().copied()),
+                "peer {peer}: the Hub's current connection is not the newest one that stands (law 14)"
+            );
         }
     }
 
