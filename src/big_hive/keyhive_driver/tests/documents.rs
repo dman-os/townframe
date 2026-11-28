@@ -11,6 +11,7 @@ use automerge::transaction::Transactable;
 use big_automata::rev::Rev;
 use keyhive_codec::traits::Encode;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -53,10 +54,15 @@ const SOURCE: u64 = 7;
 
 /// The Document and coordinator loops over `db`, with `handle` their cipher and `scene`'s
 /// document their keyhive document.
-pub(super) async fn hive_on(db: &Database, handle: &Handle, khdoc: DocumentId) -> Hive<Handle> {
+pub(super) async fn hive_on(
+    db: &Database,
+    us: IndividualId,
+    handle: &Handle,
+    khdoc: DocumentId,
+) -> Hive<Handle> {
     Hive::with(
         db.clone(),
-        Arc::new(Rig::on(db.clone()).await),
+        Arc::new(Rig::on_as(db.clone(), us).await),
         Arc::new(handle.clone()),
         TestDirectory::of([(DOC as u8, khdoc)]),
     )
@@ -70,7 +76,7 @@ fn a_local_write_lands_encrypted_and_reads_back_decrypted_through_keyhive() {
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
             let khdoc = found(&handle).await;
-            let mut hive = hive_on(&db, &handle, khdoc).await;
+            let mut hive = hive_on(&db, world.us, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let written = doc
@@ -115,7 +121,7 @@ fn two_writes_queued_together_each_find_the_previous_ones_key_stored() {
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
             let khdoc = found(&handle).await;
-            let mut hive = hive_on(&db, &handle, khdoc).await;
+            let mut hive = hive_on(&db, world.us, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             // Both are queued before the first commits, so the second is made (on the first's
@@ -156,7 +162,7 @@ fn several_changes_ingested_together_are_each_a_commit_and_read_back_on_a_fresh_
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
             let khdoc = found(&handle).await;
-            let mut hive = hive_on(&db, &handle, khdoc).await;
+            let mut hive = hive_on(&db, world.us, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             // each change names the one before as a predecessor, so each is encrypted only
             // once the one before is committed and its key applied
@@ -201,7 +207,7 @@ async fn burst_beside_a_membership_change(together: bool) {
             resource: MemberedId::DocumentId(khdoc),
             can: Power::Read,
         };
-        let mut hive = hive_on(&db, &handle, khdoc).await;
+        let mut hive = hive_on(&db, world.us, &handle, khdoc).await;
         let doc = hive.start(DOC as u8).await;
         let chain = author_chain(&["a", "b", "c", "d"]);
         if together {
@@ -324,7 +330,7 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
                 .unwrap()
                 .into_keys()
                 .collect();
-            let mut hive = hive_on(&db, &handle, scene.doc).await;
+            let mut hive = hive_on(&db, world.us, &handle, scene.doc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let mut heard = doc.subscribe();
@@ -398,7 +404,7 @@ fn a_compressible_change_is_stored_compressed_and_reads_back_on_a_fresh_machine(
         let db = world.db.clone();
         let (_, exit) = driven(&world, quick(), async |handle, _| {
             let khdoc = found(&handle).await;
-            let mut hive = hive_on(&db, &handle, khdoc).await;
+            let mut hive = hive_on(&db, world.us, &handle, khdoc).await;
             let doc = hive.start(DOC as u8).await;
             let open = doc.open().await;
             let value = text.clone();

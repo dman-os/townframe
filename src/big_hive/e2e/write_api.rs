@@ -76,7 +76,7 @@ impl Real {
             .map(|digest| digest.into())
             .collect();
 
-        let rig = Arc::new(Rig::on(keyhive.db.clone()).await);
+        let rig = Arc::new(Rig::on_as(keyhive.db.clone(), keyhive.us).await);
         let world: HubWorld<Handle> = HubWorld::with(
             keyhive.db.clone(),
             rig,

@@ -124,8 +124,14 @@ impl<D: SqliteDb> Rig<D> {
     /// A rig whose trees let every author's fragment cover and whose Keyline is empty, for the
     /// tests of what the executor commits, which are not about who may cover.
     pub(crate) async fn on(db: D) -> Self {
+        Self::on_as(db, fixture_individual()).await
+    }
+
+    /// [`on`](Self::on), committing the keyhive rows of a plan as `who`: the individual a real
+    /// keyhive driver over the same database acts as, whose rows it reads back.
+    pub(crate) async fn on_as(db: D, who: IndividualId) -> Self {
         let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes);
-        Self::over(db, trees).await
+        Self::over(db, trees, who).await
     }
 
     /// A rig whose trees ask the Keyline who may cover, as a hive's do: the trees are those of
@@ -146,13 +152,16 @@ impl<D: SqliteDb> Rig<D> {
         Keyline::<Sendable>::insert(&SqliteKeyline::<(), D>::new(db.clone()), grants)
             .await
             .expect("the fixture signer is granted");
-        Self::over(db, trees).await
+        Self::over(db, trees, fixture_individual()).await
     }
 
-    async fn over(db: D, trees: SedimentreeStore<D, CountLeadingZeroBytes>) -> Self {
+    async fn over(
+        db: D,
+        trees: SedimentreeStore<D, CountLeadingZeroBytes>,
+        who: IndividualId,
+    ) -> Self {
         let keyline = SqliteKeyline::<(), D>::new(db.clone());
-        let fixture = IndividualId::from(Identifier::from(&SigningKey::from_bytes(&[42; 32])));
-        let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), fixture, Kek::new(1, [7; 32]));
+        let keyhive = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), who, Kek::new(1, [7; 32]));
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
@@ -241,6 +250,12 @@ pub(crate) fn committed(verdict: Verdict) -> Executed {
         Verdict::Committed(executed) => executed,
         Verdict::Stale { doc } => panic!("the plan was stale on document {doc}"),
     }
+}
+
+/// The individual whose keyhive rows a rig commits when no real keyhive driver reads them back:
+/// the fixture signer (`[42; 32]`).
+fn fixture_individual() -> IndividualId {
+    IndividualId::from(Identifier::from(&SigningKey::from_bytes(&[42; 32])))
 }
 
 pub(crate) fn tree(doc: u8) -> SedimentreeId {
