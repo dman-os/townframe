@@ -9,7 +9,6 @@ impl Clone for big_automata::fingerprint::Fingerprint < T >
 impl Clone for big_automata::okv::memory::MemoryOkv < K , V >
 impl Clone for big_automata::sync::rpc::in_process::InProcessClient < S , T >
 impl Copy for big_automata::fingerprint::Fingerprint < T >
-impl Default for big_automata::durable_outbox::held::HeldConfig
 impl Default for big_automata::kit::calls::Aborts < Id >
 impl Default for big_automata::kit::calls::Pool < F >
 impl Default for big_automata::kit::scheduler::Scheduler < Seed >
@@ -124,7 +123,6 @@ pub const big_automata::sync::rpc::MAX_SUMMARY_PARTS: usize
 pub enum big_automata::AllowedStrat { Cursor, # [default] CursorAndBucket }
 pub enum big_automata::driver::memory::Failing { Reads, Writes }
 pub enum big_automata::durable_outbox::Recorded { # [doc = " No row: a new want."] Created, # [doc = " A row at another identity: a new version replaced it."] Superseded, # [doc = " The same identity with other providers or priority."] Updated, # [doc = " Nothing changed, so nothing was written."] Unchanged }
-pub enum big_automata::durable_outbox::held::Dropped { # [doc = " `peer` went past the cap and lost its oldest want, `obj` (law 17)."] Cap { obj : ObjKey , peer : PeerKey }, # [doc = " `obj` outlived the TTL (law 18)."] Ttl { obj : ObjKey } }
 pub enum big_automata::kit::calls::Event< I , O , X > { # [doc = " A call finished."] Done (O), # [doc = " An input arrived, or `None` when every sender is gone: the loop's cue to end."] Input (Option < I >), # [doc = " The driver's own arm finished."] Extra (X), # [doc = " The machine's `next_due` has passed."] Timer }
 pub enum big_automata::okv::Mutation< K , V > { Put { key : K , value : V }, Delete { key : K } }
 pub enum big_automata::part_store::AccessLevel { Pull, Read, Write, Admin }
@@ -154,24 +152,20 @@ pub impl big_automata::driver::memory::LwwPayload::fn set (payloads : & [(u8 , u
 pub impl big_automata::driver::memory::LwwPayload::fn wins (incoming : & ObjPayload , held : & ObjPayload) -> bool
 pub impl big_automata::driver::memory::MemoryBackend::async fn member_added (& self , obj : & ObjKey , part : & PartKey) -> Res < () >
 pub impl big_automata::driver::memory::MemoryBackend::async fn member_removed (& self , obj : & ObjKey , part : & PartKey) -> Res < () >
-pub impl big_automata::driver::memory::MemoryBackend::async fn parked_by (& self , peer : & PeerKey) -> Res < usize >
-pub impl big_automata::driver::memory::MemoryBackend::fn advance_clock (& self , by : Duration)
 pub impl big_automata::driver::memory::MemoryBackend::fn fail_next_write (& self)
 pub impl big_automata::driver::memory::MemoryBackend::fn hinted (local : MemoryPartStore) -> Self
 pub impl big_automata::driver::memory::MemoryBackend::fn local (& self) -> & MemoryPartStore
-pub impl big_automata::driver::memory::MemoryBackend::fn new (peer : PeerKey , local : MemoryPartStore , source : MemoryPartStore) -> Self
-pub impl big_automata::driver::memory::MemoryBackend::fn sibling (& self , peer : PeerKey , source : MemoryPartStore) -> Self
+pub impl big_automata::driver::memory::MemoryBackend::fn new (local : MemoryPartStore , source : MemoryPartStore) -> Self
+pub impl big_automata::driver::memory::MemoryBackend::fn sibling (& self , source : MemoryPartStore) -> Self
 pub impl big_automata::driver::memory::MemoryBackend::fn source (& self) -> Option < & MemoryPartStore >
-pub impl big_automata::driver::memory::MemoryBackend::fn with_held_config (mut self , config : HeldConfig) -> Self
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn fail (& self , failing : Failing)
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn get (& self , peer : & PeerKey , backend : & str , part : & PartKey) -> Option < PeerCursor >
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn written (& self) -> Vec < (PartKey , PeerCursor) >
-pub impl big_automata::durable_outbox::Advert::fn naming (mut self , parts : impl IntoIterator < Item = PartKey >) -> Self
 pub impl big_automata::durable_outbox::Advert::fn new (provider : PeerKey , priority : Priority , identity : ByteKey) -> Self
 pub impl big_automata::durable_outbox::Want::fn decode (row : & [u8]) -> Self
 pub impl big_automata::durable_outbox::Want::fn encode (& self) -> Vec < u8 >
 pub impl big_automata::durable_outbox::Want::fn record (old : Option < & Want > , advert : Advert , now_ms : u64) -> Option < (Want , Recorded) >
-pub impl big_automata::durable_outbox::WantsTable < S >::async fn drop_provider (& self , tx : & mut S :: Tx , obj : & ObjKey , peer : & PeerKey) -> Res < bool >
+pub impl big_automata::durable_outbox::WantsTable < S >::async fn drop_provider (& self , tx : & mut S :: Tx , obj : & ObjKey , version : Version , peer : & PeerKey ,) -> Res < bool >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn land (& self , tx : & mut S :: Tx , obj : & ObjKey , version : Version) -> Res < bool >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn record (& self , tx : & mut S :: Tx , obj : & ObjKey , advert : Advert , now_ms : u64 ,) -> Res < Recorded >
 pub impl big_automata::durable_outbox::WantsTable < S >::async fn withdraw (& self , tx : & mut S :: Tx , obj : & ObjKey) -> Res < bool >
@@ -181,14 +175,6 @@ pub impl big_automata::durable_outbox::driver::DriverConfig::fn new (consumer : 
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn peer_connected (& self , peer : PeerKey)
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn peer_disconnected (& self , peer : PeerKey)
 pub impl big_automata::durable_outbox::driver::OutboxHandle::fn start < S , B > (config : DriverConfig , clock : Clock , store : S , backend : B ,) -> (Self , impl Future < Output = () > + use < S , B >) where S : OkvStore < Key = Vec < u8 > , Value = Vec < u8 > > + Clone + Sync + 'static , B : OutboxBackend ,
-pub impl big_automata::durable_outbox::held::HeldTable < S >::async fn expire (& self , tx : & mut S :: Tx , now_ms : u64) -> Res < Vec < Dropped > >
-pub impl big_automata::durable_outbox::held::HeldTable < S >::async fn get (& self , tx : & mut S :: Tx , obj : & ObjKey) -> Res < Option < Want > >
-pub impl big_automata::durable_outbox::held::HeldTable < S >::async fn held_by (& self , peer : & PeerKey) -> Res < usize >
-pub impl big_automata::durable_outbox::held::HeldTable < S >::async fn hold (& self , tx : & mut S :: Tx , obj : & ObjKey , advert : Advert , now_ms : u64 ,) -> Res < Held >
-pub impl big_automata::durable_outbox::held::HeldTable < S >::async fn release (& self , tx : & mut S :: Tx , obj : & ObjKey , part : & PartKey) -> Res < Option < Want > >
-pub impl big_automata::durable_outbox::held::HeldTable < S >::fn config (& self) -> HeldConfig
-pub impl big_automata::durable_outbox::held::HeldTable < S >::fn new (store : S , config : HeldConfig) -> Self
-pub impl big_automata::durable_outbox::held::HeldTable < S >::fn store (& self) -> & S
 pub impl big_automata::fingerprint::Fingerprint < T >::const fn as_u64 (& self) -> u64
 pub impl big_automata::fingerprint::Fingerprint < T >::const fn from_u64 (hash : u64) -> Self
 pub impl big_automata::fingerprint::Fingerprint < T >::fn new (seed : & FingerprintSeed , value : & T) -> Self
@@ -394,7 +380,6 @@ pub mod big_automata::driver::memory
 pub mod big_automata::driver::table_laws
 pub mod big_automata::durable_outbox
 pub mod big_automata::durable_outbox::driver
-pub mod big_automata::durable_outbox::held
 pub mod big_automata::fingerprint
 pub mod big_automata::kit
 pub mod big_automata::kit::calls
@@ -431,14 +416,11 @@ pub struct big_automata::bench::SyncReport  { objects: usize, rtt: Duration, ela
 pub struct big_automata::driver::memory::LwwPayload  { value: serde_json :: Value, written_at: u64, writer_id: PeerKey }
 pub struct big_automata::driver::memory::MemoryBackend  {  }
 pub struct big_automata::driver::memory::MemoryPeerCursors  {  }
-pub struct big_automata::durable_outbox::Advert  { provider: PeerKey, priority: Priority, identity: ByteKey, version: Version, parts: BTreeSet < PartKey > }
-pub struct big_automata::durable_outbox::Want  { version: Version, queued_at: u64, priority: Priority, identity: ByteKey, providers: BTreeSet < PeerKey >, named: BTreeMap < PeerKey , BTreeSet < PartKey > > }
+pub struct big_automata::durable_outbox::Advert  { provider: PeerKey, priority: Priority, identity: ByteKey, version: Version }
+pub struct big_automata::durable_outbox::Want  { version: Version, queued_at: u64, priority: Priority, identity: ByteKey, providers: BTreeSet < PeerKey > }
 pub struct big_automata::durable_outbox::WantsTable< S >  {  }
 pub struct big_automata::durable_outbox::driver::DriverConfig  { outbox: Config, consumer: String, page_entries: NonZeroUsize, prune_every: Rev }
 pub struct big_automata::durable_outbox::driver::OutboxHandle  {  }
-pub struct big_automata::durable_outbox::held::Held  { recorded: Recorded, dropped: Vec < Dropped > }
-pub struct big_automata::durable_outbox::held::HeldConfig  { max_per_peer: usize, ttl: Duration }
-pub struct big_automata::durable_outbox::held::HeldTable< S >  {  }
 pub struct big_automata::fingerprint::Fingerprint< T >  {  }
 pub struct big_automata::fingerprint::FingerprintSeed  {  }
 pub struct big_automata::kit::calls::Aborts< Id >  {  }
@@ -496,7 +478,7 @@ pub struct big_automata::sync::rpc::summary::PartSummariesRequest  { parts: Map 
 pub trait big_automata::driver::PeerCursors { fn read (& self , peer : & PeerKey , backend : & str , parts : & [PartKey] ,) -> impl Future < Output = Res < Vec < Option < PeerCursor > > > >; fn write (& self , peer : & PeerKey , backend : & str , writes : & [(PartKey , PeerCursor)] ,) -> impl Future < Output = Res < () > > }
 pub trait big_automata::driver::SyncBackend { fn record (& self , job : ObjJob) -> impl Future < Output = Res < Settle > >; fn fetch (& self , job : ObjJob) -> impl Future < Output = Res < () > > }
 pub trait big_automata::driver::backend_laws::BackendRig { type Backend; type Stamp; const DOWNLOADS: bool; fn fresh (& self) -> Self :: Backend; fn peer_holds (& self , backend : & Self :: Backend , obj : & ObjKey , payload : Option < & ObjPayload > ,) -> impl Future < Output = Res < () > >; fn member_added (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn member_removed (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn observe (& self , backend : & Self :: Backend , obj : & ObjKey ,) -> impl Future < Output = Res < Option < ObjState > > >; fn stamp (& self , backend : & Self :: Backend) -> impl Future < Output = Res < Self :: Stamp > >; fn fail_next_write (& self , backend : & Self :: Backend); fn payload (value : u8) -> ObjPayload; fn concurrent_payloads (& self) -> (ObjPayload , ObjPayload) }
-pub trait big_automata::durable_outbox::driver::OutboxBackend { fn fetch (& self , job : & Job) -> impl Future < Output = Res < Fetched > >; fn land (& self , obj : & ObjKey , version : Version) -> impl Future < Output = Res < bool > > }
+pub trait big_automata::durable_outbox::driver::OutboxBackend { fn fetch (& self , job : & Job) -> impl Future < Output = Res < Fetched > >; fn land (& self , obj : & ObjKey , version : Version) -> impl Future < Output = Res < bool > >; fn refuse (& self , obj : & ObjKey , version : Version , provider : & PeerKey ,) -> impl Future < Output = Res < bool > > }
 pub trait big_automata::okv::OkvStore { type Tx; fn apply (& self , tx : & mut Self :: Tx , mutations : Vec < Mutation < Self :: Key , Self :: Value > > ,) -> impl Future < Output = Res < Rev > > + Send; fn get (& self , tx : & mut Self :: Tx , key : & Self :: Key ,) -> impl Future < Output = Res < Option < Self :: Value > > > + Send; fn register_consumer (& self , consumer : & str) -> impl Future < Output = Res < Rev > > + Send; fn report_cursor (& self , consumer : & str , cursor : Rev) -> impl Future < Output = Res < () > > + Send; fn unregister_consumer (& self , consumer : & str) -> impl Future < Output = Res < () > > + Send; fn consumers (& self) -> impl Future < Output = Res < BTreeMap < String , Rev > > > + Send; fn prune (& self) -> impl Future < Output = Res < Pruned > > + Send }
 pub trait big_automata::okv::laws::Backend { type Db; type Store; async fn open (& self) -> Res < Self :: Db >; async fn table (& self , db : & Self :: Db) -> Res < Self :: Store >; async fn begin (& self , db : & Self :: Db) -> Res < Tx < Self > >; async fn commit (& self , tx : Tx < Self >) -> Res < () >; async fn rollback (& self , tx : Tx < Self >) -> Res < () > }
 pub trait big_automata::part_store::PartStoreRead { fn obj_states (& self , objs : & [ObjKey] ,) -> impl Future < Output = Res < Vec < Option < ObjState > > > > + Send; fn bucket_summaries (& self , part : & PartKey , ids : & [BuckId] ,) -> impl Future < Output = Res < Vec < BucketSummary > > > + Send; fn member_count (& self , part : & PartKey) -> impl Future < Output = Res < u64 > > + Send; fn partless_objects (& self , limit : usize , after : Option < & ObjKey > ,) -> impl Future < Output = Res < Vec < ObjKey > > > + Send }
@@ -536,10 +518,6 @@ pub use big_automata::driver::run :: RouteUpdate
 pub use big_automata::durable_outbox::driver :: DriverConfig
 pub use big_automata::durable_outbox::driver :: OutboxBackend
 pub use big_automata::durable_outbox::driver :: OutboxHandle
-pub use big_automata::durable_outbox::held :: Dropped
-pub use big_automata::durable_outbox::held :: Held
-pub use big_automata::durable_outbox::held :: HeldConfig
-pub use big_automata::durable_outbox::held :: HeldTable
 pub use big_automata::durable_outbox::machine :: CallId
 pub use big_automata::durable_outbox::machine :: Command
 pub use big_automata::durable_outbox::machine :: Config
