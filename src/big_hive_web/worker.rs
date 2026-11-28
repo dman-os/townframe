@@ -35,6 +35,7 @@ use big_hive::BigHive;
 use big_hive::Config;
 use big_hive::DocLookup;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use serde::Deserialize;
 use serde::Serialize;
@@ -154,15 +155,19 @@ async fn lead(scope: &DedicatedWorkerGlobalScope) {
 /// driver's transaction path and the part store), reads of one of them while its writes are in
 /// flight, two more foundings (locked operations that take the writer for their transaction) and
 /// a listing. It returns only if every write is read back and every founding is listed.
-async fn race(hive: &std::sync::Arc<BigHive<WebDb>>) -> String {
+async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String {
     const WRITES: usize = 8;
     let docs = [
-        hive.create_doc().await.expect("the hive founds a document"),
-        hive.create_doc().await.expect("the hive founds a document"),
+        hive.create_doc(me)
+            .await
+            .expect("the hive founds a document"),
+        hive.create_doc(me)
+            .await
+            .expect("the hive founds a document"),
     ];
     let mut held = Vec::new();
     for doc in docs {
-        let DocLookup::Ready(handle) = hive.get_doc(&doc).await.expect("the hive runs") else {
+        let DocLookup::Ready(handle) = hive.get_doc(me, &doc).await.expect("the hive runs") else {
             panic!("a document just founded is ready");
         };
         held.push(handle);
@@ -175,7 +180,7 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>) -> String {
     let reads = futures::future::join_all(
         (0..WRITES).map(|_| held[0].with_document_read(|doc| doc.keys(ROOT).count())),
     );
-    let founded = futures::future::join_all((0..2).map(|_| hive.create_doc()));
+    let founded = futures::future::join_all((0..2).map(|_| hive.create_doc(me)));
     let (writes, reads, founded) = futures::join!(writes, reads, founded);
     for write in writes {
         write.expect("the write commits");
@@ -202,10 +207,13 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>) -> String {
     format!("race ok: {WRITES} writes on each of 2 documents, 2 more founded")
 }
 
-async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply {
+async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId, id: u64, op: Op) -> Reply {
     match op {
         Op::CreateDoc => {
-            let doc = hive.create_doc().await.expect("the hive founds a document");
+            let doc = hive
+                .create_doc(me)
+                .await
+                .expect("the hive founds a document");
             Reply::Created {
                 id,
                 doc: to_hex(doc),
@@ -213,7 +221,7 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply
         }
         Op::Race => Reply::Value {
             id,
-            value: Some(race(hive).await),
+            value: Some(race(hive, me).await),
         },
         Op::List => Reply::Docs {
             id,
@@ -224,7 +232,8 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive.get_doc(&doc).await.expect("the hive runs") else {
+            let DocLookup::Ready(held) = hive.get_doc(me, &doc).await.expect("the hive runs")
+            else {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
@@ -240,7 +249,8 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, id: u64, op: Op) -> Reply
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive.get_doc(&doc).await.expect("the hive runs") else {
+            let DocLookup::Ready(held) = hive.get_doc(me, &doc).await.expect("the hive runs")
+            else {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
@@ -265,8 +275,12 @@ pub async fn serve() {
     sqlite_rs::install_opfs_pool(POOL_DIRECTORY, POOL_CAPACITY)
         .await
         .expect("the OPFS pool installs");
-    let (embedder, seed) = BrowserEmbedder::open().await;
-    let hive = BigHive::open(&embedder, Config::new(seed)).await;
+    let embedder = std::sync::Arc::new(BrowserEmbedder::open().await);
+    let me = embedder.me();
+    let hive = BigHive::open(embedder, Config::default()).await;
+    hive.register_individual(me)
+        .await
+        .expect("the browser holds the seed of its individual");
 
     let (inbox, requests) = async_channel::unbounded::<String>();
     let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
@@ -281,6 +295,6 @@ pub async fn serve() {
 
     while let Ok(text) = requests.recv().await {
         let request: Request = serde_json::from_str(&text).expect("a request the page built");
-        post(&scope, &answer(&hive, request.id, request.op).await);
+        post(&scope, &answer(&hive, me, request.id, request.op).await);
     }
 }
