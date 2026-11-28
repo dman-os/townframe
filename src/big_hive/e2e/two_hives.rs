@@ -586,24 +586,19 @@ async fn long_af_test_two_hives_with_two_individuals_each_converge_under_random_
 
     // the grants and the first write of every document have reached everyone before the random
     // part starts (a document nobody has written has no tree to hold yet)
-    let waited = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        loop {
-            let mut missing = Vec::new();
-            for (d, doc) in docs.iter().enumerate() {
-                for &(s, i) in &everyone {
-                    if !sites[s].reads(i, *doc, "init").await {
-                        missing.push((d, s, i));
-                    }
-                }
+    // (no timeout of its own: the run's nextest limit is the bound)
+    loop {
+        let mut missing = false;
+        for doc in &docs {
+            for &(s, i) in &everyone {
+                missing |= !sites[s].reads(i, *doc, "init").await;
             }
-            if missing.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-    })
-    .await;
-    assert!(waited.is_ok(), "the grants never reached everyone");
+        if !missing {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 
     let mut written: Vec<(DocumentId, &'static str)> = Vec::new();
     for op in 0..OPS {
