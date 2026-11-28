@@ -657,6 +657,52 @@ async fn an_advert_of_heads_we_hold_does_not_supersede_a_want_we_do_not() {
     );
 }
 
+/// Heads are not a content identity. A provider that is behind (or that cannot serve us: here
+/// it refuses B) advertising after the one that holds everything replaced it in the want, and
+/// when it refused, the want went with it and B never pulled from the provider that could serve
+/// (offline transfer, stress seeds 4, 5, 8: a node behind a carrier ended with nothing). The
+/// advert joins the want instead. Missed before because the existing two-peer tests advertise
+/// from one provider at a time, and the stress is the first run where a node meets a stale
+/// peer and a current one in the same connect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_advert_at_other_heads_from_a_peer_that_cannot_serve_does_not_replace_the_one_that_can()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    // S has a tree that is behind A's and refuses B (its Keyline has never heard of B)
+    let s = Hive::open(dir.path().join("s.sqlite"), 3).await;
+    for doc in DOCS {
+        s.grant(doc, 3, POWER).await;
+    }
+    Hive::dial(&b, &s).await;
+    b.member_added(1).await;
+    a.publish(1, &[0, 1, 2], &b.key).await;
+    s.publish(1, &[0], &b.key).await;
+
+    // no pull is served until both adverts are in
+    b.probe.fail_next.store(usize::MAX, Ordering::SeqCst);
+    b.follow(&a).await;
+    b.until(async || b.pulls() >= 1).await;
+    b.follow(&s).await;
+    b.until(async || {
+        b.probe
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(peer, _)| *peer == s.key)
+    })
+    .await;
+    b.probe.fail_next.store(0, Ordering::SeqCst);
+
+    b.until(async || b.wants().await == 0).await;
+    assert_eq!(
+        b.heads(1).await,
+        a.heads(1).await,
+        "S refused and was dropped; A, who holds everything, was still a provider of the want"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_landed_want_is_not_fetched_again_after_b_restarts() {
     let dir = tempfile::tempdir().unwrap();

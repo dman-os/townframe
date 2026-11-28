@@ -112,6 +112,20 @@ pub fn identity_of(payload: Option<&ObjPayload>) -> Result<ByteKey, &'static str
     ))
 }
 
+/// The identity naming every head either of two identities ([`identity_of`]) names.
+fn union_heads(a: &ByteKey, b: &ByteKey) -> ByteKey {
+    let heads = |key: &'_ ByteKey| {
+        std::str::from_utf8(key.as_bytes())
+            .expect("an identity is utf-8")
+            .split(',')
+            .filter(|head| !head.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let union: BTreeSet<String> = heads(a).into_iter().chain(heads(b)).collect();
+    ByteKey::new(union.into_iter().collect::<Vec<_>>().join(",").as_bytes())
+}
+
 impl<D, P, N> HiveSync<D, P, N>
 where
     D: SqliteDb,
@@ -320,12 +334,42 @@ where
         // is authorized by that same Keyline, so a fetch that succeeds proves the grant. Waiting
         // for our own group-part worker adds nothing, and what lands for a document we never
         // read costs disk only (no Document starts on an unreadable one).
-        let advert = Advert::new(self.peer.clone(), 0, identity);
+        let now_ms = (inner.now_ms)();
         let mut tx = inner.parts.begin().await?;
-        inner
-            .wants
-            .record(&mut tx, &job.obj, advert, (inner.now_ms)())
-            .await?;
+        // Heads are not a content identity: two peers advertising different heads of one tree
+        // (a writer and a relay that is behind it, or a peer that was revoked and holds what it
+        // held then) do not obsolete each other, and the outbox's law 2 would have the later
+        // advert replace the earlier provider with itself alone. If that later provider cannot
+        // serve us, the want is stuck on it and the earlier provider, who has everything, is
+        // never asked. So an advert at other heads than a want that others advertised joins the
+        // want: the heads union and so do the providers. A want only its own advertiser holds is
+        // replaced as before, so a writer's superseded heads do not pile up.
+        match inner.wants.get(&mut tx, &job.obj).await? {
+            Some(old)
+                if old.identity != identity && old.providers.iter().any(|p| *p != self.peer) =>
+            {
+                let merged = union_heads(&old.identity, &identity);
+                for provider in old.providers {
+                    let advert = Advert::new(provider, old.priority, merged.clone());
+                    inner
+                        .wants
+                        .record(&mut tx, &job.obj, advert, now_ms)
+                        .await?;
+                }
+                let advert = Advert::new(self.peer.clone(), old.priority, merged);
+                inner
+                    .wants
+                    .record(&mut tx, &job.obj, advert, now_ms)
+                    .await?;
+            }
+            _ => {
+                let advert = Advert::new(self.peer.clone(), 0, identity);
+                inner
+                    .wants
+                    .record(&mut tx, &job.obj, advert, now_ms)
+                    .await?;
+            }
+        }
         tx.commit().await?;
         Ok(Settle::Done)
     }
