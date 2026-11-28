@@ -686,27 +686,13 @@ async fn a_peer_that_cannot_serve_advertises_after_the_one_that_can(s_chain: &[u
             .any(|(peer, _)| *peer == s.key)
     })
     .await;
-    let a_pulls = || {
-        b.probe
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(peer, _)| *peer == a.key)
-            .count()
-    };
-    let before = a_pulls();
     b.probe.fail_next.store(0, Ordering::SeqCst);
 
-    // landed, or (the wedge) A was pulled over and over after the failures were lifted
-    b.until(async || b.wants().await == 0 || a_pulls() > before + 3)
-        .await;
+    // The want lands from A once S is dropped. Waited for as it is: a wedge (the want naming
+    // heads only S had) never lands, which is the nextest timeout's failure, not a count of
+    // pulls that a landing still in flight could outrun.
+    b.until(async || b.wants().await == 0).await;
     assert!(b.heads(1).await.is_superset(&a.heads(1).await));
-    assert_eq!(
-        b.wants().await,
-        0,
-        "the want must land from A once S is dropped"
-    );
 }
 
 /// Heads are not a content identity. A provider that is behind (or that cannot serve us: here
