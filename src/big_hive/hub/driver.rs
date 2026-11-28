@@ -1272,6 +1272,9 @@ where
                 }
             }
         }
+        if self.draining && !self.drains.is_empty() {
+            tracing::info!(report = %self.hub.drain_report(), "INSTR drain waits");
+        }
         // the next step of the feed, once the last one's rows are in: never while draining, and
         // the stream is never dropped with a step in flight (a step's page is not lost)
         if !self.draining

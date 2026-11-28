@@ -911,6 +911,46 @@ where
         }
     }
 
+    /// INSTR: what keeps a draining Hub from being drained.
+    pub fn drain_report(&self) -> String {
+        let docs: Vec<String> = self
+            .docs
+            .iter()
+            .filter(|(_, doc)| {
+                !(matches!(doc.run, Run::Absent) && !matches!(doc.pursuit, Pursuit::Running { .. }))
+            })
+            .map(|(id, doc)| {
+                let run = match doc.run {
+                    Run::Absent => "absent",
+                    Run::Running(_) => "running",
+                    Run::Stopping(_) => "stopping",
+                };
+                let machine = match &doc.run {
+                    Run::Absent => String::new(),
+                    Run::Running(running) => format!(
+                        " sent={} consumed={} status={:?} held_empty={} ttl_reported={}",
+                        running.sent,
+                        running.consumed,
+                        running.status,
+                        running.held.is_empty(),
+                        running.ttl_reported
+                    ),
+                    Run::Stopping(stopping) => format!(" stopping sent={}", stopping.running.sent),
+                };
+                format!(
+                    "{id:?}: run={run} pursuit={:?} demand={}{machine}",
+                    doc.pursuit, doc.demand
+                )
+            })
+            .collect();
+        format!(
+            "life={:?} busy_docs={docs:?} rounds_quiet={} sessions_quiet={}",
+            self.life,
+            self.rounds_quiet(),
+            self.sessions_quiet()
+        )
+    }
+
     /// Whether nothing is in flight and the Hub is draining.
     pub fn drained(&self) -> bool {
         self.life == Life::Drained

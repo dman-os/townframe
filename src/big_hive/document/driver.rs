@@ -576,6 +576,9 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             evictable: self.machine.evictable(),
         };
         if self.last_status != Some(status) {
+            if status.parked && !status.evictable {
+                tracing::info!(doc = ?self.doc, blockers = %self.machine.evictable_blockers(), "INSTR parked and not evictable");
+            }
             self.last_status = Some(status);
             self.report(Report::Status(status));
         }

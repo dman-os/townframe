@@ -43,6 +43,24 @@ impl<O> Document<O> {
             && !self.has_catch_up()
     }
 
+    /// INSTR: which of the conditions of [`evictable`](Self::evictable) fail.
+    pub fn evictable_blockers(&self) -> String {
+        format!(
+            "handles={} interest={} writes_idle={} queue={} reads={} stopping={} awaiting_actor={} pending={} publishing={} hydrating={} catch_up={}",
+            self.handles.len(),
+            self.interest,
+            matches!(self.writes, Writes::Idle),
+            self.queue.len(),
+            self.reads.len(),
+            self.stopping.len(),
+            self.awaiting_actor.is_some(),
+            self.pending.len(),
+            matches!(self.frontier, Frontier::Publishing { .. }),
+            matches!(self.phase, Phase::Hydrating { .. }),
+            self.has_catch_up()
+        )
+    }
+
     /// Whether a readable document still has remote content or a frontier to bring up to date.
     /// A parked or blocked document does not: it waits for keys, which the Hub wakes it for.
     /// The content a parked or blocked document waits on, for the Hub to park it by.
