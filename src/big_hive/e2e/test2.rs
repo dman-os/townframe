@@ -14,6 +14,7 @@ mod encryption;
 mod fragmentation;
 mod keyhive_rpc;
 mod ladder;
+mod mesh;
 mod notifications;
 mod restart;
 mod revocation;
