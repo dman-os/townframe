@@ -16,6 +16,7 @@ use sqlite_rs::Database;
 use super::locked::epoch;
 use super::world::Author;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
@@ -35,7 +36,6 @@ use crate::executor::DocCommit;
 use crate::executor::Executor;
 use crate::executor::Verdict;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Ref;
 use crate::sedimentree::SedimentreeStore;
@@ -72,7 +72,7 @@ pub(super) fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, Conten
 }
 
 /// Ingest what the founder sent and name the document.
-pub(crate) async fn joined(handle: &Handle, scene: &Scene) {
+pub(crate) async fn joined(handle: &Mine, scene: &Scene) {
     handle.ingest(SOURCE, &scene.events).await.unwrap();
     handle.name_doc(DOC, scene.doc).await;
 }

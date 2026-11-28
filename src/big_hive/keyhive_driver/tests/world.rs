@@ -6,6 +6,8 @@ use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use keyhive_content::store::memory::MemoryCiphertextStore;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::event::Event;
@@ -32,6 +34,8 @@ use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::Individuals;
+use crate::keyhive_driver::KeyUnavailable;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
@@ -100,18 +104,75 @@ pub(crate) struct Scene {
     pub events: Vec<StaticEvent<Ref>>,
 }
 
+/// The keys of the individuals a test hive acts as: each one's signing key, and the one
+/// key-encryption key all of them share (a test needs the isolation the keys of one individual
+/// give, which the scoped store gives by identity too).
+#[derive(Default)]
+pub(crate) struct Keys(std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>);
+
+impl Individuals<MemorySigner> for Keys {
+    fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<MemorySigner, KeyUnavailable>> {
+        let found = self
+            .0
+            .lock()
+            .expect("never held across a panic")
+            .get(&who)
+            .cloned();
+        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+    }
+
+    fn keks(
+        &self,
+        who: IndividualId,
+    ) -> BoxFuture<'_, Result<Arc<dyn keyhive_sqlite::KekSource>, KeyUnavailable>> {
+        let known = self
+            .0
+            .lock()
+            .expect("never held across a panic")
+            .contains_key(&who);
+        futures::future::ready(
+            known
+                .then(|| Arc::new(kek()) as Arc<dyn keyhive_sqlite::KekSource>)
+                .ok_or(KeyUnavailable),
+        )
+        .boxed()
+    }
+}
+
 /// Our hive on a database `D`, and what the tests read it with.
 pub(crate) struct World<D: SqliteDb> {
     pub db: D,
-    pub signer: MemorySigner,
+    /// The first individual, the one whose key the node signs with.
     pub us: IndividualId,
+    pub keys: Arc<Keys>,
     pub parts: SqlitePartStore<D>,
     pub hive: Arc<Hive<D, MemorySigner, OsRng>>,
 }
 
+/// An individual's identity written to `db` as a keyhive that was just generated leaves it
+/// (its secrets under its own scope, its prekey operations in the shared copy).
+pub(crate) async fn provision<D: SqliteDb>(db: &D, signer: &MemorySigner) -> IndividualId {
+    let keyhive = peer_with(signer.clone()).await;
+    let identity = keyhive.identity().await;
+    let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keyhive.id(), kek());
+    let tx = db.begin_write().await.unwrap();
+    let session = store.session(&tx);
+    session
+        .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    session
+        .append_prekey_ops(keyhive.id(), &identity.prekey_ops)
+        .await
+        .unwrap();
+    session.register_identity().await.unwrap();
+    D::commit(tx).await.unwrap();
+    keyhive.id()
+}
+
 impl<D: SqliteDb> World<D> {
-    /// Our identity written to `db` as a keyhive that was just generated leaves it, and an
-    /// instance opened over it.
+    /// Our identity written to `db` as a keyhive that was just generated leaves it, and a hive
+    /// over it (which opens the instance when it is first asked for it).
     pub(crate) async fn on(db: D) -> Self {
         // The hive's identity is the key its node signs sedimentree commits with, as in
         // production, so what a test's Document commits is authored by an identity that founded
@@ -119,55 +180,63 @@ impl<D: SqliteDb> World<D> {
         let signer = MemorySigner(ed25519_dalek::SigningKey::from_bytes(
             &crate::e2e::SIGNER_SEED,
         ));
-        let keyhive = peer_with(signer.clone()).await;
-        let identity = keyhive.identity().await;
-        let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keyhive.id(), kek());
-        let tx = db.begin_write().await.unwrap();
-        let session = store.session(&tx);
-        session
-            .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
-            .await
-            .unwrap();
-        session
-            .append_prekey_ops(keyhive.id(), &identity.prekey_ops)
-            .await
-            .unwrap();
-        D::commit(tx).await.unwrap();
+        let us = provision(&db, &signer).await;
+        let keys = Arc::new(Keys::default());
+        keys.0
+            .lock()
+            .expect("never held across a panic")
+            .insert(us, signer.clone());
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
         Self {
-            hive: Self::instance(&db, &parts, &signer).await,
+            hive: Self::instance(&db, &parts, &keys),
             db,
-            signer,
-            us: keyhive.id(),
+            us,
+            keys,
             parts,
         }
     }
 
-    async fn instance(
+    /// Whether `who`'s instance is open and holds `doc` loaded.
+    pub(crate) async fn holds(&self, who: IndividualId, doc: DocumentId) -> bool {
+        match self.hive.open_inst(who) {
+            Some(inst) => inst.keyhive.has_document(doc).await,
+            None => false,
+        }
+    }
+
+    /// Another individual of ours: its identity written to the database and its key handed to
+    /// the hive, which opens its instance when it is first asked for it.
+    pub(crate) async fn add_individual(&self) -> IndividualId {
+        let signer = MemorySigner::generate(&mut OsRng);
+        let who = provision(&self.db, &signer).await;
+        self.keys
+            .0
+            .lock()
+            .expect("never held across a panic")
+            .insert(who, signer);
+        who
+    }
+
+    fn instance(
         db: &D,
         parts: &SqlitePartStore<D>,
-        signer: &MemorySigner,
+        keys: &Arc<Keys>,
     ) -> Arc<Hive<D, MemorySigner, OsRng>> {
-        Arc::new(
-            Hive::open(
-                db.clone(),
-                parts.clone(),
-                kek(),
-                signer.clone(),
-                Arc::new(|| OsRng),
-                partitions(),
-                64,
-            )
-            .await
-            .expect("the hive opens"),
-        )
+        Arc::new(Hive::open(
+            db.clone(),
+            parts.clone(),
+            Arc::clone(keys) as Arc<dyn Individuals<MemorySigner>>,
+            Arc::new(|| OsRng),
+            partitions(),
+            64,
+        ))
     }
 
     /// A new instance over the same database, as after a restart.
     pub(crate) async fn restart(&mut self) {
-        self.hive = Self::instance(&self.db, &self.parts, &self.signer).await;
+        self.hive = Self::instance(&self.db, &self.parts, &self.keys);
     }
 
     /// Our identifier, as a peer names us.
@@ -231,12 +300,144 @@ impl<D: SqliteDb> World<D> {
     }
 }
 
-/// Drive `world`'s instance with a loop beside `body`, and return what the body returned and how
-/// the loop ended. The loop ends, with [`Exit::Closed`], when the body drops the handle.
+/// A handle on the driver that acts as one of our individuals: the calls that name who acts
+/// (naming a view, a membership change, an ingest, a serve, a founding, a card) are made as it,
+/// and every other call is the driver's own ([`Deref`](std::ops::Deref) to [`Handle`], also
+/// the [`Cipher`], which is what the Document and coordinator loops are given).
+#[derive(Clone)]
+pub(crate) struct Mine {
+    pub handle: Handle,
+    pub us: IndividualId,
+}
+
+impl std::ops::Deref for Mine {
+    type Target = Handle;
+
+    fn deref(&self) -> &Handle {
+        &self.handle
+    }
+}
+
+impl Mine {
+    /// The same driver, acting as `who`.
+    pub(crate) fn as_(&self, who: IndividualId) -> Mine {
+        Mine {
+            handle: self.handle.clone(),
+            us: who,
+        }
+    }
+
+    pub(crate) async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
+        self.handle.name_doc(doc, keyhive_doc, self.us).await;
+    }
+
+    pub(crate) async fn membership(
+        &self,
+        change: crate::keyhive_driver::Membership,
+    ) -> Result<(), crate::keyhive_driver::LockedError> {
+        self.handle.membership(self.us, change).await
+    }
+
+    pub(crate) async fn ingest(
+        &self,
+        from: crate::keyhive_boundary::SessionId,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), crate::keyhive_driver::LockedError> {
+        self.handle.ingest(self.us, from, events).await
+    }
+
+    pub(crate) async fn serve(
+        &self,
+        request: crate::keyhive_boundary::ServeRequest,
+    ) -> Result<crate::keyhive_boundary::Served, crate::cipher::Refused> {
+        self.handle.serve(self.us, request).await
+    }
+
+    pub(crate) async fn found_document(
+        &self,
+        doc: DocId,
+        reserved: Option<ed25519_dalek::SigningKey>,
+        founding: &Founding,
+    ) -> Result<Founded, crate::keyhive_driver::LockedError> {
+        self.handle
+            .found_document(self.us, doc, reserved, founding)
+            .await
+    }
+
+    pub(crate) async fn found_group(
+        &self,
+        founding: &Founding,
+    ) -> Result<keyhive_core::principal::group::id::GroupId, crate::keyhive_driver::LockedError>
+    {
+        self.handle.found_group(self.us, founding).await
+    }
+
+    pub(crate) async fn receive_contact_card(
+        &self,
+        from: crate::keyhive_boundary::SessionId,
+        card: &keyhive_core::contact_card::ContactCard,
+    ) -> Result<(), crate::keyhive_driver::LockedError> {
+        self.handle.receive_contact_card(self.us, from, card).await
+    }
+
+    pub(crate) fn session_opened(
+        &self,
+        session: crate::keyhive_boundary::SessionId,
+        principal: Identifier,
+    ) {
+        self.handle.session_opened(session, principal, self.us);
+    }
+}
+
+impl crate::cipher::Cipher for Mine {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        plains: Vec<Plain>,
+    ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
+        self.handle.prepare_encrypt(doc, plains).await
+    }
+
+    fn settle(&self, token: u64, applied: bool) {
+        self.handle.settle(token, applied);
+    }
+
+    async fn decrypt(
+        &self,
+        doc: DocId,
+        sealed: Vec<crate::cipher::Sealed>,
+    ) -> Result<Vec<crate::cipher::Opened>, crate::cipher::Refused> {
+        self.handle.decrypt(doc, sealed).await
+    }
+}
+
+/// Drive `world`'s hive with a loop beside `body`, which acts as the world's first individual,
+/// and return what the body returned and how the loop ends. The loop ends, with
+/// [`Exit::Closed`], when the body drops the handle.
 pub(crate) async fn driven<D, T, Fut>(
     world: &World<D>,
     config: BoundaryConfig,
-    body: impl FnOnce(Handle, async_channel::Receiver<Notice>) -> Fut,
+    body: impl FnOnce(Mine, async_channel::Receiver<Notice>) -> Fut,
+) -> (T, Exit)
+where
+    D: SqliteDb,
+    Fut: Future<Output = T>,
+{
+    driven_idle(
+        world,
+        config,
+        crate::keyhive_driver::Config::default().idle,
+        body,
+    )
+    .await
+}
+
+/// [`driven`], closing an instance idle for `idle`.
+pub(crate) async fn driven_idle<D, T, Fut>(
+    world: &World<D>,
+    config: BoundaryConfig,
+    idle: std::time::Duration,
+    body: impl FnOnce(Mine, async_channel::Receiver<Notice>) -> Fut,
 ) -> (T, Exit)
 where
     D: SqliteDb,
@@ -244,10 +445,15 @@ where
 {
     let (handle, notices, run) = Handle::attach(
         config,
+        idle,
         Arc::new(web_time::Instant::now),
         Arc::clone(&world.hive),
     );
-    let (exit, out) = futures::join!(run, body(handle, notices));
+    let mine = Mine {
+        handle,
+        us: world.us,
+    };
+    let (exit, out) = futures::join!(run, body(mine, notices));
     (out, exit)
 }
 
@@ -286,7 +492,7 @@ impl Author {
 
 /// Found a document on our hive through the handle, the way a create does, named [`DOC`]: what a
 /// peer founding one and our ingesting what it sends stood in for.
-pub(crate) async fn found(handle: &Handle) -> DocumentId {
+pub(crate) async fn found(handle: &Mine) -> DocumentId {
     match handle
         .found_document(DOC, None, &Founding::default())
         .await
@@ -297,12 +503,12 @@ pub(crate) async fn found(handle: &Handle) -> DocumentId {
     }
 }
 
-/// Start a driver over `world`'s database through the public [`Handle::start`] (which opens its
-/// own instance, as a node does), and run `body` beside it. The loop ends, with [`Exit::Closed`],
+/// Start a driver over `world`'s database through the public [`Handle::start`] (which opens an
+/// instance when it first needs one, as a node does), and run `body` beside it. The loop ends, with [`Exit::Closed`],
 /// when the body drops the handle.
 pub(crate) async fn started<D, T, Fut>(
     world: &World<D>,
-    body: impl FnOnce(Handle, async_channel::Receiver<Notice>) -> Fut,
+    body: impl FnOnce(Mine, async_channel::Receiver<Notice>) -> Fut,
 ) -> (T, Exit)
 where
     D: SqliteDb,
@@ -312,16 +518,19 @@ where
         crate::keyhive_driver::Config {
             boundary: quick(),
             event_memory: 64,
+            ..crate::keyhive_driver::Config::default()
         },
         Arc::new(web_time::Instant::now),
         world.db.clone(),
         world.parts.clone(),
-        kek(),
-        world.signer.clone(),
+        Arc::clone(&world.keys) as Arc<dyn Individuals<MemorySigner>>,
         Arc::new(|| OsRng),
         partitions(),
-    )
-    .await;
-    let (exit, out) = futures::join!(run, body(handle, notices));
+    );
+    let mine = Mine {
+        handle,
+        us: world.us,
+    };
+    let (exit, out) = futures::join!(run, body(mine, notices));
     (out, exit)
 }

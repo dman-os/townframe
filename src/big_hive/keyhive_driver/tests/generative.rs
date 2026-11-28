@@ -72,6 +72,7 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use super::documents::remote_commit;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Peer;
 use super::world::Scene;
 use super::world::World;
@@ -91,7 +92,6 @@ use crate::e2e::local;
 use crate::executor::suite::Rig;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 
 const SOURCE: u64 = 7;
@@ -322,8 +322,8 @@ struct Model {
 /// One instance of the hive, run through some operations.
 struct Run<'a> {
     model: &'a mut Model,
-    handle: &'a Handle,
-    hive: Hive<Handle>,
+    handle: &'a Mine,
+    hive: Hive<Mine>,
     live: Vec<Option<Live>>,
     us: keyhive_crypto::identifier::Identifier,
 }

@@ -260,13 +260,19 @@ async fn law_9_an_eviction_does_not_starve_a_hydration_that_holds_the_loading_lo
 #[tokio::test]
 async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
     let mut world = World::on(fresh_db().await).await;
-    let have = world.hive.prekeys().await;
+    let have = world.hive.prekeys(world.us).await.unwrap();
     let floor = have + 3;
     let config = BoundaryConfig {
         prekey_floor: floor,
         ..quick()
     };
-    driven(&world, config, async |_handle, _| {
+    driven(&world, config, async |handle, _| {
+        // the individual's machine starts with its first use (here a read of its card), which
+        // reads how many prekeys it has
+        handle
+            .serve(crate::keyhive_boundary::ServeRequest::ContactCard)
+            .await
+            .unwrap();
         // each refill adds a prekey and is a locked operation of its own until the floor is
         // restored, and the loop ends with the handle, so wait for the last one to commit
         loop {
@@ -274,7 +280,7 @@ async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
                 let trace = world.hive.trace.lock().unwrap();
                 (count(&trace, "run"), count(&trace, "commit"))
             };
-            if runs == commits && world.hive.prekeys().await >= floor {
+            if runs == commits && world.hive.prekeys(world.us).await.unwrap() >= floor {
                 break;
             }
             tokio::task::yield_now().await;
@@ -283,7 +289,7 @@ async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
     .await;
     world.restart().await;
     assert!(
-        world.hive.prekeys().await >= floor,
+        world.hive.prekeys(world.us).await.unwrap() >= floor,
         "the refill was committed: an instance opened from the store has the prekeys"
     );
 }

@@ -179,6 +179,33 @@ type Output = Box<dyn Any + Send>;
 /// with, and the principal of every session is the node's own.
 type Peer = subduction_core::peer::id::PeerId;
 
+/// The one individual a hive acts as, until the embedder supplies keys per individual: the
+/// driver asks it for the key and the key-encryption keys of the individual it was opened for,
+/// and for no other.
+struct Sole {
+    who: IndividualId,
+    signer: KeyhiveSigner,
+    keks: Arc<dyn KekSource>,
+}
+
+impl crate::keyhive_driver::Individuals<KeyhiveSigner> for Sole {
+    fn signer(
+        &self,
+        who: IndividualId,
+    ) -> BoxFuture<'_, Result<KeyhiveSigner, crate::keyhive_driver::KeyUnavailable>> {
+        assert_eq!(who, self.who, "the hive has one individual");
+        futures::future::ready(Ok(self.signer.clone())).boxed()
+    }
+
+    fn keks(
+        &self,
+        who: IndividualId,
+    ) -> BoxFuture<'_, Result<Arc<dyn KekSource>, crate::keyhive_driver::KeyUnavailable>> {
+        assert_eq!(who, self.who, "the hive has one individual");
+        futures::future::ready(Ok(Arc::clone(&self.keks))).boxed()
+    }
+}
+
 /// What the embedder brings to [`BigHive::open`].
 pub trait Embedder {
     /// The database, with every schema of [`BigHive::migrations`] applied.
@@ -349,6 +376,8 @@ pub struct BigHive<D: SqliteDb> {
     keyhive: Handle,
     directory: DocDirectory<D>,
     us: Identifier,
+    /// The individual the hive acts as, which names it to the keyhive driver.
+    me: IndividualId,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
     identity_seed: [u8; 32],
@@ -400,17 +429,20 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
+        let me = IndividualId::from(us);
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
             db.clone(),
             parts.clone(),
-            keks.clone(),
-            signer,
+            Arc::new(Sole {
+                who: me,
+                signer,
+                keks: Arc::new(keks.clone()),
+            }),
             Arc::new(|| OsRng),
             PARTITIONS,
-        )
-        .await;
+        );
         let keyhive_loop = n0_future::task::spawn(async move {
             match keyhive_loop.await {
                 Exit::Closed => {}
@@ -521,6 +553,7 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive,
             directory,
             us,
+            me,
             identity_seed: config.identity_seed,
             parts,
             clock: Arc::clone(&clock),
@@ -646,9 +679,10 @@ impl<D: SqliteDb> BigHive<D> {
     ) -> std::collections::BTreeSet<[u8; 32]> {
         match self
             .keyhive
-            .serve(crate::keyhive_boundary::ServeRequest::EventHashesForAgent(
-                agent.to_bytes(),
-            ))
+            .serve(
+                self.me,
+                crate::keyhive_boundary::ServeRequest::EventHashesForAgent(agent.to_bytes()),
+            )
             .await
             .expect("keyhive serves")
         {
@@ -687,10 +721,11 @@ impl<D: SqliteDb> BigHive<D> {
         let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
         let id = DocumentId::from(Identifier::from(&reserved));
         let doc = self.directory.reserve(id);
-        let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
+        let (keyhive, directory, me) = (self.keyhive.clone(), self.directory.clone(), self.me);
         n0_future::task::spawn(async move {
             match keyhive
                 .found_document(
+                    me,
                     doc,
                     Some(reserved),
                     &Founding {
@@ -779,11 +814,14 @@ impl<D: SqliteDb> BigHive<D> {
         access: Power,
     ) -> Result<(), LockedError> {
         self.keyhive
-            .membership(Membership::Add {
-                who: principal,
-                resource: MemberedId::DocumentId(doc_id),
-                can: access,
-            })
+            .membership(
+                self.me,
+                Membership::Add {
+                    who: principal,
+                    resource: MemberedId::DocumentId(doc_id),
+                    can: access,
+                },
+            )
             .await
     }
 
@@ -796,11 +834,14 @@ impl<D: SqliteDb> BigHive<D> {
         principal: Identifier,
     ) -> Result<(), LockedError> {
         self.keyhive
-            .membership(Membership::Revoke {
-                who: principal,
-                resource: MemberedId::DocumentId(doc_id),
-                retain_others: true,
-            })
+            .membership(
+                self.me,
+                Membership::Revoke {
+                    who: principal,
+                    resource: MemberedId::DocumentId(doc_id),
+                    retain_others: true,
+                },
+            )
             .await
     }
 
@@ -812,10 +853,13 @@ impl<D: SqliteDb> BigHive<D> {
         parents: Vec<Identifier>,
     ) -> Result<GroupId, LockedError> {
         self.keyhive
-            .found_group(&Founding {
-                coparents: parents,
-                members: Vec::new(),
-            })
+            .found_group(
+                self.me,
+                &Founding {
+                    coparents: parents,
+                    members: Vec::new(),
+                },
+            )
             .await
     }
 
@@ -829,11 +873,14 @@ impl<D: SqliteDb> BigHive<D> {
         access: Power,
     ) -> Result<(), LockedError> {
         self.keyhive
-            .membership(Membership::Add {
-                who: member,
-                resource: MemberedId::GroupId(group),
-                can: access,
-            })
+            .membership(
+                self.me,
+                Membership::Add {
+                    who: member,
+                    resource: MemberedId::GroupId(group),
+                    can: access,
+                },
+            )
             .await
     }
 
@@ -846,11 +893,14 @@ impl<D: SqliteDb> BigHive<D> {
         group: GroupId,
     ) -> Result<(), LockedError> {
         self.keyhive
-            .membership(Membership::Revoke {
-                who: member,
-                resource: MemberedId::GroupId(group),
-                retain_others: true,
-            })
+            .membership(
+                self.me,
+                Membership::Revoke {
+                    who: member,
+                    resource: MemberedId::GroupId(group),
+                    retain_others: true,
+                },
+            )
             .await
     }
 }

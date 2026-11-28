@@ -28,6 +28,7 @@ use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::tests::keys::joined;
 use crate::keyhive_driver::tests::world::DOC;
+use crate::keyhive_driver::tests::world::Mine;
 use crate::keyhive_driver::tests::world::Scene;
 use crate::keyhive_driver::tests::world::World as KeyhiveWorld;
 use crate::keyhive_driver::tests::world::quick;
@@ -45,8 +46,8 @@ const SOURCE: u64 = 7;
 /// notices are forwarded to the Hub by a task the test owns, and the founder is a second keyhive
 /// whose events the test ingests.
 struct Real {
-    world: HubWorld<Handle>,
-    handle: Handle,
+    world: HubWorld<Mine>,
+    handle: Mine,
     scene: Scene,
     us: Identifier,
     known: BTreeSet<[u8; 32]>,
@@ -62,9 +63,14 @@ impl Real {
         let us = keyhive.identifier();
         let (handle, notices, keyhive_loop) = Handle::attach(
             quick(),
+            crate::keyhive_driver::Config::default().idle,
             Arc::new(web_time::Instant::now),
             Arc::clone(&keyhive.hive),
         );
+        let handle = Mine {
+            handle,
+            us: keyhive.us,
+        };
         let keyhive_loop = tokio::task::spawn_local(keyhive_loop);
         joined(&handle, &scene).await;
         let known = scene
@@ -77,7 +83,7 @@ impl Real {
             .collect();
 
         let rig = Arc::new(Rig::on_as(keyhive.db.clone(), keyhive.us).await);
-        let world: HubWorld<Handle> = HubWorld::with(
+        let world: HubWorld<Mine> = HubWorld::with(
             keyhive.db.clone(),
             rig,
             config,
