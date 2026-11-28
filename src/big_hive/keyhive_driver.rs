@@ -176,11 +176,20 @@
 //! the store as it is read, because a later write can name that content as a predecessor only if
 //! its key is there.
 //!
-//! **Limit.** The walk's store is the batch, which is what the Document has not yet been given
-//! (a closed item is read again on every read until it opens). A descendant that was delivered
-//! before its ancestor reached the store has already been read, and its listing of the
-//! ancestor's key is not kept, so that ancestor opens only if the CGKA group can derive it.
-//! Old big_repo walked over the whole stored ciphertext set and had no such gap.
+//! **Descendants read in an earlier batch.** The walk's store is the batch, which is what the
+//! Document has not yet been given (a closed item is read again on every read until it opens). A
+//! descendant delivered before its ancestor reached the store has been read already and is not
+//! in the batch. Old big_repo reached it because its causal walk read the whole stored ciphertext
+//! set, and kept the descendant pending until the ancestor's ciphertext arrived. Here the keys an
+//! opened item lists for content we hold no key of, and no batch holds, are remembered in the
+//! instance ([`Inst`](hive::Inst)`::listed`) and open that content when it arrives. The index by
+//! PCS update (`SedimentreeStore::blobs_under`) is not the lookup this needs: it finds ciphertexts
+//! by the epoch they were made under, not the descendants that list a reference, and the tree
+//! stores only its minimized form (a fragment covers its loose commits), so a descendant is not
+//! always there to find. The cost is one read of the key cache per listed reference outside the
+//! batch (a parent already read has its key and is skipped), and an in-memory entry per reference
+//! still to arrive. The memory is lost with the instance, which is harmless: a restart reads the
+//! document's whole tree, so a batch holds descendant and ancestor both.
 //!
 //! # Serving a peer's round
 //!

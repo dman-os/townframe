@@ -155,9 +155,10 @@
 //!     envelope carries the key of each predecessor it names), or one that opened that way does:
 //!     content written concurrently with the reader's grant opens through a later write. The
 //!     order of the batch does not matter, and the key learned is kept as any other (rule 10).
-//!     Only the batch is searched: a listing in an item delivered earlier is not remembered (see
-//!     the driver's "Limit"). Old big_repo did this with keyhive's causal decrypt; per-item
-//!     opening lost it.
+//!     What an item that opened lists for content that has no key yet (and is in no batch) is
+//!     remembered while the cipher lives, so the content opens when it arrives in a later batch
+//!     that holds nothing that names it. Old big_repo did this with keyhive's causal decrypt over
+//!     the whole stored ciphertext set; per-item opening lost it.
 //!
 //! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
 //!     it as it is, and the caller parses it.

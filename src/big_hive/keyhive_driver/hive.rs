@@ -347,6 +347,16 @@ pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     store: SqliteKeyhiveStore<Ref, D>,
     /// The waiting events the store holds, so a locked operation writes only what is new.
     persisted_pending: Mutex<HashSet<Digest<StaticEvent<Ref>>>>,
+    /// The keys opened items listed for content whose key we do not hold: it is in no batch yet,
+    /// and the batch it arrives in may hold nothing that names it (its descendant was read
+    /// earlier). Memory only: a restart starts a document's reading over from the whole tree, so
+    /// a batch then holds both. An entry leaves when its content is opened, and only content with
+    /// no key of ours is kept, so what stays is what has not arrived.
+    ///
+    /// Not the key cache of the store: that one holds the keys of content we wrote (opened
+    /// before its rotation is applied) and read, and opening from it would make a write's own
+    /// content readable early (law 9 of the [`Cipher`](crate::cipher)).
+    listed: Mutex<BTreeMap<(DocumentId, Ref), SymmetricKey>>,
 }
 
 impl<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng + rand08::RngCore>
@@ -561,6 +571,7 @@ where
             capture,
             store,
             persisted_pending: Mutex::new(persisted_pending),
+            listed: Mutex::default(),
         });
         self.state
             .lock()
@@ -871,6 +882,29 @@ where
                 }
             }
         }
+        // What items of earlier batches listed (kept below) opens what is closed here: a
+        // descendant that was read first has no need to be in this batch.
+        if verdict.is_ok() {
+            let mut remembered = inst.listed.lock().expect("never held across a panic");
+            for (plain, encrypted) in plains.iter_mut().zip(&items) {
+                if plain.is_some() {
+                    continue;
+                }
+                let Some(key) = remembered.get(&(doc, encrypted.content_ref)) else {
+                    continue;
+                };
+                // a key a peer's envelope listed and nobody checked: one that does not open the
+                // content it was listed for leaves it closed, as a malformed walk does
+                if let Ok((envelope, _)) =
+                    Envelope::<Ref, Vec<u8>>::open(encrypted, key, doc.into())
+                {
+                    keys.push((encrypted.content_ref, key.clone()));
+                    listed.extend(envelope.ancestors);
+                    *plain = Some(envelope.plaintext);
+                    remembered.remove(&(doc, encrypted.content_ref));
+                }
+            }
+        }
         let closed: Vec<usize> = (0..items.len())
             .filter(|&at| plains[at].is_none())
             .collect();
@@ -913,6 +947,8 @@ where
                 keys.push((encrypted.content_ref, learned.key_ref().clone()));
                 plains[at] = Some(envelope.plaintext);
             }
+            // the walk's ancestors that no batch has
+            listed.extend(walked.next);
         }
         let still_closed = plains.iter().filter(|plain| plain.is_none()).count();
         if still_closed > 0 {
@@ -933,6 +969,26 @@ where
                 "INSTR decrypt left items closed"
             );
         }
+        // The keys listed for content this batch does not hold and we have no key for: it may
+        // arrive later, when nothing will name it (see the limit this closes, in the driver docs).
+        // The store is asked which of them are new, which is one read per listed reference.
+        let in_batch: BTreeSet<Ref> = items.iter().map(|item| item.content_ref).collect();
+        listed.retain(|content_ref, _| !in_batch.contains(content_ref));
+        let unseen: Vec<Ref> = listed.keys().copied().collect();
+        let known = if verdict.is_ok() && !unseen.is_empty() {
+            self.cached_keys(&inst, doc, &unseen).await?
+        } else {
+            BTreeMap::new()
+        };
+        inst.listed
+            .lock()
+            .expect("never held across a panic")
+            .extend(
+                listed
+                    .into_iter()
+                    .filter(|(content_ref, _)| !known.contains_key(content_ref))
+                    .map(|(content_ref, key)| ((doc, content_ref), key)),
+            );
         let stored = self.store_keys(&inst, doc, &keys).await;
 
         verdict?;
@@ -1006,6 +1062,31 @@ where
             .map_err(fault)?;
         D::end_read(reader).await.map_err(fault)?;
         Ok(epoch)
+    }
+
+    /// The cached keys of `doc`'s content among `refs`, in one read: what is closed in a batch,
+    /// so the cost is the closed set's, not the tree's.
+    async fn cached_keys(
+        &self,
+        inst: &Inst<D, S, R>,
+        doc: DocumentId,
+        refs: &[Ref],
+    ) -> Result<BTreeMap<Ref, SymmetricKey>, Fail> {
+        let mut found = BTreeMap::new();
+        let reader = self.db.begin_read().await.map_err(fault)?;
+        for content_ref in refs {
+            let cached = inst
+                .store
+                .session(&reader)
+                .get_cached_content_key(doc, content_ref)
+                .await
+                .map_err(fault)?;
+            if let Some(key) = cached {
+                found.insert(*content_ref, key);
+            }
+        }
+        D::end_read(reader).await.map_err(fault)?;
+        Ok(found)
     }
 
     /// Keep `keys` of `doc`'s content in the store. A read finds the ones it lacks first, so

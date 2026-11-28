@@ -469,6 +469,9 @@ struct Strict {
     /// The content keys this instance holds in memory: those of applied preparations and of
     /// content it opened. A key a commit stored is held too (see [`FakeCipher::holds`]).
     keys: BTreeSet<(DocId, CommitId)>,
+    /// Content whose key an item that opened listed, and that no batch has held yet (contract
+    /// 10a): it opens when it arrives.
+    listed: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
     /// Rotating preparations settled as dropped, whose document keyhive reads again from the rows
@@ -893,7 +896,15 @@ impl Cipher for FakeCipher {
             .collect();
         // contract 10a: a closed item opens through an item that opens and lists it as a parent,
         // whatever the order of the batch (a document that has no key has nothing open to start
-        // from)
+        // from), or through one an earlier batch opened and listed it
+        for (at, item) in sealed.iter().enumerate() {
+            if closed[at]
+                && !withheld
+                && self.strict.lock().unwrap().listed.remove(&(doc, item.head))
+            {
+                closed[at] = false;
+            }
+        }
         loop {
             let mut opens = Vec::new();
             for (at, item) in sealed.iter().enumerate() {
@@ -910,6 +921,22 @@ impl Cipher for FakeCipher {
             }
             for at in opens {
                 closed[at] = false;
+            }
+        }
+        // what the items that opened list, outside the batch and without a key of ours, waits
+        // for the content to arrive
+        {
+            let heads: BTreeSet<CommitId> = sealed.iter().map(|item| item.head).collect();
+            let mut strict = self.strict.lock().unwrap();
+            for (item, closed) in sealed.iter().zip(&closed) {
+                if *closed {
+                    continue;
+                }
+                for parent in &item.parents {
+                    if !heads.contains(parent) && !strict.keys.contains(&(doc, *parent)) {
+                        strict.listed.insert((doc, *parent));
+                    }
+                }
             }
         }
         let mut opened = Vec::with_capacity(sealed.len());
