@@ -207,6 +207,12 @@ impl<D: SqliteDb> Rig<D> {
         }
     }
 
+    /// The rig, publishing heads only for the documents `heads` admits.
+    pub(crate) fn scoped(mut self, heads: crate::scope::ScopeWatch) -> Self {
+        self.exec = self.exec.scoped(heads);
+        self
+    }
+
     /// A plan of just these documents, as the rig's individual.
     pub(crate) async fn plan(&self, docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
         let mut plan = plan(docs).await;

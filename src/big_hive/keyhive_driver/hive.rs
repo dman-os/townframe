@@ -92,6 +92,7 @@ use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
+use crate::scope::ScopeWatch;
 
 pub(super) mod ops;
 use ops::Applied;
@@ -444,6 +445,8 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
+    /// Which group parts' frontier objects are members of the frontier scope ([`crate::scope`]).
+    heads: ScopeWatch,
     /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
     /// driver's calls are futures in one pool of the loop, and the shared-lock ones run
     /// concurrently (see the module docs of [`super`]), so each reaches this through `&self`:
@@ -501,6 +504,7 @@ where
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
         event_memory: usize,
+        heads: ScopeWatch,
     ) -> Self {
         let keyline = SqliteKeyline::new(db.clone());
         let shared = SharedTx::new();
@@ -514,6 +518,7 @@ where
             individuals,
             make_rng,
             partitions,
+            heads,
             state: Mutex::new(State {
                 instances: BTreeMap::new(),
                 prepared: BTreeMap::new(),
@@ -1575,8 +1580,9 @@ where
     /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
     /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
     /// part names. The document's frontier object (automerge heads, local) follows its object into
-    /// the frontier scope's part of each group part (when it has a payload: the executor joins one
-    /// that is published later to the parts the object is in then), and into none a peer is
+    /// the frontier scope's part of each group part **the heads scope admits** (when it has a
+    /// payload: the executor joins one that is published later to the parts the object is in
+    /// then), and into none a peer is
     /// granted. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
     /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
     /// part store serves a principal exactly the documents the sedimentree policy would.
@@ -1639,7 +1645,7 @@ where
             for gained in readers.difference(&was) {
                 let part = (self.partitions.part)(*gained);
                 rows.add.push((object.clone(), part.clone()));
-                if published.contains(doc) {
+                if published.contains(doc) && self.heads.admits_part(&part) {
                     rows.add
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }
@@ -1649,7 +1655,7 @@ where
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
                 rows.remove.push((object.clone(), part.clone()));
-                if published.contains(doc) {
+                if published.contains(doc) && self.heads.admits_part(&part) {
                     rows.remove
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }

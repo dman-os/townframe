@@ -67,6 +67,10 @@ impl Catalog for TestCatalog {
         let unreadable = self.unreadable.lock().unwrap();
         docs.iter().map(|doc| !unreadable.contains(doc)).collect()
     }
+
+    async fn heads(&self, docs: &[DocId]) -> Vec<bool> {
+        vec![true; docs.len()]
+    }
 }
 
 /// Sessions that always open, and the routes the Hub installed.
@@ -194,6 +198,10 @@ impl Backend for LocalForm {
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.0.tree_rev(doc).await
+    }
+
+    async fn align_heads(&self, docs: &[DocId]) {
+        self.0.align_heads(docs).await;
     }
 
     async fn rejudge_covering(&self, docs: &[DocId]) {

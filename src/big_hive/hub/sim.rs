@@ -502,6 +502,7 @@ impl Sim {
                 generation,
                 actor,
                 readable: model.readable,
+                heads: true,
                 known_rev: model.tree_rev,
                 frontier_rev: self.world.frontier_rev(doc),
             },

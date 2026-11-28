@@ -136,6 +136,8 @@ use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::document::FrontierRow;
+use crate::executor::FrontierOutcome;
+use crate::executor::Verdict;
 use crate::hub::Notice;
 use crate::hub::Report;
 use crate::hub::Status;
@@ -443,12 +445,27 @@ async fn run_call<B: Backend, C: Cipher>(
         }
         Call::Publish { write } => Done::Published {
             call,
-            outcome: match translate::landed(backend.commit(vec![write]).await) {
-                Outcome::Done(_) => Outcome::Done(()),
-                Outcome::Failed => Outcome::Failed,
-                Outcome::Cancelled => Outcome::Cancelled,
-                Outcome::Denied => unreachable!("only an encryption is denied"),
-                Outcome::Stale { .. } => unreachable!("a frontier-only commit checks no epoch"),
+            outcome: match backend.commit(vec![write]).await {
+                // The store refused the row: the document is out of the heads scope now, which
+                // the machine is about to be told. Nothing was published, so the machine must not
+                // take the frontier for current; a failure keeps it from asking again at once.
+                Ok(Verdict::Committed(executed))
+                    if executed
+                        .docs
+                        .iter()
+                        .any(|doc| doc.frontier == FrontierOutcome::OutOfScope) =>
+                {
+                    Outcome::Failed
+                }
+                verdict => match translate::landed(verdict) {
+                    Outcome::Done(_) => Outcome::Done(()),
+                    Outcome::Failed => Outcome::Failed,
+                    Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Denied => unreachable!("only an encryption is denied"),
+                    Outcome::Stale { .. } => {
+                        unreachable!("a frontier-only commit checks no epoch")
+                    }
+                },
             },
         },
     }
@@ -619,6 +636,9 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             }
             Input::Notice(notice) => {
                 self.consumed += 1;
+                if let Some(heads) = notice.heads {
+                    self.machine.heads_moved(heads);
+                }
                 if let Some(rev) = notice.tree {
                     self.machine.tree_changed(rev);
                 }

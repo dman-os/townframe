@@ -366,6 +366,10 @@ impl Backend for Faulty {
         self.inner.tree_rev(doc).await
     }
 
+    async fn align_heads(&self, docs: &[DocId]) {
+        self.inner.align_heads(docs).await;
+    }
+
     async fn rejudge_covering(&self, docs: &[DocId]) {
         self.inner.rejudge_covering(docs).await;
     }
@@ -1108,6 +1112,7 @@ impl<C: Cipher + 'static> World<C> {
                 generation: self.generation,
                 actor: ActorId::random(),
                 readable: true,
+                heads: true,
                 known_rev,
                 frontier_rev,
             },

@@ -78,6 +78,9 @@ use crate::translate::Directory;
 use crate::translate::Translator;
 use crate::translate::Write;
 
+/// How many documents' heads one transaction of [`Backend::align_heads`] aligns.
+const ALIGN_BATCH: usize = 512;
+
 /// The backend declined to run a commit and wrote nothing. The real one never does (a fault is
 /// the executor's trap); a stand-in uses it to exercise the machines' failed-commit path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -163,6 +166,12 @@ pub trait Backend {
     /// what it covers is pruned (the sedimentree store's law 1). Moves a tree's revision only if
     /// a fragment was promoted, so call it before reading the revisions that follow the move.
     fn rejudge_covering(&self, docs: &[DocId]) -> impl Future<Output = ()>;
+
+    /// Make the heads published for `docs` what the heads scope admits now ([`crate::scope`]):
+    /// retract the frontier of a document that left it, and move the frontier of one that kept
+    /// only some of its parts to those. It publishes nothing; catching a document that entered
+    /// the scope up is the Hub's.
+    fn align_heads(&self, docs: &[DocId]) -> impl Future<Output = ()>;
 
     /// The Hub's saved feed cursor (0 on a hive that never saved one).
     fn load_cursor(&self) -> impl Future<Output = Rev>;
@@ -338,6 +347,21 @@ where
             .rev(self.translator.names(doc).tree)
             .await
             .expect("the sedimentree store failed a read")
+    }
+
+    async fn align_heads(&self, docs: &[DocId]) {
+        // the views of a document share its objects: once each
+        let objects: BTreeSet<_> = docs
+            .iter()
+            .map(|doc| {
+                let names = self.translator.names(*doc);
+                (names.object, names.frontier)
+            })
+            .collect();
+        let objects: Vec<_> = objects.into_iter().collect();
+        for batch in objects.chunks(ALIGN_BATCH) {
+            self.executor.align_or_trap(batch, &self.trap).await;
+        }
     }
 
     async fn rejudge_covering(&self, docs: &[DocId]) {
