@@ -213,6 +213,14 @@ where
         ends.extend(self.inner.local.clone());
         let serving = self.inner.docs.serving(&names, &ends).await;
         let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
+        tracing::debug!(
+            obj = %job.obj,
+            provider = %job.provider,
+            local = ?self.inner.local,
+            serving,
+            pulled = ?pulled.as_ref().map_err(|error| format!("{error}")),
+            "INSTR hive fetch pulled"
+        );
         match pulled {
             Ok(()) => {
                 // The provider advertised heads, and a want settles only once we hold them: a

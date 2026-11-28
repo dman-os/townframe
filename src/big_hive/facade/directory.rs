@@ -291,6 +291,7 @@ impl<D: SqliteDb> crate::sync::Documents for DocDirectory<D> {
                 .await
                 .expect("Keyline answers an effective power")
                 .remove(0);
+            tracing::debug!(?end, ?power, doc = ?names.keyhive, "INSTR serving end power");
             if !crate::sync::serves(power) {
                 return false;
             }
