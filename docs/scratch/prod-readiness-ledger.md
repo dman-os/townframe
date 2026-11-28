@@ -1191,3 +1191,10 @@ inside the transaction. This ties together:
   the browser, not before.
 - **ARK issue draft** about the concurrent-epoch gap left by #24's nudge-edit removal: file it
   after the repro confirms the gap.
+
+## 2026-11-28: big_hive storage garbage (operator)
+
+- **Garbage collection of unreadable storage.** big_hive stores and relays every authorized byte, including trees it can never read: a peer's junk advert, a document this node was later revoked from, withheld changes whose author never gains Edit. None of it shows up through the hive (no Document starts on an unreadable document, and withheld changes are never applied), so it is a disk cost, not a correctness one.
+  - **Wanted:** a collection pass that retires trees no local principal can read (and isn't relaying for anyone who can), and drops withheld changes once nothing could ever admit them.
+  - **Pairs with:** the per-tree byte and commit tallies for relay limits (ADR 005 §5-7), and the document-deletion story (`docs/scratch/big-hive-known-problems.md`).
+  - **Timing:** after multi-individual support lands; not blocking.
