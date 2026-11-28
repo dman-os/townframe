@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use big_automata::sessions::interest::Tier;
 
 use super::*;
-use crate::document::Outcome;
 
 type H = Hub<u8, u8>;
 
@@ -364,7 +363,7 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
         panic!("one round for the peer: {out:?}")
     };
     // the round completes ahead of the admitted head: it is deferred, nobody is told yet
-    h.round_done(call, Outcome::Done(5));
+    h.round_done(call, RoundResult::Done(5));
     assert!(matches!(
         h.round_of(&1, &0),
         Some(rounds::RoundState::Deferred { .. })
@@ -379,13 +378,13 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
     let resolved: Vec<_> = out
         .iter()
         .filter_map(|c| match c {
-            Command::RoundResolved { waiter, ok } => Some((*waiter, *ok)),
+            Command::RoundResolved { waiter, end } => Some((*waiter, *end)),
             _ => None,
         })
         .collect();
     assert_eq!(
         resolved,
-        vec![(10, true)],
+        vec![(10, RoundEnd::Reconciled)],
         "only the admitted waiter; the rest wait for the next round"
     );
     assert_eq!(
@@ -394,6 +393,116 @@ fn law_9_rounds_coalesce_defer_and_resolve_once() {
             .count(),
         1,
         "one follow-up round for everything that arrived meanwhile"
+    );
+}
+
+/// The resolutions of `out`, in order.
+fn resolutions(out: &[Command<u8, u8>]) -> Vec<(Waiter, RoundEnd)> {
+    out.iter()
+        .filter_map(|c| match c {
+            Command::RoundResolved { waiter, end } => Some((*waiter, *end)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rounds_started(out: &[Command<u8, u8>]) -> Vec<CallId> {
+    out.iter()
+        .filter_map(|c| match c {
+            Command::StartRound { call, .. } => Some(*call),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Law 9b. The old `KeyhiveSyncWaiterGuard`: a waiter that gave up is forgotten, and the
+/// follow-up round that the wants that arrived during a round ask for starts only if somebody
+/// who still waits, or a notification, asks for it. The round in flight is not aborted. Missed
+/// before because the Hub had no way to say that a caller left: a dropped `reconcile` kept its
+/// waiter in the queue, and the round that followed ran for nobody.
+#[test]
+fn law_9b_a_cancelled_waiter_starts_no_round_and_is_never_resolved() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0);
+    h.keyhive_wanted(&1, &0, Some(10));
+    let [first] = rounds_started(&flush(&mut h, now))[..] else {
+        panic!("one round");
+    };
+    // 11 queues for the next round and gives up; 10 (admitted) gives up too, mid-round
+    h.keyhive_wanted(&1, &0, Some(11));
+    h.keyhive_cancelled(11);
+    h.keyhive_cancelled(10);
+    h.round_done(first, RoundResult::Done(0));
+    let out = flush(&mut h, now);
+    assert_eq!(resolutions(&out), vec![], "nobody waits: {out:?}");
+    assert!(
+        rounds_started(&out).is_empty(),
+        "and no round starts for nobody"
+    );
+    assert_eq!(h.round_of(&1, &0), Some(rounds::RoundState::Idle));
+
+    // a waiter that gave up beside one that did not, and a notification: one round, for them
+    h.keyhive_wanted(&1, &0, Some(20));
+    let [second] = rounds_started(&flush(&mut h, now))[..] else {
+        panic!("one round");
+    };
+    h.keyhive_wanted(&1, &0, Some(21));
+    h.keyhive_wanted(&1, &0, Some(22));
+    h.keyhive_wanted(&1, &0, None);
+    h.keyhive_cancelled(21);
+    h.round_done(second, RoundResult::Done(0));
+    let out = flush(&mut h, now);
+    assert_eq!(resolutions(&out), vec![(20, RoundEnd::Reconciled)]);
+    let [third] = rounds_started(&out)[..] else {
+        panic!("one follow-up round for 22 and the notification: {out:?}");
+    };
+    h.round_done(third, RoundResult::Done(0));
+    assert_eq!(
+        resolutions(&flush(&mut h, now)),
+        vec![(22, RoundEnd::Reconciled)],
+        "21 gave up and is not resolved"
+    );
+    // a cancel of a waiter that was already resolved changes nothing
+    h.keyhive_cancelled(22);
+}
+
+/// Every way a wait for a round ends is its own [`RoundEnd`], so a caller can tell what to do.
+#[test]
+fn a_wait_for_a_round_ends_typed() {
+    let now = Instant::now();
+    let mut h = hub();
+    // not connected
+    h.keyhive_wanted(&1, &0, Some(1));
+    assert_eq!(
+        resolutions(&flush(&mut h, now)),
+        vec![(1, RoundEnd::NotConnected)]
+    );
+    h.peer_connected(1, 0);
+    // a round that failed, and why
+    h.keyhive_wanted(&1, &0, Some(2));
+    let [call] = rounds_started(&flush(&mut h, now))[..] else {
+        panic!("one round");
+    };
+    h.round_done(call, RoundResult::Failed(RoundFailure::NoContactCard));
+    assert_eq!(
+        resolutions(&flush(&mut h, now)),
+        vec![(2, RoundEnd::Failed(RoundFailure::NoContactCard))]
+    );
+    // the connection lost while a round waited
+    h.keyhive_wanted(&1, &0, Some(3));
+    flush(&mut h, now);
+    h.peer_disconnected(&1, &0);
+    assert_eq!(
+        resolutions(&flush(&mut h, now)),
+        vec![(3, RoundEnd::PeerLost)]
+    );
+    // draining
+    h.drain();
+    h.keyhive_wanted(&1, &0, Some(4));
+    assert_eq!(
+        resolutions(&flush(&mut h, now)),
+        vec![(4, RoundEnd::Draining)]
     );
 }
 
@@ -426,13 +535,13 @@ fn law_10_draining_ends_when_nothing_is_in_flight_and_says_so_once() {
     assert!(out.contains(&Command::CancelRound { call }));
     assert!(out.contains(&Command::RoundResolved {
         waiter: 1,
-        ok: false
+        end: RoundEnd::Draining
     }));
     assert!(
         !h.drained(),
         "the round, the dial and the machine are still out"
     );
-    h.round_done(call, Outcome::Cancelled);
+    h.round_done(call, RoundResult::Cancelled);
     h.dialed(now, dial, false);
     h.undemand(1);
     assert!(
@@ -705,7 +814,7 @@ fn p9_a_peer_connected_as_two_principals_has_independent_rounds_and_sessions() {
             c,
             Command::RoundResolved {
                 waiter: 10,
-                ok: false
+                end: RoundEnd::PeerLost
             }
         )),
         "{out:?}"

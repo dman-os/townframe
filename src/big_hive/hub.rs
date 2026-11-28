@@ -144,6 +144,12 @@
 //!    actor reply), and a coalesced notice loses nothing.
 //! 9. **One round per peer, resolved once.** A waiter is resolved exactly once, and a round
 //!    that completed ahead of the admitted head resolves nothing until the head catches up.
+//!    **9b. A cancelled waiter never starts or keeps a round nobody holds.** A waiter that
+//!    gave up ([`Hub::keyhive_cancelled`]) is never resolved afterwards, and the follow-up
+//!    round that coalesced wants ask for starts only if a waiter that still waits, or a
+//!    notification, asks for it. (The round already in flight keeps running.) Every
+//!    resolution is typed ([`RoundEnd`]): reconciled, failed with a [`RoundFailure`], the peer
+//!    was not connected, its connection was lost, or the Hub is draining.
 //! 10. **Draining ends exactly when nothing is in flight.**
 //! 11. **No route without standing.** A route exists only on an open session whose peer and
 //!     principal the caller named eligible for the document (the laws of `Interest`, through
@@ -194,6 +200,9 @@ pub use availability::Availability;
 mod driver_faults;
 mod peers;
 mod rounds;
+pub use rounds::RoundEnd;
+pub use rounds::RoundFailure;
+pub use rounds::RoundResult;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
@@ -452,10 +461,10 @@ pub enum Command<P, L> {
     CancelRound {
         call: CallId,
     },
-    /// A caller's wait for a round ended: reconciled (`ok`) or not.
+    /// A caller's wait for a round ended, and how.
     RoundResolved {
         waiter: Waiter,
-        ok: bool,
+        end: RoundEnd,
     },
     /// Nothing is in flight any more. Sent once.
     Drained,
@@ -607,6 +616,8 @@ pub(crate) enum Plant {
     WindowIgnored,
     /// A cancelled round's waiters are never resolved (law 9).
     LoseWaiters,
+    /// A waiter that gave up stays queued for the next round, which starts for it (law 9b).
+    CascadeCancelled,
     /// The Hub says it is drained while a round is in flight (law 10).
     DrainEarly,
     /// A revoke of standing is not passed on (law 11).
