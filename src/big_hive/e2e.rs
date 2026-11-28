@@ -21,6 +21,7 @@
 
 mod authors;
 mod content;
+mod costs;
 mod ephemeral;
 mod fragments;
 pub(crate) mod hub_driver;
@@ -31,6 +32,7 @@ mod nodes;
 mod plans;
 mod rounds;
 mod test2;
+mod two_hives;
 mod write_api;
 mod write_equiv;
 mod writes;
