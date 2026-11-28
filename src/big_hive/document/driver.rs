@@ -594,9 +594,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
         match input {
             Input::Open(reply) => {
                 let handle = self.machine.opened();
-                // the caller may have stopped waiting; a handle nobody holds is closed by its
-                // drop, which the caller's side sends
-                reply.send(handle).ok();
+                // A caller that stopped waiting (its future was dropped after the request was
+                // sent) never receives the handle, so nobody will close it: it would count
+                // against the machine's evictability for good. Close it here.
+                if let Err(unclaimed) = reply.send(handle) {
+                    self.machine.handle_dropped(unclaimed);
+                }
             }
             Input::Close(handle) => self.machine.handle_dropped(handle),
             Input::Write {
