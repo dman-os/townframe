@@ -64,6 +64,10 @@ Edit spokes connected only through a hub did not always converge. The cause was 
 
 The stress lane found the outbox driver holding the database's single writer while a cursor write waited on it (`2a6f3e5b`, fixed and pinned). Its fix exposed a panic in the same path, where a cancel indexed a call whose abort handle had been forgotten (`8ee2e205`, fixed and pinned). A second hang at seed 2 ("the hung write") is unexplained.
 
+### P15. An offline provider keeps its heads in a want
+
+A want names the heads of every provider present (`big_hive::sync`, per-provider identity), so a provider that is merely offline, not refused, keeps its heads in the want and the want retries on its backoff until that provider returns or refuses.
+
 ## Identities
 
 ### P9. One peer, one of our identities (in progress)
