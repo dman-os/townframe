@@ -190,7 +190,10 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     keyline: SqliteKeyline<(), D>,
     /// The `(keyhive document, author)` pairs found to have held `Edit`. Only "is an editor" is
     /// kept: positive power never goes down, so that answer never flips, while "is not yet" is
-    /// asked again (a grant may have arrived).
+    /// asked again (a grant may have arrived). Shared by the concurrent authorizations of a
+    /// backend used through `&self` (several writers' commits), read and extended in a few
+    /// non-await statements around the Keyline read, so a `std` mutex; two overlapping checks may
+    /// both ask Keyline for the same pair, which is only a repeated read.
     editors: Mutex<BTreeSet<([u8; 32], [u8; 32])>>,
     /// A planted bug (see the laws in `e2e/authors.rs`): every author is an editor.
     #[cfg(test)]

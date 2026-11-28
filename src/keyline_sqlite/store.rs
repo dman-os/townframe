@@ -59,6 +59,11 @@ pub struct SqliteKeyline<W, D: SqliteDb> {
 /// open transaction has staged, for [`SqliteKeyline::committed_routed`].
 struct Route<W, D: SqliteDb> {
     tx: SharedTx<D::Write>,
+    /// Pushed by the insert that runs under the open transaction (keyhive's call, on the keyhive
+    /// driver's loop) and taken by the driver's commit on the same loop; the handles are clones
+    /// that keyhive holds, so the vector is reached through `&self` and shared. A few
+    /// non-await statements over a `Vec`, so a `std` mutex. (No old counterpart: the old
+    /// runtime's keyhive storage had no routed transaction.)
     staged: Arc<Mutex<Vec<Staged<W>>>>,
 }
 

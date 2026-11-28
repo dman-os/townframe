@@ -202,6 +202,11 @@ pub trait Spawn<K: FutureForm> {
 /// made first and shared: the coordinator's loop is started with it (it implements
 /// [`Documents`]), and so is the Hub driver, which is the only writer.
 pub struct Registry<O> {
+    /// Written by the Hub driver's loop (a Document started or stopped) and read by the Write
+    /// coordinator's loop (to reach the documents of a plan): two loops, so it is shared, and
+    /// each use is a lookup or an insert with no await, so a `std` mutex. (The old runtime's hub
+    /// owned this table itself, `doc_workers` at `big_repo/runtime2/hub.rs:141`, because its
+    /// writes went through the hub's loop; here the coordinator is a loop of its own.)
     docs: Mutex<BTreeMap<DocId, (u64, DocumentHandle<O>)>>,
 }
 
@@ -293,15 +298,9 @@ pub enum Peering<P, L> {
         eligible: BTreeMap<(P, L), Tier>,
     },
     /// The remote refused `doc` on the session.
-    Refused {
-        doc: DocId,
-        session: (P, L),
-    },
+    Refused { doc: DocId, session: (P, L) },
     /// An open session was lost, not closed by us.
-    SessionLost {
-        peer: P,
-        principal: L,
-    },
+    SessionLost { peer: P, principal: L },
     /// The admitted head of the keyhive moved ([`Hub::admission_advanced`]).
     AdmissionAdvanced(u64),
 }
@@ -1132,9 +1131,7 @@ where
                     peer,
                     default_principal,
                     connection,
-                } => self
-                    .hub
-                    .peer_connected(peer, default_principal, connection),
+                } => self.hub.peer_connected(peer, default_principal, connection),
                 Peering::Disconnected {
                     peer,
                     principal,

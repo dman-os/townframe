@@ -42,6 +42,12 @@ pub struct InProcessServer<S, T> {
     store: S,
     timer: T,
     rpc: RpcResponder<S>,
+    /// The replay server's sessions: the sans-IO machine, shared by every client call that reaches
+    /// this server (many drivers' calls arrive on their own tasks, as a real server's requests
+    /// do), so it is reached through `&self`. Each call locks it for one machine step with no
+    /// await inside (`update`, `resolve_round`), so a `std` mutex; a production server
+    /// (`big_automata_iroh`) keeps the same machine per connection instead. This is the
+    /// in-process stand-in for tests and benches.
     server: Mutex<ReplayServer>,
 }
 
