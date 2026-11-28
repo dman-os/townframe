@@ -19,20 +19,24 @@ The frontier object is local only: it is never replicated. It keeps local consum
 
 - **Problem was:** nothing checked a remote commit's author. A member with only Read or Relay produced a commit, and peers applied it. Subduction's `authorize_put` checks the requestor, not the author. automerge-repo-keyhive checks the author's *current* Edit (`automerge-repo-keyhive.ts:439`), but replicas then diverge on revocation order.
 - **Fixed in `245c3b7f`** (ADR 070): at materialization, apply a change only if its author *ever* held Edit over the document. That is Keyline's monotone positive power. A change that fails waits with its descendants, and is re-evaluated when Keyline changes locally, not on a sync round. This is robust to races: a late grant only delays.
-- **Still open:** a revoked editor's later writes pass this check. See P2.
+- **Revoked editors:** their later writes are cut by the revocation's watermark, enforced when materializing (ADR 070 decision 5). See P2 for the holes that remain.
 
-### P2. The `retain` watermark hole
+### P2. The `retain` watermark: enforced, with residual holes
 
-Keyline's answer to writes after a revocation is the `retain` map (`design/keyline/README.md:255-261`, `threat_model.md:95-100`, T5). Each revocation signs, per document, the content heads its issuer had seen. Content by the revoked key that does not causally precede those heads came after the revocation, and the content layer rejects it. The holes:
+Keyline's answer to writes after a revocation is the `retain` map (`design/keyline/README.md:255-261`, `threat_model.md:95-100`, T5). Each revocation signs, per document, the content heads its issuer had seen. Content by the revoked key that does not causally precede those heads came after the revocation, and the content layer rejects it.
 
-- **Documents the revoker never held, or that join a role after the revocation,** have no entry (`README.md:580`). A role revocation can't name what its issuer can't see, so for those documents the revoked key's later writes are not caught.
-- **A role revocation names every document it can affect.** The certificate grows with the role's documents, and the revoker must hold current heads for each.
-- **The revoker is powerful:** naming early heads erases a revoked writer's legitimate history. That is the whiteout trade, accepted by the operator.
+**Enforced** (ADR 070 decision 5, `big_hive::backend`, laws in `e2e/authors.rs`): a revoked author (positive power of at least `Edit`, effective power below it) has a change applied only if it is an ancestor of, or equal to, the heads of every revocation that reaches it; the rest is withheld, not dropped, and a re-grant re-admits. Concurrent revocations intersect. A document the watermark does not name, an empty watermark, and an author cut off by a cascade with no revocation of its own **fail closed: all of that author's changes on the document are withheld**, because whoever may revoke an admin stands at or above them and a revocation silent about a document gives nothing that says the changes precede it. A revocation arriving after the changes were applied makes the Document re-hydrate from storage without them (cost: one closure read per live document per keyhive move; with someone revoked, one scan of the tree's rows and a full re-hydration).
+
+The residual holes:
+
+- **A role revocation names every document it can affect.** The certificate grows with the role's documents, and the revoker must hold current heads for each. For the documents it cannot name, the fail-closed rule whites out the revoked author's whole history there, which is the price of the choice.
+- **The revoker is powerful, and the whiteout is Keyline's, not ours:** naming early heads erases a revoked writer's legitimate history, and so does an honest revocation that had not yet seen an offline write (`an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrives_after_it`). Accepted by the operator.
 - **Backdating:** keyhive can't distinguish a late, genuinely old operation from a backdated one (T5:100). The watermark rejects both if the revoker hadn't seen them.
-- **Concurrent revocations** carrying different watermarks: how they combine is open (`README.md:585`).
-- **Rematerialization:** a revocation arriving after we've applied the revoked key's writes outside the watermark forces rebuilding the document without them, until Automerge masking exists.
+- **Fragmentation leaks into the verdict.** A watermark head that a fragment absorbed resolves to the fragment's boundary (over-approximating the ancestors), and a revoked author's *fragment* applies only if its head precedes the watermark. Two replicas that fragmented the same history differently can disagree on those items. Judging ancestry at commit level through the commits a covering fragment absorbed does not close it: a fragment records its absorbed commits only as an unordered set of 12-byte checkpoints, with no edges among them, so whether a head inside it precedes a given member is not recoverable from the tree. Closing it needs a format change: fragments that carry their members' parents and authors (a sedimentree/subduction fork change), or a watermark expressed in fragment-boundary-aligned heads.
+- **A re-granted author revoked again** is judged by the intersection of both revocations unless the re-issued delegation cites the first (`Delegation::citation`): keyline has no order to separate the episodes, so it fails closed, whiting out what the author wrote under the second grant.
+- **Rematerialization is whole:** a retraction rebuilds the Document from storage (until Automerge masking exists), and every keyhive move costs a closure read per live document, since the machine cannot tell which moves are revocations.
+- **Audit calls are the driver's own** (ids counting down from `u64::MAX`), outside the Document machine's model (`spec/document.qnt`): the machine's only new input is `Document::retracted`, whose rebuild the quint model does not cover.
 - **Fixed in `245c3b7f`:** big_hive never called `set_content_heads`, so every revocation it signed carried an empty watermark. Each Document's published heads are now persisted as keyhive content heads and handed to keyhive before a revocation is signed.
-- **The watermark itself stays open:** it is recorded, not enforced at read time.
 
 ### P3. Keyhive fork gaps
 

@@ -752,6 +752,10 @@ struct Live {
     /// The latest read left out items whose author has never held `Edit`
     /// ([`Materialized::withheld`]): a keyhive epoch move reads again.
     withheld: bool,
+    /// The Keyline now rules some change this document applied out ([`Document::retracted`]): the
+    /// live document is thrown away and hydrated again from storage, which leaves it out, as
+    /// soon as no write holds the live document.
+    rebuild: bool,
 }
 
 enum Phase {

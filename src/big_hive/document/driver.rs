@@ -271,6 +271,7 @@ impl<O> DocumentHandle<O> {
             consumed: 0,
             last_status: None,
             stopped: false,
+            audit_wanted: false,
         };
         (
             Self {
@@ -357,6 +358,10 @@ enum Call {
     Cover {
         asked: Option<Vec<CommitId>>,
     },
+    /// The driver's own: whether anything in `seen` is no longer admissible.
+    Audit {
+        seen: Arc<Seen>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -367,6 +372,7 @@ enum Kind {
     Commit,
     Publish,
     Cover,
+    Audit,
 }
 
 /// What a call came back with.
@@ -396,6 +402,11 @@ enum Done {
     Covered {
         call: CallId,
         asked: Vec<CommitId>,
+    },
+    /// What an audit found: whether the machine must rebuild.
+    Audited {
+        call: CallId,
+        retracted: bool,
     },
     Cancelled {
         call: CallId,
@@ -465,6 +476,10 @@ async fn run_call<B: Backend, C: Cipher>(
                 items,
             }
         }
+        Call::Audit { seen } => Done::Audited {
+            call,
+            retracted: backend.retracted(doc, seen).await,
+        },
         Call::Publish { write } => Done::Published {
             call,
             outcome: match backend.commit(vec![write]).await {
@@ -626,6 +641,13 @@ struct Driver<B, C, O> {
     consumed: u64,
     last_status: Option<Status>,
     stopped: bool,
+    /// The keyhive moved: ask the backend whether anything the machine applied is no longer
+    /// admissible (a revocation may have arrived; see the backend's module docs). It is the
+    /// driver's own call, not the machine's, so a keyhive move that retracts nothing changes
+    /// nothing in the machine.
+    /// (Its calls take their ids from `next_cover`: the driver's own calls count down from the
+    /// top of the id space so that they never meet the machine's, which count up from zero.)
+    audit_wanted: bool,
 }
 
 impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
@@ -722,6 +744,8 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 }
                 if let Some(readable) = notice.readable {
                     self.machine.epoch_moved(readable);
+                    // (an unreadable document applies nothing to audit)
+                    self.audit_wanted |= readable;
                 }
                 for _ in 0..notice.acquired {
                     self.machine.interest_acquired();
@@ -837,10 +861,17 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 self.covering = None;
                 self.last_cover = Some(asked);
             }
+            Done::Audited { call, retracted } => {
+                self.aborts.finish(&call);
+                if retracted {
+                    self.machine.retracted();
+                }
+            }
             Done::Cancelled { call, kind } => {
                 self.aborts.finish(&call);
                 match kind {
                     Kind::Cover => self.covering = None,
+                    Kind::Audit => {}
                     Kind::Hydrate => {
                         self.cancelled.remove(&call);
                         self.machine.hydrated(call, Outcome::Cancelled);
@@ -962,6 +993,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 Command::NewActor { call } => self.report(Report::NeedsActor { call }),
                 Command::Evictable => self.report(Report::Evictable),
             }
+        }
+        // the audit goes first: a revocation it finds rebuilds the document, and the checkpoint
+        // covers what is left
+        if std::mem::take(&mut self.audit_wanted) {
+            let call = self.next_cover;
+            self.next_cover -= 1;
+            let seen = Arc::clone(&self.seen);
+            issued.push(self.issue(call, Kind::Audit, Call::Audit { seen }));
         }
         if self.cover_wanted && self.covering.is_none() {
             self.cover_wanted = false;

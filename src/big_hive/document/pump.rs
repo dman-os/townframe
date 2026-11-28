@@ -150,7 +150,14 @@ impl<O> Document<O> {
                     self.refuse_plans();
                     return;
                 }
-                Phase::Live(_) => {}
+                Phase::Live(live) => {
+                    // An audit found applied changes that no longer stand: hydrate again from
+                    // storage, once no write holds the live document.
+                    if live.rebuild && matches!(self.writes, Writes::Idle) {
+                        self.go_cold();
+                        continue;
+                    }
+                }
             }
             self.serve_reads();
             if !self.step_pipeline() {
