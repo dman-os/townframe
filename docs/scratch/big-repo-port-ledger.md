@@ -1212,7 +1212,15 @@ stated; the tests are not in the tree, because a failing test would break the su
   assert_eq!(a.node().sync_doc_with_peer(doc, b.local_peer_id()).await.unwrap(), SyncDocReceipt::Applied);
   assert_eq!(peek(&a, doc, "status").await, None); // fails: Some("downgraded-try-write")
   ```
-- **F2 (CP1, CP13). A node that holds only `Read` is not refused a local write.** Old
+- **F2 (CP1, CP13). RESOLVED (lane 90, operator decision: refuse).** `HubHandle::submit` asks
+  `Catalog::writable` (the acting individual's *current* effective power is `Edit` or more) for
+  every document of a plan, single or several, before either route prepares anything, and answers
+  `PlanError::Denied`; the old guard is `has_doc_write_access` (`big_repo/runtime2/native.rs:740`,
+  `doc_worker.rs:1077`). Tests: `capability::a_node_that_holds_only_read_refuses_a_new_local_write`,
+  `a_downgraded_editors_next_write_never_reaches_the_owner`, `a_relay_and_a_reader_are_refused_*`,
+  `write_equiv::a_write_without_write_standing_is_denied_on_every_route_and_stores_nothing`; the
+  author-filter cases of `access_matrix` and `two_hives` now author the reader's change with the
+  refusal lifted (`BigHive::write_regardless_of_standing`, test only). Original finding: Old
   `tier6_offline_downgrade_stale_write_rejected` required "a node that has observed Read access must
   reject a new local write before persisting it" ("local access is not writable"). keyhive lets a
   reader encrypt, so there is no `PlanError::Denied`, and `access_matrix` relies on it (a reader's
@@ -1230,7 +1238,11 @@ stated; the tests are not in the tree, because a failing test would break the su
   (`capability::an_offline_write_made_under_edit_survives_a_downgrade_that_arrives_after_it`);
   the operator is asked to confirm that the old pin was meant to go. The revoke case is different
   and matches the old active test: the owner pulls from no peer it revoked (`SyncDocError::Policy`).
-- **F4. A refused `sync_doc_with_peer` registers the document it was asked for.** The call allocates
+- **F4. RESOLVED (lane 90).** The call lends the document to the storage policy for the pull
+  (`DocDirectory::lend`, seen by `document_of` only) and registers it once the pull stored
+  content (`HiveSync::sync_doc`); a refused ask leaves no row, and `get_doc` is `Missing`,
+  `doc_head_state` `None`, `doc_ids` unchanged for a held and an absent document alike
+  (`access_matrix::a_stranger_*`, `restart::forced_order_cases`). Original finding: The call allocates
   the hive's number for the document (`directory.register`) before the pull, so a stranger that asks
   for the owner's document, or for one that does not exist, then holds an empty document: it is in
   `doc_ids()`, `get_doc` is `Ready` (every read `Unreadable`) and `doc_head_state` is `Some` with no

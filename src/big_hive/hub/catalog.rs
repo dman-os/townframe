@@ -26,6 +26,14 @@
 //! The batch is one [`SqliteKeyline::effective_powers`] call: one read snapshot however many
 //! documents, and every answer of the same version of the set.
 //!
+//! # Writable
+//!
+//! The same effective power at `Edit` or more ([`Power::is_editor`]) is what lets the node write
+//! the view's document: [`HubHandle::submit`](super::driver::HubHandle::submit) asks before any
+//! write. It is the standing **now** of our own write (a downgrade refuses the next one), where
+//! the Document's author filter over what others wrote asks whether the author *ever* held
+//! `Edit`. keyhive lets a reader encrypt, so this is the only refusal of a reader's local write.
+//!
 //! # Naming
 //!
 //! The keyhive driver reports an epoch move only for a document it has been told the identity of
@@ -81,6 +89,11 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     /// `Naming` for the content path (`facade/content.rs`); the old runtime had no such memo,
     /// its keyhive actor named nothing.
     named: Mutex<BTreeSet<DocId>>,
+    /// Test only: while set, every view is writable, which is how a test makes a node author
+    /// what its standing would refuse (a reader's change, to arrive at another node as a remote
+    /// one).
+    #[cfg(test)]
+    ungated: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<N, D: SqliteDb> KeylineCatalog<N, D> {
@@ -98,7 +111,34 @@ impl<N, D: SqliteDb> KeylineCatalog<N, D> {
             parts,
             heads,
             named: Mutex::default(),
+            #[cfg(test)]
+            ungated: std::sync::Arc::default(),
         }
+    }
+
+    /// The switch of [`ungated`](Self::ungated), for the hive to hand its tests.
+    #[cfg(test)]
+    pub(crate) fn ungate(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.ungated)
+    }
+}
+
+impl<N: Directory, D: SqliteDb> KeylineCatalog<N, D> {
+    /// The effective power of each view's individual over its keyhive document, in one snapshot.
+    async fn powers(&self, docs: &[DocId]) -> Vec<Option<Power>> {
+        // each view is asked as its own individual
+        let asks: Vec<(Identifier, Identifier)> = docs
+            .iter()
+            .map(|doc| {
+                let names = self.docs.names(*doc);
+                (names.individual.into(), names.keyhive.into())
+            })
+            .collect();
+        // a store failure is a trap, as everywhere else in the hive
+        self.keyline
+            .effective_powers(&asks)
+            .await
+            .expect("Keyline answers an effective power")
     }
 }
 
@@ -138,19 +178,8 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
             .lock()
             .expect("never held across a panic")
             .extend(unnamed);
-        // each view is asked as its own individual, all in one snapshot
-        let asks: Vec<(Identifier, Identifier)> = docs
-            .iter()
-            .map(|doc| {
-                let names = self.docs.names(*doc);
-                (names.individual.into(), names.keyhive.into())
-            })
-            .collect();
-        // a store failure is a trap, as everywhere else in the hive
-        self.keyline
-            .effective_powers(&asks)
+        self.powers(docs)
             .await
-            .expect("Keyline answers an effective power")
             .into_iter()
             .map(|power| power.is_some_and(Power::is_reader))
             .collect()
@@ -172,6 +201,20 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
             .expect("the part store failed a read")
             .into_iter()
             .map(|state| state.is_some_and(|state| self.heads.admits(&state.parts)))
+            .collect()
+    }
+
+    /// `Edit` or more, by the same effective power as readability: our own write is judged by
+    /// what the individual holds now.
+    async fn writable(&self, docs: &[DocId]) -> Vec<bool> {
+        #[cfg(test)]
+        if self.ungated.load(std::sync::atomic::Ordering::SeqCst) {
+            return vec![true; docs.len()];
+        }
+        self.powers(docs)
+            .await
+            .into_iter()
+            .map(|power| power.is_some_and(Power::is_editor))
             .collect()
     }
 }

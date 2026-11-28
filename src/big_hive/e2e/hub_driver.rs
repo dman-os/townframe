@@ -44,6 +44,8 @@ type Principal = u8;
 #[derive(Default)]
 pub(crate) struct TestCatalog {
     unreadable: Mutex<BTreeSet<DocId>>,
+    /// The documents the node holds less than `Edit` over (a test takes the standing away).
+    pub(crate) unwritable: Mutex<BTreeSet<DocId>>,
     asked: Mutex<Vec<Vec<DocId>>>,
 }
 
@@ -70,6 +72,11 @@ impl Catalog for TestCatalog {
 
     async fn heads(&self, docs: &[DocId]) -> Vec<bool> {
         vec![true; docs.len()]
+    }
+
+    async fn writable(&self, docs: &[DocId]) -> Vec<bool> {
+        let unwritable = self.unwritable.lock().unwrap();
+        docs.iter().map(|doc| !unwritable.contains(doc)).collect()
     }
 }
 
