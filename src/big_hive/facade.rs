@@ -779,6 +779,17 @@ impl<D: SqliteDb> BigHive<D> {
         })
     }
 
+    /// INSTR: tell the Hub that `document_id`'s keyhive epoch moved, though keyhive reported no
+    /// move. For a stress failure that found a document parked: if the poke wakes it, a wake was
+    /// lost; if it parks again, the key never arrived.
+    pub async fn instr_poke_epoch(&self, document_id: &DocumentId) {
+        let doc = self
+            .directory
+            .lookup(*document_id)
+            .expect("the document is known");
+        self.hub.epoch_moved(vec![doc]);
+    }
+
     /// How many Document loops this hive runs now: a document runs while a handle on it is held
     /// ([`get_doc`](Self::get_doc)) or while the Hub keeps it hydrating for what it must apply.
     /// A public observable of "this hive never hydrated": a node that only holds ciphertext (a

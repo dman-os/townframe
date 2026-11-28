@@ -460,7 +460,10 @@ impl Cluster {
             nodes.push(Node::open(index as u8 + 1).await);
         }
         for (index, node) in nodes.iter().enumerate() {
-            println!("hive stress `{name}`: node {index} is {:?}", node.local_peer_id());
+            println!(
+                "hive stress `{name}`: node {index} is {:?}",
+                node.local_peer_id()
+            );
         }
         for a in 0..total {
             for b in a + 1..total {
@@ -1257,8 +1260,29 @@ impl Cluster {
             } else {
                 stable = None;
                 if began.elapsed() > SETTLE_BUDGET {
+                    // INSTR: a reader that waits is poked with an epoch move keyhive never
+                    // reported: does it read after?
+                    let mut pokes = Vec::new();
+                    for doc in 0..self.ledgers.len() {
+                        let id = self.ledgers[doc].id;
+                        for &node in members {
+                            if Some(node) == self.relay
+                                || !self.acl.may_read(doc, node)
+                                || !self.reachable(doc, node, members)
+                            {
+                                continue;
+                            }
+                            if let Err(Unready::Waiting) =
+                                observe(&self.nodes[node], id, false).await
+                            {
+                                self.nodes[node].instr_poke_epoch(&id).await;
+                                let after = observe(&self.nodes[node], id, false).await.map(|_| ());
+                                pokes.push(format!("d{doc} node {node}: after a poke {after:?}"));
+                            }
+                        }
+                    }
                     self.fail(format!(
-                        "not quiet after {SETTLE_BUDGET:?}, still pending:\n  {}",
+                        "not quiet after {SETTLE_BUDGET:?}, still pending:\n  {}\n  pokes: {pokes:?}",
                         pending.join("\n  ")
                     ));
                 }
