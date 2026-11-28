@@ -278,8 +278,6 @@ use sqlite_rs::SqliteDb;
 pub use access::Access;
 pub use access::AccessError;
 pub use access::Sessions;
-#[cfg(test)]
-pub(crate) use access::serving_card;
 pub use wire::KeyhiveChanged;
 pub use wire::KeyhiveNotifyClient;
 pub use wire::KeyhiveNotifyError;
@@ -1029,7 +1027,7 @@ where
         Call::Rollback => Answer::Rollback(hive.rollback().await),
         Call::Reopen => Answer::Reopen(hive.reopen()),
         Call::Eligible { principal, events } => {
-            Answer::Eligible(hive.eligible(principal, &events).await)
+            Answer::Eligible(hive.eligible(who, principal, &events).await)
         }
     };
     Done {

@@ -39,6 +39,8 @@ use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -126,6 +128,7 @@ struct Docs(Vec<u8>, Arc<std::sync::atomic::AtomicBool>);
 
 fn names(doc: u8) -> DocNames {
     DocNames {
+        individual: IndividualId::from(id(200)),
         tree: tree(doc),
         keyhive: doc_key(doc),
         frontier: frontier_obj(doc),
@@ -153,11 +156,20 @@ impl Directory for Docs {
         names(u8::try_from(doc).expect("a test document is a byte"))
     }
 
-    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
+    fn document_of(&self, tree_id: SedimentreeId) -> Option<DocumentId> {
+        self.0
+            .iter()
+            .find(|doc| tree(**doc) == tree_id)
+            .map(|doc| doc_key(*doc))
+    }
+
+    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
         self.0
             .iter()
             .find(|doc| tree(**doc) == tree_id)
             .map(|doc| DocId::from(*doc))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -247,6 +259,20 @@ impl Hive {
         let db = file_db(&path).await;
         let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
         let keyline = HiveKeyline::new(db.clone());
+        // a node serves a document only if its own individual holds standing over it
+        // ([`KeylinePolicy`]), so every hive reads the documents of the test
+        let own = DOCS
+            .iter()
+            .map(|doc| {
+                signed(delegation(
+                    doc_issuer(*doc),
+                    id(seed),
+                    doc_issuer(*doc),
+                    POWER,
+                ))
+            })
+            .collect();
+        Keyline::<Sendable>::insert(&keyline, own).await.unwrap();
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
@@ -259,6 +285,7 @@ impl Hive {
                 Arc::new(KeylinePolicy::new(
                     keyline.clone(),
                     Docs(DOCS.to_vec(), Arc::default()),
+                    id(seed),
                 )),
             )
             .minimized_tree_store(trees.clone())
@@ -279,7 +306,7 @@ impl Hive {
             parts.clone(),
             probe.clone(),
             Docs(DOCS.to_vec(), Arc::clone(&withheld)),
-            None,
+            PeerKey::new(&[seed; 32]),
             Arc::new(|| {
                 u64::try_from(
                     web_time::SystemTime::now()
@@ -848,7 +875,7 @@ async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_re
         b.parts.clone(),
         GrantDuring(Arc::clone(&withheld)),
         Docs(DOCS.to_vec(), Arc::clone(&withheld)),
-        None,
+        PeerKey::new(&[2; 32]),
         Arc::new(|| 0),
         "/pin",
     )
@@ -1076,7 +1103,7 @@ async fn the_policy_filters_trees_to_those_the_peer_may_read() {
     for doc in [1, 2] {
         a.grant(doc, 2, POWER).await;
     }
-    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec(), Arc::default()));
+    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec(), Arc::default()), id(1));
     let b = PeerId::new(*id(2).as_bytes());
     let c = PeerId::new(*id(3).as_bytes());
     let every = |trees: &[u8]| trees.iter().map(|doc| tree(*doc)).collect::<Vec<_>>();

@@ -90,7 +90,9 @@ fn every_statement_is_served_by_an_index() {
             .await
             .unwrap();
         Keyline::<Local>::closure(&cold, id(DOC)).await.unwrap();
-        Keyline::<Local>::is_live(&cold, bob.digest()).await.unwrap();
+        Keyline::<Local>::is_live(&cold, bob.digest())
+            .await
+            .unwrap();
         Keyline::<Local>::conveyed_power(&cold, bob.digest())
             .await
             .unwrap();
@@ -124,12 +126,25 @@ fn every_statement_is_served_by_an_index() {
                     && !line.starts_with("SEARCH keyline_new ");
                 // The tables a scan is allowed to drive: the four levels, and the batch, the roots
                 // and the contexts of a computation in progress, each bounded by the work at hand.
-                let bounded = ["lv", "nw", "rt", "x", "t", "a", "keyline_new", "keyline_root", "keyline_ctx_use", "keyline_level", "keyline_touched", "keyline_affected"]
-                    .iter()
-                    .any(|table| {
-                        line.strip_prefix("SCAN ")
-                            .is_some_and(|rest| rest.split_whitespace().next() == Some(table))
-                    });
+                let bounded = [
+                    "lv",
+                    "nw",
+                    "rt",
+                    "x",
+                    "t",
+                    "a",
+                    "keyline_new",
+                    "keyline_root",
+                    "keyline_ctx_use",
+                    "keyline_level",
+                    "keyline_touched",
+                    "keyline_affected",
+                ]
+                .iter()
+                .any(|table| {
+                    line.strip_prefix("SCAN ")
+                        .is_some_and(|rest| rest.split_whitespace().next() == Some(table))
+                });
                 let scan = line.starts_with("SCAN")
                     && !bounded
                     && !line.starts_with("SCAN (subquery")
@@ -210,7 +225,10 @@ fn every_statement_is_served_by_an_index() {
             ("live_standing", queries::LIVE_STANDING_SQL),
         ] {
             let lines = plan_of(sql);
-            assert!(lines.contains("PRIMARY KEY"), "{name} must be a key search:\n{lines}");
+            assert!(
+                lines.contains("PRIMARY KEY"),
+                "{name} must be a key search:\n{lines}"
+            );
         }
         // The whole-set reads scan, and in the order they return: no sort.
         for sql in [

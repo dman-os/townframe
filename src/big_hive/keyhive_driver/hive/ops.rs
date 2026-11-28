@@ -37,6 +37,7 @@ use super::hydrate_fault;
 use super::read_fault;
 use crate::coordinator::DocId;
 use crate::keyhive_boundary::AgentEvents;
+use crate::keyhive_boundary::EventHash;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::ServeRequest;
 use crate::keyhive_boundary::Served;
@@ -200,6 +201,22 @@ where
     Ok((applied, digests))
 }
 
+/// The events the individual of `keyhive` itself may see: what a connection as it may send. A
+/// round on its connection tells a peer what both have standing over (the peer's events
+/// intersected with these), so what only another individual of the hive may see is not sent on
+/// it, however much the peer may see, and a peer cannot learn through one of our individuals what
+/// another holds.
+async fn own_events<D, S, R>(keyhive: &Kh<D, S, R>) -> Result<BTreeSet<EventHash>, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    KeyhiveAccess::<Sendable>::event_hashes_for_agent(keyhive, Identifier::from(keyhive.id()))
+        .await
+        .map_err(read_fault)
+}
+
 /// Serve one read of a peer's keyhive round. The reads are the ones `subduction_keyhive`'s
 /// `KeyhiveAccess` makes of a [`Keyhive`], so what a round receives is what the protocol
 /// would have read itself, and they come from the store's rows without loading any document
@@ -238,20 +255,32 @@ where
                 .map_err(hydrate_fault)?;
             Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
         }
-        ServeRequest::EventsForAgent { agent: id, within } => Served::EventsForAgent(
-            KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
-                .await
-                .map_err(read_fault)?,
-        ),
-        ServeRequest::EventHashesForAgent(id) => Served::EventHashesForAgent(
-            KeyhiveAccess::<Sendable>::event_hashes_for_agent(keyhive, agent(id))
-                .await
-                .map_err(read_fault)?,
-        ),
-        ServeRequest::AllAgentEvents { skip } => {
-            let index = KeyhiveAccess::<Sendable>::all_agent_events(keyhive, &skip)
+        ServeRequest::EventsForAgent { agent: id, within } => {
+            let mut events =
+                KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
+                    .await
+                    .map_err(read_fault)?;
+            let ours = own_events(keyhive).await?;
+            events.retain(|hash, _| ours.contains(hash));
+            Served::EventsForAgent(events)
+        }
+        ServeRequest::EventHashesForAgent(id) => {
+            let mut hashes = KeyhiveAccess::<Sendable>::event_hashes_for_agent(keyhive, agent(id))
                 .await
                 .map_err(read_fault)?;
+            let ours = own_events(keyhive).await?;
+            hashes.retain(|hash| ours.contains(hash));
+            Served::EventHashesForAgent(hashes)
+        }
+        ServeRequest::AllAgentEvents { skip } => {
+            let mut index = KeyhiveAccess::<Sendable>::all_agent_events(keyhive, &skip)
+                .await
+                .map_err(read_fault)?;
+            let ours = own_events(keyhive).await?;
+            index.events.retain(|(hash, _)| ours.contains(hash));
+            for hashes in index.agent_hashes.values_mut() {
+                hashes.retain(|hash| ours.contains(hash));
+            }
             Served::AllAgentEvents(AgentEvents {
                 events: index.events,
                 agent_hashes: index.agent_hashes,

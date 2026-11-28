@@ -44,7 +44,7 @@ pub(crate) fn serves(power: Option<Power>) -> bool {
 /// bytes. The hive's `Keyhive` is owned by the keyhive driver's loop, which routes it into the
 /// write transactions it runs, so a read-only handle on the committed Keyline (a
 /// `SqliteKeyline::new` on the hive's database) is what a serving policy can share; and a
-/// sedimentree is named by [`Directory::doc_of`], not assumed to be its document's own id.
+/// sedimentree is named by [`Directory::document_of`], not assumed to be its document's own id.
 ///
 /// # Who the peer is
 ///
@@ -62,39 +62,31 @@ pub(crate) fn serves(power: Option<Power>) -> bool {
 /// Connections are permitted for any valid identifier: a peer has to connect before it can
 /// learn what grants it anything, and fetches and puts are what is gated.
 ///
-/// # Serving as a local identity
+/// # Serving as an individual
 ///
-/// A hive that serves several local identities runs one node per identity over the same stores,
-/// and each node's policy is [`serving_as`](Self::serving_as) its identity. The node a request
-/// arrives on is the identity it addressed (the handshake signs as that identity), and subduction
-/// hands a policy only the remote peer, so the addressed identity has to be part of the policy.
-/// It then serves a request only if the requestor has standing **and** the addressed identity
-/// itself holds [`serves`]-level standing over the document: a relay serves what it has been
-/// delegated and nothing else, though the store it reads holds every document of the host. The
-/// hive's own (primary) identity is not asked: it holds what it holds.
+/// A hive runs one node per individual it serves, over the same stores, and each node's policy is
+/// of its individual. The node a request arrives on is the individual it addressed (the handshake
+/// signs as that individual), and subduction hands a policy only the remote peer, so the
+/// addressed individual has to be part of the policy. It serves a request only if the requestor
+/// has standing **and** the addressed individual itself holds [`serves`]-level standing over the
+/// document: a relay serves what it has been delegated and nothing else, though the store it
+/// reads holds every document of the host.
 pub struct KeylinePolicy<K, N> {
     keyline: K,
     docs: N,
-    /// The local identity this policy serves as, if it is not the primary's.
-    local: Option<Identifier>,
+    /// The individual of ours this policy serves as.
+    local: Identifier,
 }
 
 impl<K, N> KeylinePolicy<K, N> {
-    /// Serve by `keyline`'s standing over the documents `docs` names, as the hive's primary
-    /// identity.
-    pub fn new(keyline: K, docs: N) -> Self {
+    /// Serve by `keyline`'s standing over the documents `docs` names, as the individual `local`:
+    /// a fetch or a put needs `local` to hold the standing it asks of the requestor.
+    pub fn new(keyline: K, docs: N, local: Identifier) -> Self {
         Self {
             keyline,
             docs,
-            local: None,
+            local,
         }
-    }
-
-    /// Serve as the serving identity `local`: a fetch or a put also needs `local` to hold the
-    /// standing it asks of the requestor.
-    pub fn serving_as(mut self, local: Identifier) -> Self {
-        self.local = Some(local);
-        self
     }
 }
 
@@ -116,20 +108,19 @@ where
         peer: Identifier,
         tree: SedimentreeId,
     ) -> Result<Option<Power>, AccessError<Sendable, K>> {
-        let Some(doc) = self.docs.doc_of(tree) else {
+        let Some(keyhive) = self.docs.document_of(tree) else {
             return Ok(None);
         };
-        let names = self.docs.names(doc);
         let power = self
             .keyline
-            .effective_power(names.keyhive.into(), peer)
+            .effective_power(keyhive.into(), peer)
             .await
             .map_err(KeylineStorageError::new)?;
         Ok(power.value)
     }
 
     /// Whether `peer` may be served `tree` at `floor`: it holds that standing over the document
-    /// and so does the identity this policy serves as, unless that is the primary.
+    /// and so does the individual this policy serves as.
     async fn require(
         &self,
         floor: Power,
@@ -139,11 +130,12 @@ where
         let power = self.power(peer, tree).await.map_err(Denied::Storage)?;
         InsufficientPowerError::require(floor, power).map_err(Denied::Power)?;
         debug_assert!(serves(power), "the error and `serves` ask the same floor");
-        if let Some(local) = self.local {
-            let held = self.power(local, tree).await.map_err(Denied::Storage)?;
-            InsufficientPowerError::require(floor, held).map_err(Denied::Power)?;
-            debug_assert!(serves(held), "the error and `serves` ask the same floor");
-        }
+        let held = self
+            .power(self.local, tree)
+            .await
+            .map_err(Denied::Storage)?;
+        InsufficientPowerError::require(floor, held).map_err(Denied::Power)?;
+        debug_assert!(serves(held), "the error and `serves` ask the same floor");
         Ok(())
     }
 

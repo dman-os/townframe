@@ -61,7 +61,7 @@ struct Inner<D: SqliteDb, P, N> {
     docs: N,
     /// The identity the node serves as, if it is not the hive's own: our policy asks standing of
     /// it too.
-    local: Option<PeerKey>,
+    local: PeerKey,
     now_ms: NowMs,
     /// Notifications rejected for a malformed payload, over the hive's life.
     rejected: AtomicU64,
@@ -151,13 +151,13 @@ where
     /// The hive's sync backend over `parts`' database: opens (or reopens) the `wants` okv table
     /// there, so a want and the rows it is recorded beside share transactions. `scope` is
     /// appended to the table's name: the empty scope is the hive's own identity's, and a node
-    /// serving another identity of the hive keeps a table of its own. `local` is that identity
-    /// (`None` for the hive's own), whose standing our policy asks beside the provider's.
+    /// serving another identity of the hive keeps a table of its own. `local` is that individual
+    /// (the peer key it serves as), whose standing our policy asks beside the provider's.
     pub async fn open(
         parts: SqlitePartStore<D>,
         pull: P,
         docs: N,
-        local: Option<PeerKey>,
+        local: PeerKey,
         now_ms: NowMs,
         scope: &str,
     ) -> Res<Self> {
@@ -238,8 +238,7 @@ where
         // so it is a retry (the outbox's next provider, then its backoff), which the keyhive
         // pull closes. Our Keyline is asked **before** the pull: asked after, a grant that landed
         // meanwhile would make our own refusal look like the provider's.
-        let mut ends = vec![job.provider.clone()];
-        ends.extend(self.inner.local.clone());
+        let ends = [job.provider.clone(), self.inner.local.clone()];
         let serving = self.inner.docs.serving(&names, &ends).await;
         let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
         match pulled {

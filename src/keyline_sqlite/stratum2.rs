@@ -181,7 +181,9 @@ async fn compute(tx: &impl Executor) -> Result<Refresh, Error> {
     while added > 0 {
         let previous = epoch;
         epoch += 1;
-        added = queries::live_round(tx, epoch, previous).await?.rows_affected;
+        added = queries::live_round(tx, epoch, previous)
+            .await?
+            .rows_affected;
         facts += added;
         refresh.rounds += 1;
     }

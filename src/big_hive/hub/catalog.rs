@@ -5,8 +5,10 @@
 //!
 //! # Readable
 //!
-//! "We can read document D" means our identity's **effective power** over D's keyhive document is
-//! at least `Read` ([`Power::is_reader`]), asked of the committed Keyline.
+//! "We can read the view V of document D" means the **effective power** of V's individual over D's
+//! keyhive document is at least `Read` ([`Power::is_reader`]), asked of the committed Keyline. A
+//! batch of views of several individuals is asked as one grid of `(individual, document)` pairs in
+//! one snapshot ([`SqliteKeyline::effective_powers`]).
 //!
 //! - `effective_power`, not `positive_power`. Readability gates hydration, and a revocation must
 //!   stop it: a revoked reader still holds its `positive_power` forever (that query ignores every
@@ -65,23 +67,15 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     /// database), not the keyhive driver's routed one.
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     keyhive: Handle,
-    /// Our identity, as Keyline names it.
-    us: Identifier,
     named: Mutex<BTreeSet<DocId>>,
 }
 
 impl<N, D: SqliteDb> KeylineCatalog<N, D> {
-    pub fn new(
-        docs: N,
-        keyline: SqliteKeyline<ContentHeads<Ref>, D>,
-        keyhive: Handle,
-        us: Identifier,
-    ) -> Self {
+    pub fn new(docs: N, keyline: SqliteKeyline<ContentHeads<Ref>, D>, keyhive: Handle) -> Self {
         Self {
             docs,
             keyline,
             keyhive,
-            us,
             named: Mutex::default(),
         }
     }
@@ -92,8 +86,15 @@ impl<N: Directory, D: SqliteDb> Directory for KeylineCatalog<N, D> {
         self.docs.names(doc)
     }
 
-    fn doc_of(&self, tree: sedimentree_core::id::SedimentreeId) -> Option<DocId> {
-        self.docs.doc_of(tree)
+    fn document_of(
+        &self,
+        tree: sedimentree_core::id::SedimentreeId,
+    ) -> Option<keyhive_core::principal::document::id::DocumentId> {
+        self.docs.document_of(tree)
+    }
+
+    fn views_of(&self, tree: sedimentree_core::id::SedimentreeId) -> Vec<DocId> {
+        self.docs.views_of(tree)
     }
 }
 
@@ -107,25 +108,26 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
                 .collect()
         };
         for doc in &unnamed {
+            let names = self.docs.names(*doc);
             self.keyhive
-                .name_doc(
-                    *doc,
-                    self.docs.names(*doc).keyhive,
-                    keyhive_core::principal::individual::id::IndividualId::from(self.us),
-                )
+                .name_doc(*doc, names.keyhive, names.individual)
                 .await;
         }
         self.named
             .lock()
             .expect("never held across a panic")
             .extend(unnamed);
-        let subjects: Vec<Identifier> = docs
+        // each view is asked as its own individual, all in one snapshot
+        let asks: Vec<(Identifier, Identifier)> = docs
             .iter()
-            .map(|doc| self.docs.names(*doc).keyhive.into())
+            .map(|doc| {
+                let names = self.docs.names(*doc);
+                (names.individual.into(), names.keyhive.into())
+            })
             .collect();
         // a store failure is a trap, as everywhere else in the hive
         self.keyline
-            .effective_powers(self.us, &subjects)
+            .effective_powers(&asks)
             .await
             .expect("Keyline answers an effective power")
             .into_iter()

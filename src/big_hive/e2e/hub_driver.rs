@@ -13,6 +13,7 @@ use big_automata::sessions::interest::Tier;
 use future_form::Local;
 use futures::future::BoxFuture;
 use futures::future::LocalBoxFuture;
+use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::id::SedimentreeId;
 
 use super::fragments::remote_put;
@@ -48,8 +49,12 @@ impl Directory for TestCatalog {
         TestDirectory::default().names(doc)
     }
 
-    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId> {
-        TestDirectory::default().doc_of(tree)
+    fn document_of(&self, tree: SedimentreeId) -> Option<DocumentId> {
+        TestDirectory::default().document_of(tree)
+    }
+
+    fn views_of(&self, tree: SedimentreeId) -> Vec<DocId> {
+        TestDirectory::default().views_of(tree)
     }
 }
 

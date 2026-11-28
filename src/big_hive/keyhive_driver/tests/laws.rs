@@ -275,18 +275,24 @@ async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
             .unwrap();
         // each refill adds a prekey and is a locked operation of its own until the floor is
         // restored, and the loop ends with the handle, so wait for the last one to commit
+        // (the trace is read, not the keyhive: a read of the keyhive is a shared call, which the
+        // test would make outside the machine's lock while a refill holds it)
         loop {
             let (runs, commits) = {
                 let trace = world.hive.trace.lock().unwrap();
                 (count(&trace, "run"), count(&trace, "commit"))
             };
-            if runs == commits && world.hive.prekeys(world.us).await.unwrap() >= floor {
+            if runs == commits && runs >= floor - have {
                 break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await;
+    assert!(
+        world.hive.prekeys(world.us).await.unwrap() >= floor,
+        "the refills restored the floor"
+    );
     world.restart().await;
     assert!(
         world.hive.prekeys(world.us).await.unwrap() >= floor,

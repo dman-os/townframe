@@ -9,6 +9,7 @@ use super::keys::executor;
 use super::keys::plan;
 use super::world::Author;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::World;
 use super::world::driven;
 use super::world::introduction;
@@ -17,7 +18,7 @@ use super::world::quick;
 use crate::cipher::Cipher;
 use crate::executor::Verdict;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::Handle;
+
 use crate::keyhive_driver::Membership;
 
 /// How many times the loop asked keyhive for an ephemeral key.
@@ -40,16 +41,19 @@ async fn the_key_of_an_epoch_is_read_once_and_a_membership_change_leaves_none_un
     let intro = introduction(&third).await;
     let exec = executor(&world);
     let mut author = Author::new();
-    driven(&world, quick(), async |handle: Handle, _| {
+    driven(&world, quick(), async |handle: Mine, _| {
         super::keys::joined(&handle, &scene).await;
         handle.ingest(7, &intro).await.unwrap();
         let resource = MemberedId::DocumentId(scene.doc);
-        let write = async |handle: &Handle, author: &mut Author| {
+        let write = async |handle: &Mine, author: &mut Author| {
             let prepared = handle
                 .prepare_encrypt(DOC, vec![author.change("w")])
                 .await
                 .unwrap();
-            let verdict = exec.execute(plan(scene.doc, &prepared)).await.unwrap();
+            let verdict = exec
+                .execute(plan(handle.us, scene.doc, &prepared))
+                .await
+                .unwrap();
             assert!(matches!(verdict, Verdict::Committed(_)));
             handle.settle(prepared.token, true);
         };

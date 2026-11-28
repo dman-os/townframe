@@ -84,6 +84,20 @@ impl<'a, T, E> Session<'a, T, E> {
     }
 }
 
+/// Every individual `tx`'s database holds secrets for, in id order (see
+/// [`Session::registered_individuals`]).
+pub(crate) async fn registered(tx: &impl QueryExecutor) -> Result<Vec<IndividualId>, Error> {
+    queries::individuals_registered(tx)
+        .await?
+        .iter()
+        .map(|id| {
+            Identifier::decode_field(id, "individual_id")
+                .map(IndividualId::from)
+                .map_err(|e| stored(INDIVIDUAL, id, e))
+        })
+        .collect()
+}
+
 fn stored(table: &'static str, key: &[u8], source: impl Into<StoredFault>) -> Error {
     Error::Stored {
         table,
@@ -304,15 +318,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     /// session is. (Not [`list_individuals`](Self::list_individuals), which lists every individual
     /// with prekey operations, ours and others'.)
     pub async fn registered_individuals(&self) -> Result<Vec<IndividualId>, Error> {
-        queries::individuals_registered(self.tx)
-            .await?
-            .iter()
-            .map(|id| {
-                Identifier::decode_field(id, "individual_id")
-                    .map(IndividualId::from)
-                    .map_err(|e| stored(INDIVIDUAL, id, e))
-            })
-            .collect()
+        registered(self.tx).await
     }
 
     pub async fn load_cgka_ops(

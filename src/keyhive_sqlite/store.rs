@@ -93,6 +93,16 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         }
     }
 
+    /// Every individual `db` holds secrets for ([`Session::register_individual`]), in id order,
+    /// read in a snapshot of its own: it needs no handle, so a host can list its individuals
+    /// before it has opened any.
+    pub async fn registered_individuals(db: &D) -> Result<Vec<IndividualId>, Error> {
+        let tx = Reader::snapshot(db).await?;
+        let registered = crate::session::registered(&tx).await?;
+        tx.end().await?;
+        Ok(registered)
+    }
+
     /// The individual whose secrets this handle reads and writes.
     pub fn individual(&self) -> IndividualId {
         self.individual
@@ -120,7 +130,11 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
     /// The operations of this store through `tx`, a transaction or snapshot of this database that
     /// the caller owns. See [`Session`].
     pub fn session<'a, E>(&'a self, tx: &'a E) -> Session<'a, T, E> {
-        Session::new(tx, Identifier::from(self.individual).to_bytes(), &*self.keks)
+        Session::new(
+            tx,
+            Identifier::from(self.individual).to_bytes(),
+            &*self.keks,
+        )
     }
 }
 /// Run `$body` over a session of a fresh read snapshot, then end the snapshot. A routed handle

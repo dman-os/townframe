@@ -43,6 +43,7 @@ subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "75c
 subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "75c4cbbb39e2123539526247e5d7e119e8d13310", features = ["std"] }
 subduction_composed = { git = "https://github.com/dman-os/subduction", rev = "75c4cbbb39e2123539526247e5d7e119e8d13310", features = ["std"] }
 async-lock.workspace = true
+zeroize = "1"
 automerge = "0.12.0"
 future_form.workspace = true
 thiserror.workspace = true

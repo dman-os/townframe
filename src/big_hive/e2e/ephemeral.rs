@@ -332,6 +332,9 @@ async fn fan_out_is_to_the_directly_connected_and_relays_only_through_a_subscrib
     c.shutdown().await;
 }
 
+/// The individual the fixture's policy serves as.
+const LOCAL: u8 = 0xAA;
+
 /// A Keyline whose documents are the test documents of [`TestDirectory`], and the policy over it.
 struct Fixture {
     keyline: SqliteKeyline<(), Database>,
@@ -341,8 +344,15 @@ struct Fixture {
 impl Fixture {
     async fn open() -> Self {
         let keyline = SqliteKeyline::<(), Database>::new(fresh_db().await);
-        let policy = KeylineEphemeralPolicy::new(keyline.clone(), TestDirectory::default());
-        Self { keyline, policy }
+        let policy =
+            KeylineEphemeralPolicy::new(keyline.clone(), TestDirectory::default(), id(LOCAL));
+        let fixture = Self { keyline, policy };
+        // the node's own individual holds standing over the test documents, as a node that
+        // takes part in their topics does
+        for doc in 1..=2 {
+            fixture.grant(doc, LOCAL, Power::Edit).await;
+        }
+        fixture
     }
 
     /// The document's own key is the only one that can delegate over it.

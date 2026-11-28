@@ -234,15 +234,21 @@ impl<T: ContentRef> Default for KeyhiveRows<T> {
 
 /// Everything one transaction writes.
 pub struct CommitPlan<T: ContentRef, W> {
+    /// The individual of ours the plan is made as: the sealed keyhive rows (key pairs, content
+    /// keys, waiting events) are its, written under its key-encryption keys. A plan is one
+    /// individual's, whatever the documents it covers.
+    pub individual: IndividualId,
     pub docs: Vec<DocCommit>,
     pub certificates: Vec<VerifiedCertificate<W>>,
     pub keyhive: KeyhiveRows<T>,
     pub parts: PartRows,
 }
 
-impl<T: ContentRef, W> Default for CommitPlan<T, W> {
-    fn default() -> Self {
+impl<T: ContentRef, W> CommitPlan<T, W> {
+    /// A plan of `individual` that writes nothing yet.
+    pub fn new(individual: IndividualId) -> Self {
         Self {
+            individual,
             docs: Vec::new(),
             certificates: Vec::new(),
             keyhive: KeyhiveRows::default(),
@@ -403,11 +409,17 @@ impl Trap {
     }
 }
 
+/// The keyhive store of an individual of ours, over the hive's database: how a plan's sealed rows
+/// are written as the individual the plan is of. An individual whose keys the hive has not opened
+/// has none, and asking for it is a programming error: a plan carries keyhive rows of an
+/// individual only after its keyhive made them.
+pub type Stores<T, D> = Arc<dyn Fn(IndividualId) -> SqliteKeyhiveStore<T, D> + Send + Sync>;
+
 /// The four stores of a hive's database, over one [`SqliteDb`] handle.
 pub struct Executor<D: SqliteDb, M, T, W> {
     trees: SedimentreeStore<D, M>,
     keyline: SqliteKeyline<W, D>,
-    keyhive: SqliteKeyhiveStore<T, D>,
+    stores: Stores<T, D>,
     parts: SqlitePartStore<D>,
 }
 
@@ -429,13 +441,13 @@ where
     pub fn new(
         trees: SedimentreeStore<D, M>,
         keyline: SqliteKeyline<W, D>,
-        keyhive: SqliteKeyhiveStore<T, D>,
+        stores: Stores<T, D>,
         parts: SqlitePartStore<D>,
     ) -> Self {
         Self {
             trees,
             keyline,
-            keyhive,
+            stores,
             parts,
         }
     }
@@ -515,13 +527,15 @@ where
         plan: CommitPlan<T, W>,
     ) -> Result<Written<W>, Stop> {
         let CommitPlan {
+            individual,
             docs,
             certificates,
             keyhive,
             parts,
         } = plan;
         let x = tx.executor();
-        let session = self.keyhive.session(x);
+        let store = (self.stores)(individual);
+        let session = store.session(x);
 
         // Validation first, over the plan's own documents only.
         for doc in &docs {

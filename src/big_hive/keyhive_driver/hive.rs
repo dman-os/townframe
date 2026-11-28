@@ -592,16 +592,16 @@ where
         self.note("close");
     }
 
-    #[cfg(test)]
+    /// Record `what` in the test trace; outside tests it is nothing.
     fn note(&self, what: &'static str) {
+        #[cfg(test)]
         self.trace
             .lock()
             .expect("never held across a panic")
             .push(what);
+        #[cfg(not(test))]
+        let _: &str = what;
     }
-
-    #[cfg(not(test))]
-    fn note(&self, _what: &'static str) {}
 
     /// A shared keyhive call is starting. Panics if the exclusive lock is held.
     fn shared(&self) -> SharedCall<'_> {
@@ -869,6 +869,17 @@ where
         ops::epoch_key(&inst.keyhive, doc, epoch).await
     }
 
+    /// An event of `subject` the driver can be asked about, as a locked operation that commits
+    /// registers each of its events.
+    #[cfg(test)]
+    pub(crate) fn name_event(&self, subject: Identifier) -> EventId {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .events
+            .register(subject)
+    }
+
     /// The individuals whose instance is open.
     #[cfg(test)]
     pub(crate) fn open_instances(&self) -> BTreeSet<IndividualId> {
@@ -942,9 +953,14 @@ where
         D::commit(tx).await.map_err(fault)
     }
 
-    /// Which of `events` the principal may see: those about a resource it has standing over.
+    /// Which of `events` the principal may see: those about a resource both it and `local`, the
+    /// individual of ours whose connection this is, have standing over. A connection as `local`
+    /// speaks for `local` alone, so what only another individual of the hive may see is not told
+    /// on it, however much the peer may see (the same two-sided rule that
+    /// [`ops::serve`] applies to what a round sends).
     pub(crate) async fn eligible(
         &self,
+        local: IndividualId,
         principal: Identifier,
         events: &BTreeSet<EventId>,
     ) -> Result<BTreeSet<EventId>, Fail> {
@@ -955,6 +971,7 @@ where
                 .map(|event| (*event, state.events.subjects.get(event).copied()))
                 .collect()
         };
+        let local = Identifier::from(local);
         let mut standing: BTreeMap<Identifier, bool> = BTreeMap::new();
         let mut granted = BTreeSet::new();
         for (event, subject) in subjects {
@@ -962,12 +979,15 @@ where
             let sees = match standing.get(&subject) {
                 Some(sees) => *sees,
                 None => {
-                    let sees =
-                        Keyline::<Sendable>::positive_power(&self.keyline, subject, principal)
-                            .await
-                            .map_err(fault)?
-                            .value
-                            .is_some();
+                    let mut sees = true;
+                    for audience in [principal, local] {
+                        sees &=
+                            Keyline::<Sendable>::positive_power(&self.keyline, subject, audience)
+                                .await
+                                .map_err(fault)?
+                                .value
+                                .is_some();
+                    }
                     standing.insert(subject, sees);
                     sees
                 }
@@ -1153,7 +1173,7 @@ where
         let mut tx = tx;
         self.write_parts(&mut tx, &readers_before, &readers_after)
             .await?;
-        Self::write_name(&tx, naming, founded).await?;
+        Self::write_name(&tx, who, naming, founded).await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
@@ -1184,11 +1204,12 @@ where
         })
     }
 
-    /// The hive's name for a document this run made, as a row of the run's transaction, so a
-    /// founding that does not commit leaves no name behind. (A founding that found its document
-    /// already made committed its row the first time, so it writes none.)
+    /// The hive's name for the view of `who` of a document this run made, as a row of the run's
+    /// transaction, so a founding that does not commit leaves no name behind. (A founding that
+    /// found its document already made committed its row the first time, so it writes none.)
     async fn write_name(
         tx: &SqlitePartTx<D>,
+        who: IndividualId,
         naming: Option<(DocId, DocumentId)>,
         founded: Option<Founded>,
     ) -> Result<(), Fail> {
@@ -1202,6 +1223,9 @@ where
             tx.executor(),
             id,
             keyhive_doc.to_bytes().to_vec(),
+            keyhive_crypto::identifier::Identifier::from(who)
+                .to_bytes()
+                .to_vec(),
         )
         .await
         .map_err(fault)?;

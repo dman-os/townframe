@@ -13,19 +13,19 @@
 //! [`BigHive::open`] builds and starts everything a node's replicated state needs, in this order,
 //! and [`BigHive::shutdown`] stops it in the reverse order, panicking if any loop trapped:
 //!
-//! 1. the identity: the keyhive individual of [`Config::identity_seed`], created in the
-//!    database (its key pairs and prekey operations, in one transaction) if the database has none,
-//!    loaded otherwise;
-//! 2. the keyhive driver, which owns the one keyhive instance;
+//! 1. the individuals the database holds ([`BigHive::individuals`]), read from its registry: none
+//!    is opened yet, and a new one comes from [`BigHive::register_individual`], which writes its
+//!    key pairs and prekey operations in one transaction from what the embedder holds for it;
+//! 2. the keyhive driver, which owns one keyhive instance per individual, opened when the
+//!    individual is first acted as and closed when idle;
 //! 3. the notice pump, which forwards what the keyhive driver tells the Hub (a document's key
 //!    epoch or readers moved) to [`HubHandle::epoch_moved`](crate::hub::driver::HubHandle::epoch_moved),
 //!    and turns a trapped storage fault into a panic;
 //! 4. the Write coordinator;
 //! 5. the Hub, which starts and stops the Document loops as callers and the change feed want them.
 //!
-//! Opening starts no network. [`BigHive::serve`] and [`BigHive::serve_as`] start the nodes that
-//! serve the hive, each with its own shutdown (see the `net` module), and every node is shut down
-//! before the hive.
+//! Opening starts no network. [`BigHive::serve`] starts the node of an individual, each with its
+//! own shutdown (see the `net` module), and every node is shut down before the hive.
 //!
 //! The Document loops and every other loop are spawned through `n0_future`, so the same code runs
 //! natively and in the browser, and every future is plain `Send`.
@@ -35,9 +35,20 @@
 //!
 //! # What the embedder brings
 //!
-//! The [`Embedder`] gives the database (already migrated, see [`BigHive::migrations`]), the clock
-//! and the key-encryption keys. The identity seed is in [`Config`]; keeping it, as keeping the
-//! key-encryption keys, is the embedder's (secret material lives outside the database).
+//! The [`Embedder`] gives the database (already migrated, see [`BigHive::migrations`]), the clock,
+//! entropy, and per individual the seed and the key-encryption keys. The hive never makes a key
+//! and keeps none in its database: keeping them is the embedder's (secret material lives outside
+//! the database), and the hive asks whenever it opens an individual.
+//!
+//! # Individuals and views
+//!
+//! The hive is a service over several individuals (keyhive's key-holding agents, one per
+//! drawer, say) sharing one database, one Keyline and one copy of everything public. Every
+//! operation that acts as one takes it as an argument (`by`), as `big_repo`'s calls take what
+//! they need: nothing is opened as, and no handle stands for, an individual. A document is
+//! shared by the individuals that hold it, and each has its own *view* of it: a Document machine
+//! that decrypts with that individual's keys, writes under its signature and actor, and is
+//! readable by its standing (see [`directory`]).
 //!
 //! # Documents
 //!
@@ -80,6 +91,8 @@
 //!   takes with N = 1.
 
 use std::any::Any;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -104,7 +117,6 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::memory::MemorySigner as KeyhiveSigner;
-use keyhive_crypto::verifiable::Verifiable;
 use keyhive_sqlite::KekSource;
 use keyhive_sqlite::SqliteKeyhiveStore;
 use keyline::power::Power;
@@ -112,7 +124,6 @@ use keyline_sqlite::SqliteKeyline;
 use n0_future::task::JoinHandle;
 use n0_future::task::JoinSet;
 use rand08::RngCore as _;
-use rand08::rngs::OsRng;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::DepthMetric;
 use sqlite_rs::Migration;
@@ -141,6 +152,7 @@ use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::KeyUnavailable;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Notice;
@@ -179,80 +191,86 @@ type Output = Box<dyn Any + Send>;
 /// with, and the principal of every session is the node's own.
 type Peer = subduction_core::peer::id::PeerId;
 
-/// The one individual a hive acts as, until the embedder supplies keys per individual: the
-/// driver asks it for the key and the key-encryption keys of the individual it was opened for,
-/// and for no other.
-struct Sole {
-    who: IndividualId,
-    signer: KeyhiveSigner,
-    keks: Arc<dyn KekSource>,
-}
+/// The 32 bytes an individual's keys derive from: its Ed25519 key, which is its keyhive signer
+/// (certificates, CGKA and prekey operations) and its subduction signer (sedimentree commits,
+/// fragments and handshakes) at once. The embedder holds it; the hive asks for it
+/// ([`Embedder::seed`]) whenever it opens the individual and keeps no copy in its database. It
+/// is zeroed when dropped and prints nothing.
+pub struct Seed(zeroize::Zeroizing<[u8; 32]>);
 
-impl crate::keyhive_driver::Individuals<KeyhiveSigner> for Sole {
-    fn signer(
-        &self,
-        who: IndividualId,
-    ) -> BoxFuture<'_, Result<KeyhiveSigner, crate::keyhive_driver::KeyUnavailable>> {
-        assert_eq!(who, self.who, "the hive has one individual");
-        futures::future::ready(Ok(self.signer.clone())).boxed()
-    }
-
-    fn keks(
-        &self,
-        who: IndividualId,
-    ) -> BoxFuture<'_, Result<Arc<dyn KekSource>, crate::keyhive_driver::KeyUnavailable>> {
-        assert_eq!(who, self.who, "the hive has one individual");
-        futures::future::ready(Ok(Arc::clone(&self.keks))).boxed()
+impl Seed {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(zeroize::Zeroizing::new(bytes))
     }
 }
 
-/// What the embedder brings to [`BigHive::open`].
-pub trait Embedder {
+impl std::fmt::Debug for Seed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Seed(..)")
+    }
+}
+
+/// What the embedder brings to [`BigHive::open`]. The hive never makes a seed, a key-encryption
+/// key or entropy of its own: it asks for them here, whenever it needs one, so the embedder
+/// decides where each lives (a keyring natively, the host's own table in a browser) and the
+/// database holds none of them. The hive owns the embedder from `open` on, because it asks long
+/// after.
+pub trait Embedder: Send + Sync + 'static {
     /// The database, with every schema of [`BigHive::migrations`] applied.
     type Db: SqliteDb;
-    /// Where the key-encryption keys of the keyhive store's secret columns come from.
+    /// Where the key-encryption keys of an individual's secret columns come from.
     type Keks: KekSource + Clone;
+    /// The entropy keyhive draws on (prekeys, leaf keys, a document's key).
+    type Rng: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static;
 
     fn db(&self) -> Self::Db;
 
-    fn keks(&self) -> Self::Keks;
-
     /// The injected time every machine and timer reads.
     fn clock(&self) -> Clock;
+
+    /// Fresh randomness, made for each use.
+    fn rng(&self) -> Self::Rng;
+
+    /// The seed of `who`: asked when `who` is registered and each time its keyhive is opened,
+    /// and dropped with it. The hive checks that the seed's public key is `who` and panics if it
+    /// is not: that is an embedder bug, not a condition of the world. [`KeyUnavailable`] is the
+    /// condition: the keyring is locked or holds none.
+    fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>>;
+
+    /// The key-encryption keys that wrap the data-encryption keys of `who`'s secrets: the same
+    /// keys every time for the same individual.
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Self::Keks, KeyUnavailable>>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Config {
-    /// The seed the hive's own identity is derived from: the Ed25519 key of its keyhive individual,
-    /// which is also what its sedimentree commits are signed with, and what a node serving as the
-    /// hive's own identity ([`BigHive::serve`]) signs its handshakes with. Opening a hive needs it
-    /// for the keyhive individual it reads and writes as; it needs no network identity. Generating it once and
-    /// keeping it (outside the database) is the embedder's.
-    pub identity_seed: [u8; 32],
     pub hub: crate::hub::driver::Config,
     pub coordinator: coordinator::Config,
     pub keyhive: crate::keyhive_driver::Config,
     /// How fast the content path retries a part pull or a tree pull that failed.
     pub backoff: Backoff,
-    /// The automerge actor each document is written under, which the embedder chooses: big_cabinet
-    /// uses its node key and a tag of the document id, so that its attribution gate can read the
-    /// node back out of a change. It must be the same every time it is asked for one document
-    /// and at least [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes long, and no two nodes may give the
-    /// same actor to writers of one document, which naming the node in it ensures. The hive uses
-    /// it for every machine of the document, so a document's actors do not pile up as it is
-    /// evicted and loaded; after a commit whose outcome is unknown it derives another from it
-    /// that keeps all but the last [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes (hub law 12). `None` is an
-    /// actor unique to this process.
+    /// The automerge actor each view of a document is written under, which the embedder chooses:
+    /// big_cabinet uses the individual's key and a tag of the document id, so that its
+    /// attribution gate can read the individual back out of a change. It must be the same every
+    /// time it is asked for one view and at least [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes
+    /// long, and no two individuals or nodes may give the same actor to writers of one document,
+    /// which naming the individual in it ensures. The hive uses it for every machine of the
+    /// view, so a view's actors do not pile up as it is evicted and loaded; after a commit whose
+    /// outcome is unknown it derives another from it that keeps all but the last
+    /// [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes (hub law 12). `None` is an actor unique to this
+    /// process.
     pub actor_base: Option<ActorBase>,
 }
 
-/// The embedder's choice of base actor for a document, by the document's keyhive id
-/// ([`Config::actor_base`]).
+/// The embedder's choice of base actor for a view of a document, by the individual acting and the
+/// document's keyhive id ([`Config::actor_base`]).
 #[derive(Clone)]
-pub struct ActorBase(Arc<dyn Fn(DocumentId) -> automerge::ActorId + Send + Sync>);
+pub struct ActorBase(Arc<dyn Fn(IndividualId, DocumentId) -> automerge::ActorId + Send + Sync>);
 
 impl ActorBase {
-    pub fn new(base: impl Fn(DocumentId) -> automerge::ActorId + Send + Sync + 'static) -> Self {
+    pub fn new(
+        base: impl Fn(IndividualId, DocumentId) -> automerge::ActorId + Send + Sync + 'static,
+    ) -> Self {
         Self(Arc::new(base))
     }
 }
@@ -263,16 +281,185 @@ impl std::fmt::Debug for ActorBase {
     }
 }
 
-impl Config {
-    pub fn new(identity_seed: [u8; 32]) -> Self {
-        Self {
-            identity_seed,
-            hub: Default::default(),
-            coordinator: Default::default(),
-            keyhive: Default::default(),
-            backoff: Backoff::default(),
-            actor_base: None,
+/// The keys of the individuals the hive has opened, which the machines that act as an individual
+/// read without asking the embedder again: the translator signs a write as its view's individual,
+/// the executor seals a plan's rows under its key-encryption keys, a node signs handshakes as its
+/// individual. An individual is entered when the keyhive driver first opens its instance (every
+/// write is encrypted by that instance first), or when a node is started for it, and stays for
+/// the life of the hive: the embedder is asked when the individual is opened, and these are the
+/// copies the hive made of what it was handed.
+#[derive(Default)]
+struct Opened {
+    signers: Mutex<BTreeMap<IndividualId, SubductionSigner>>,
+    keks: Mutex<BTreeMap<IndividualId, Arc<dyn KekSource>>>,
+}
+
+impl Opened {
+    fn signer(&self, who: IndividualId) -> SubductionSigner {
+        self.signers
+            .lock()
+            .expect("never held across a panic")
+            .get(&who)
+            .cloned()
+            .expect("an individual is opened before it signs")
+    }
+
+    fn keks(&self, who: IndividualId) -> Arc<dyn KekSource> {
+        Arc::clone(
+            self.keks
+                .lock()
+                .expect("never held across a panic")
+                .get(&who)
+                .expect("an individual is opened before it seals"),
+        )
+    }
+
+    /// `who`'s keyhive store over `db`, sealed by `who`'s key-encryption key.
+    fn store<D: SqliteDb>(&self, db: &D, who: IndividualId) -> SqliteKeyhiveStore<Ref, D> {
+        SqliteKeyhiveStore::new(db.clone(), who, self.keks(who))
+    }
+}
+
+/// The embedder as the hive uses it: what the keyhive driver opens an individual with
+/// ([`Individuals`](crate::keyhive_driver::Individuals)), and what the facade registers and serves
+/// with ([`Keyring`], which is object safe so the hive need not be generic over the embedder).
+struct Keys<E: Embedder> {
+    embedder: Arc<E>,
+    opened: Arc<Opened>,
+}
+
+impl<E: Embedder> Keys<E> {
+    /// The keyhive signer of `who`, asking the embedder for its seed, and entering the individual's
+    /// subduction signer in [`Opened`]. A seed that is not `who`'s is the embedder's bug.
+    async fn open(&self, who: IndividualId) -> Result<KeyhiveSigner, KeyUnavailable> {
+        let seed = self.embedder.seed(who).await?;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&seed.0);
+        assert_eq!(
+            IndividualId::try_from(signing.verifying_key()).expect("a signing key is a valid key"),
+            who,
+            "the embedder's seed for an individual is not that individual's"
+        );
+        self.opened
+            .signers
+            .lock()
+            .expect("never held across a panic")
+            .insert(who, SubductionSigner::from_bytes(&seed.0));
+        Ok(KeyhiveSigner(signing))
+    }
+
+    async fn key_encryption_keys(
+        &self,
+        who: IndividualId,
+    ) -> Result<Arc<dyn KekSource>, KeyUnavailable> {
+        let keks: Arc<dyn KekSource> = Arc::new(self.embedder.keks(who).await?);
+        self.opened
+            .keks
+            .lock()
+            .expect("never held across a panic")
+            .insert(who, Arc::clone(&keks));
+        Ok(keks)
+    }
+}
+
+impl<E: Embedder> crate::keyhive_driver::Individuals<KeyhiveSigner> for Keys<E> {
+    fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<KeyhiveSigner, KeyUnavailable>> {
+        self.open(who).boxed()
+    }
+
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Arc<dyn KekSource>, KeyUnavailable>> {
+        self.key_encryption_keys(who).boxed()
+    }
+}
+
+/// What the facade asks of the embedder beyond what the driver opens an individual with.
+trait Keyring: Send + Sync {
+    /// Make sure the database holds `who`: its keyhive individual's key pairs and prekey
+    /// operations (which a freshly generated keyhive has announced to nobody and a later open
+    /// needs) and its registry row, written in one transaction, so a crash leaves all of it or
+    /// none. Idempotent, and a registered individual is not asked for entropy.
+    fn register(&self, who: IndividualId) -> BoxFuture<'_, Result<(), KeyUnavailable>>;
+
+    /// The subduction signer of `who`, for a node that serves as it.
+    fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<SubductionSigner, KeyUnavailable>>;
+
+    /// A fresh signing key's bytes, which name a document being founded.
+    fn fresh_key(&self) -> [u8; 32];
+}
+
+impl<E: Embedder> Keyring for Keys<E> {
+    fn register(&self, who: IndividualId) -> BoxFuture<'_, Result<(), KeyUnavailable>> {
+        async move {
+            let signer = self.open(who).await?;
+            let keks = self.key_encryption_keys(who).await?;
+            let db = self.embedder.db();
+            let store = SqliteKeyhiveStore::<Ref, E::Db>::new(db.clone(), who, keks);
+            let reader = db.begin_read().await.expect("a read begins");
+            let held = store
+                .session(&reader)
+                .load_prekey_ops(who)
+                .await
+                .expect("the prekey operations load");
+            <E::Db>::end_read(reader).await.expect("a read ends");
+            if held.is_empty() {
+                // generating writes nothing to the store it is given: it announces to its
+                // listener (here nobody), and `identity` is what the caller keeps
+                let fresh = Keyhive::<
+                    Sendable,
+                    _,
+                    Ref,
+                    Vec<u8>,
+                    MemoryCiphertextStore<Ref, Vec<u8>>,
+                    NoListener,
+                    E::Rng,
+                    SqliteKeyline<ContentHeads<Ref>, E::Db>,
+                    SqliteKeyhiveStore<Ref, E::Db>,
+                >::generate(
+                    signer,
+                    MemoryCiphertextStore::new(),
+                    NoListener,
+                    SqliteKeyline::new(db.clone()),
+                    store.clone(),
+                    self.embedder.rng(),
+                )
+                .await
+                .expect("a keyhive generates");
+                assert_eq!(fresh.id(), who, "the keyhive is the individual's");
+                let identity = fresh.identity().await;
+                let tx = db.begin_write().await.expect("a write begins");
+                {
+                    let session = store.session(&tx);
+                    session
+                        .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
+                        .await
+                        .expect("the key pairs are kept");
+                    session
+                        .append_prekey_ops(who, &identity.prekey_ops)
+                        .await
+                        .expect("the prekey operations are kept");
+                    session
+                        .register_individual()
+                        .await
+                        .expect("the individual is registered");
+                }
+                <E::Db>::commit(tx).await.expect("the individual commits");
+            }
+            Ok(())
         }
+        .boxed()
+    }
+
+    fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<SubductionSigner, KeyUnavailable>> {
+        async move {
+            self.open(who).await?;
+            Ok(self.opened.signer(who))
+        }
+        .boxed()
+    }
+
+    fn fresh_key(&self) -> [u8; 32] {
+        let mut seed = [0u8; 32];
+        self.embedder.rng().fill_bytes(&mut seed);
+        seed
     }
 }
 
@@ -367,7 +554,7 @@ const PARTITIONS: Partitions = Partitions {
 type Backend<D> =
     SqliteBackend<D, CountLeadingZeroBytes, (), SubductionSigner, DocDirectory<D>, Sendable>;
 
-/// A hive on one database: its identity, its documents, and the loops that keep them.
+/// A hive on one database: its individuals, their documents, and the loops that keep them.
 ///
 /// See the [module docs](self). Open it with [`BigHive::open`] and stop it with
 /// [`BigHive::shutdown`].
@@ -375,20 +562,20 @@ pub struct BigHive<D: SqliteDb> {
     hub: HubHandle<Output, Peer, Peer>,
     keyhive: Handle,
     directory: DocDirectory<D>,
-    us: Identifier,
-    /// The individual the hive acts as, which names it to the keyhive driver.
-    me: IndividualId,
+    /// The individuals this database holds ([`BigHive::register_individual`]). Every operation
+    /// that acts as one is of a member.
+    registered: Mutex<BTreeSet<IndividualId>>,
+    keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
-    identity_seed: [u8; 32],
     db: D,
     parts: SqlitePartStore<D>,
     clock: Clock,
     backoff: Backoff,
     trees: crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
     keyline: SqliteKeyline<(), D>,
-    /// The node serving as the hive's own identity, which the Hub's network and rounds and the
-    /// notice pump reach it through.
+    /// The nodes serving the hive's individuals, which the Hub's network and rounds and the
+    /// notice pump reach them through.
     slot: Arc<net::Slot<D>>,
     /// The running Document loops, which [`BigHive::until_evicted`] watches.
     registry: Arc<Registry<Output>>,
@@ -411,36 +598,39 @@ impl<D: SqliteDb> BigHive<D> {
         ]
     }
 
-    /// Open the hive on the embedder's database: the identity (created if the database has none),
-    /// then every loop, as the [module docs](self) list them. Opening over a database a hive ran
-    /// on is a restart.
+    /// Open the hive on the embedder's database: every loop, as the [module docs](self) list
+    /// them. Opening over a database a hive ran on is a restart. It opens no individual: the
+    /// individuals the database holds are known ([`individuals`](Self::individuals)) and each
+    /// opens when it is first acted as.
     ///
     /// A failure of the database, or a key-encryption key that does not open what is stored, is
     /// a panic: there is no hive to run on it.
-    pub async fn open<E: Embedder<Db = D>>(embedder: &E, mut config: Config) -> Arc<Self> {
+    pub async fn open<E: Embedder<Db = D>>(embedder: Arc<E>, mut config: Config) -> Arc<Self> {
         let db = embedder.db();
         let clock = embedder.clock();
-        let keks = embedder.keks();
-        let signer = KeyhiveSigner(ed25519_dalek::SigningKey::from_bytes(&config.identity_seed));
-        let us = ensure_identity(&db, &keks, &signer).await;
+        let opened = Arc::new(Opened::default());
+        let keys = Arc::new(Keys {
+            embedder: Arc::clone(&embedder),
+            opened: Arc::clone(&opened),
+        });
+        let registered = SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
+            .await
+            .expect("the registered individuals load")
+            .into_iter()
+            .collect();
 
         let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock))
             .await
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
-        let me = IndividualId::from(us);
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
             db.clone(),
             parts.clone(),
-            Arc::new(Sole {
-                who: me,
-                signer,
-                keks: Arc::new(keks.clone()),
-            }),
-            Arc::new(|| OsRng),
+            Arc::clone(&keys) as Arc<dyn crate::keyhive_driver::Individuals<KeyhiveSigner>>,
+            Arc::new(move || embedder.rng()),
             PARTITIONS,
         );
         let keyhive_loop = n0_future::task::spawn(async move {
@@ -465,19 +655,17 @@ impl<D: SqliteDb> BigHive<D> {
         let trees = crate::sedimentree::SedimentreeStore::new(
             db.clone(),
             CountLeadingZeroBytes,
-            move |tree| {
-                writers
-                    .doc_of(tree)
-                    .map(|doc| writers.names(doc).keyhive.into())
-            },
+            move |tree| writers.document_of(tree).map(Into::into),
         )
         // every change of a tree publishes its sedimentree heads, which is what peers replay
         .publishing(parts.clone());
-        let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), us.into(), keks);
         let executor = Executor::new(
             trees.clone(),
             SqliteKeyline::<(), D>::new(db.clone()),
-            keyhive_store.clone(),
+            {
+                let (db, opened) = (db.clone(), Arc::clone(&opened));
+                Arc::new(move |who| opened.store(&db, who))
+            },
             parts.clone(),
         );
         let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
@@ -486,7 +674,10 @@ impl<D: SqliteDb> BigHive<D> {
             trees.clone(),
             parts.clone(),
             Translator::<Sendable, _, _>::new(
-                SubductionSigner::from_bytes(&config.identity_seed),
+                {
+                    let opened = Arc::clone(&opened);
+                    Arc::new(move |who| opened.signer(who))
+                },
                 directory.clone(),
             ),
             trap,
@@ -507,7 +698,6 @@ impl<D: SqliteDb> BigHive<D> {
             directory.clone(),
             SqliteKeyline::new(db.clone()),
             keyhive.clone(),
-            us,
         ));
         let mut hub_config = config.hub;
         if let Some(ActorBase(base)) = config.actor_base {
@@ -517,11 +707,10 @@ impl<D: SqliteDb> BigHive<D> {
             );
             let directory = directory.clone();
             hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
-                base(
-                    directory
-                        .keyhive_of(doc)
-                        .expect("a document the Hub starts is registered"),
-                )
+                let (keyhive, individual) = directory
+                    .view_of(doc)
+                    .expect("a view the Hub starts is registered");
+                base(individual, keyhive)
             }));
         }
         let (hub, hub_loop) = HubHandle::start(
@@ -552,9 +741,8 @@ impl<D: SqliteDb> BigHive<D> {
             hub,
             keyhive,
             directory,
-            us,
-            me,
-            identity_seed: config.identity_seed,
+            registered: Mutex::new(registered),
+            keyring: keys,
             parts,
             clock: Arc::clone(&clock),
             backoff: config.backoff,
@@ -665,22 +853,88 @@ impl<D: SqliteDb> BigHive<D> {
         drop(notices);
     }
 
-    /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
-    pub fn local_peer_id(&self) -> Identifier {
-        self.us
+    /// Make `who` an individual of this hive: its keyhive individual's key pairs and prekey
+    /// operations are made (with the embedder's entropy) and written, with a registry row, in one
+    /// transaction, from the seed and key-encryption keys the embedder holds for it
+    /// ([`Embedder::seed`], [`Embedder::keks`]). Registering a registered individual changes
+    /// nothing. The hive never makes the seed: which individuals exist, and what each is for, is
+    /// the embedder's to decide, and this is how it tells the hive.
+    ///
+    /// [`KeyUnavailable`] if the embedder cannot give the keys now; nothing was written.
+    pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
+        self.keyring.register(who).await?;
+        self.registered
+            .lock()
+            .expect("never held across a panic")
+            .insert(who);
+        Ok(())
     }
 
-    /// The hashes of the keyhive events this hive would send `agent` (what a round carries to it).
-    /// A public observable of keyhive convergence: a peer has learned all that we would tell it
-    /// when the events we would send it are among those it would send itself.
+    /// The individuals this hive holds, in id order: what survives a restart, and so what an
+    /// embedder lists to find the ones it no longer has a use for.
+    pub fn individuals(&self) -> Vec<IndividualId> {
+        self.registered
+            .lock()
+            .expect("never held across a panic")
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Which of the hive's individuals hold at least `at_least` standing over each of `docs`, in
+    /// the order given and with the standing each holds. One snapshot of the Keyline for every
+    /// document, whose cost follows the members of the documents and not the individuals the
+    /// hive holds: a hive of hundreds of individuals asks no more questions than one of two.
+    pub async fn individuals_with_access(
+        &self,
+        docs: &[DocumentId],
+        at_least: Power,
+    ) -> Vec<Vec<(IndividualId, Power)>> {
+        let subjects: Vec<Identifier> = docs.iter().map(|doc| (*doc).into()).collect();
+        let members = self
+            .keyline
+            .members_of(&subjects)
+            .await
+            .expect("Keyline answers its members");
+        let registered = self.registered.lock().expect("never held across a panic");
+        members
+            .into_iter()
+            .map(|members| {
+                members
+                    .into_iter()
+                    .filter(|(_, power)| *power >= at_least)
+                    .map(|(member, power)| (IndividualId::from(member), power))
+                    .filter(|(who, _)| registered.contains(who))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// `by`, which acts: an individual of the hive. Acting as one that is not is a programming
+    /// error (it was never registered, or the database is another hive's), not a condition.
+    fn acting(&self, by: IndividualId) -> IndividualId {
+        assert!(
+            self.registered
+                .lock()
+                .expect("never held across a panic")
+                .contains(&by),
+            "{by} is not an individual of this hive: register it first"
+        );
+        by
+    }
+
+    /// The hashes of the keyhive events `of`'s keyhive would send `agent` (what a round carries
+    /// to it). A public observable of keyhive convergence: a peer has learned all that we would
+    /// tell it when the events we would send it are among those it would send itself.
     pub async fn keyhive_events_for(
         &self,
+        of: IndividualId,
         agent: Identifier,
     ) -> std::collections::BTreeSet<[u8; 32]> {
         match self
             .keyhive
             .serve(
-                self.me,
+                self.acting(of),
                 crate::keyhive_boundary::ServeRequest::EventHashesForAgent(agent.to_bytes()),
             )
             .await
@@ -691,9 +945,9 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
-    /// Found a document: a fresh keyhive document with this node as its only admin and no other
-    /// member, empty, and registered under the hive's own name for it. Returns its identity, which
-    /// [`get_doc`](Self::get_doc) takes.
+    /// Found a document as `by`: a fresh keyhive document with `by` as its only admin and no
+    /// other member, empty, and registered under the hive's own name for `by`'s view of it.
+    /// Returns its identity, which [`get_doc`](Self::get_doc) takes.
     ///
     /// The document's signing key is generated here and reserved, so its identity is known before
     /// keyhive is asked, and the founding is one atomic transaction in keyhive. The hive's number for
@@ -704,8 +958,8 @@ impl<D: SqliteDb> BigHive<D> {
     ///
     /// The founding runs to its end even if this future is dropped, so a caller that gives up
     /// cannot leave the directory out of step with a founding that committed anyway.
-    pub async fn create_doc(&self) -> Result<DocumentId, LockedError> {
-        self.create_doc_with_parents(Vec::new()).await
+    pub async fn create_doc(&self, by: IndividualId) -> Result<DocumentId, LockedError> {
+        self.create_doc_with_parents(by, Vec::new()).await
     }
 
     /// [`create_doc`](Self::create_doc) with `parents` (principals: agents, groups or documents)
@@ -714,18 +968,17 @@ impl<D: SqliteDb> BigHive<D> {
     /// members reach it. (`big_repo`'s `create_doc_with_parents`.)
     pub async fn create_doc_with_parents(
         &self,
+        by: IndividualId,
         parents: Vec<Identifier>,
     ) -> Result<DocumentId, LockedError> {
-        let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
-        let reserved = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let reserved = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
         let id = DocumentId::from(Identifier::from(&reserved));
-        let doc = self.directory.reserve(id);
-        let (keyhive, directory, me) = (self.keyhive.clone(), self.directory.clone(), self.me);
+        let doc = self.directory.reserve(id, self.acting(by));
+        let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
         n0_future::task::spawn(async move {
             match keyhive
                 .found_document(
-                    me,
+                    by,
                     doc,
                     Some(reserved),
                     &Founding {
@@ -758,22 +1011,32 @@ impl<D: SqliteDb> BigHive<D> {
         self.directory.documents()
     }
 
-    /// A handle on the document `document_id`, running it (hydrating it from storage) while the
-    /// handle is held. [`DocLookup::Missing`] if the hive holds no such document. A document
-    /// that is held but cannot be read (we are not a member) or is parked on keys that have not
-    /// arrived is `Ready`, and its reads and writes are refused or wait.
+    /// A handle on the document `document_id` as `by`, running its view (hydrating it from storage,
+    /// decrypting with `by`'s keys) while the handle is held. [`DocLookup::Missing`] if the hive
+    /// holds no such document. A document that is held but cannot be read (`by` is not a member)
+    /// or is parked on keys that have not arrived is `Ready`, and its reads and writes are
+    /// refused or wait. Two handles on one document through two individuals are two views, two
+    /// machines: each reads what its own individual may, and writes under its own signature and
+    /// actor.
     pub async fn get_doc(
         self: &Arc<Self>,
+        by: IndividualId,
         document_id: &DocumentId,
     ) -> Result<DocLookup<BigDocHandle<D>>, Draining> {
-        let Some(doc) = self.directory.lookup(*document_id) else {
-            return Ok(DocLookup::Missing);
+        let by = self.acting(by);
+        let doc = match self.directory.lookup(*document_id, by) {
+            Some(doc) => doc,
+            None if self.directory.holds(*document_id) => {
+                self.directory.register(*document_id, by).await
+            }
+            None => return Ok(DocLookup::Missing),
         };
         let held = self.hub.open(doc).await?;
         let handle = held.document().open().await;
         Ok(DocLookup::Ready(BigDocHandle {
             hive: Arc::clone(self),
             document_id: *document_id,
+            individual: by,
             doc,
             held,
             handle,
@@ -790,7 +1053,8 @@ impl<D: SqliteDb> BigHive<D> {
     /// document has caught up to everything stored" (what `wait_for_quiescence` was used to wait
     /// for), and `0` is a revision never written.
     pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
-        let doc = self.directory.lookup(*document_id)?;
+        // the tree and the frontier are the document's, shared by its views: any one names them
+        let doc = self.directory.any_view(*document_id)?;
         let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
         let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
@@ -809,13 +1073,14 @@ impl<D: SqliteDb> BigHive<D> {
     /// keyhive reconciliation with peers, which needs the transport.)
     pub async fn grant_doc_access(
         &self,
+        by: IndividualId,
         doc_id: DocumentId,
         principal: Identifier,
         access: Power,
     ) -> Result<(), LockedError> {
         self.keyhive
             .membership(
-                self.me,
+                self.acting(by),
                 Membership::Add {
                     who: principal,
                     resource: MemberedId::DocumentId(doc_id),
@@ -830,12 +1095,13 @@ impl<D: SqliteDb> BigHive<D> {
     /// [`grant_doc_access`](Self::grant_doc_access).
     pub async fn revoke_doc_access(
         &self,
+        by: IndividualId,
         doc_id: DocumentId,
         principal: Identifier,
     ) -> Result<(), LockedError> {
         self.keyhive
             .membership(
-                self.me,
+                self.acting(by),
                 Membership::Revoke {
                     who: principal,
                     resource: MemberedId::DocumentId(doc_id),
@@ -850,11 +1116,12 @@ impl<D: SqliteDb> BigHive<D> {
     /// document, passes its members' access on. (`big_repo`'s `create_group_with_parents`.)
     pub async fn create_group_with_parents(
         &self,
+        by: IndividualId,
         parents: Vec<Identifier>,
     ) -> Result<GroupId, LockedError> {
         self.keyhive
             .found_group(
-                self.me,
+                self.acting(by),
                 &Founding {
                     coparents: parents,
                     members: Vec::new(),
@@ -868,13 +1135,14 @@ impl<D: SqliteDb> BigHive<D> {
     /// `add_member_to_group`.)
     pub async fn add_member_to_group(
         &self,
+        by: IndividualId,
         member: Identifier,
         group: GroupId,
         access: Power,
     ) -> Result<(), LockedError> {
         self.keyhive
             .membership(
-                self.me,
+                self.acting(by),
                 Membership::Add {
                     who: member,
                     resource: MemberedId::GroupId(group),
@@ -889,12 +1157,13 @@ impl<D: SqliteDb> BigHive<D> {
     /// `remove_member_from_group`.)
     pub async fn remove_member_from_group(
         &self,
+        by: IndividualId,
         member: Identifier,
         group: GroupId,
     ) -> Result<(), LockedError> {
         self.keyhive
             .membership(
-                self.me,
+                self.acting(by),
                 Membership::Revoke {
                     who: member,
                     resource: MemberedId::GroupId(group),
@@ -936,70 +1205,6 @@ async fn pump<D: SqliteDb>(
     }
 }
 
-/// Make sure the database holds the identity of `signer`: its keyhive individual's key pairs and
-/// prekey operations, which a freshly generated keyhive has announced to nobody and a later
-/// [`Keyhive::open`] needs. Written in one transaction, so a crash leaves all of it or none.
-/// Returns the identity.
-async fn ensure_identity<D: SqliteDb>(
-    db: &D,
-    keks: &(impl KekSource + Clone),
-    signer: &KeyhiveSigner,
-) -> Identifier {
-    let id = IndividualId::try_from(signer.verifying_key()).expect("a signing key is a valid key");
-    let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), id, keks.clone());
-    let reader = db.begin_read().await.expect("a read begins");
-    let held = store
-        .session(&reader)
-        .load_prekey_ops(id)
-        .await
-        .expect("the prekey operations load");
-    D::end_read(reader).await.expect("a read ends");
-    if held.is_empty() {
-        // generating writes nothing to the store it is given: it announces to its listener
-        // (here nobody), and `identity` is what the caller keeps
-        let fresh = Keyhive::<
-            Sendable,
-            _,
-            Ref,
-            Vec<u8>,
-            MemoryCiphertextStore<Ref, Vec<u8>>,
-            NoListener,
-            OsRng,
-            SqliteKeyline<ContentHeads<Ref>, D>,
-            SqliteKeyhiveStore<Ref, D>,
-        >::generate(
-            signer.clone(),
-            MemoryCiphertextStore::new(),
-            NoListener,
-            SqliteKeyline::new(db.clone()),
-            store.clone(),
-            OsRng,
-        )
-        .await
-        .expect("a keyhive generates");
-        assert_eq!(fresh.id(), id, "the keyhive is the signer's individual");
-        let identity = fresh.identity().await;
-        let tx = db.begin_write().await.expect("a write begins");
-        {
-            let session = store.session(&tx);
-            session
-                .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
-                .await
-                .expect("the key pairs are kept");
-            session
-                .append_prekey_ops(id, &identity.prekey_ops)
-                .await
-                .expect("the prekey operations are kept");
-            session
-                .register_individual()
-                .await
-                .expect("the identity is registered");
-        }
-        D::commit(tx).await.expect("the identity commits");
-    }
-    id.into()
-}
-
 /// A handle on one document, which keeps it running while held. Not `Clone`: ask the hive for
 /// another ([`BigHive::get_doc`]).
 ///
@@ -1008,6 +1213,8 @@ async fn ensure_identity<D: SqliteDb>(
 pub struct BigDocHandle<D: SqliteDb> {
     hive: Arc<BigHive<D>>,
     document_id: DocumentId,
+    /// The individual the handle is of: whose view of the document this is.
+    individual: IndividualId,
     doc: DocId,
     /// Demands the document from the Hub for as long as this handle lives.
     held: crate::hub::driver::Held<Output, Peer, Peer>,
@@ -1026,6 +1233,12 @@ impl<D: SqliteDb> Drop for BigDocHandle<D> {
 impl<D: SqliteDb> BigDocHandle<D> {
     pub fn document_id(&self) -> DocumentId {
         self.document_id
+    }
+
+    /// The individual whose view of the document this handle is: it reads what that individual
+    /// may and writes as it.
+    pub fn individual(&self) -> IndividualId {
+        self.individual
     }
 
     /// Read the live document, which only ever holds committed state, and is held while a local

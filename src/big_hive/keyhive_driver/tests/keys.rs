@@ -2,10 +2,12 @@
 //! same database standing in for the Document that commits.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use big_automata_sqlite::SqlitePartStore;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
@@ -48,14 +50,25 @@ pub(super) fn executor(world: &World<Database>) -> Exec {
     Executor::new(
         SedimentreeStore::new(world.db.clone(), CountLeadingZeroBytes, |_| None),
         SqliteKeyline::new(world.db.clone()),
-        keyhive_sqlite::SqliteKeyhiveStore::new(world.db.clone(), world.us, kek()),
+        {
+            let (db, us) = (world.db.clone(), world.us);
+            Arc::new(move |who| {
+                assert_eq!(who, us, "the world has one individual");
+                keyhive_sqlite::SqliteKeyhiveStore::new(db.clone(), us, kek())
+            })
+        },
         SqlitePartStore::clone(&world.parts),
     )
 }
 
 /// The plan that commits `change` of `doc`, carrying the rows the encryption made.
-pub(super) fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>> {
+pub(super) fn plan(
+    who: IndividualId,
+    doc: DocumentId,
+    change: &Prepared,
+) -> CommitPlan<Ref, ContentHeads<Ref>> {
     CommitPlan {
+        individual: who,
         docs: vec![DocCommit {
             doc: DOC,
             tree: SedimentreeId::new([9; 32]),
@@ -147,7 +160,10 @@ async fn a_removal_between_encrypt_and_commit_makes_the_executor_answer_stale() 
             })
             .await
             .unwrap();
-        let verdict = exec.execute(plan(scene.doc, &prepared)).await.unwrap();
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &prepared))
+            .await
+            .unwrap();
         assert_eq!(verdict, Verdict::Stale { doc: DOC });
         handle.settle(prepared.token, false);
 
@@ -157,7 +173,10 @@ async fn a_removal_between_encrypt_and_commit_makes_the_executor_answer_stale() 
             .await
             .unwrap();
         assert!(again.epoch > prepared.epoch);
-        let verdict = exec.execute(plan(scene.doc, &again)).await.unwrap();
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &again))
+            .await
+            .unwrap();
         assert!(matches!(verdict, Verdict::Committed(_)));
         handle.settle(again.token, true);
         // a locked operation starts only once every keyhive call has finished, so when it is
@@ -232,7 +251,10 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
                 .prepare_encrypt(DOC, vec![plain.clone()])
                 .await
                 .unwrap();
-            let verdict = exec.execute(plan(scene.doc, &prepared)).await.unwrap();
+            let verdict = exec
+                .execute(plan(world.us, scene.doc, &prepared))
+                .await
+                .unwrap();
             assert!(matches!(verdict, Verdict::Committed(_)));
             handle.settle(prepared.token, true);
             stored.push(sealed(plain, &prepared));
@@ -308,7 +330,7 @@ async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydra
             .prepare_encrypt(DOC, vec![Author::new().change("a")])
             .await
             .unwrap();
-        let mut commit = plan(scene.doc, &prepared);
+        let mut commit = plan(handle.us, scene.doc, &prepared);
         commit.keyhive.content_heads = vec![(scene.doc, vec![[1; 32]])];
         let verdict = exec.execute(commit).await.unwrap();
         assert!(matches!(verdict, Verdict::Committed(_)));

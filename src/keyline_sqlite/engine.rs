@@ -17,11 +17,11 @@ use sqlite_rs::Executor;
 use sqlite_rs::Sql;
 
 use crate::error::Error;
+use crate::planted::Checked;
 use crate::rows::NewRow;
+use crate::sqlite::queries;
 use crate::stratum2;
 use crate::stratum2::Refresh;
-use crate::planted::Checked;
-use crate::sqlite::queries;
 
 /// Bound variables per statement when staging the batch: well under SQLite's limit.
 const MAX_PARAMS: usize = 30_000;
@@ -63,7 +63,9 @@ pub async fn extend(tx: &impl Executor, batch: Vec<NewRow>) -> Result<Extension,
     while added > 0 {
         let previous = epoch;
         epoch += 1;
-        added = queries::reach_round(tx, epoch, previous).await?.rows_affected;
+        added = queries::reach_round(tx, epoch, previous)
+            .await?
+            .rows_affected;
         facts += added;
         extension.rounds += 1;
     }
