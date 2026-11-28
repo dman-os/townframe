@@ -454,6 +454,9 @@ impl Cluster {
         for index in 0..total {
             nodes.push(Node::open(index as u8 + 1).await);
         }
+        for (index, node) in nodes.iter().enumerate() {
+            println!("hive stress `{name}`: node {index} is {:?}", node.local_peer_id());
+        }
         for a in 0..total {
             for b in a + 1..total {
                 introduce(&nodes[a], &nodes[b]).await;
@@ -540,6 +543,7 @@ impl Cluster {
             .await;
         let ours = self.nodes[node].keyhive_events_for(self.id(node)).await;
         let mut owed = Vec::new();
+        let mut views = Vec::new();
         let mut links = Vec::new();
         for (&(a, b), _) in &self.links {
             let other = if a == node {
@@ -553,10 +557,18 @@ impl Cluster {
             if let Some(peer) = self.nodes.get(other) {
                 let theirs = peer.keyhive_events_for(self.id(node)).await;
                 owed.push((other, theirs.difference(&ours).count()));
+                // what each peer, which serves the document, makes of this node
+                let view = peer
+                    .agent_access_on(self.id(node), Identifier::from(id))
+                    .await;
+                let lacks = ours
+                    .difference(&peer.keyhive_events_for(self.id(node)).await)
+                    .count();
+                views.push((other, self.id(other), view, lacks));
             }
         }
         format!(
-            "node {node} d{doc}: tree {state:?}, own view {told:?}, linked to {links:?}, keyhive events its peers hold for it that it lacks {owed:?}, running documents {}",
+            "node {node} d{doc}: tree {state:?}, own view {told:?}, linked to {links:?}, keyhive events its peers hold for it that it lacks {owed:?}, peers' (node, identity, view of it, events it holds that they lack) {views:?}, running documents {}",
             self.nodes[node].running_documents()
         )
     }
