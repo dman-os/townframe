@@ -96,7 +96,12 @@
 //!
 //! A want's identity is the advertised tree's heads, so newer heads from the same peer are a new
 //! version: it cancels a pull that may have started before the heads existed, and the next pull
-//! gets them. A node that gets what it was told of publishes the same heads itself (the same
+//! gets them. Heads of another peer do not replace a want others advertised: heads are not a
+//! content identity (a peer that is behind, or one that was revoked and cannot serve us, has
+//! other heads than the one that holds everything), so the advert joins the want, whose heads
+//! are the union and whose providers are everyone who advertised. Replacing would leave the want
+//! with a provider that cannot serve, and the provider that can is never asked again. A want
+//! only the advertiser itself holds is replaced, so a writer's superseded heads do not pile up. A node that gets what it was told of publishes the same heads itself (the same
 //! tree has the same heads), which tells the peer nothing new: a replay of equal heads is a
 //! no-op pull, so two nodes that publish to each other settle.
 //!
