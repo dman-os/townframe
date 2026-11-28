@@ -90,8 +90,6 @@ use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
-use crate::keyhive_boundary::ServeRequest;
-use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 
 pub(super) mod ops;
@@ -842,32 +840,18 @@ where
         Ok(Decrypted::Plain(envelope.plaintext))
     }
 
-    /// Serve one read of a peer's keyhive round as `who` (see [`ops::serve`]), under the shared
-    /// lock.
-    pub(crate) async fn serve(
+    /// Run `read`, a read of `who`'s keyhive that changes none of it (a peer's round reading what
+    /// it serves, an ephemeral key), under the shared lock; `what` names it in the trace.
+    pub(crate) async fn read<T>(
         &self,
         who: IndividualId,
-        request: ServeRequest,
-    ) -> Result<Served, Fail> {
+        what: &'static str,
+        read: impl AsyncFnOnce(&Kh<D, S, R>) -> Result<T, Fail>,
+    ) -> Result<T, Fail> {
         let _call = self.shared();
-        self.note("serve");
+        self.note(what);
         let inst = self.inst(who).await?;
-        ops::serve(&inst.keyhive, request).await
-    }
-
-    /// The ephemeral key of `doc`'s epoch (`None`: the current one) in `who`'s view of it, which
-    /// is the key `who`'s instance can seal under: a read of keyhive that changes none of it,
-    /// under the shared lock.
-    pub(crate) async fn epoch_key(
-        &self,
-        who: IndividualId,
-        doc: DocumentId,
-        epoch: Option<Vec<u8>>,
-    ) -> Result<Option<Vec<u8>>, Fail> {
-        let _call = self.shared();
-        self.note("epoch_key");
-        let inst = self.inst(who).await?;
-        ops::epoch_key(&inst.keyhive, doc, epoch).await
+        read(&inst.keyhive).await
     }
 
     /// An event of `subject` the driver can be asked about, as a locked operation that commits

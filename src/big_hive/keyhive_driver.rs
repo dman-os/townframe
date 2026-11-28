@@ -1012,10 +1012,18 @@ where
         Call::Decrypt { who, doc, payload } => {
             Answer::Decrypt(hive.decrypt(who, doc, payload).await)
         }
-        Call::EpochKey { who, doc, epoch } => {
-            Answer::EpochKey(hive.epoch_key(who, doc, epoch).await)
-        }
-        Call::Serve { who, request } => Answer::Serve(hive.serve(who, request).await),
+        Call::EpochKey { who, doc, epoch } => Answer::EpochKey(
+            hive.read(who, "epoch_key", async |keyhive| {
+                hive::ops::epoch_key(keyhive, doc, epoch).await
+            })
+            .await,
+        ),
+        Call::Serve { who, request } => Answer::Serve(
+            hive.read(who, "serve", async |keyhive| {
+                hive::ops::serve(keyhive, request).await
+            })
+            .await,
+        ),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Prekeys(who) => Answer::Prekeys(hive.prekeys(who).await),
         Call::Begin(who) => Answer::Begin(hive.begin(who).await),
