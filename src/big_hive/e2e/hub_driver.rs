@@ -1,6 +1,7 @@
 //! The Hub driver, end to end: the real Hub machine, driven by its real driver, starting real
 //! Document drivers and a real Write coordinator over the real SQLite stores, with the Keyhive
-//! boundary faked ([`FakeCipher`], and a [`TestCatalog`] that says what is readable) and the
+//! boundary real ([`HubWorld::real`]) or, for a fault real keyhive cannot produce, the
+//! [`FakeCipher`] (with a [`TestCatalog`] that says what is readable) and the
 //! network edges ([`FakeNetwork`], [`FakeRounds`]) answered by fakes.
 //!
 //! [`HubWorld`] is to the Hub driver what [`World`] is to the Document driver. It reuses the
@@ -16,7 +17,6 @@ use futures::future::LocalBoxFuture;
 use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::id::SedimentreeId;
 
-use super::fragments::remote_put;
 use super::*;
 use crate::document::Work;
 use crate::hub::driver::Catalog;
@@ -230,7 +230,7 @@ async fn enroll(rig: &Rig<Database>, doc: u8) {
 
 /// One hive with its Hub driver, over a database that outlives a restart. The cipher is the fake
 /// one, unless a test brings its own ([`HubWorld::with`]).
-pub(crate) struct HubWorld<C = FakeCipher, K = TestCatalog> {
+pub(crate) struct HubWorld<C = Watched<FakeCipher>, K = TestCatalog> {
     pub(super) db: Database,
     pub(super) rig: Arc<Rig<Database>>,
     pub(crate) backend: Arc<Faulty>,
@@ -243,6 +243,16 @@ pub(crate) struct HubWorld<C = FakeCipher, K = TestCatalog> {
     config: Config,
     loops: Vec<JoinHandle<()>>,
     faults: mpsc::Receiver<Fault>,
+    /// The real keyhive under the hive, when the test runs on it, and the task forwarding what
+    /// its driver tells the hub to the Hub driver (the composition's one forwarding task).
+    keyhive: Option<RealKeyhive>,
+}
+
+/// What a hive on the real keyhive holds besides its loops.
+struct RealKeyhive {
+    keyhive: super::real::Keyhive,
+    stop_pump: tokio::sync::oneshot::Sender<()>,
+    pump: JoinHandle<async_channel::Receiver<crate::keyhive_driver::Notice>>,
 }
 
 impl HubWorld {
@@ -256,7 +266,7 @@ impl HubWorld {
 
     /// A hive over `db`, as it is after a restart if `db` has run a hive before.
     async fn on(db: Database, rig: Arc<Rig<Database>>, config: Config) -> Self {
-        let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
+        let cipher = Arc::new(Watched::new(FakeCipher::new(Arc::clone(&rig))));
         Self::with(
             db,
             rig,
@@ -280,6 +290,58 @@ impl HubWorld {
         let (db, rig, config) = (self.db.clone(), Arc::clone(&self.rig), self.config.clone());
         self.finish().await;
         Self::on(db, rig, config).await
+    }
+}
+
+impl HubWorld<Watched<crate::keyhive_driver::tests::world::Mine>> {
+    /// A hive on the real keyhive, whose node has founded the documents `docs` and is told by the
+    /// keyhive driver when an epoch moves, as the composition does.
+    pub(crate) async fn real(config: Config, docs: &[u8]) -> Self {
+        let (mut keyhive, rig, cipher, directory) = super::real::Keyhive::start(docs).await;
+        let mut world = Self::with(
+            keyhive.world.db.clone(),
+            rig,
+            config,
+            cipher,
+            Arc::new(TestCatalog::default()),
+            directory,
+        )
+        .await;
+        let (stop_pump, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let notices = keyhive.notices.take().expect("nobody took the notices yet");
+        let pump = tokio::task::spawn_local({
+            let hub = world.hub.clone();
+            async move {
+                loop {
+                    tokio::select! {
+                        notice = notices.recv() => match notice.expect("the keyhive driver outlives the pump") {
+                            Notice::EpochMoved { docs } => hub.epoch_moved(docs),
+                            Notice::Notify { .. } => unreachable!("no session is open"),
+                        },
+                        _ = &mut stopped => break notices,
+                    }
+                }
+            }
+        });
+        world.keyhive = Some(RealKeyhive {
+            keyhive,
+            stop_pump,
+            pump,
+        });
+        world
+    }
+
+    /// [`HubWorld::finish`] for a hive on the real keyhive. Shutdown runs the other way round from
+    /// construction: the pump first, then the Hub, then the keyhive driver.
+    pub(crate) async fn finish(mut self) {
+        let real = self.keyhive.take().expect("a hive on the real keyhive");
+        real.stop_pump.send(()).unwrap();
+        let mut real_keyhive = real.keyhive;
+        real_keyhive.notices = Some(real.pump.await.unwrap());
+        let cipher = self.finish_loops().await;
+        cipher.assert_settled();
+        drop(cipher);
+        real_keyhive.finish().await;
     }
 }
 
@@ -338,6 +400,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
                 tokio::task::spawn_local(hub_loop),
             ],
             faults,
+            keyhive: None,
         }
     }
 
@@ -412,6 +475,23 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
     }
 }
 
+/// A remote peer's change arrives in document `doc`'s tree: one `key = val` put on a fresh
+/// document, encrypted by the hive's cipher and stored as a commit of its own.
+async fn remote_put<C: Cipher + 'static>(
+    world: &HubWorld<C>,
+    doc: u8,
+    key: &'static str,
+    val: &'static str,
+) {
+    commit_remote(
+        &world.backend,
+        &*world.cipher,
+        DocId::from(doc),
+        &made_change(key, val),
+    )
+    .await;
+}
+
 fn quick_ttl() -> Config {
     let mut config = Config::default();
     config.document.machine.idle_ttl = Duration::from_millis(30);
@@ -422,7 +502,7 @@ fn quick_ttl() -> Config {
 fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running_reads_it_on_start()
 {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0, 1]).await;
         world.enroll(0).await;
         world.enroll(1).await;
         // document 1 cannot be read, so the feed does not catch it up: nothing starts it
@@ -434,8 +514,8 @@ fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running
         // no read first: the document may still be hydrating when the change arrives, and law 9
         // tells every handle each move of the heads, hydration included
         let mut notified = running.subscribe();
-        remote_put(&world.rig, 0, "remote", "a").await;
-        remote_put(&world.rig, 1, "remote", "b").await;
+        remote_put(&world, 0, "remote", "a").await;
+        remote_put(&world, 1, "remote", "b").await;
 
         // the change feed told the running document, which applied it
         notified.recv().await.unwrap();
@@ -483,11 +563,11 @@ fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running
 #[test]
 fn law_9_an_inline_read_of_the_loop_does_not_starve_a_call_that_holds_the_turn() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0]).await;
         world.enroll(0).await;
         let (turn, gate) = world.backend.one_turn();
         // the change reaches the feed, whose read takes the turn and holds it until the gate opens
-        remote_put(&world.rig, 0, "k", "v").await;
+        remote_put(&world, 0, "k", "v").await;
         world.until(async || turn.is_held()).await;
         // the demand starts the document while the pooled read holds the turn, and the gate
         // opens a moment after the demand is made
@@ -507,10 +587,10 @@ fn law_9_an_inline_read_of_the_loop_does_not_starve_a_call_that_holds_the_turn()
 #[test]
 fn the_cursor_is_saved_only_past_settled_rows() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0]).await;
         world.enroll(0).await;
         let release = world.backend.hold_next_read();
-        remote_put(&world.rig, 0, "k", "v").await;
+        remote_put(&world, 0, "k", "v").await;
         let rev = world.tree_rev_of(0).await;
 
         // the row is in and the document is catching up, its hydration held: the cursor waits
@@ -537,6 +617,8 @@ fn the_cursor_is_saved_only_past_settled_rows() {
 }
 
 #[test]
+// Fake cipher: needs a document whose content has no key until a chosen moment (`withheld`), and
+// a restart over the same database with the fake's keys arriving.
 fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_document() {
     local(async {
         let world = HubWorld::new(Config::default()).await;
@@ -544,8 +626,8 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
         world.enroll(3).await;
         // document 2's content has no key yet: it parks, which settles its mark
         world.cipher.withheld.lock().unwrap().insert(2);
-        remote_put(&world.rig, 2, "k", "two").await;
-        remote_put(&world.rig, 3, "k", "three").await;
+        remote_put(&world, 2, "k", "two").await;
+        remote_put(&world, 3, "k", "three").await;
         let (rev_two, rev_three) = (world.tree_rev_of(2).await, world.tree_rev_of(3).await);
         world.cursor_at(rev_three).await;
         assert_eq!(world.frontier_rev(3).await, Some(rev_three));
@@ -578,7 +660,7 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
         );
 
         // and the feed is live after the cursor
-        remote_put(&world.rig, 3, "k2", "later").await;
+        remote_put(&world, 3, "k2", "later").await;
         let rev_later = world.tree_rev_of(3).await;
         world
             .until(async || world.frontier_rev(3).await == Some(rev_later))
@@ -592,7 +674,7 @@ fn a_restart_resumes_after_the_cursor_and_the_startup_query_catches_up_a_parked_
 fn demand_keeps_a_document_running_until_it_is_idle_past_its_ttl_and_a_later_demand_starts_a_new_generation()
  {
     local(async {
-        let world = HubWorld::new(quick_ttl()).await;
+        let world = HubWorld::real(quick_ttl(), &[0]).await;
         world.enroll(0).await;
 
         let held = world.hub.open(0).await.unwrap();
@@ -623,7 +705,7 @@ fn demand_keeps_a_document_running_until_it_is_idle_past_its_ttl_and_a_later_dem
 #[test]
 fn a_plan_across_two_documents_lands_through_the_router() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0, 1]).await;
         world.enroll(0).await;
         world.enroll(1).await;
 
@@ -657,7 +739,7 @@ fn a_plan_across_two_documents_lands_through_the_router() {
 #[test]
 fn drain_stops_every_document_and_answers_once_nothing_is_in_flight() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0, 1]).await;
         world.enroll(0).await;
         world.enroll(1).await;
         let (zero, one) = (
@@ -689,15 +771,16 @@ fn catch_up_is_bounded_by_the_config() {
     local(async {
         let mut config = Config::default();
         config.hub.catch_up = 2;
-        let world = HubWorld::new(config).await;
         const DOCS: u8 = 6;
+        let docs: Vec<u8> = (0..DOCS).collect();
+        let world = HubWorld::real(config, &docs).await;
         for doc in 0..DOCS {
             world.enroll(doc).await;
         }
         // reads take long enough for the catch-ups that are allowed to overlap
         world.backend.dawdle(Duration::from_millis(20));
         for doc in 0..DOCS {
-            remote_put(&world.rig, doc, "k", "v").await;
+            remote_put(&world, doc, "k", "v").await;
         }
         for doc in 0..DOCS {
             let rev = world.tree_rev_of(doc).await;
@@ -714,7 +797,7 @@ fn catch_up_is_bounded_by_the_config() {
 #[test]
 fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[0]).await;
         world.enroll(0).await;
 
         assert!(
@@ -751,7 +834,7 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
 #[test]
 fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_does_not() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[]).await;
 
         world.hub.keyhive_changed(1, 7);
         world.hub.peering(Peering::Connected {
@@ -795,7 +878,7 @@ impl KeyhiveNotifyClient for DirectClient<'_> {
 #[test]
 fn a_notify_notice_forwarded_as_a_hint_starts_a_round_on_the_receiving_hub() {
     local(async {
-        let world = HubWorld::new(Config::default()).await;
+        let world = HubWorld::real(Config::default(), &[]).await;
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
@@ -839,11 +922,13 @@ impl Spawn<Sendable> for TokioSpawn {
 
 /// The Hub, the coordinator and every Document run as `tokio::spawn`ed tasks on a multi-thread
 /// runtime, so the loops are `Send` and documents really do run in parallel.
+// Fake cipher: the real keyhive fixture's driver loop runs on the test's local set, and this
+// test is about the hive's own loops being `Send` on a multi-thread runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
     let db = fresh_db().await;
     let rig = Arc::new(Rig::on(db.clone()).await);
-    let cipher = Arc::new(FakeCipher::new(Arc::clone(&rig)));
+    let cipher = Arc::new(Watched::new(FakeCipher::new(Arc::clone(&rig))));
     let (backend, mut faults) = Faulty::over(&db, &rig, TestDirectory::default());
     let (routes, _) = watch::channel(BTreeSet::new());
     let documents = TokioSpawn::default();

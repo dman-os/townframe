@@ -1,5 +1,9 @@
 //! Remote trees: fragments, which hydrate through automerge bundles the way `big_repo` stored
 //! them, and items that open to something that is not what their kind says.
+//!
+//! These stay on the fake cipher: the trees are staged by hand (fragments signed by chosen
+//! authors, blobs that open to garbage or to the wrong kind of plaintext), which real keyhive
+//! cannot be made to produce on demand.
 
 use std::collections::BTreeSet;
 
@@ -375,21 +379,6 @@ fn loose_commits_whose_parents_arrive_in_a_later_round_are_applied_without_a_res
         assert_eq!(one, "0");
         assert_eq!(two, total.to_string());
     });
-}
-
-/// A remote peer's change arrives in document `doc`'s tree: one `key = val` put on a fresh
-/// document, stored as a commit of its own.
-pub(super) async fn remote_put(rig: &Rig<Database>, doc: u8, key: &'static str, val: &'static str) {
-    let change = made_change(key, val);
-    let parents = change.deps().iter().copied().map(commit_id).collect();
-    let commit = sealed_commit(
-        tree(doc),
-        commit_id(change.hash()),
-        parents,
-        change.raw_bytes(),
-    )
-    .await;
-    arrive(rig, doc, vec![commit], vec![]).await;
 }
 
 /// Every change of `source` as a loose commit signed by the fixture writer, as a peer holds the
