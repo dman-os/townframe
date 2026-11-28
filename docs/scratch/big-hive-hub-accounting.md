@@ -1,7 +1,8 @@
 # big_hive: old Hub against new Hub, a full accounting
 
 Status: Design input (phase 1, read only). Nothing was built or run. Everything here was read from the code at `620ef81e` (worktree `~/scratch/wt-doc-sync`, branch `stack/automata-83-doc-sync-waiters`); line numbers are of that tree. A `~` before a number means the range is approximate.
-Owner: lane 83 (doc-sync waiters).
+Owner: lane 83 (doc-sync waiters), continued by lane 85.
+Updated: 2026-11-28 (lane 85 phase 0: A4, E17 and E18 re-shaped or closed)
 Scope: every state machine and machination of `src/big_repo/runtime2/hub.rs` (4,271 lines), its helpers (`handle.rs`, `lease.rs`, `tasks.rs`, `messages.rs`, `native.rs` where it feeds the hub) and the workers it drives (`doc_worker.rs`, the group-part, causal-checkpoint, frontier, prekey and dispatcher workers), set against big_hive's Hub (`src/big_hive/hub.rs`, `hub/`), the Document machine, `big_automata` sessions, interest and outbox, and the facade.
 Companion: `big-hive-sync-waiters.md` (the waiter design this accounting motivates).
 
