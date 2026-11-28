@@ -71,6 +71,12 @@ where
     async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
         let session = (self.sessions)(peer)
             .ok_or_else(|| eyre::eyre!("no subduction session to the peer {peer}"))?;
+        // A session whose connection is not (yet) up is a network failure to retry, not the
+        // peer's answer: subduction would call it "not served", which a caller takes as final.
+        eyre::ensure!(
+            self.node.get_connection(&session).await.is_some(),
+            "no connection to {session} yet"
+        );
         // No subscription: a want is a one-shot catch-up, and a live subscription is the
         // hub's decision about a session, not a fetch's.
         let (succeeded, _stats, errors) = self

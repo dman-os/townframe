@@ -655,10 +655,80 @@ async fn a_pull_our_own_keyline_withholds_is_retried_not_dropped() {
     assert!(b.heads(1).await.is_empty());
 
     // B's Keyline catches up: the retry is served
-    b.withheld.store(false, Ordering::SeqCst);
+    // (the grant first: the flag stands for the Keyline, which is asked before each pull)
     b.grant(1, 1, POWER).await;
+    b.withheld.store(false, Ordering::SeqCst);
     b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
         .await;
+}
+
+/// A pull that fails to be served is classified by what OUR Keyline said **before** the pull. It
+/// was classified after, and a grant that landed during the pull made our own withholding look
+/// like the provider's refusal: the want was dropped for good, with nothing to bring it back
+/// (the "never read" failures of the first run of this change). Pinned with a pull that
+/// delivers the grant while it runs and is then not served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_refusal() {
+    use big_automata::durable_outbox::Fetched;
+    use big_automata::durable_outbox::Job;
+    use big_automata::durable_outbox::OutboxBackend;
+
+    /// Not served, after taking the flag down: our Keyline caught up while the pull ran.
+    struct GrantDuring(Arc<std::sync::atomic::AtomicBool>);
+    impl Pull for GrantDuring {
+        async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
+            self.0.store(false, Ordering::SeqCst);
+            Err(NotServed {
+                session: session_of(peer).unwrap(),
+                tree,
+            }
+            .into())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let b = Hive::open(dir.path().join("b.sqlite"), 2).await;
+    let withheld = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let sync = HiveSync::open(
+        b.parts.clone(),
+        GrantDuring(Arc::clone(&withheld)),
+        Docs(DOCS.to_vec(), Arc::clone(&withheld)),
+        None,
+        Arc::new(|| 0),
+        "/pin",
+    )
+    .await
+    .unwrap();
+    let job = Job {
+        obj: doc_obj(1),
+        version: 1,
+        identity: big_automata::ByteKey::new(b"x"),
+        provider: PeerKey::new(&[1; 32]),
+    };
+    assert!(
+        sync.fetch(&job).await.is_err(),
+        "our Keyline was behind when the pull began: a retry, not the provider's answer"
+    );
+    // asked again, with the Keyline already up to date, the same answer is the provider's
+    assert!(matches!(sync.fetch(&job).await, Ok(Fetched::Refused)));
+}
+
+/// A session whose connection is not up yet is a network failure to retry, not "not served":
+/// subduction answers both `false`, and the caller takes "not served" as the provider's final
+/// answer (the "never read" failures of restarts, where the part replay is up before the
+/// connection is).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_with_no_connection_yet_is_a_failure_to_retry_not_a_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Hive::open(dir.path().join("a.sqlite"), 1).await;
+    let c = Hive::open(dir.path().join("c.sqlite"), 3).await;
+    c.grant(1, 1, POWER).await;
+    // C never dialed A
+    let error = c.pull(&a, 1).await.unwrap_err();
+    assert!(
+        error.downcast_ref::<NotServed>().is_none(),
+        "no connection is not a refusal: {error:?}"
+    );
 }
 
 /// Law 16, as the hive meets it: a provider that does not serve the pull (here A's Keyline
