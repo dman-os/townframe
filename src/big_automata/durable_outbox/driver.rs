@@ -246,6 +246,11 @@ where
         pruned_at: &mut Rev,
         calls: &mut Pool<Call>,
     ) -> Vec<Done> {
+        tracing::debug!(
+            rows = page.entries.len(),
+            through = page.through,
+            "INSTR outbox page"
+        );
         self.machine.rows(page.entries.drain(..).map(|entry| {
             (
                 ObjKey::new(&entry.key),
@@ -290,6 +295,7 @@ where
         let now = (self.clock)();
         match done {
             Done::Fetch(call, ended) => {
+                tracing::debug!(%call, ?ended, "INSTR outbox fetch ended");
                 self.aborts.finish(&call);
                 self.machine.fetch_ended(now, call, ended);
             }
@@ -309,8 +315,12 @@ where
         let mut issued = vec![];
         for cmd in cmds {
             match cmd {
-                Command::Cancel { call } => self.aborts.cancel(&call),
+                Command::Cancel { call } => {
+                    tracing::debug!(%call, "INSTR outbox cancel");
+                    self.aborts.cancel(&call);
+                }
                 Command::Fetch { call, job } => {
+                    tracing::debug!(%call, obj = %job.obj, version = ?job.version, provider = %job.provider, "INSTR outbox fetch issued");
                     let backend = Arc::clone(&self.backend);
                     let fetch = self.aborts.track(
                         call,
