@@ -512,3 +512,33 @@ fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_i
         assert!(held(&[C3]).await);
     });
 }
+
+/// A fragment that covers nothing is stored, but the tree the node is handed (to summarize, to
+/// diff against a peer's, to take the heads of) does not list it: in a summary it would claim the
+/// range under it, the peer's diff would skip the commits there, and a reader that holds the
+/// fragment without the commits under it would never be sent them.
+#[test]
+fn law_1_the_tree_the_node_is_handed_lists_no_fragment_that_covers_nothing() {
+    block_on(async {
+        let db = fresh_db().await;
+        let store = keyed(&db);
+        grant(&db, WRITER, Power::Edit).await;
+        chain(&store).await;
+        fragment(&store, OTHER, D4, &[6], 0).await;
+        assert_eq!(
+            rows(&store, &db).await.1,
+            vec![(pooled(D4), false)],
+            "stored, as a row"
+        );
+        // the tree the save warmed, and the tree a store that opens the rows afresh reads
+        for reader in [store.clone(), keyed(&db)] {
+            let tree = reader
+                .tree(tree_id(TREE))
+                .await
+                .unwrap()
+                .expect("the tree exists");
+            assert_eq!(tree.tree().fragments().count(), 0, "no fragment listed");
+            assert!(!tree.tree().heads_assuming_minimal().contains(&pooled(D4)));
+        }
+    });
+}
