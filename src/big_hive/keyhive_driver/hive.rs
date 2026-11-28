@@ -698,7 +698,17 @@ where
             .await
         {
             Ok(opened) => opened,
-            Err(DecryptError::KeyNotFound) => return Ok(Decrypted::NoKey),
+            Err(DecryptError::KeyNotFound) => {
+                let epoch = self.epoch(doc).await?;
+                tracing::info!(
+                    doc = ?doc,
+                    content_ref = ?encrypted.content_ref,
+                    secret_origin = ?encrypted.group_secret_origin_hash,
+                    epoch = ?epoch,
+                    "INSTR decrypt found no key"
+                );
+                return Ok(Decrypted::NoKey);
+            }
             Err(DecryptError::Store(message) | DecryptError::KeylineStorage(message)) => {
                 return Err(Fail::Store(message.into()));
             }
@@ -995,6 +1005,15 @@ where
             [&epochs_before, &epochs_after],
             [&standing_before, &standing_after],
         );
+        if !cgka_docs.is_empty() || !moved.is_empty() {
+            tracing::info!(
+                ?cgka_docs,
+                ?epochs_before,
+                ?epochs_after,
+                ?moved,
+                "INSTR keyhive run moved documents"
+            );
+        }
         Ok(Ran {
             report: Report {
                 hydrated,
