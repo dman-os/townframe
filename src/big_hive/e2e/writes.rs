@@ -19,40 +19,14 @@ fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
 
 /// A change another node made on a document of its own, encrypted and committed to this hive's
 /// tree for `doc` the way a remote commit arrives. Answers the tree's revision after it.
-async fn remote_commit(world: &World, doc: u8, change: &Change) -> Rev {
-    let doc = DocId::from(doc);
-    let Outcome::Done((encrypted, extras)) = translate::encrypt(
-        &*world.cipher,
-        doc,
-        vec![Draft {
-            bytes: change.raw_bytes().to_vec(),
-            fragment: None,
-        }],
-    )
-    .await
-    else {
-        panic!("the fake cipher encrypts");
-    };
-    let verdict = world
-        .backend
-        .commit(vec![Write {
-            doc,
-            changes: Some((encrypted.clone(), extras)),
-            frontier: None,
-            if_epoch: Some(encrypted.epoch),
-        }])
-        .await
-        .expect("the backend runs it");
-    world.cipher.settle(encrypted.token, true);
-    committed(verdict)
-        .tree_rev
-        .expect("a new commit moved the tree")
+async fn remote_commit<C: Cipher + 'static>(world: &World<C>, doc: u8, change: &Change) -> Rev {
+    commit_remote(&world.backend, &*world.cipher, DocId::from(doc), change).await
 }
 
 #[test]
 fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
 
@@ -62,8 +36,8 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .expect("the write commits");
         assert_eq!(out.as_deref(), Some("v"));
 
-        // one commit, signed by the node, whose blob is the encryption of the change and whose id
-        // is the change's hash
+        // one commit, signed by the node, whose id is the change's hash (which its frontier
+        // names)
         let commits = world.commits(0).await;
         assert_eq!(commits.len(), 1);
         let commit = &commits[0];
@@ -76,13 +50,13 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             commit.payload().parents().is_empty(),
             "the first commit has no parents"
         );
-        let change = Change::from_bytes(FakeCipher::unmask(commit.blob().as_slice()))
-            .expect("the blob holds a change");
-        assert_eq!(commit.payload().head(), CommitId::new(change.hash().0));
 
         // its frontier is published at the tree's revision, in the frontier scope of the group
         let (heads, rev, parts) = world.frontier(0).await.expect("the frontier is published");
-        assert_eq!(heads, vec![change.hash()]);
+        assert_eq!(
+            heads,
+            vec![automerge::ChangeHash(*commit.payload().head().as_bytes())]
+        );
         assert_eq!(rev, world.tree_rev(0).await);
         assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
 
@@ -125,7 +99,7 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
 #[test]
 fn a_second_write_names_the_first_as_its_parent() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
         doc.write(handle, put("a", "1")).await.unwrap();
@@ -165,7 +139,7 @@ fn a_second_write_names_the_first_as_its_parent() {
 #[test]
 fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
         doc.write(handle, put("local", "1")).await.unwrap();
@@ -201,6 +175,8 @@ fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
 }
 
 #[test]
+// Fake cipher: needs a remote commit whose key has not arrived (`withheld_commits`), which real
+// keyhive cannot hold back on demand.
 fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
     local(async {
         let mut world = World::new().await;
@@ -289,7 +265,7 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
 #[test]
 fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
         assert_eq!(value(doc.read(handle, get("k")).await), None);
@@ -308,7 +284,17 @@ fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
         // the live document held the change; it was thrown away and read again from storage
         assert_eq!(value(doc.read(handle, get("k")).await), None);
         assert_eq!(world.backend.reads.load(Ordering::SeqCst), 2);
-        assert_eq!(world.cipher.settled.lock().unwrap().clone(), [(1, false)]);
+        assert_eq!(
+            world
+                .cipher
+                .settled
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, applied)| *applied)
+                .collect::<Vec<_>>(),
+            [false]
+        );
 
         // and the document works afterwards
         doc.write(handle, put("k", "v2")).await.unwrap();
@@ -327,7 +313,7 @@ fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
 #[test]
 fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
 
@@ -367,6 +353,8 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
 }
 
 #[test]
+// Fake cipher: needs a membership change that lands between an encryption and its commit, at a
+// chosen moment (`bump_epoch_after_next_encryption`).
 fn a_stale_epoch_encrypts_again_and_commits_once() {
     local(async {
         let mut world = World::new().await;
@@ -417,7 +405,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
     use crate::executor::suite::extra_part;
 
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         // starting the document puts its object in the group
         let doc = world.start(0).await;
         drop(doc);
@@ -435,11 +423,11 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         )
         .await
         else {
-            panic!("the fake cipher encrypts");
+            panic!("the cipher encrypts");
         };
         let translator = Translator::<future_form::Local, _, _>::new(
             std::sync::Arc::new(|_| MemorySigner::from_bytes(&SIGNER_SEED)),
-            TestDirectory::default(),
+            world.directory(),
         );
         let (docs, keyhive) = translator
             .plan(vec![Write {
@@ -488,7 +476,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
 #[test]
 fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let chain = author_chain(&["a", "b", "c"]);
         doc.ingest(chain.clone())
