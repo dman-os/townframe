@@ -32,6 +32,7 @@ mod plans;
 mod rounds;
 mod test2;
 mod write_api;
+mod write_equiv;
 mod writes;
 
 use std::collections::BTreeMap;

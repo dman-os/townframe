@@ -111,6 +111,36 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
     );
 }
 
+/// A grant that arrives before the hive knows the document (its tree is not here, so nothing has
+/// named it to the driver) still gives the grantee its group-part membership, so that the part
+/// store serves the document the moment its tree shows up. The membership is mirrored for every
+/// subject an operation concerns, named or not (`Hive::affected`); only the epoch notice needs the
+/// name.
+#[tokio::test]
+async fn a_grant_that_lands_before_the_document_is_named_still_writes_its_group_part_rows() {
+    let world = World::on(fresh_db().await).await;
+    let Scene { doc, events, .. } = world.founded().await;
+    let object = (partitions().object)(doc);
+    driven(&world, quick(), async |handle, _| {
+        // the founder's events make us an admin of a document nobody has named to the driver
+        handle.ingest(SOURCE, &events).await.unwrap();
+    })
+    .await;
+    let state = world
+        .parts
+        .obj_states(&[object])
+        .await
+        .unwrap()
+        .remove(0)
+        .expect("the grant wrote the document object's part membership, though it was never named");
+    assert!(
+        state
+            .parts
+            .contains(&(partitions().part)(world.identifier())),
+        "we are a reader of the document, so the object is in our part"
+    );
+}
+
 #[tokio::test]
 async fn a_refused_membership_change_leaves_nothing_and_the_instance_reopens() {
     let world = World::on(fresh_db().await).await;
