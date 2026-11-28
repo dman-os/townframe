@@ -58,23 +58,31 @@ history. The file stays in the tree as the record of how the design was reached.
   an author of our access control, and would make revocation a race against old echoes.
 - Consequence: a notification can arrive before our source has made the object a member.
 
-### 3. Held wants: a notification that outruns membership is parked, not dropped
+### 3. A notification that outruns membership is a want at once
 
-- A notification for an object we are not yet a member of is **held** in a table of its own,
-  capped per peer (oldest first), expiring after a TTL, and **released by part** when a membership
-  is added to a part the notification named, in the membership's own transaction. The released
-  want is recorded into the durable outbox (decision 8), which fetches the content.
-- **Why not drop it:** the object would sit in the part with no fetch until a later replay of the
-  same row. **Why a separate table, not a "held" flag on a want:** the outbox machine follows the
-  wants table and fetches every live row it finds; a held want in that table would need the machine
-  to learn a second state. A second table keeps one row type and one record law.
+**Revised 2026-11-28: was "held wants" (a notification for a non-member object parked in a table
+of its own, capped per peer, expiring after a TTL, released by part in the membership's
+transaction); now every notification is a want and nothing is held.** A peer replays a part to us
+only when its own Keyline says we may read it, and the pull is authorized by that same Keyline, so
+waiting for our own membership source bought no safety and cost a table, a cap, a TTL and a release
+hook (`a06638b5`, `e229d2c0`; `HeldTable` and `durable_outbox/held.rs` are gone).
+
+- A notification for an object we are not yet a member of is recorded and fetched like any
+  other. Membership is not asked. The source's later addition changes the membership and nothing
+  else (backend law 9, `src/big_automata/driver/backend_laws.rs`). What lands for an object we
+  turn out never to read is a disk cost; no Document starts on an unreadable one.
+- **Why not hold it** (the original design): a want dropped by the cap or TTL stranded the object
+  until the peer changed it, because cursor replay does not re-send a row it already sent (the
+  first review note below, kept as history). Removing the state removes the loss.
+- **A refusal is final for its provider, where the backend says so.** In the durable outbox a
+  provider that does not serve a pull is dropped from the want at the version fetched, with no
+  retry and no backoff (`Fetched::Refused`, outbox law 16). The hive does not use that path (see
+  decision 8): its refusals fail the fetch and are retried.
 - **Why not a durable interest table** (proposed 2026-11-26, retracted the same hour): "held" was
   being asked to serve two things, a peer's advert we cannot act on yet and *our own* interest in an
   object nobody has advertised. The first is bounded, droppable and re-derivable from the peer's next
   replay; the second is not a want at all, and is served by an object route that stays open and
   retries on the server's `Refused` (see ADR 066).
-- **A drop is a drop.** A held want dropped by the cap or TTL is not remembered anywhere. It is
-  the peer's next replay of the object that brings it back.
 
 ### 4. Authorization is per part, judged at page time against current access
 
@@ -120,7 +128,7 @@ history. The file stays in the tree as the record of how the design was reached.
   could otherwise page a bucket without end.
 - Overlap between parts is handled per view: an object in five parts costs one payload on the wire.
 
-### 8. A backend fetches on its own time: `record` then `fetch`, with a durable outbox
+### 8. A backend fetches on its own time: `record` then `fetch`
 
 - The embedder's `SyncBackend` answers a job in two steps. `record(job)` is short and
   cancel-safe and returns `Done` or `Fetch`; `fetch(job)` may be long, is cancel-safe and
@@ -128,10 +136,24 @@ history. The file stays in the tree as the record of how the design was reached.
 - **Why:** backends had chosen inconsistently between downloading inline (daybook blobs, which
   blocked removals for the whole download) and recording then fetching later (big_blobs), with
   nothing in the contract saying which. Stateless across sessions apart from the applied cursor.
-- **The durable outbox** serves backends that answer `Done` and fetch later. A want is a row in
-  an okv table written **in the same transaction as the admission**: a crash after commit keeps
-  the want, a crash before keeps neither. Keyed by object: a newer want overwrites (supersession in
-  the store), withdrawal and landing are tombstones. One fetch per object at a time and the
+- **Who fetches.** The driver calls `fetch` when `record` answers `Fetch`, up to `fetch_cap` at
+  once, and **the replay cursor passes an item only after its fetch returned `Ok`**. A failure holds
+  the cursor and arms the backoff; a restart resumes from the cursor.
+- **The hive uses exactly that, with no durable outbox.** Revised 2026-11-28: was "the hive records
+  a durable want and an outbox fetches it", now the hive's `record` answers `Settle::Fetch` and the
+  driver's `fetch` is the subduction `sync_with_peer` pull, because the outbox earns its keep only
+  when a system must wait on several signals before it can fetch, and the hive waits on none
+  (`0d97dfb9`; old code followed: `big_repo/backend.rs` `sync_obj`, which big_sync rescheduled with
+  backoff on failure). A pull the provider did not serve is classified by kind: a local-policy
+  refusal (our own Keyline had not yet heard of the standing our policy asks of both ends) and a
+  remote `NotFound` fail and are retried, failure first; a remote `Unauthorized` runs a keyhive
+  reconcile with the provider and then asks our Keyline for our standing, and only a revoked answer
+  settles (`3083ce01`, `6940cb84`). A race against keyhive membership is a retry, never a drop.
+- **The durable outbox stays in `big_automata`** for backends that answer `Done` and fetch later
+  because they wait on N signals (`big_blobs` is the first user). A want is a row in an okv table
+  written **in the same transaction as the admission**: a crash after commit keeps the want, a
+  crash before keeps neither. Keyed by object: a newer want overwrites (supersession in the
+  store), withdrawal and landing are tombstones. One fetch per object at a time and the
   superseding want waits for the running fetch's terminal event ("stopped before replaced": this fixed
   a zombie race in `KeyedScheduler::replace` for all of its users). Landing deletes the want only
   if its version is the one fetched, in the transaction that makes the content durable. Priority
@@ -168,10 +190,11 @@ history. The file stays in the tree as the record of how the design was reached.
 - An embedder supplies a membership source and a backend and gets convergent, restart-safe,
   relay-safe replication of many objects with per-peer visibility. A relay can hold and forward a
   part it cannot read.
-- Membership correctness is entirely the embedder's: big_automata will fetch whatever a member
-  object's advert says. A buggy membership source is a data-exposure bug, not a sync bug.
-- Held wants and the outbox add two tables and a release hook the embedder must call in the
-  membership transaction. Forgetting the hook leaves wants held until TTL.
+- Membership correctness is entirely the embedder's: big_automata will fetch whatever an advert
+  says, member or not, so the peer's own authorization is what gates a fetch and the embedder's
+  membership source gates what is served. A buggy membership source is a data-exposure bug, not a sync bug.
+- The outbox, for the backends that use it, adds one table. There is no release hook for the
+  embedder to forget: held wants were removed (decision 3).
 - Superseding 012 means its scenario rationale, migration notes and deferred-decisions list stay
   only in the historical file.
 
@@ -192,11 +215,11 @@ history. The file stays in the tree as the record of how the design was reached.
 
 These are critique, not decisions.
 
-- **Held-want drops can strand an object.** Decision 3 says a dropped want is "brought back by the
-  peer's next replay". But cursor replay resumes from the client's cursor; a row the peer already
-  sent is not re-sent unless the object changes or a bucket walk reconciles. So a want dropped by
-  the per-peer cap or TTL may stay un-fetched until the next payload change on the peer. Nothing in
-  the contract guarantees a reconciling walk follows a drop. Worth a law or a test.
+- **Held-want drops could strand an object** (history: held wants were removed, decision 3, which
+  removes the failure). Decision 3 said a dropped want is "brought back by the peer's next replay".
+  But cursor replay resumes from the client's cursor; a row the peer already sent is not re-sent
+  unless the object changes or a bucket walk reconciles. So a want dropped by the per-peer cap or
+  TTL could stay un-fetched until the next payload change on the peer.
 - **"Membership source decides" has no enforcement.** Law 8 of the backend contract states it, but
   the only check is the rig's tests; an embedder that calls `add` from replay directly would pass
   most laws. A type-level split (notification type distinct from membership change) would remove
