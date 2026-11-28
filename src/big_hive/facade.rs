@@ -326,6 +326,15 @@ struct Pumped {
     faults: mpsc::Receiver<Fault>,
 }
 
+/// How the hive names its objects and parts in the part store, for the keyhive driver.
+const PARTITIONS: Partitions = Partitions {
+    object: directory::object_key,
+    frontier: directory::frontier_key,
+    frontier_part: crate::executor::frontier_part,
+    part: |who| PartKey::new(&who.to_bytes()),
+    peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
+};
+
 type Backend<D> =
     SqliteBackend<D, CountLeadingZeroBytes, (), SubductionSigner, DocDirectory<D>, Sendable>;
 
@@ -399,11 +408,7 @@ impl<D: SqliteDb> BigHive<D> {
             keks.clone(),
             signer,
             Arc::new(|| OsRng),
-            Partitions {
-                object: directory::object_key,
-                part: |who| PartKey::new(&who.to_bytes()),
-                peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
-            },
+            PARTITIONS,
             Arc::clone(&members),
         )
         .await;
@@ -548,6 +553,23 @@ impl<D: SqliteDb> BigHive<D> {
         while self.registry.running() > 0 {
             n0_future::time::sleep(std::time::Duration::from_millis(2)).await;
         }
+    }
+
+    /// The part store a local consumer lists **frontiers** from (`big_repo`'s
+    /// `frontier_part_store`): a document's frontier object (the automerge heads of its
+    /// materialized copy, with the tree revision they reflect) is a member of the
+    /// [`frontier_part`](Self::frontier_part) of every group part the document's object is in, so
+    /// the consumer knows which group parts a document comes from. The parts are local: nobody is
+    /// ever granted them, so no peer is served or replays a frontier (executor law 6). Read it, do
+    /// not write it.
+    pub fn frontier_part_store(&self) -> SqlitePartStore<D> {
+        self.parts.clone()
+    }
+
+    /// The frontier-scope part that lists the frontiers of the documents in the group part
+    /// `group`, in [`frontier_part_store`](Self::frontier_part_store).
+    pub fn frontier_part(group: &PartKey) -> PartKey {
+        crate::executor::frontier_part(group)
     }
 
     /// How many Document loops run now: none, for a hive that holds documents it cannot read and

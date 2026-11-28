@@ -17,6 +17,7 @@ use super::tree;
 use crate::document::Landed;
 use crate::executor::Frontier;
 use crate::executor::FrontierOutcome;
+use crate::executor::frontier_part;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 
@@ -102,16 +103,22 @@ fn the_frontier_row_is_written_only_if_the_tree_is_where_the_heads_were_computed
     });
 }
 
-/// Law 6: a frontier is local. The document's own object is in the group part (the plan says so),
-/// and the frontier written beside it is in no part, so no peer replays it.
+/// Law 6, both halves. The frontier is a member of exactly the frontier-scope parts of the parts
+/// its document's object is in (so a local reader lists frontiers by group part), and of the
+/// group part itself, which a peer is served, it is not.
 #[test]
-fn a_frontier_row_is_in_no_part() {
+fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_in_them() {
     block_on(async {
         let rig = Rig::on(fresh_db().await).await;
         rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
             .await;
         let (_, parts) = rig.frontier(0).await.unwrap();
-        assert!(parts.is_empty(), "the frontier joined {parts:?}");
+        assert_eq!(
+            parts,
+            [frontier_part(&super::group())].into(),
+            "the frontier is in the frontier scope of the group, and only there"
+        );
+        assert!(!parts.contains(&super::group()));
         let object = rig
             .parts
             .obj_states(&[super::doc_obj(0)])
