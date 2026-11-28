@@ -1837,6 +1837,7 @@ dependencies = [
  "tracing",
  "utils_rs",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]

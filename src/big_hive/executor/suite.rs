@@ -118,6 +118,8 @@ pub(crate) struct Rig<D: SqliteDb> {
     pub trees: SedimentreeStore<D, CountLeadingZeroBytes>,
     pub keyhive: SqliteKeyhiveStore<Ref, D>,
     pub parts: SqlitePartStore<D>,
+    /// The individual the rig's plans are of.
+    pub who: IndividualId,
 }
 
 impl<D: SqliteDb> Rig<D> {
@@ -166,12 +168,25 @@ impl<D: SqliteDb> Rig<D> {
             .await
             .unwrap();
         Self {
-            exec: Executor::new(trees.clone(), keyline, keyhive.clone(), parts.clone()),
+            exec: Executor::new(
+                trees.clone(),
+                keyline,
+                Self::stores(&keyhive),
+                parts.clone(),
+            ),
             db,
             trees,
             keyhive,
             parts,
+            who,
         }
+    }
+
+    /// The executor's keyhive stores: the individual a plan names gets its own handle over the
+    /// rig's database, under the rig's key-encryption key.
+    fn stores(keyhive: &SqliteKeyhiveStore<Ref, D>) -> crate::executor::Stores<Ref, D> {
+        let keyhive = keyhive.clone();
+        Arc::new(move |who| keyhive.for_individual(who, Kek::new(1, [7; 32])))
     }
 
     /// A second rig over the very same stores (their clones share caches and the change feed's
@@ -181,18 +196,26 @@ impl<D: SqliteDb> Rig<D> {
             exec: Executor::new(
                 self.trees.clone(),
                 SqliteKeyline::<(), D>::new(self.db.clone()),
-                self.keyhive.clone(),
+                Self::stores(&self.keyhive),
                 self.parts.clone(),
             ),
             db: self.db.clone(),
             trees: self.trees.clone(),
             keyhive: self.keyhive.clone(),
             parts: self.parts.clone(),
+            who: self.who,
         }
     }
 
+    /// A plan of just these documents, as the rig's individual.
+    pub(crate) async fn plan(&self, docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
+        let mut plan = plan(docs).await;
+        plan.individual = self.who;
+        plan
+    }
+
     pub(crate) async fn run(&self, docs: Vec<Doc>) -> Executed {
-        committed(self.exec.execute(plan(docs).await).await.unwrap())
+        committed(self.exec.execute(self.plan(docs).await).await.unwrap())
     }
 
     /// The document's key epoch, read in a snapshot.
@@ -254,7 +277,7 @@ pub(crate) fn committed(verdict: Verdict) -> Executed {
 
 /// The individual whose keyhive rows a rig commits when no real keyhive driver reads them back:
 /// the fixture signer (`[42; 32]`).
-fn fixture_individual() -> IndividualId {
+pub(crate) fn fixture_individual() -> IndividualId {
     IndividualId::from(Identifier::from(&SigningKey::from_bytes(&[42; 32])))
 }
 
@@ -397,7 +420,7 @@ impl Doc {
 
 /// A plan of just these documents.
 pub(crate) async fn plan(docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
-    let mut plan = CommitPlan::default();
+    let mut plan = CommitPlan::new(fixture_individual());
     for doc in docs {
         // every document's object is in the group, which its frontier then joins
         plan.parts.add.push((doc_obj(doc.id), group()));

@@ -327,3 +327,89 @@ async fn a_refused_locked_operation_reopens_every_instance() {
     })
     .await;
 }
+
+/// Law 5: a connection as one individual speaks for that individual alone. B and A each found a
+/// document and give the same peer standing over it. What a round on A's connection sends the
+/// peer is what both the peer and A may see, so it differs from what B's connection sends; and a
+/// notification of an event is for a session only if its principal and the local individual both
+/// have standing over the event's resource.
+#[tokio::test]
+async fn a_connection_as_one_individual_sends_and_notifies_only_what_both_may_see() {
+    use crate::keyhive_boundary::ServeRequest;
+    use crate::keyhive_boundary::Served;
+
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let p = peer().await;
+    let intro = introduction(&p).await;
+    driven(&world, quick(), async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        a_handle.ingest(SOURCE, &intro).await.unwrap();
+        let a_doc = match a_handle
+            .found_document(DOC, None, &Founding::default())
+            .await
+            .expect("A founds a document")
+        {
+            Founded::Document { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        let b_doc = match b_handle
+            .found_document(DOC + 1, None, &Founding::default())
+            .await
+            .expect("B founds a document")
+        {
+            Founded::Document { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        for (by, doc) in [(&a_handle, a_doc), (&b_handle, b_doc)] {
+            by.membership(Membership::Add {
+                who: p.id().into(),
+                resource: MemberedId::DocumentId(doc),
+                can: Power::Read,
+            })
+            .await
+            .expect("the founder gives the peer standing");
+        }
+
+        let sent = async |by: &Mine| match by
+            .serve(ServeRequest::EventHashesForAgent(p.id().to_bytes()))
+            .await
+            .expect("a round reads")
+        {
+            Served::EventHashesForAgent(hashes) => hashes,
+            other => panic!("{other:?}"),
+        };
+        let (from_a, from_b) = (sent(&a_handle).await, sent(&b_handle).await);
+        assert!(
+            from_a.difference(&from_b).next().is_some(),
+            "A's connection tells what only A may see"
+        );
+        assert!(
+            from_b.difference(&from_a).next().is_some(),
+            "and B's what only B may"
+        );
+
+        // the notification: the peer's standing is over both documents, A's over one
+        let (of_a, of_b) = (
+            world.hive.name_event(Identifier::from(a_doc)),
+            world.hive.name_event(Identifier::from(b_doc)),
+        );
+        let events = BTreeSet::from([of_a, of_b]);
+        let principal = Identifier::from(p.id());
+        assert_eq!(
+            world
+                .hive
+                .eligible(world.us, principal, &events)
+                .await
+                .unwrap(),
+            BTreeSet::from([of_a]),
+            "a session of A's node is told of what A may see"
+        );
+        assert_eq!(
+            world.hive.eligible(b, principal, &events).await.unwrap(),
+            BTreeSet::from([of_b]),
+            "and a session of B's node of what B may"
+        );
+    })
+    .await;
+}

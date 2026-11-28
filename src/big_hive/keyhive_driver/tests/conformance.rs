@@ -134,8 +134,10 @@ impl Subject for Strict {
     }
 
     async fn commit(&self, prepared: &Prepared) -> Verdict {
-        let mut commit =
-            crate::executor::suite::plan(vec![Doc::new(DOC as u8).if_epoch(prepared.epoch)]).await;
+        let mut commit = self
+            .rig
+            .plan(vec![Doc::new(DOC as u8).if_epoch(prepared.epoch)])
+            .await;
         commit.keyhive = prepared.rows.clone();
         self.rig.exec.execute(commit).await.unwrap()
     }
@@ -168,7 +170,7 @@ impl Subject for Real<'_> {
 
     async fn commit(&self, prepared: &Prepared) -> Verdict {
         executor(self.world)
-            .execute(plan(self.scene.doc, prepared))
+            .execute(plan(self.world.us, self.scene.doc, prepared))
             .await
             .unwrap()
     }

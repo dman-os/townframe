@@ -77,7 +77,7 @@ use sqlite_rs::SqliteDb;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
 
-use super::directory::DocDirectory;
+use super::directory::NodeDocs;
 use super::net::Node;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::HiveSync;
@@ -191,7 +191,7 @@ type SessionOf = Box<dyn Fn(&PeerKey) -> Option<Session> + Send + Sync>;
 pub(super) type Puller<D> =
     SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>;
 
-type SyncOf<D> = HiveSync<D, Puller<D>, DocDirectory<D>>;
+type SyncOf<D> = HiveSync<D, Puller<D>, NodeDocs<D>>;
 
 /// The content path of the hive: the sync backend, the outbox, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
@@ -215,28 +215,24 @@ impl<D: SqliteDb> Content<D> {
         db: D,
         parts: SqlitePartStore<D>,
         clock: Clock,
-        directory: DocDirectory<D>,
+        docs: NodeDocs<D>,
         node: Arc<Node<D>>,
         trees: SedimentreeStore<D, CountLeadingZeroBytes>,
         us: PeerId,
         ours: PartKey,
-        primary: bool,
         backoff: Backoff,
     ) -> Self {
-        // Each node has a wants table of its own: a want is advertised by a peer of one node and
-        // fetched over that node's session, and landing it must not take it from another's. The
-        // hive's own identity keeps the table it always had.
-        let scope = if primary {
-            String::new()
-        } else {
-            us.as_bytes()
-                .iter()
-                .fold(String::from("/"), |mut scope, byte| {
-                    use std::fmt::Write as _;
-                    write!(scope, "{byte:02x}").expect("a string is written");
-                    scope
-                })
-        };
+        // Each node has a wants table of its own: a want is advertised by a peer of one
+        // node and fetched over that node's session, and landing it must not take it from
+        // another's.
+        let scope = us
+            .as_bytes()
+            .iter()
+            .fold(String::from("/"), |mut scope, byte| {
+                use std::fmt::Write as _;
+                write!(scope, "{byte:02x}").expect("a string is written");
+                scope
+            });
         let sessions: SessionOf = Box::new(move |peer: &PeerKey| {
             let bytes: [u8; 32] = peer.as_bytes().try_into().ok()?;
             Some(Session::new(PeerId::new(bytes), us))
@@ -253,8 +249,8 @@ impl<D: SqliteDb> Content<D> {
         let sync = HiveSync::open(
             parts.clone(),
             SubductionPull::new(node, sessions, trees),
-            directory,
-            (!primary).then(|| PeerKey::new(us.as_bytes())),
+            docs,
+            PeerKey::new(us.as_bytes()),
             now_ms,
             &scope,
         )

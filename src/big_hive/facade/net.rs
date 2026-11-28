@@ -5,29 +5,25 @@
 //! # Opening a hive is not serving it
 //!
 //! [`BigHive::open`] starts no node: a hive opened and never served reads, writes and queries its
-//! own documents with no network, no identity beyond its keyhive individual, no rounds and no peers
-//! (a checkout that is not the one that syncs, in the words of the multiprocessing entry of the
-//! dev log). A node is a separate start with its own shutdown, over the one store and Keyline
+//! own documents with no network, no identity beyond its keyhive individuals, no rounds and no
+//! peers (a checkout that is not the one that syncs, in the words of the multiprocessing entry of
+//! the dev log). A node is a separate start with its own shutdown, over the one store and Keyline
 //! graph, and each runs on an endpoint of its own: **never more than one node identity on one
 //! endpoint**.
 //!
-//! - [`BigHive::serve`] is the node of the hive's own identity, the keyhive individual it reads and
-//!   writes as ([`Config::identity_seed`](crate::Config::identity_seed)), whose key is also the
-//!   subduction principal its sessions sign as. It runs everything below: the keyhive rounds, the
-//!   content path and the Hub's peering and standing.
-//! - [`BigHive::serve_as`] is the same node for another identity of the hive, on an endpoint of its
-//!   own over the same stores: the same rounds, content path and Hub peering, with the policy
-//!   serving a request only when the requestor and the identity both hold
-//!   [`serves`](crate::sync::serves)-level standing over the document. **A relay is such an
-//!   identity**, one that holds only `Relay` standing: it stores and forwards the ciphertext its
-//!   peers publish (the tree objects it replays carry sedimentree heads, which need no key) and
-//!   never starts a Document for what it cannot read. It holds no keyhive secrets of its own: a
-//!   signing key, a contact card and a prekey nobody holds (see
-//!   [`Access::serving_as`](crate::keyhive_driver::Access::serving_as)). Any number run at once.
-//!   **Known limitation:** a peer connects to one node of a hive at a time (the Hub keys peers,
-//!   sessions and standing by the peer alone); a second connection of the same peer to another
-//!   identity of the hive panics at the Hub's assert. The Hub will key them by (local identity,
-//!   peer).
+//! - [`BigHive::serve`] is the node of one registered individual of the hive
+//!   ([`BigHive::register_individual`]), whose key is also the subduction principal its sessions
+//!   sign as. It runs everything below: the keyhive rounds, the content path and the Hub's
+//!   peering and standing, for the individual's views of documents. The policy serves a request
+//!   only when the requestor and the individual both hold [`serves`](crate::sync::serves)-level
+//!   standing over the document. Any number run at once, one per individual.
+//!   **A relay is such an individual**, one that holds only `Relay` standing: it stores and
+//!   forwards the ciphertext its peers publish (the tree objects it replays carry sedimentree
+//!   heads, which need no key) and never starts a Document for what it cannot read. It is an
+//!   individual like any other, with keyhive secrets of its own. **Known limitation:** a peer
+//!   connects to one node of a hive at a time (the Hub keys peers, sessions and standing by the
+//!   peer alone); a second connection of the same peer to another individual of the hive panics
+//!   at the Hub's assert. The Hub will key them by (local individual, peer).
 //!
 //! # What the embedder brings: a transport, at connect and accept only
 //!
@@ -138,7 +134,10 @@ use super::BigHive;
 use super::content::Backoff;
 use super::content::Content;
 use super::content::PeerRpc;
+use crate::keyhive_driver::KeyUnavailable;
+
 use super::directory::DocDirectory;
+use super::directory::NodeDocs;
 use crate::document::Outcome;
 use crate::ephemeral;
 use crate::ephemeral::Ephemeral;
@@ -503,8 +502,8 @@ impl Rounds<PeerId> for NetRounds {
 /// pump's forwarding) reach the running nodes through. A hive opens with no node and the slot
 /// empty, which is a hive with no peers: nothing is connected, a dial is refused, a round fails,
 /// and what the keyhive driver would tell a node has no one to be told to. A node that serves an
-/// identity ([`BigHive::serve`](super::BigHive::serve), [`serve_as`](super::BigHive::serve_as))
-/// fills an entry of it, one per identity, and empties it when it shuts down.
+/// individual ([`BigHive::serve`](super::BigHive::serve)) fills an entry of it, one per
+/// individual, and empties it when it shuts down.
 pub(super) struct Slot<D: SqliteDb> {
     nodes: Mutex<Vec<Active<D>>>,
     /// The sequence every node's keyhive session ids are drawn from: the keyhive driver names a
@@ -514,10 +513,8 @@ pub(super) struct Slot<D: SqliteDb> {
 
 /// What the hive's parts reach of a node that is running.
 struct Active<D: SqliteDb> {
-    /// The identity the node serves as: the principal of its sessions.
+    /// The individual the node serves as: the principal of its sessions.
     principal: PeerId,
-    /// Whether it serves as the hive's own identity, whose documents the Hub holds interest in.
-    primary: bool,
     node: Arc<Node<D>>,
     rounds: Arc<NetRounds>,
     /// The node's open keyhive sessions, which tell which node a peer is connected to.
@@ -550,7 +547,7 @@ impl<D: SqliteDb> Slot<D> {
         let mut nodes = self.nodes.lock().expect("never held across a panic");
         assert!(
             nodes.iter().all(|node| node.principal != active.principal),
-            "an identity serves on one node at a time: shut the running one down first"
+            "an individual serves on one node at a time: shut the running one down first"
         );
         nodes.push(active);
     }
@@ -566,15 +563,12 @@ impl<D: SqliteDb> Slot<D> {
 
     /// Tell the running nodes. The channel is unbounded and a node's pump holds its receiver until
     /// the node has emptied its entry, which is done under this lock, so the send cannot find it
-    /// closed. Standing is the hive's own identity's: the Hub's interest is in the documents it
-    /// reads, and what it says replaces the whole of a document's eligible sessions, so only one
-    /// node may say it. Which node a session belongs to is the node's to tell (it knows its
+    /// closed. What a standing event says replaces the whole of a view's eligible sessions, so only
+    /// the node of the view's individual may say it; which views are a node's is the node's to
+    /// tell (it knows its individual), and which node a session belongs to likewise (it knows its
     /// sessions), so every node hears the notification.
     pub(super) fn tell(&self, event: Event) {
         for active in self.nodes.lock().expect("never held across a panic").iter() {
-            if matches!(event, Event::Standing(_)) && !active.primary {
-                continue;
-            }
             active
                 .events
                 .try_send(event.clone())
@@ -644,10 +638,8 @@ impl<D: SqliteDb> Rounds<PeerId> for SlotRounds<D> {
 /// What the hive keeps of its node: enough to make a connection a session, and to follow one
 /// that is lost. Clones share everything.
 pub(super) struct Peers<D: SqliteDb> {
-    /// The identity the node serves as: the principal of its sessions.
+    /// The individual the node serves as, as the principal of its sessions.
     us: PeerId,
-    /// Whether that is the hive's own identity (see [`Active::primary`]).
-    primary: bool,
     node: Arc<Node<D>>,
     handler: KeyhiveStack,
     sessions: Sessions,
@@ -667,7 +659,6 @@ impl<D: SqliteDb> Clone for Peers<D> {
     fn clone(&self) -> Self {
         Self {
             us: self.us,
-            primary: self.primary,
             node: Arc::clone(&self.node),
             handler: self.handler.clone(),
             sessions: self.sessions.clone(),
@@ -728,13 +719,11 @@ impl NodeTasks {
 
 impl<D: SqliteDb> Peers<D> {
     /// Build the node over the hive's stores and the keyhive driver, and start its tasks.
-    /// Returns the Hub's rounds, and the receiver of the sessions the node drops. `primary` is
-    /// whether `signer` is the hive's own identity; if it is not, `access` is the identity's own
-    /// ([`Access::serving_as`]) and the node's policy serves as it.
+    /// Returns the Hub's rounds, and the receiver of the sessions the node drops. `signer` is
+    /// individual `me`'s, and `access` and the node's policy serve as it.
     #[expect(clippy::too_many_arguments, reason = "the pieces of one node")]
     pub(super) async fn start(
         signer: SubductionSigner,
-        primary: bool,
         access: Access,
         sessions: Sessions,
         db: D,
@@ -750,15 +739,8 @@ impl<D: SqliteDb> Peers<D> {
         let policy = KeylinePolicy::new(
             keyline_sqlite::SqliteKeyline::new(db.clone()),
             directory.clone(),
+            Identifier::from(me),
         );
-        let policy = if primary {
-            policy
-        } else {
-            policy.serving_as(
-                Identifier::from_bytes(*us.as_bytes())
-                    .expect("a signing key is a valid identifier"),
-            )
-        };
         let protocol = Arc::new(subduction_keyhive::KeyhiveProtocol::new(
             Arc::new(async_lock::Mutex::new(access.dupe())),
             NoStorage,
@@ -770,6 +752,7 @@ impl<D: SqliteDb> Peers<D> {
         let ephemeral_policy = KeylineEphemeralPolicy::new(
             keyline_sqlite::SqliteKeyline::new(db.clone()),
             directory.clone(),
+            Identifier::from(me),
         );
         let (node, listener, manager, (handler, ephemeral, ephemeral_events)) =
             SubductionBuilder::new()
@@ -811,12 +794,14 @@ impl<D: SqliteDb> Peers<D> {
             db.clone(),
             parts.clone(),
             clock,
-            directory.clone(),
+            NodeDocs {
+                directory: directory.clone(),
+                individual: me,
+            },
             Arc::clone(&node),
             trees,
             us,
             PartKey::new(us.as_bytes()),
-            primary,
             backoff,
         )
         .await;
@@ -828,7 +813,6 @@ impl<D: SqliteDb> Peers<D> {
         (
             Self {
                 us,
-                primary,
                 node,
                 handler,
                 sessions,
@@ -880,15 +864,8 @@ impl<D: SqliteDb> Peers<D> {
             peer,
             default_principal: ours,
         });
-        let docs: Vec<DocId> = self
-            .directory
-            .documents()
-            .into_iter()
-            .filter_map(|doc| self.directory.lookup(doc))
-            .collect();
-        if self.primary {
-            self.standing(hub, &docs).await;
-        }
+        self.standing(hub, &self.directory.views_of_individual(self.me))
+            .await;
         hub.keyhive_changed(peer);
         Ok(peer)
     }
@@ -914,14 +891,25 @@ impl<D: SqliteDb> Peers<D> {
         }
     }
 
-    /// Tell the Hub which connected peers may serve each of `docs`: those whose current standing
-    /// in our Keyline is [`serves`](crate::sync::serves)-level, the floor the serving policy uses.
-    /// It is the full replacement the Hub asks for, so a peer that lost its standing is absent.
+    /// Tell the Hub which connected peers may serve each of `docs` (the views among them that are
+    /// of this node's individual; another's are its own node's to tell): those whose current
+    /// standing in our Keyline is [`serves`](crate::sync::serves)-level, the floor the serving
+    /// policy uses. It is the full replacement the Hub asks for, so a peer that lost its standing
+    /// is absent.
     pub(super) async fn standing(
         &self,
         hub: &HubHandle<super::Output, PeerId, PeerId>,
         docs: &[DocId],
     ) {
+        let docs: Vec<DocId> = docs
+            .iter()
+            .copied()
+            .filter(|doc| {
+                self.directory
+                    .view_of(*doc)
+                    .is_some_and(|(_, individual)| individual == self.me)
+            })
+            .collect();
         if docs.is_empty() {
             return;
         }
@@ -931,14 +919,25 @@ impl<D: SqliteDb> Peers<D> {
             .collect();
         let us = PeerId::from(self.signer.verifying_key());
         let mut eligible: Vec<BTreeMap<(PeerId, PeerId), Tier>> = vec![BTreeMap::new(); docs.len()];
-        for key in self.sessions.peers() {
-            let audience = Identifier::from_bytes(key).expect("a peer's identity is a valid key");
-            let powers = self
-                .keyline
-                .effective_powers(audience, &subjects)
-                .await
-                .expect("Keyline answers an effective power");
-            for (power, eligible) in powers.into_iter().zip(&mut eligible) {
+        // every connected peer over every view, as one grid in one snapshot
+        let peers = self.sessions.peers();
+        let asks: Vec<(Identifier, Identifier)> = peers
+            .iter()
+            .flat_map(|key| {
+                let audience =
+                    Identifier::from_bytes(*key).expect("a peer's identity is a valid key");
+                subjects.iter().map(move |subject| (audience, *subject))
+            })
+            .collect();
+        let powers = self
+            .keyline
+            .effective_powers(&asks)
+            .await
+            .expect("Keyline answers an effective power");
+        let mut powers = powers.into_iter();
+        for key in peers {
+            for eligible in &mut eligible {
+                let power = powers.next().expect("one answer per ask");
                 if crate::sync::serves(power) {
                     eligible.insert((PeerId::new(key), us), Tier::Default);
                 }
@@ -998,24 +997,24 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         doc: keyhive_core::principal::document::id::DocumentId,
     ) -> SedimentreeId {
-        let doc = self
+        let view = self
             .directory
-            .lookup(doc)
+            .any_view(doc)
             .expect("the hive holds the document");
-        self.directory.names(doc).tree
+        self.directory.names(view).tree
     }
 }
 
 impl<D: SqliteDb> BigHive<D> {
-    /// Our contact card, which a peer takes ([`receive_keyhive_contact_card`]) before it can
-    /// give us access to anything or run a keyhive round with us. Handing it over is the
-    /// embedder's. It is the hive's own, and needs no node.
+    /// The contact card of `of`, an individual of the hive, which a peer takes
+    /// ([`receive_keyhive_contact_card`]) before it can give `of` access to anything or run a
+    /// keyhive round with it. Handing it over is the embedder's. It needs no node.
     ///
     /// [`receive_keyhive_contact_card`]: Self::receive_keyhive_contact_card
-    pub async fn local_keyhive_contact_card(&self) -> ContactCard {
+    pub async fn local_keyhive_contact_card(&self, of: IndividualId) -> ContactCard {
         let Served::ContactCard(card) = self
             .keyhive
-            .serve(self.me, ServeRequest::ContactCard)
+            .serve(self.acting(of), ServeRequest::ContactCard)
             .await
             .expect("keyhive serves")
         else {
@@ -1024,75 +1023,60 @@ impl<D: SqliteDb> BigHive<D> {
         ContactCard::from_bytes(&card).expect("our own contact card decodes")
     }
 
-    /// Take a peer's contact card, durably, whether or not the peer is connected. Keyhive rounds
-    /// with the peer, and giving it access to a document, need it.
+    /// Take a peer's contact card as `by`, durably, whether or not the peer is connected. Keyhive
+    /// rounds with the peer, and giving it access to a document, need it. The prekey operation
+    /// the card carries is public, and so every individual of the hive knows the peer from now
+    /// on; `by` is the one whose keyhive ran the operation.
     pub async fn receive_keyhive_contact_card(
         &self,
+        by: IndividualId,
         card: &ContactCard,
     ) -> Result<(), LockedError> {
         self.keyhive
-            .receive_contact_card(self.me, OUT_OF_BAND, card)
+            .receive_contact_card(self.acting(by), OUT_OF_BAND, card)
             .await
     }
 
     /// The power `agent` effectively holds over `resource` (a document or group, by its
     /// identifier) in this hive's keyhive, through every path (direct, group, document), with
     /// revocations counted: `None` if it holds none. A public observable of what this hive has
-    /// learned, `big_repo`'s `agent_access_on`.
+    /// learned, `big_repo`'s `agent_access_on`. The Keyline is shared by every individual, so no
+    /// one is named.
     pub async fn agent_access_on(&self, agent: Identifier, resource: Identifier) -> Option<Power> {
         self.keyline
-            .effective_powers(agent, &[resource])
+            .effective_powers(&[(agent, resource)])
             .await
             .expect("Keyline answers an effective power")
             .remove(0)
     }
 
-    /// Start a node that serves as the hive's own identity: the keyhive individual it reads and
-    /// writes as, whose key is also the subduction principal its sessions sign as. It runs the
-    /// subduction node, the keyhive rounds, the content path and the Hub's peering and standing,
-    /// over this hive's stores. At most one runs at a time.
+    /// Start a node that serves as `as_`, an individual of the hive: the keyhive individual it
+    /// acts as, whose key is also the subduction principal its sessions sign as. It runs the
+    /// subduction node, the keyhive rounds, the content path pulling parts and trees, and the
+    /// Hub's peering and standing for `as_`'s views, on an endpoint of its own over this hive's
+    /// stores. At most one runs per individual, and a peer connects to one endpoint.
     ///
     /// A hive opened and never served has no network at all: it reads, writes and queries its
     /// own documents.
-    pub async fn serve(self: &Arc<Self>) -> ServingNode<D> {
-        self.serve_as(self.identity_seed).await
-    }
-
-    /// Start a node that serves as the identity `identity_seed`: the same node as
-    /// [`serve`](Self::serve) (the keyhive rounds, the content path pulling parts and trees, the
-    /// Hub's peering), on an endpoint of its own over this hive's stores. The seed of the hive's
-    /// own identity is `serve`; any other is an identity of its own that this hive serves beside
-    /// it, which is how a relay is hosted: **a relay is a node whose identity holds only
-    /// [`Relay`](keyline::power::Power::Relay) standing**, and the hive does not know what a relay
-    /// is beyond the standing. At most one node runs per identity, and a peer connects to one
-    /// endpoint.
     ///
-    /// Such an identity holds no keyhive secrets. It needs a signing key (the seed), a contact card
-    /// ([`ServingNode::contact_card`]) and a prekey in it nobody holds, which is all the
-    /// protocol asks of a node's own identity (see [`Access::serving_as`]); and it
-    /// is delegated [`Relay`](keyline::power::Power::Relay) only, which keyhive does not make a CGKA
-    /// member, so nothing is ever encrypted to it. It serves a document only if both the requestor
+    /// **A relay is a node whose individual holds only
+    /// [`Relay`](keyline::power::Power::Relay) standing**, and the hive does not know what a
+    /// relay is beyond the standing: the individual serves a document only if both the requestor
     /// and it hold [`serves`](crate::sync::serves)-level standing over it
     /// ([`KeylinePolicy`](crate::sync::KeylinePolicy)), stores and forwards the ciphertext its
     /// peers publish, and never starts a Document for what it cannot read.
-    pub async fn serve_as(self: &Arc<Self>, identity_seed: [u8; 32]) -> ServingNode<D> {
-        let primary = identity_seed == self.identity_seed;
-        let signer = SubductionSigner::from_bytes(&identity_seed);
+    ///
+    /// [`KeyUnavailable`] if the embedder cannot give the individual's keys now.
+    pub async fn serve(
+        self: &Arc<Self>,
+        as_: IndividualId,
+    ) -> Result<ServingNode<D>, KeyUnavailable> {
+        let me = self.acting(as_);
+        let signer = self.keyring.signer(me).await?;
         let sessions = self.slot.sessions.sibling();
-        let access = if primary {
-            Access::new(self.keyhive.clone(), sessions.clone(), self.me)
-        } else {
-            Access::serving_as(
-                self.keyhive.clone(),
-                sessions.clone(),
-                self.me,
-                &identity_seed,
-            )
-            .await
-        };
+        let access = Access::new(self.keyhive.clone(), sessions.clone(), me);
         let (peers, rounds, tasks, lost) = Peers::start(
             signer,
-            primary,
             access,
             sessions,
             self.db.clone(),
@@ -1102,13 +1086,12 @@ impl<D: SqliteDb> BigHive<D> {
             self.trees.clone(),
             self.directory.clone(),
             self.keyhive.clone(),
-            self.me,
+            me,
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();
         self.slot.fill(Active {
             principal: peers.us,
-            primary,
             node: Arc::clone(&peers.node),
             rounds: Arc::new(rounds),
             sessions: peers.sessions.clone(),
@@ -1124,18 +1107,18 @@ impl<D: SqliteDb> BigHive<D> {
         ));
         let card = ContactCard::from_bytes(&peers.access.contact_card().await)
             .expect("our own contact card decodes");
-        ServingNode {
+        Ok(ServingNode {
             hive: Arc::clone(self),
             peers,
             card,
             tasks,
             stop_pump,
             pump,
-        }
+        })
     }
 }
 
-/// What a node that serves as the hive's own identity reads: the keyhive driver's word of what
+/// What a node that serves as an individual of the hive reads: the keyhive driver's word of what
 /// moved, and the sessions subduction drops, until it is told to stop.
 async fn node_pump<D: SqliteDb>(
     hub: HubHandle<super::Output, PeerId, PeerId>,
@@ -1185,6 +1168,8 @@ struct NodePumped {
 pub struct NodeEphemeral<D: SqliteDb> {
     ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
     directory: DocDirectory<D>,
+    /// The individual the node serves as: its view of a document is the one it seals under.
+    me: IndividualId,
     keyhive: WeakHandle,
 }
 
@@ -1193,6 +1178,7 @@ impl<D: SqliteDb> Clone for NodeEphemeral<D> {
         Self {
             ephemeral: self.ephemeral.clone(),
             directory: self.directory.clone(),
+            me: self.me,
             keyhive: self.keyhive.clone(),
         }
     }
@@ -1202,7 +1188,7 @@ impl<D: SqliteDb> NodeEphemeral<D> {
     /// The topic of the document `doc`: its sedimentree id, which the hive's ephemeral policy
     /// reads as "the document's members only". `None` if the hive holds no such document.
     pub fn document_topic(&self, doc: DocumentId) -> Option<Topic> {
-        let doc = self.directory.lookup(doc)?;
+        let doc = self.directory.lookup(doc, self.me)?;
         Some(Topic::from(self.directory.names(doc).tree))
     }
 
@@ -1214,10 +1200,16 @@ impl<D: SqliteDb> NodeEphemeral<D> {
     /// ciphertext it cannot open; if this hive holds no key for the epoch the payload is not sent
     /// ([`PublishError::NoKey`]) and never goes out in the clear. Any other topic is sent as is.
     pub async fn publish(&self, topic: Topic, payload: Vec<u8>) -> Result<(), PublishError> {
-        let Some(doc) = self.directory.doc_of(topic.into()) else {
+        let Some(keyhive) = self.directory.document_of(topic.into()) else {
             self.ephemeral.publish(topic, payload).await;
             return Ok(());
         };
+        // a document's topic is never sent in the clear: an individual with no view of the
+        // document holds no key of it
+        let doc = self
+            .directory
+            .lookup(keyhive, self.me)
+            .ok_or(PublishError::NoKey { topic })?;
         let keyed = self
             .keyhive
             .epoch_key(doc)
@@ -1244,6 +1236,7 @@ impl<D: SqliteDb> NodeEphemeral<D> {
         NodeSubscription {
             inner: self.ephemeral.subscribe(filter).await,
             directory: self.directory.clone(),
+            me: self.me,
             keyhive: self.keyhive.clone(),
         }
     }
@@ -1254,6 +1247,7 @@ impl<D: SqliteDb> NodeEphemeral<D> {
 pub struct NodeSubscription<D: SqliteDb> {
     inner: Subscription,
     directory: DocDirectory<D>,
+    me: IndividualId,
     keyhive: WeakHandle,
 }
 
@@ -1264,8 +1258,12 @@ impl<D: SqliteDb> NodeSubscription<D> {
             let mut event = self.inner.recv().await?;
             // a topic that names no document of this hive is open (see the policy), and its
             // payload is what the sender made it
-            let Some(doc) = self.directory.doc_of(event.topic.into()) else {
+            let Some(keyhive) = self.directory.document_of(event.topic.into()) else {
                 return Some(event);
+            };
+            let Some(doc) = self.directory.lookup(keyhive, self.me) else {
+                tracing::debug!(topic = %event.topic, "dropped a payload of a document this individual holds no view of");
+                continue;
             };
             let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
                 tracing::debug!(topic = %event.topic, "dropped an unsealed payload on a document topic");
@@ -1285,8 +1283,8 @@ impl<D: SqliteDb> NodeSubscription<D> {
     }
 }
 
-/// A node serving as one identity of the hive ([`BigHive::serve`], [`BigHive::serve_as`]): its
-/// endpoint. The embedder makes the transports ([`connect`](Self::connect),
+/// A node serving as one individual of the hive ([`BigHive::serve`]): its endpoint. The embedder
+/// makes the transports ([`connect`](Self::connect),
 /// [`accept`](Self::accept)) and the node makes them sessions. Stop it with
 /// [`shutdown`](Self::shutdown) before the hive.
 pub struct ServingNode<D: SqliteDb> {
@@ -1300,15 +1298,14 @@ pub struct ServingNode<D: SqliteDb> {
 }
 
 impl<D: SqliteDb> ServingNode<D> {
-    /// The identity the node serves as, as peers and Keyline name it.
-    pub fn identity(&self) -> Identifier {
-        self.card.id().into()
+    /// The individual the node serves as.
+    pub fn individual(&self) -> IndividualId {
+        self.peers.me
     }
 
     /// The card a principal takes ([`BigHive::receive_keyhive_contact_card`]) to know this
-    /// identity as an agent, which it must before it can delegate to it or run a round with it.
-    /// For an identity other than the hive's own, delegate it
-    /// [`Relay`](keyline::power::Power::Relay) only (see [`BigHive::serve_as`]).
+    /// individual as an agent, which it must before it can delegate to it or run a round with it.
+    /// To make it a relay, delegate it [`Relay`](keyline::power::Power::Relay) only.
     pub fn contact_card(&self) -> &ContactCard {
         &self.card
     }
@@ -1319,6 +1316,7 @@ impl<D: SqliteDb> ServingNode<D> {
         NodeEphemeral {
             ephemeral: self.peers.ephemeral.clone(),
             directory: self.peers.directory.clone(),
+            me: self.peers.me,
             keyhive: self.peers.keyhive.downgrade(),
         }
     }

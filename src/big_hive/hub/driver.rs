@@ -49,8 +49,10 @@
 //!   than the row's revision if the tree moved since, in which case a later row follows;
 //! - `readable`: [`Catalog::readable`].
 //!
-//! A row names a tree; [`Directory::doc_of`] says which document it is. A tree that belongs to no
-//! document of this hive is skipped, and still counts toward the revision's completeness.
+//! A row names a tree; [`Directory::views_of`] says which views it is: one feed row per
+//! registered view of the tree's document (one per individual of ours that holds it), each with
+//! its own readability. A tree that belongs to no document of this hive is skipped, and still
+//! counts toward the revision's completeness.
 //!
 //! **Completeness.** A page never splits a revision, so a revision is complete when the next row
 //! has another revision, and the page's `through` is complete when the page ends
@@ -770,8 +772,9 @@ async fn rows_of<B: Backend, K: Catalog>(
     let mut rows: Vec<(FeedRow, bool)> = page
         .entries
         .iter()
-        .filter_map(|entry| {
-            catalog.doc_of(entry.key).map(|doc| {
+        .flat_map(|entry| {
+            // a change of a tree is a change of every view of its document that is registered
+            catalog.views_of(entry.key).into_iter().map(|doc| {
                 let row = FeedRow {
                     doc,
                     rev: entry.rev,
