@@ -399,67 +399,74 @@ impl Sim {
                     .expect("a round in flight");
                 flight.1 = false;
             }
-            Command::RoundResolved { waiter, end } => {
-                assert!(self.waiters.contains_key(&waiter), "an unknown waiter");
-                assert!(
-                    !self.cancelled.contains(&waiter),
-                    "waiter {waiter} was resolved after its caller gave up (law 9b)"
-                );
-                assert!(
-                    self.resolved.insert(waiter),
-                    "waiter {waiter} resolved twice"
-                );
-                let peer = self.waiters[&waiter];
-                match end {
-                    RoundEnd::NotConnected => assert!(
-                        !self.connected.contains(&peer),
-                        "waiter {waiter} was told its connected peer is not connected"
-                    ),
-                    RoundEnd::PeerLost => assert!(
-                        !self.connected.contains(&peer),
-                        "waiter {waiter} was told its peer's connection was lost, and it is up"
-                    ),
-                    RoundEnd::Draining => assert!(
-                        self.draining,
-                        "waiter {waiter} was told the Hub is draining, and it is not"
-                    ),
-                    RoundEnd::Failed(_) | RoundEnd::Reconciled => {}
-                }
-                if end == RoundEnd::Reconciled {
-                    let seq = self.completed_seq.get(&peer).copied().unwrap_or(0);
-                    assert!(
-                        seq <= self.admission_head,
-                        "waiter {waiter} resolved before the admitted head reached {seq}"
-                    );
-                }
-            }
+            Command::RoundResolved { waiter, end } => self.round_resolved(waiter, end),
             Command::RoundSlow {
                 call, peer, age, ..
-            } => {
-                // a round is reported slow once, only while the Hub holds it (in flight, or
-                // completed and deferred on the admitted head), and only after the threshold
-                assert!(
-                    matches!(
-                        self.hub.round_of(&peer, &0),
-                        Some(rounds::RoundState::Active { call: c }
-                            | rounds::RoundState::Deferred { call: c, .. }) if c == call
-                    ),
-                    "a slow report of round {call}, which the Hub does not hold"
-                );
-                assert!(
-                    self.slow_reported.insert(call),
-                    "round {call} was reported slow twice"
-                );
-                assert!(
-                    age >= config().slow_round,
-                    "round {call} was reported slow after {age:?}"
-                );
-            }
+            } => self.round_slow(call, peer, age),
             Command::Drained => {
                 assert!(!self.drained_seen, "drained twice");
                 self.drained_seen = true;
             }
         }
+    }
+
+    /// A caller's wait ended: once, never after its caller gave up (law 9b), and each typed end only
+    /// when it is true; a round that reconciled did so only after the admitted head reached what
+    /// it covered (law 9).
+    fn round_resolved(&mut self, waiter: Waiter, end: RoundEnd) {
+        assert!(self.waiters.contains_key(&waiter), "an unknown waiter");
+        assert!(
+            !self.cancelled.contains(&waiter),
+            "waiter {waiter} was resolved after its caller gave up (law 9b)"
+        );
+        assert!(
+            self.resolved.insert(waiter),
+            "waiter {waiter} resolved twice"
+        );
+        let peer = self.waiters[&waiter];
+        match end {
+            RoundEnd::NotConnected => assert!(
+                !self.connected.contains(&peer),
+                "waiter {waiter} was told its connected peer is not connected"
+            ),
+            RoundEnd::PeerLost => assert!(
+                !self.connected.contains(&peer),
+                "waiter {waiter} was told its peer's connection was lost, and it is up"
+            ),
+            RoundEnd::Draining => assert!(
+                self.draining,
+                "waiter {waiter} was told the Hub is draining, and it is not"
+            ),
+            RoundEnd::Failed(_) | RoundEnd::Reconciled => {}
+        }
+        if end == RoundEnd::Reconciled {
+            let seq = self.completed_seq.get(&peer).copied().unwrap_or(0);
+            assert!(
+                seq <= self.admission_head,
+                "waiter {waiter} resolved before the admitted head reached {seq}"
+            );
+        }
+    }
+
+    /// A round is reported slow once, only while the Hub holds it (in flight, or completed and
+    /// deferred on the admitted head), and only after the threshold.
+    fn round_slow(&mut self, call: CallId, peer: u8, age: Duration) {
+        assert!(
+            matches!(
+                self.hub.round_of(&peer, &0),
+                Some(rounds::RoundState::Active { call: c }
+                    | rounds::RoundState::Deferred { call: c, .. }) if c == call
+            ),
+            "a slow report of round {call}, which the Hub does not hold"
+        );
+        assert!(
+            self.slow_reported.insert(call),
+            "round {call} was reported slow twice"
+        );
+        assert!(
+            age >= config().slow_round,
+            "round {call} was reported slow after {age:?}"
+        );
     }
 
     fn start(&mut self, doc: usize, generation: u64, actor: ActorId) {

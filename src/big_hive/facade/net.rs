@@ -517,6 +517,10 @@ struct Active<D: SqliteDb> {
     principal: PeerId,
     node: Arc<Node<D>>,
     rounds: Arc<NetRounds>,
+    /// The node's content path, which a caller's pull of a document goes through
+    /// ([`BigHive::sync_doc_with_peer`]). Taken from a node that is shutting down, it is the
+    /// caller's to have finished with first: the node's stop expects to hold the only one.
+    content: Arc<Content<D>>,
     /// What the keyhive driver told the hive that the node follows: the node's own pump reads it.
     events: async_channel::Sender<Event>,
 }
@@ -582,6 +586,16 @@ impl<D: SqliteDb> Slot<D> {
             .iter()
             .find(|active| active.principal == principal)
             .map(|active| Arc::clone(&active.node))
+    }
+
+    /// The content path of the node serving as `principal`.
+    pub(super) fn content(&self, principal: PeerId) -> Option<Arc<Content<D>>> {
+        self.nodes
+            .lock()
+            .expect("never held across a panic")
+            .iter()
+            .find(|active| active.principal == principal)
+            .map(|active| Arc::clone(&active.content))
     }
 
     /// The rounds of the node serving as `principal`: a connection is of one node, and the Hub
@@ -1100,6 +1114,7 @@ impl<D: SqliteDb> BigHive<D> {
             principal: peers.us,
             node: Arc::clone(&peers.node),
             rounds: Arc::new(rounds),
+            content: Arc::clone(&peers.content),
             events: events_tx,
         });
         let (stop_pump, stopped) = oneshot::channel();
@@ -1390,6 +1405,28 @@ impl<D: SqliteDb> ServingNode<D> {
             .established(&self.hive.hub, authenticated, Arc::new(rpc))
             .await?;
         Ok(Identifier::from_bytes(*peer.as_bytes()).expect("a handshake verified the peer's key"))
+    }
+
+    /// [`BigHive::sync_doc_with_peer`] as this node's individual: a node *is* an individual, so
+    /// this only fills in who acts.
+    pub async fn sync_doc_with_peer(
+        &self,
+        doc: DocumentId,
+        peer: Identifier,
+    ) -> Result<super::SyncDocReceipt, super::SyncDocError> {
+        self.hive
+            .sync_doc_with_peer(self.individual(), doc, peer)
+            .await
+    }
+
+    /// [`BigHive::sync_keyhive_with_peer`] as this node's individual.
+    pub async fn sync_keyhive_with_peer(
+        &self,
+        peer: Identifier,
+    ) -> Result<(), super::SyncKeyhiveError> {
+        self.hive
+            .sync_keyhive_with_peer(self.individual(), peer)
+            .await
     }
 
     /// Stop the node: its pump, then its connections and the content path and the node's tasks. The

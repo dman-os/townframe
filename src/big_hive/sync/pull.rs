@@ -95,14 +95,19 @@ where
     Sessions: Fn(&PeerKey) -> Option<Session>,
 {
     async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
-        let session = (self.sessions)(peer)
-            .ok_or_else(|| eyre::eyre!("no subduction session to the peer {peer}"))?;
+        let session = (self.sessions)(peer).ok_or_else(|| NoConnection {
+            peer: peer.clone(),
+            session: None,
+        })?;
         // A session whose connection is not (yet) up is a network failure to retry, not the
         // peer's answer: subduction would call it "not served", which a caller takes as final.
-        eyre::ensure!(
-            self.node.get_connection(&session).await.is_some(),
-            "no connection to {session} yet"
-        );
+        if self.node.get_connection(&session).await.is_none() {
+            return Err(NoConnection {
+                peer: peer.clone(),
+                session: Some(session),
+            }
+            .into());
+        }
         // No subscription: a want is a one-shot catch-up, and a live subscription is the
         // hub's decision about a session, not a fetch's.
         let (succeeded, stats, errors) = self
@@ -119,7 +124,11 @@ where
             // (`SyncStats::refusal`); one that it does not say is a session that had no
             // connection to ask, which is a network failure to retry, never an empty success.
             let Some(why) = stats.refusal else {
-                eyre::bail!("no connection of {session} to pull {tree:?} over");
+                return Err(NoConnection {
+                    peer: peer.clone(),
+                    session: Some(session),
+                }
+                .into());
             };
             return Err(NotServed { session, tree, why }.into());
         }
@@ -134,6 +143,15 @@ where
     async fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> bool {
         self.trees.holds(tree, heads).await
     }
+}
+
+/// There is no connection to pull over: the peer was never connected, its connection is not up
+/// yet, or it went between the check and the call. A network failure to retry, never a refusal.
+#[derive(Debug, thiserror::Error)]
+#[error("no connection to {peer} to pull over ({session:?})")]
+pub struct NoConnection {
+    pub peer: PeerKey,
+    pub session: Option<Session>,
 }
 
 /// A pull that was not served: no tree came back and no connection failed. `why` is subduction's

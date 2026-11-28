@@ -414,6 +414,9 @@ pub enum Notice {
     /// what the hub reads of keyhive in answer is at least this new. Only documents the machines
     /// named ([`Handle::name_doc`]) are listed.
     EpochMoved { docs: Vec<DocId> },
+    /// Every notice sent before this one has been handed on: the reply is answered by whoever
+    /// reads the notices, in order ([`Handle::notices_handed_on`]).
+    Barrier(oneshot::Sender<()>),
 }
 
 /// Why the loop ended.
@@ -478,6 +481,8 @@ enum Input {
         by: IndividualId,
     },
     SessionClosed(SessionId),
+    /// Put a [`Notice::Barrier`] behind every notice sent so far.
+    Barrier(oneshot::Sender<()>),
 }
 
 /// The handle of a running driver. Clones share it; the loop ends when the last drops.
@@ -772,6 +777,20 @@ impl Handle {
 
     pub fn session_closed(&self, session: SessionId) {
         self.send(Input::SessionClosed(session));
+    }
+
+    /// Wait until every notice the loop sent before this call (the [`Notice::EpochMoved`] of each
+    /// commit that landed) has been read from the notices and handed on, in order. A caller that
+    /// has just seen a locked operation commit (a round's ingest answered) uses it to know that
+    /// the Hub has been told which documents the commit moved: the old
+    /// `sync_keyhive_with_peer` waited for the projection that followed the exchange
+    /// (`big_repo/runtime2/handle.rs:478`). The notices' reader must answer
+    /// [`Notice::Barrier`].
+    pub async fn notices_handed_on(&self) {
+        let (reply, held) = oneshot::channel();
+        self.send(Input::Barrier(reply));
+        held.await
+            .expect("the notices' reader outlives the keyhive driver");
     }
 }
 
@@ -1553,6 +1572,12 @@ where
                     .remove(&session)
                     .expect("a session that closes was open");
                 self.lane(by).machine.session_closed(session);
+            }
+            Input::Barrier(reply) => {
+                // behind every notice this loop has sent: the channel is in order
+                self.notices
+                    .try_send(Notice::Barrier(reply))
+                    .expect("the hub outlives the keyhive driver");
             }
         }
     }
