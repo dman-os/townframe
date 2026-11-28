@@ -348,6 +348,7 @@ impl Stored {
         MinimizedSedimentree::already_minimal(Sedimentree::new(
             self.fragments
                 .into_iter()
+                .filter(|held| held.covers)
                 .map(|held| held.payload)
                 .collect(),
             self.commits.into_iter().map(|held| held.payload).collect(),
@@ -640,11 +641,11 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 .or_insert(held);
         }
         kept_fragments.extend(inert.values().map(|held| held.key()));
+        // What the node is handed (to summarize, to diff, to take the heads of) has the covering
+        // fragments only: a fragment that covers nothing, in a summary, claims the range under
+        // it, and the peer's diff skips the commits there, so the commits under it never come.
         let served = MinimizedSedimentree::already_minimal(Sedimentree::new(
-            tree.fragments()
-                .cloned()
-                .chain(inert.values().map(|held| held.payload.clone()))
-                .collect(),
+            tree.fragments().cloned().collect(),
             tree.loose_commits().cloned().collect(),
         ));
         Minimal {
@@ -832,22 +833,11 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                 // a save carries the minimized tree it wrote
                 Some(tree) => tree.tree().heads_assuming_minimal(),
                 // a delete or a retire: what is left, as the rows hold it
-                None => {
-                    let stored = Stored::read(tx, staged.tree_id.as_bytes()).await?;
-                    Sedimentree::new(
-                        stored
-                            .fragments
-                            .into_iter()
-                            .map(|held| held.payload)
-                            .collect(),
-                        stored
-                            .commits
-                            .into_iter()
-                            .map(|held| held.payload)
-                            .collect(),
-                    )
-                    .heads_assuming_minimal()
-                }
+                None => Stored::read(tx, staged.tree_id.as_bytes())
+                    .await?
+                    .into_tree()
+                    .tree()
+                    .heads_assuming_minimal(),
             };
             let mut heads: Vec<String> = heads
                 .iter()
