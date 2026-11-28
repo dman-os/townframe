@@ -62,12 +62,14 @@ use rand08::Rng;
 use rand08::SeedableRng;
 use rand08::rngs::StdRng;
 
+use super::nodes::Client;
 use super::nodes::Cuttable;
 use super::nodes::Node;
 use super::nodes::introduce;
 use super::nodes::link_over;
 use crate::DocEdit;
 use crate::DocLookup;
+use crate::ServingNode;
 use crate::document::Rejected;
 
 /// Put `a` and `b` in touch: the one place the stress knows how nodes connect (the handshake over
@@ -76,6 +78,37 @@ use crate::document::Rejected;
 async fn dial(a: &Node, b: &Node) -> (Cuttable, Cuttable) {
     let (ours, theirs) = Cuttable::pair();
     link_over(a, b, ours.clone(), theirs.clone()).await;
+    (ours, theirs)
+}
+
+/// `editor` dials the relay endpoint of `host` over an in-process channel pair: the handshake is
+/// addressed to the endpoint's identity, and the endpoint answers from the host's stores (the
+/// editor's part-store calls go to the host's, which is where the endpoint's content is).
+async fn dial_endpoint(
+    editor: &Node,
+    host: &Node,
+    endpoint: &ServingNode<sqlite_rs::Database>,
+) -> (Cuttable, Cuttable) {
+    let (ours, theirs) = Cuttable::pair();
+    let (dialed, accepted) = tokio::join!(
+        editor.node().connect(
+            ours.clone(),
+            Client::to(host.node(), editor.local_peer_id()),
+            endpoint.identity()
+        ),
+        endpoint.accept(
+            theirs.clone(),
+            Client::to(editor.node(), endpoint.identity())
+        )
+    );
+    assert_eq!(
+        dialed.expect("the editor dials the endpoint"),
+        endpoint.identity()
+    );
+    assert_eq!(
+        accepted.expect("the endpoint accepts"),
+        editor.local_peer_id()
+    );
     (ours, theirs)
 }
 
@@ -99,10 +132,16 @@ enum Unready {
 /// A node's copy of `doc` now, started by the read if it was not running. `Err` while the node
 /// does not hold the document, may not read it, or the read waits (on keys that have not come).
 async fn observe(node: &Node, doc: DocumentId, with_tokens: bool) -> Result<Obs, Unready> {
-    if bounded("observe: doc_head_state", node.doc_head_state(&doc)).await.is_none() {
+    if bounded("observe: doc_head_state", node.doc_head_state(&doc))
+        .await
+        .is_none()
+    {
         return Err(Unready::NotHeld);
     }
-    let handle = match bounded("observe: get_doc", node.get_doc(&doc)).await.expect("the hive is not draining") {
+    let handle = match bounded("observe: get_doc", node.get_doc(&doc))
+        .await
+        .expect("the hive is not draining")
+    {
         DocLookup::Missing => return Err(Unready::NotHeld),
         DocLookup::Ready(handle) => handle,
     };
@@ -199,20 +238,27 @@ struct Acl {
     nodes: usize,
     docs: Vec<DocAcl>,
     groups: Vec<GroupAcl>,
+    /// The relay host, whose own identity holds `Relay` standing and no more.
     relay: Option<usize>,
+    /// The relay endpoint of the host: a serving-only identity with `Relay` standing and no more.
+    endpoint: Option<usize>,
     /// Every (document, node) that ever held a reader's power. A node in this set with no power
     /// now has lost its access, and is never regranted: that keeps "after its revocation" exact.
     ever: BTreeSet<(usize, usize)>,
 }
 
 impl Acl {
+    fn is_relay(&self, node: usize) -> bool {
+        Some(node) == self.relay || Some(node) == self.endpoint
+    }
+
     fn effective(&self, doc: usize, node: usize) -> Option<Power> {
         let doc = &self.docs[doc];
         if node == doc.owner {
             return Some(Power::Admin);
         }
         let direct = doc.direct.get(&node).copied();
-        if Some(node) == self.relay {
+        if self.is_relay(node) {
             return direct;
         }
         let through_group = doc
@@ -253,20 +299,20 @@ impl Acl {
             AclOp::Grant { doc, node, .. } => {
                 let d = &self.docs[doc];
                 node != d.owner
-                    && Some(node) != self.relay
+                    && !self.is_relay(node)
                     && !d.direct.contains_key(&node)
                     && !self.lost(doc, node)
             }
             AclOp::Revoke { doc, node } => {
                 let d = &self.docs[doc];
                 d.direct.contains_key(&node)
-                    && Some(node) != self.relay
+                    && !self.is_relay(node)
                     && d.group
                         .is_none_or(|group| !self.groups[group].members.contains_key(&node))
             }
             AclOp::GroupAdd { group, node, .. } => {
                 node != self.groups[group].owner
-                    && Some(node) != self.relay
+                    && !self.is_relay(node)
                     && !self.groups[group].members.contains_key(&node)
                     && self
                         .docs
@@ -289,11 +335,7 @@ impl Acl {
             AclOp::Revoke { doc, node } => {
                 self.docs[doc].direct.remove(&node);
             }
-            AclOp::GroupAdd {
-                group,
-                node,
-                power,
-            } => {
+            AclOp::GroupAdd { group, node, power } => {
                 self.groups[group].members.insert(node, power);
             }
             AclOp::GroupRemove { group, node } => {
@@ -362,18 +404,21 @@ struct Size {
 }
 
 const PER_PR: Size = Size {
-    phases: 3,
-    steps: 30,
-    max_docs: 8,
+    phases: 4,
+    steps: 80,
+    max_docs: 12,
 };
 const HEAVY: Size = Size {
-    phases: 8,
-    steps: 120,
-    max_docs: 24,
+    phases: 10,
+    steps: 300,
+    max_docs: 30,
 };
 
 /// The most a wait for quiet may take before it is a failure.
-const SETTLE_BUDGET: Duration = Duration::from_secs(90);
+const SETTLE_BUDGET: Duration = Duration::from_secs(40);
+
+/// The identity seed of the relay host's serving-only endpoint.
+const RELAY_ENDPOINT_SEED: [u8; 32] = [0xe1; 32];
 
 struct Cluster {
     name: &'static str,
@@ -381,9 +426,14 @@ struct Cluster {
     rng: StdRng,
     nodes: Vec<Node>,
     relay: Option<usize>,
+    /// The host's relay endpoint, a principal of its own (index `relay + 1`): editors dial it as they
+    /// dial a hive, and it answers from the host's store.
+    endpoint: Option<ServingNode<sqlite_rs::Database>>,
     /// The cuttable transports of the connections the script holds up, by (low, high) node.
     links: BTreeMap<(usize, usize), (Cuttable, Cuttable)>,
     group_ids: Vec<GroupId>,
+    /// What nodes held when they were restarted, owed back at the next quiet: see `restart`.
+    owed: Vec<(usize, BTreeMap<usize, BTreeSet<String>>)>,
     acl: Acl,
     ledgers: Vec<Ledger>,
     journal: Vec<String>,
@@ -409,19 +459,36 @@ impl Cluster {
                 introduce(&nodes[a], &nodes[b]).await;
             }
         }
+        // the relay host also serves a serving-only identity, which every node takes the card of
+        // (to delegate `Relay` to it)
+        let endpoint = match relay {
+            true => {
+                let endpoint = nodes[total - 1].serve_as(RELAY_ENDPOINT_SEED).await;
+                for node in &nodes {
+                    node.receive_keyhive_contact_card(endpoint.contact_card())
+                        .await
+                        .expect("a node takes the endpoint's card");
+                }
+                Some(endpoint)
+            }
+            false => None,
+        };
         Self {
             name,
             seed,
             rng: StdRng::seed_from_u64(seed),
             nodes,
             relay: relay.then_some(total - 1),
+            endpoint,
             links: BTreeMap::new(),
             acl: Acl {
-                nodes: total,
+                nodes: total + usize::from(relay),
                 relay: relay.then_some(total - 1),
+                endpoint: relay.then_some(total),
                 ..Acl::default()
             },
             group_ids: Vec::new(),
+            owed: Vec::new(),
             ledgers: Vec::new(),
             journal: Vec::new(),
             step: 0,
@@ -462,25 +529,112 @@ impl Cluster {
             Err(_) => self.fail(format!("stuck for {budget:?}: {what}")),
         }
     }
+    /// What can be asked of `node` about `doc` without waiting on the document, for a failure that
+    /// found it stuck: its tree, what its own keyhive says of it, the connections it holds and
+    /// the keyhive events its linked peers would send it that it lacks.
+    async fn stuck_diag(&self, node: usize, doc: usize) -> String {
+        let id = self.ledgers[doc].id;
+        let state = self.nodes[node].doc_head_state(&id).await;
+        let told = self.nodes[node]
+            .agent_access_on(self.id(node), Identifier::from(id))
+            .await;
+        let ours = self.nodes[node].keyhive_events_for(self.id(node)).await;
+        let mut owed = Vec::new();
+        let mut links = Vec::new();
+        for (&(a, b), _) in &self.links {
+            let other = if a == node {
+                b
+            } else if b == node {
+                a
+            } else {
+                continue;
+            };
+            links.push(other);
+            if let Some(peer) = self.nodes.get(other) {
+                let theirs = peer.keyhive_events_for(self.id(node)).await;
+                owed.push((other, theirs.difference(&ours).count()));
+            }
+        }
+        format!(
+            "node {node} d{doc}: tree {state:?}, own view {told:?}, linked to {links:?}, keyhive events its peers hold for it that it lacks {owed:?}, running documents {}",
+            self.nodes[node].running_documents()
+        )
+    }
 
     fn key(a: usize, b: usize) -> (usize, usize) {
         (a.min(b), a.max(b))
     }
 
     fn id(&self, node: usize) -> Identifier {
-        self.nodes[node].local_peer_id()
+        match self.nodes.get(node) {
+            Some(node) => node.local_peer_id(),
+            None => self
+                .endpoint
+                .as_ref()
+                .expect("the relay endpoint")
+                .identity(),
+        }
+    }
+
+    /// How many principals the script knows: the nodes and the relay endpoint.
+    fn principals(&self) -> usize {
+        self.nodes.len() + usize::from(self.endpoint.is_some())
+    }
+
+    /// Whether `a` and `b` can be connected: not the relay host to its own endpoint, and not a
+    /// peer to one of the host's two identities while it is on the other (a hive's peer is on one
+    /// endpoint of it: the sessions table refuses a peer connected twice).
+    fn linkable(&self, a: usize, b: usize) -> bool {
+        let Some(host) = self.relay else {
+            return a != b;
+        };
+        let endpoint = self.nodes.len();
+        let (low, high) = Self::key(a, b);
+        if a == b || (low == host && high == endpoint) {
+            return false;
+        }
+        let sibling = match (
+            low == host || high == host,
+            low == endpoint || high == endpoint,
+        ) {
+            (true, _) => endpoint,
+            (_, true) => host,
+            _ => return true,
+        };
+        let other = if low == host || low == endpoint {
+            high
+        } else {
+            low
+        };
+        !self.links.contains_key(&Self::key(other, sibling))
     }
 
     // ## Connections
 
     async fn connect(&mut self, a: usize, b: usize) {
-        let pair = self
-            .within(
-                "the handshake",
-                Duration::from_secs(30),
-                dial(&self.nodes[a], &self.nodes[b]),
-            )
-            .await;
+        let (low, high) = Self::key(a, b);
+        let pair = match self.nodes.get(high) {
+            Some(_) => {
+                self.within(
+                    "the handshake",
+                    Duration::from_secs(30),
+                    dial(&self.nodes[low], &self.nodes[high]),
+                )
+                .await
+            }
+            None => {
+                let (endpoint, host) = (
+                    self.endpoint.as_ref().expect("the relay endpoint"),
+                    &self.nodes[self.relay.expect("the relay host")],
+                );
+                self.within(
+                    "the handshake with the relay endpoint",
+                    Duration::from_secs(30),
+                    dial_endpoint(&self.nodes[low], host, endpoint),
+                )
+                .await
+            }
+        };
         self.links.insert(Self::key(a, b), pair);
         self.note(format!("connect {a}-{b}"));
     }
@@ -495,12 +649,19 @@ impl Cluster {
         ours.cut();
         theirs.cut();
         let (ida, idb) = (self.id(a), self.id(b));
-        let (na, nb) = (&self.nodes[a], &self.nodes[b]);
-        self.within("both hives end the session", Duration::from_secs(30), async {
-            while na.has_session(idb) || nb.has_session(ida) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
+        // the relay endpoint keeps no session table of its own to ask: its dialer's side ends
+        let (na, nb) = (self.nodes.get(a), self.nodes.get(b));
+        self.within(
+            "both hives end the session",
+            Duration::from_secs(30),
+            async {
+                while na.is_some_and(|node| node.node().has_session(idb))
+                    || nb.is_some_and(|node| node.node().has_session(ida))
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            },
+        )
         .await;
         self.note(format!("disconnect {a}-{b}"));
     }
@@ -508,7 +669,7 @@ impl Cluster {
     async fn heal(&mut self, among: &[usize]) {
         for (index, &a) in among.iter().enumerate() {
             for &b in &among[index + 1..] {
-                if !self.links.contains_key(&Self::key(a, b)) {
+                if self.linkable(a, b) && !self.links.contains_key(&Self::key(a, b)) {
                     self.connect(a, b).await;
                 }
             }
@@ -533,7 +694,11 @@ impl Cluster {
                 self.probe_leaks().await;
             }
         }
-        self.note(format!("phase of {} steps took {:?}", size.steps, begun.elapsed()));
+        self.note(format!(
+            "phase of {} steps took {:?}",
+            size.steps,
+            begun.elapsed()
+        ));
     }
 
     fn pick(&mut self, mask: &Mask) -> Move {
@@ -565,11 +730,13 @@ impl Cluster {
             Move::Acl => self.change_acl(mask).await,
             Move::Write => self.write(mask).await,
             Move::Connect => {
-                let candidates: Vec<(usize, usize)> = (0..self.nodes.len())
-                    .flat_map(|a| (a + 1..self.nodes.len()).map(move |b| (a, b)))
-                    .filter(|&(a, b)| !self.links.contains_key(&(a, b)))
+                let candidates: Vec<(usize, usize)> = (0..self.principals())
+                    .flat_map(|a| (a + 1..self.principals()).map(move |b| (a, b)))
+                    .filter(|&(a, b)| self.linkable(a, b) && !self.links.contains_key(&(a, b)))
                     .collect();
-                if let Some(&(a, b)) = candidates.get(self.rng.gen_range(0..candidates.len().max(1))) {
+                if let Some(&(a, b)) =
+                    candidates.get(self.rng.gen_range(0..candidates.len().max(1)))
+                {
                     self.connect(a, b).await;
                 }
             }
@@ -613,7 +780,10 @@ impl Cluster {
             owner,
             members: BTreeMap::new(),
         });
-        self.note(format!("node {owner} founds group g{}", self.acl.groups.len() - 1));
+        self.note(format!(
+            "node {owner} founds group g{}",
+            self.acl.groups.len() - 1
+        ));
     }
 
     async fn create_doc(&mut self, mask: &Mask, size: Size) {
@@ -646,14 +816,16 @@ impl Cluster {
             direct: BTreeMap::new(),
         });
         self.acl.note_readers();
-        if let Some(relay) = self.relay {
+        for relay in [self.relay, self.acl.endpoint].into_iter().flatten() {
             self.nodes[owner]
                 .grant_doc_access(id, self.id(relay), Power::Relay)
                 .await
                 .unwrap_or_else(|error| self.fail(format!("standing for the relay: {error:?}")));
             self.acl.docs[doc].direct.insert(relay, Power::Relay);
         }
-        self.note(format!("node {owner} founds d{doc} = {id:?} (group {group:?})"));
+        self.note(format!(
+            "node {owner} founds d{doc} = {id:?} (group {group:?})"
+        ));
         // the first write makes the text every later splice edits
         let token = self.token();
         let handle = self.handle(owner, doc).await;
@@ -663,9 +835,13 @@ impl Cluster {
             tx.put(ROOT, "k0", "seed")
         })
         .commit_with(CommitOptions::default().with_message(token.clone()));
-        self.within("the founding write", Duration::from_secs(60), handle.edit(edit))
-            .await
-            .unwrap_or_else(|error| self.fail(format!("the founding write: {error:?}")));
+        self.within(
+            "the founding write",
+            Duration::from_secs(60),
+            handle.edit(edit),
+        )
+        .await
+        .unwrap_or_else(|error| self.fail(format!("the founding write: {error:?}")));
         drop(handle);
         self.ledgers[doc].tokens.insert(token, owner);
     }
@@ -725,14 +901,19 @@ impl Cluster {
             let hive = &self.nodes[owner];
             let done = match op {
                 AclOp::Grant { doc, power, .. } => {
-                    hive.grant_doc_access(self.ledgers[doc].id, whom, power).await
+                    hive.grant_doc_access(self.ledgers[doc].id, whom, power)
+                        .await
                 }
-                AclOp::Revoke { doc, .. } => hive.revoke_doc_access(self.ledgers[doc].id, whom).await,
+                AclOp::Revoke { doc, .. } => {
+                    hive.revoke_doc_access(self.ledgers[doc].id, whom).await
+                }
                 AclOp::GroupAdd { group, power, .. } => {
-                    hive.add_member_to_group(whom, self.group_ids[group], power).await
+                    hive.add_member_to_group(whom, self.group_ids[group], power)
+                        .await
                 }
                 AclOp::GroupRemove { group, .. } => {
-                    hive.remove_member_from_group(whom, self.group_ids[group]).await
+                    hive.remove_member_from_group(whom, self.group_ids[group])
+                        .await
                 }
             };
             done.unwrap_or_else(|error| self.fail(format!("{op:?} by node {owner}: {error:?}")));
@@ -775,10 +956,21 @@ impl Cluster {
                 if !self.acl.may_edit(doc, node) {
                     continue;
                 }
-                let held = bounded(&format!("node {}: doc_head_state", node), self.nodes[node].doc_head_state(&self.ledgers[doc].id)).await
-                    .is_some_and(|state| state.tree_rev > 0);
-                let knows = bounded(&format!("node {}: agent_access_on", node), self.nodes[node].agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))).await
-                    .is_some_and(Power::is_editor);
+                // writable now: the tree holds the document and the live copy has caught up to it (a
+                // document parked on keys that have not arrived makes a write wait for them)
+                let held = bounded(
+                    &format!("node {}: doc_head_state", node),
+                    self.nodes[node].doc_head_state(&self.ledgers[doc].id),
+                )
+                .await
+                .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev);
+                let knows = bounded(
+                    &format!("node {}: agent_access_on", node),
+                    self.nodes[node]
+                        .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id)),
+                )
+                .await
+                .is_some_and(Power::is_editor);
                 if held && knows {
                     candidates.push((node, doc));
                 }
@@ -798,14 +990,19 @@ impl Cluster {
         // written now is encrypted past their access
         let id = self.ledgers[doc].id;
         let mut blind = Vec::new();
-        for reader in 0..self.nodes.len() {
+        for reader in 0..self.principals() {
             if self.acl.lost(doc, reader)
-                && bounded(&format!("node {}: agent_access_on", node), self.nodes[node].agent_access_on(self.id(reader), Identifier::from(id))).await
-                    .is_none()
+                && bounded(
+                    &format!("node {}: agent_access_on", node),
+                    self.nodes[node].agent_access_on(self.id(reader), Identifier::from(id)),
+                )
+                .await
+                .is_none()
             {
                 blind.push(reader);
             }
         }
+        self.note(format!("node {node} is writing d{doc} ({kind:?})"));
         let tokens = match kind {
             WriteKind::Burst => {
                 let count = self.rng.gen_range(2..6);
@@ -832,7 +1029,10 @@ impl Cluster {
         let token = self.token();
         let key = format!("k{}", self.rng.gen_range(0..4));
         let value = format!("{token}-{}", self.rng.gen_range(0..1000));
-        let (at, cut) = (self.rng.gen_range(0..1000usize), self.rng.gen_range(0..3usize));
+        let (at, cut) = (
+            self.rng.gen_range(0..1000usize),
+            self.rng.gen_range(0..3usize),
+        );
         let handle = self.handle(node, doc).await;
         let edit = DocEdit::plain(move |tx| match kind {
             WriteKind::Put => tx.put(ROOT, key, value),
@@ -854,9 +1054,14 @@ impl Cluster {
             WriteKind::Burst => unreachable!("a burst goes through ingest"),
         })
         .commit_with(CommitOptions::default().with_message(token.clone()));
-        self.within("a write", Duration::from_secs(60), handle.edit(edit))
-            .await
-            .unwrap_or_else(|error| self.fail(format!("node {node} write to d{doc}: {error:?}")));
+        match tokio::time::timeout(Duration::from_secs(40), handle.edit(edit)).await {
+            Ok(done) => done,
+            Err(_) => {
+                let diag = self.stuck_diag(node, doc).await;
+                self.fail(format!("a write is stuck: {diag}"))
+            }
+        }
+        .unwrap_or_else(|error| self.fail(format!("node {node} write to d{doc}: {error:?}")));
         token
     }
 
@@ -895,16 +1100,21 @@ impl Cluster {
 
     // ## Restarts
 
-    /// What a node holds that a restart must not lose: for an editor the tokens it can read, for a
-    /// relay the revision of each tree.
+    /// What a node holds that a restart must not lose: the revision of each tree it stores
+    /// (ciphertext, readable or not), and for an editor the tokens it can read now.
     async fn held_by(&self, node: usize) -> Held {
         let mut held = Held::default();
         for (doc, ledger) in self.ledgers.iter().enumerate() {
-            if Some(node) == self.relay {
-                if let Some(state) = bounded(&format!("node {}: doc_head_state", node), self.nodes[node].doc_head_state(&ledger.id)).await {
-                    held.trees.insert(doc, state.tree_rev);
-                }
-            } else if self.acl.may_read(doc, node)
+            if let Some(state) = bounded(
+                &format!("node {node}: doc_head_state"),
+                self.nodes[node].doc_head_state(&ledger.id),
+            )
+            .await
+            {
+                held.trees.insert(doc, state.tree_rev);
+            }
+            if Some(node) != self.relay
+                && self.acl.may_read(doc, node)
                 && let Ok(obs) = observe(&self.nodes[node], ledger.id, true).await
             {
                 held.tokens.insert(doc, obs.tokens);
@@ -919,47 +1129,39 @@ impl Cluster {
             .links
             .keys()
             .copied()
-            .filter(|&(a, b)| a == node || b == node)
+            .filter(|&(a, b)| {
+                a == node || b == node || (self.relay == Some(node) && b == self.nodes.len())
+            })
             .collect();
         for (a, b) in linked {
             self.hang_up(a, b).await;
         }
         self.note(format!("restart node {node}"));
-        self.nodes[node].restart().await;
-        let began = Instant::now();
-        loop {
-            let mut missing = Vec::new();
-            for (&doc, &rev) in &before.trees {
-                let now = bounded(&format!("node {}: doc_head_state", node), self.nodes[node].doc_head_state(&self.ledgers[doc].id)).await;
-                if now.is_none_or(|state| state.tree_rev < rev) {
-                    missing.push(format!("d{doc}: relay tree below revision {rev}: {now:?}"));
-                }
-            }
-            for (&doc, tokens) in &before.tokens {
-                let id = self.ledgers[doc].id;
-                let still_ours = bounded(&format!("node {}: agent_access_on", node), self.nodes[node].agent_access_on(self.id(node), Identifier::from(id))).await
-                    .is_some_and(Power::is_reader);
-                if !still_ours {
-                    continue;
-                }
-                match observe(&self.nodes[node], id, true).await {
-                    Ok(obs) if tokens.is_subset(&obs.tokens) => {}
-                    Ok(obs) => missing.push(format!(
-                        "d{doc}: lost {:?}",
-                        tokens.difference(&obs.tokens).collect::<Vec<_>>()
-                    )),
-                    Err(Unready::Unreadable) => {}
-                    Err(why) => missing.push(format!("d{doc}: {why:?}")),
-                }
-            }
-            if missing.is_empty() {
-                break;
-            }
-            if began.elapsed() > SETTLE_BUDGET {
-                self.fail(format!("node {node} lost what it held across a restart: {missing:?}"));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        if self.relay == Some(node) {
+            // the endpoint is served from the host's hive, which cannot stop under it
+            self.endpoint
+                .take()
+                .expect("the relay endpoint")
+                .shutdown()
+                .await;
         }
+        self.nodes[node].restart().await;
+        if self.relay == Some(node) {
+            self.endpoint = Some(self.nodes[node].serve_as(RELAY_ENDPOINT_SEED).await);
+        }
+        // what is stored is what was stored, with no peer to ask: no tree went back
+        for (&doc, &rev) in &before.trees {
+            let now = self.nodes[node].doc_head_state(&self.ledgers[doc].id).await;
+            if now.is_none_or(|state| state.tree_rev < rev) {
+                self.fail(format!(
+                    "node {node} lost d{doc}'s tree across a restart: revision {rev} before, {now:?} after"
+                ));
+            }
+        }
+        // What it could read it reads again, but not at once: a document whose tree holds commits
+        // that arrived before the keyhive events that open them is parked, and its reads wait for
+        // a peer to send those events. So the tokens are owed at the next quiet.
+        self.owed.push((node, before.tokens));
     }
 
     // ## The laws
@@ -996,7 +1198,35 @@ impl Cluster {
             let mut pending = bounded("model vs keyhive", self.check_model_matches_keyhive()).await;
             let mut fingerprint = String::new();
             for doc in 0..self.ledgers.len() {
-                self.judge_doc(doc, members, &mut pending, &mut fingerprint).await;
+                self.judge_doc(doc, members, &mut pending, &mut fingerprint)
+                    .await;
+            }
+            for (node, held) in &self.owed {
+                if !members.contains(node) {
+                    continue;
+                }
+                for (&doc, tokens) in held {
+                    let id = self.ledgers[doc].id;
+                    let told = bounded(
+                        &format!("node {node}: agent_access_on"),
+                        self.nodes[*node].agent_access_on(self.id(*node), Identifier::from(id)),
+                    )
+                    .await;
+                    if !told.is_some_and(Power::is_reader) {
+                        continue;
+                    }
+                    match observe(&self.nodes[*node], id, true).await {
+                        Ok(obs) if tokens.is_subset(&obs.tokens) => {}
+                        Ok(obs) => pending.push(format!(
+                            "d{doc}: node {node} lost {:?} across its restart",
+                            tokens.difference(&obs.tokens).collect::<Vec<_>>()
+                        )),
+                        Err(Unready::Unreadable) => {}
+                        Err(why) => pending.push(format!(
+                            "d{doc}: node {node} cannot read what it read before its restart: {why:?}"
+                        )),
+                    }
+                }
             }
             if pending.is_empty() {
                 match &stable {
@@ -1018,6 +1248,7 @@ impl Cluster {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.owed.retain(|(node, _)| !members.contains(node));
         self.note(format!("quiet after {:?}", began.elapsed()));
     }
 
@@ -1026,8 +1257,12 @@ impl Cluster {
         let mut wrong = Vec::new();
         for (doc, ledger) in self.ledgers.iter().enumerate() {
             let owner = self.acl.docs[doc].owner;
-            for node in 0..self.nodes.len() {
-                let said = bounded(&format!("node {}: agent_access_on", owner), self.nodes[owner].agent_access_on(self.id(node), Identifier::from(ledger.id))).await;
+            for node in 0..self.principals() {
+                let said = bounded(
+                    &format!("node {}: agent_access_on", owner),
+                    self.nodes[owner].agent_access_on(self.id(node), Identifier::from(ledger.id)),
+                )
+                .await;
                 let expected = self.acl.effective(doc, node);
                 if said != expected {
                     wrong.push(format!(
@@ -1080,22 +1315,42 @@ impl Cluster {
             if self.acl.may_read(doc, node) && self.reachable(doc, node, members) {
                 match observe(&self.nodes[node], id, true).await {
                     Ok(obs) => {
-                        let state = bounded(&format!("node {}: doc_head_state", node), self.nodes[node].doc_head_state(&id)).await.expect("held");
+                        let state = bounded(
+                            &format!("node {}: doc_head_state", node),
+                            self.nodes[node].doc_head_state(&id),
+                        )
+                        .await
+                        .expect("held");
                         if state.frontier_rev != state.tree_rev {
-                            pending.push(format!(
-                                "d{doc}: node {node} has not caught up ({state:?})"
-                            ));
+                            pending
+                                .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
                         }
                         seen.push((node, obs));
                     }
                     Err(why) => {
-                        let told = bounded(&format!("node {}: agent_access_on", node), self.nodes[node].agent_access_on(self.id(node), Identifier::from(id))).await;
-                        let state = bounded(&format!("node {}: doc_head_state", node), self.nodes[node].doc_head_state(&id)).await;
+                        let told = bounded(
+                            &format!("node {}: agent_access_on", node),
+                            self.nodes[node].agent_access_on(self.id(node), Identifier::from(id)),
+                        )
+                        .await;
+                        let state = bounded(
+                            &format!("node {}: doc_head_state", node),
+                            self.nodes[node].doc_head_state(&id),
+                        )
+                        .await;
                         let mut owed = Vec::new();
-                        let ours = bounded(&format!("node {}: keyhive_events_for", node), self.nodes[node].keyhive_events_for(self.id(node))).await;
+                        let ours = bounded(
+                            &format!("node {}: keyhive_events_for", node),
+                            self.nodes[node].keyhive_events_for(self.id(node)),
+                        )
+                        .await;
                         for &other in members {
                             if other != node && self.links.contains_key(&Self::key(node, other)) {
-                                let theirs = bounded(&format!("node {}: keyhive_events_for", other), self.nodes[other].keyhive_events_for(self.id(node))).await;
+                                let theirs = bounded(
+                                    &format!("node {}: keyhive_events_for", other),
+                                    self.nodes[other].keyhive_events_for(self.id(node)),
+                                )
+                                .await;
                                 owed.push((other, theirs.difference(&ours).count()));
                             }
                         }
@@ -1107,9 +1362,15 @@ impl Cluster {
             } else if self.acl.lost(doc, node) {
                 // the revoked node learns it and is refused; while it still can read, it holds none
                 // of what was written past its access
-                let told = bounded(&format!("node {}: agent_access_on", node), self.nodes[node].agent_access_on(self.id(node), Identifier::from(id))).await;
+                let told = bounded(
+                    &format!("node {}: agent_access_on", node),
+                    self.nodes[node].agent_access_on(self.id(node), Identifier::from(id)),
+                )
+                .await;
                 if told.is_some() {
-                    pending.push(format!("d{doc}: revoked node {node} has not learned it ({told:?})"));
+                    pending.push(format!(
+                        "d{doc}: revoked node {node} has not learned it ({told:?})"
+                    ));
                 }
                 match observe(&self.nodes[node], id, true).await {
                     Err(Unready::Unreadable | Unready::NotHeld) => {}
@@ -1157,7 +1418,15 @@ impl Cluster {
                     .filter(|token| !obs.tokens.contains(**token))
                     .collect();
                 if !lacking.is_empty() {
-                    pending.push(format!("d{doc}: node {node} lacks acknowledged writes {lacking:?}"));
+                    let owner = self.acl.docs[doc].owner;
+                    let owner_says = self.nodes[owner]
+                        .agent_access_on(self.id(*node), Identifier::from(id))
+                        .await;
+                    let diag = self.stuck_diag(*node, doc).await;
+                    pending.push(format!(
+                        "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
+                        self.nodes[owner].doc_head_state(&id).await
+                    ));
                 }
             }
             *fingerprint += &format!("d{doc}:{:?};", reference.heads);
@@ -1165,15 +1434,26 @@ impl Cluster {
         if let Some(relay) = self.relay
             && members.contains(&relay)
         {
-            let standing = bounded(&format!("node {}: agent_access_on", relay), self.nodes[relay].agent_access_on(self.id(relay), Identifier::from(id))).await;
+            let standing = bounded(
+                &format!("node {}: agent_access_on", relay),
+                self.nodes[relay].agent_access_on(self.id(relay), Identifier::from(id)),
+            )
+            .await;
             if standing != Some(Power::Relay) {
                 pending.push(format!("d{doc}: the relay's standing is {standing:?}"));
             }
-            match bounded(&format!("node {}: doc_head_state", relay), self.nodes[relay].doc_head_state(&id)).await {
+            match bounded(
+                &format!("node {}: doc_head_state", relay),
+                self.nodes[relay].doc_head_state(&id),
+            )
+            .await
+            {
                 Some(state) if state.tree_rev > 0 && state.loose_commits + state.fragments > 0 => {
                     *fingerprint += &format!("relay d{doc}:{};", state.tree_rev);
                 }
-                other => pending.push(format!("d{doc}: the relay holds no ciphertext yet ({other:?})")),
+                other => pending.push(format!(
+                    "d{doc}: the relay holds no ciphertext yet ({other:?})"
+                )),
             }
             assert_eq!(
                 self.nodes[relay].running_documents(),
@@ -1184,6 +1464,10 @@ impl Cluster {
     }
 
     async fn shutdown(self) {
+        // the endpoint is a node of the host's hive, which cannot shut down under it
+        if let Some(endpoint) = self.endpoint {
+            endpoint.shutdown().await;
+        }
         for node in self.nodes {
             node.shutdown().await;
         }
