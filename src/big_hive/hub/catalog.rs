@@ -108,7 +108,11 @@ impl<N: Directory, D: SqliteDb> Catalog for KeylineCatalog<N, D> {
         };
         for doc in &unnamed {
             self.keyhive
-                .name_doc(*doc, self.docs.names(*doc).keyhive)
+                .name_doc(
+                    *doc,
+                    self.docs.names(*doc).keyhive,
+                    keyhive_core::principal::individual::id::IndividualId::from(self.us),
+                )
                 .await;
         }
         self.named

@@ -65,6 +65,17 @@ impl KekSource for Kek {
     }
 }
 
+/// A shared source, as an embedder that serves one per individual holds them.
+impl KekSource for std::sync::Arc<dyn KekSource> {
+    fn current(&self) -> Kek {
+        (**self).current()
+    }
+
+    fn get(&self, version: u64) -> Option<Kek> {
+        (**self).get(version)
+    }
+}
+
 /// Which secret column a DEK serves. One DEK per kind, so a kind re-keys independently.
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {

@@ -98,6 +98,7 @@ use futures::future::BoxFuture;
 use futures::stream::AbortHandle;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
@@ -651,6 +652,8 @@ pub(super) struct Peers<D: SqliteDb> {
     handler: KeyhiveStack,
     sessions: Sessions,
     keyhive: Handle,
+    /// The individual of ours the node's keyhive sessions are of.
+    me: IndividualId,
     access: Access,
     signer: SubductionSigner,
     content: Arc<Content<D>>,
@@ -669,6 +672,7 @@ impl<D: SqliteDb> Clone for Peers<D> {
             handler: self.handler.clone(),
             sessions: self.sessions.clone(),
             keyhive: self.keyhive.clone(),
+            me: self.me,
             access: self.access.dupe(),
             signer: self.signer.clone(),
             content: Arc::clone(&self.content),
@@ -740,6 +744,7 @@ impl<D: SqliteDb> Peers<D> {
         trees: Trees<D>,
         directory: DocDirectory<D>,
         keyhive: Handle,
+        me: IndividualId,
     ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Session>) {
         let us = PeerId::from(signer.verifying_key());
         let policy = KeylinePolicy::new(
@@ -828,6 +833,7 @@ impl<D: SqliteDb> Peers<D> {
                 handler,
                 sessions,
                 keyhive,
+                me,
                 access,
                 signer,
                 content: Arc::new(content),
@@ -854,8 +860,11 @@ impl<D: SqliteDb> Peers<D> {
         let peer = authenticated.peer_id();
         let session = authenticated.session();
         let ours = session.local();
-        self.sessions
-            .open(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
+        self.sessions.open(
+            &self.keyhive,
+            &KeyhivePeerId::from_bytes(*peer.as_bytes()),
+            self.me,
+        );
         if let Err(error) = self.node.add_connection(authenticated).await {
             self.sessions
                 .close(&self.keyhive, &KeyhivePeerId::from_bytes(*peer.as_bytes()));
@@ -1006,7 +1015,7 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn local_keyhive_contact_card(&self) -> ContactCard {
         let Served::ContactCard(card) = self
             .keyhive
-            .serve(ServeRequest::ContactCard)
+            .serve(self.me, ServeRequest::ContactCard)
             .await
             .expect("keyhive serves")
         else {
@@ -1021,7 +1030,9 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         card: &ContactCard,
     ) -> Result<(), LockedError> {
-        self.keyhive.receive_contact_card(OUT_OF_BAND, card).await
+        self.keyhive
+            .receive_contact_card(self.me, OUT_OF_BAND, card)
+            .await
     }
 
     /// The power `agent` effectively holds over `resource` (a document or group, by its
@@ -1069,9 +1080,15 @@ impl<D: SqliteDb> BigHive<D> {
         let signer = SubductionSigner::from_bytes(&identity_seed);
         let sessions = self.slot.sessions.sibling();
         let access = if primary {
-            Access::new(self.keyhive.clone(), sessions.clone())
+            Access::new(self.keyhive.clone(), sessions.clone(), self.me)
         } else {
-            Access::serving_as(self.keyhive.clone(), sessions.clone(), &identity_seed).await
+            Access::serving_as(
+                self.keyhive.clone(),
+                sessions.clone(),
+                self.me,
+                &identity_seed,
+            )
+            .await
         };
         let (peers, rounds, tasks, lost) = Peers::start(
             signer,
@@ -1085,6 +1102,7 @@ impl<D: SqliteDb> BigHive<D> {
             self.trees.clone(),
             self.directory.clone(),
             self.keyhive.clone(),
+            self.me,
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();

@@ -29,6 +29,7 @@ use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
+use futures::future::BoxFuture;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
 use keyhive_content::ancestor_key::AncestorKey;
@@ -85,6 +86,8 @@ use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
 use crate::executor::PartRows;
 use crate::keyhive_boundary::EventId;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
@@ -145,6 +148,25 @@ fn hydrate_fault(error: HydrateError) -> Fail {
     match error {
         HydrateError::Store(inner) | HydrateError::Keyline(inner) => fault(inner),
     }
+}
+
+/// An individual's key or key-encryption keys are not available now (the embedder's keyring is
+/// locked, or holds none): the individual cannot be opened. That is a condition of the world, not
+/// of the store, so it is not a fault of the hive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the key material of the individual is not available")]
+pub struct KeyUnavailable;
+
+/// Where the hive gets what it may not make or keep itself: each individual's signing key and
+/// the key-encryption keys that wrap the data-encryption keys of its secrets in the database.
+/// The embedder owns both (they live outside the database), and is asked each time an instance
+/// is opened, so the hive holds a key only while the individual's instance is open.
+pub trait Individuals<S>: Send + Sync + 'static {
+    /// The signing key of `who`.
+    fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<S, KeyUnavailable>>;
+
+    /// The key-encryption keys of `who`, the same every time for the same individual.
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Arc<dyn KekSource>, KeyUnavailable>>;
 }
 
 /// How the part store names a document's tree object and a principal's group part. The key
@@ -308,34 +330,70 @@ impl Events {
 
 /// What a locked operation has written and not yet committed.
 struct Locked<D: SqliteDb> {
+    /// The individual whose run this is.
+    who: IndividualId,
     tx: SqlitePartTx<D>,
-    /// What the persisted set becomes when the commit lands.
+    /// What the persisted set of that individual's waiting events becomes when the commit lands.
     pending: HashSet<Digest<StaticEvent<Ref>>>,
 }
 
-struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
-    keyhive: Kh<D, S, R>,
+/// One individual's keyhive instance, open: the instance, what it announced, and the handles to
+/// the stores its secrets are in.
+pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
+    pub(crate) keyhive: Kh<D, S, R>,
     capture: Capture,
-    prepared: BTreeMap<u64, Preparation>,
+    /// The individual's own handle on the stores, which the driver reads committed state through
+    /// (epochs, cached keys) and writes through a transaction it owns.
+    store: SqliteKeyhiveStore<Ref, D>,
     /// The waiting events the store holds, so a locked operation writes only what is new.
-    persisted_pending: HashSet<Digest<StaticEvent<Ref>>>,
+    persisted_pending: Mutex<HashSet<Digest<StaticEvent<Ref>>>>,
+}
+
+impl<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng + rand08::RngCore>
+    Inst<D, S, R>
+where
+    S: Send + Sync + 'static,
+    R: Send + Sync + 'static,
+{
+    /// Which of these views' documents this instance holds loaded.
+    async fn loaded<'a>(
+        &self,
+        views: impl Iterator<Item = (&'a DocId, &'a DocumentId)>,
+    ) -> Vec<DocId> {
+        let mut loaded = Vec::new();
+        for (doc, keyhive_doc) in views {
+            if self.keyhive.has_document(*keyhive_doc).await {
+                loaded.push(*doc);
+            }
+        }
+        loaded
+    }
+}
+
+struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
+    /// The instances that are open. All of them share one Keyline store and its insert lock
+    /// ([`Keyhive::open_sibling`]), so they are dropped together when a locked operation fails.
+    instances: BTreeMap<IndividualId, Arc<Inst<D, S, R>>>,
+    /// The preparations made and not yet applied or dropped, with the individual they were made
+    /// by.
+    prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
 }
 
-/// The one keyhive instance of the hive, its stores, and the bookkeeping around them.
+/// The keyhive instances of the hive (one per individual that is in use, opened when first
+/// asked for), their stores, and the bookkeeping around them.
 pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
-    /// The stores the driver itself reads committed state through: epochs, eligibility.
+    /// The Keyline handle the driver itself reads committed state through: eligibility.
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
-    store: SqliteKeyhiveStore<Ref, D>,
-    /// The handles the keyhive instance holds. While a locked operation runs they read and write
+    /// The handle the keyhive instances hold. While a locked operation runs it reads and writes
     /// through its transaction.
     routed_keyline: SqliteKeyline<ContentHeads<Ref>, D>,
-    routed_store: SqliteKeyhiveStore<Ref, D>,
     db: D,
     parts: SqlitePartStore<D>,
     shared: SharedTx<D::Write>,
-    signer: S,
+    /// Where each individual's signing key and key-encryption keys come from.
+    individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
     state: Mutex<State<D, S, R>>,
@@ -380,41 +438,31 @@ where
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
-    /// Open the instance over `db`, which holds the hive's identity.
-    pub(crate) async fn open(
+    /// A hive over `db` with no instance open: each individual's is opened when first asked for
+    /// ([`inst`](Self::inst)).
+    pub(crate) fn open(
         db: D,
         parts: SqlitePartStore<D>,
-        keks: impl KekSource,
-        signer: S,
+        individuals: Arc<dyn Individuals<S>>,
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
         event_memory: usize,
-    ) -> Result<Self, Fail> {
+    ) -> Self {
         let keyline = SqliteKeyline::new(db.clone());
-        let identity = IndividualId::try_from(signer.verifying_key())
-            .expect("a signing key is a valid individual");
-        let store = SqliteKeyhiveStore::new(db.clone(), identity, keks);
         let shared = SharedTx::new();
         let routed_keyline = keyline.routed(shared.clone());
-        let routed_store = store.routed(shared.clone());
-        let (keyhive, capture, persisted_pending) =
-            Self::instance(&signer, &make_rng, &routed_keyline, &routed_store).await?;
-        Ok(Self {
+        Self {
             keyline,
-            store,
             routed_keyline,
-            routed_store,
             db,
             parts,
             shared,
-            signer,
+            individuals,
             make_rng,
             partitions,
             state: Mutex::new(State {
-                keyhive,
-                capture,
+                instances: BTreeMap::new(),
                 prepared: BTreeMap::new(),
-                persisted_pending,
                 events: Events {
                     next: 0,
                     subjects: BTreeMap::new(),
@@ -437,37 +485,111 @@ where
             refuse_runs: AtomicBool::new(false),
             #[cfg(test)]
             drop_rotation_secret: AtomicBool::new(false),
-        })
+        }
     }
 
-    /// A new keyhive instance, and what the store already holds of what locked operations write.
-    async fn instance(
-        signer: &S,
-        make_rng: &Arc<dyn Fn() -> R + Send + Sync>,
-        keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
-        store: &SqliteKeyhiveStore<Ref, D>,
-    ) -> Result<(Kh<D, S, R>, Capture, HashSet<Digest<StaticEvent<Ref>>>), Fail> {
-        let capture = Capture::default();
-        let keyhive = Keyhive::open(
-            signer.clone(),
-            MemoryCiphertextStore::new(),
-            capture.clone(),
-            keyline.clone(),
-            store.clone(),
-            make_rng(),
+    /// `who`'s instance, opened if it is not: its keyhive over its own scoped stores and the
+    /// keyhive of any instance that is open as a sibling, so they share one Keyline store and its
+    /// insert lock. Opening is not guarded here: it happens from one place at a time (the loop
+    /// opens an instance before it issues the first call that needs it, and a locked operation
+    /// opens its own before its transaction, with no other call out), so an instance is never
+    /// opened twice.
+    ///
+    /// An individual the embedder cannot give a key or key-encryption keys for is
+    /// [`Fail::Refused`]: it is not usable now, which is no fault of the store.
+    pub(crate) async fn inst(&self, who: IndividualId) -> Result<Arc<Inst<D, S, R>>, Fail> {
+        if let Some(open) = self.open_inst(who) {
+            return Ok(open);
+        }
+        let (signer, keks) = match futures::future::try_join(
+            self.individuals.signer(who),
+            self.individuals.keks(who),
         )
         .await
+        {
+            Ok(keys) => keys,
+            Err(unavailable) => {
+                tracing::warn!(%unavailable, "an individual is not usable");
+                return Err(Fail::Refused);
+            }
+        };
+        assert_eq!(
+            IndividualId::try_from(signer.verifying_key())
+                .expect("a signing key is a valid individual"),
+            who,
+            "the embedder's key for an individual is that individual's"
+        );
+        let store = SqliteKeyhiveStore::new(self.db.clone(), who, keks);
+        let routed = store.routed(self.shared.clone());
+        let capture = Capture::default();
+        let sibling = self
+            .state
+            .lock()
+            .expect("never held across a panic")
+            .instances
+            .values()
+            .next()
+            .map(|open| open.keyhive.clone());
+        let keyhive = match sibling {
+            Some(sibling) => {
+                sibling
+                    .open_sibling(
+                        signer,
+                        MemoryCiphertextStore::new(),
+                        capture.clone(),
+                        routed,
+                        (self.make_rng)(),
+                    )
+                    .await
+            }
+            None => {
+                Keyhive::open(
+                    signer,
+                    MemoryCiphertextStore::new(),
+                    capture.clone(),
+                    self.routed_keyline.clone(),
+                    routed,
+                    (self.make_rng)(),
+                )
+                .await
+            }
+        }
         .map_err(fault)?;
         let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
-        Ok((keyhive, capture, persisted_pending))
-    }
-
-    fn keyhive(&self) -> Kh<D, S, R> {
+        let inst = Arc::new(Inst {
+            keyhive,
+            capture,
+            store,
+            persisted_pending: Mutex::new(persisted_pending),
+        });
         self.state
             .lock()
             .expect("never held across a panic")
-            .keyhive
-            .clone()
+            .instances
+            .insert(who, Arc::clone(&inst));
+        Ok(inst)
+    }
+
+    pub(crate) fn open_inst(&self, who: IndividualId) -> Option<Arc<Inst<D, S, R>>> {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .instances
+            .get(&who)
+            .cloned()
+    }
+
+    /// Close `who`'s instance, which the caller has seen idle: nothing of it is in flight and
+    /// nothing prepared on it is waiting. What it held in memory is read again from the rows when
+    /// it is next opened.
+    pub(crate) fn close(&self, who: IndividualId) {
+        let mut state = self.state.lock().expect("never held across a panic");
+        assert!(
+            state.prepared.values().all(|(by, _)| *by != who),
+            "an instance is closed with a preparation outstanding"
+        );
+        state.instances.remove(&who);
+        self.note("close");
     }
 
     #[cfg(test)]
@@ -493,10 +615,11 @@ where
 
     // ── the shared calls ────────────────────────────────────────────────────────────────────
 
-    pub(crate) async fn hydrate(&self, doc: DocumentId) -> Result<(), Fail> {
+    pub(crate) async fn hydrate(&self, who: IndividualId, doc: DocumentId) -> Result<(), Fail> {
         let _call = self.shared();
         self.note("hydrate");
-        self.keyhive().hydrate(doc).await.map_err(hydrate_fault)
+        let inst = self.inst(who).await?;
+        inst.keyhive.hydrate(doc).await.map_err(hydrate_fault)
     }
 
     /// Prepare `items` (each a content reference `head`, its `parents` as predecessors, and the
@@ -509,13 +632,15 @@ where
     /// item's rotation is accounted for so that the items apply in order without going stale.
     pub(crate) async fn encrypt(
         &self,
+        who: IndividualId,
         token: u64,
         doc: DocumentId,
         items: &[Plain],
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
-        let keyhive = self.keyhive();
+        let inst = self.inst(who).await?;
+        let keyhive = &inst.keyhive;
         let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
         for Plain {
             head,
@@ -547,7 +672,7 @@ where
         // Read here, still under the shared lock and before any row of this preparation is
         // written: the epoch is what the store holds of the document's CGKA operations, which is
         // what the memory this encryption used was built from.
-        let epoch = self.epoch(doc).await?;
+        let epoch = self.epoch(&inst, doc).await?;
         let mut ciphertexts = Vec::with_capacity(contents.len());
         let mut pcs_update_hashes = Vec::with_capacity(contents.len());
         let mut fragments = Vec::with_capacity(contents.len());
@@ -627,7 +752,9 @@ where
             .into_iter()
             .map(|op_doc| state.events.register(op_doc.into()))
             .collect();
-        state.prepared.insert(token, Preparation { contents });
+        state
+            .prepared
+            .insert(token, (who, Preparation { contents }));
         Ok((
             Prepared {
                 ciphertexts,
@@ -647,17 +774,17 @@ where
     pub(crate) async fn apply(&self, token: u64) -> Result<(), Fail> {
         let _call = self.shared();
         self.note("apply");
-        let Preparation { contents } = self
+        let (who, Preparation { contents }) = self
             .state
             .lock()
             .expect("never held across a panic")
             .prepared
             .remove(&token)
             .expect("an apply is issued for a preparation that is held");
-        let keyhive = self.keyhive();
+        let inst = self.inst(who).await?;
         // In the order they were prepared: each was prepared as if the ones before it were applied.
         for content in contents {
-            keyhive
+            inst.keyhive
                 .apply_prepared_encryption(content)
                 .await
                 .map(|_| ())
@@ -684,6 +811,7 @@ where
     /// reason is refused.
     pub(crate) async fn decrypt(
         &self,
+        who: IndividualId,
         doc: DocumentId,
         payload: Vec<u8>,
     ) -> Result<Decrypted, Fail> {
@@ -692,8 +820,9 @@ where
         let Ok(encrypted) = EncryptedContent::<Vec<u8>, Ref>::decode(&payload) else {
             return Err(Fail::Refused);
         };
-        let (envelope, key) = match self
-            .keyhive()
+        let inst = self.inst(who).await?;
+        let (envelope, key) = match inst
+            .keyhive
             .try_decrypt_content_keyed(doc, &encrypted)
             .await
         {
@@ -704,45 +833,73 @@ where
             }
             Err(_) => return Err(Fail::Refused),
         };
-        let cached = self.cached_key(doc, &encrypted.content_ref).await?;
+        let cached = self.cached_key(&inst, doc, &encrypted.content_ref).await?;
         if !cached {
-            self.store_key(doc, &encrypted.content_ref, &key).await?;
+            self.store_key(&inst, doc, &encrypted.content_ref, &key)
+                .await?;
         }
         Ok(Decrypted::Plain(envelope.plaintext))
     }
 
-    /// Run `read`, a read of keyhive that changes none of it (a peer's round reading what it
-    /// serves, an ephemeral key), under the shared lock; `what` names it in the trace.
-    pub(crate) async fn read<T>(
+    /// Serve one read of a peer's keyhive round as `who` (see [`ops::serve`]), under the shared
+    /// lock.
+    pub(crate) async fn serve(
         &self,
-        what: &'static str,
-        read: impl AsyncFnOnce(&Kh<D, S, R>) -> T,
-    ) -> T {
+        who: IndividualId,
+        request: ServeRequest,
+    ) -> Result<Served, Fail> {
         let _call = self.shared();
-        self.note(what);
-        read(&self.keyhive()).await
+        self.note("serve");
+        let inst = self.inst(who).await?;
+        ops::serve(&inst.keyhive, request).await
     }
 
-    /// Whether the instance holds `doc` loaded.
+    /// The ephemeral key of `doc`'s epoch (`None`: the current one) in `who`'s view of it, which
+    /// is the key `who`'s instance can seal under: a read of keyhive that changes none of it,
+    /// under the shared lock.
+    pub(crate) async fn epoch_key(
+        &self,
+        who: IndividualId,
+        doc: DocumentId,
+        epoch: Option<Vec<u8>>,
+    ) -> Result<Option<Vec<u8>>, Fail> {
+        let _call = self.shared();
+        self.note("epoch_key");
+        let inst = self.inst(who).await?;
+        ops::epoch_key(&inst.keyhive, doc, epoch).await
+    }
+
+    /// The individuals whose instance is open.
     #[cfg(test)]
-    pub(crate) async fn holds(&self, doc: DocumentId) -> bool {
-        self.keyhive().has_document(doc).await
+    pub(crate) fn open_instances(&self) -> BTreeSet<IndividualId> {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .instances
+            .keys()
+            .copied()
+            .collect()
     }
 
-    pub(crate) async fn evict(&self, doc: DocumentId) {
+    /// Forget `doc` in `who`'s instance, if it is open: a closed one holds nothing.
+    pub(crate) async fn evict(&self, who: IndividualId, doc: DocumentId) {
         self.note("evict");
-        self.keyhive().evict(doc).await;
+        if let Some(inst) = self.open_inst(who) {
+            inst.keyhive.evict(doc).await;
+        }
     }
 
-    pub(crate) async fn prekeys(&self) -> usize {
-        self.keyhive().individual().prekeys().await.len()
+    pub(crate) async fn prekeys(&self, who: IndividualId) -> Result<usize, Fail> {
+        let _call = self.shared();
+        let inst = self.inst(who).await?;
+        Ok(inst.keyhive.individual().prekeys().await.len())
     }
 
     // ── store reads the driver makes itself ─────────────────────────────────────────────────
 
-    async fn epoch(&self, doc: DocumentId) -> Result<Epoch, Fail> {
+    async fn epoch(&self, inst: &Inst<D, S, R>, doc: DocumentId) -> Result<Epoch, Fail> {
         let reader = self.db.begin_read().await.map_err(fault)?;
-        let epoch = self
+        let epoch = inst
             .store
             .session(&reader)
             .doc_epoch(doc)
@@ -752,9 +909,14 @@ where
         Ok(epoch)
     }
 
-    async fn cached_key(&self, doc: DocumentId, content_ref: &Ref) -> Result<bool, Fail> {
+    async fn cached_key(
+        &self,
+        inst: &Inst<D, S, R>,
+        doc: DocumentId,
+        content_ref: &Ref,
+    ) -> Result<bool, Fail> {
         let reader = self.db.begin_read().await.map_err(fault)?;
-        let key = self
+        let key = inst
             .store
             .session(&reader)
             .get_cached_content_key(doc, content_ref)
@@ -766,12 +928,13 @@ where
 
     async fn store_key(
         &self,
+        inst: &Inst<D, S, R>,
         doc: DocumentId,
         content_ref: &Ref,
         key: &keyhive_crypto::symmetric_key::SymmetricKey,
     ) -> Result<(), Fail> {
         let tx = self.db.begin_write().await.map_err(fault)?;
-        self.store
+        inst.store
             .session(&tx)
             .cache_content_key(doc, content_ref, key)
             .await
@@ -838,29 +1001,32 @@ where
         );
     }
 
-    /// Open the write transaction and route the keyhive instance's stores into it.
-    pub(crate) async fn begin(&self) -> Result<(), Fail> {
+    /// Open the write transaction and route the keyhive instances' stores into it. `who`'s
+    /// instance is opened first if it is not, because opening reads committed state through a
+    /// snapshot, which a backend without concurrent readers cannot do under the writer.
+    pub(crate) async fn begin(&self, who: IndividualId) -> Result<(), Fail> {
         self.note("begin");
+        self.inst(who).await?;
         let tx = self.db.begin_write().await.map_err(fault)?;
         self.shared.open(tx);
         Ok(())
     }
 
-    /// Run `op` (or only a refill), and write what keyhive reports into the transaction.
+    /// Run `op` (or only a refill) as `who`, and write what keyhive reports into the
+    /// transaction. `named` is every view the machines know (what the run's epoch and reader
+    /// bookkeeping is over), and `mine` the ones that are `who`'s, which are the ones whose
+    /// loaded-ness the report is about.
     pub(crate) async fn run(
         &self,
+        who: IndividualId,
         op: Option<LockedOp>,
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
+        mine: &BTreeSet<DocId>,
     ) -> Result<Ran, Fail> {
         self.note("run");
-        let keyhive = self.keyhive();
-        let capture = self
-            .state
-            .lock()
-            .expect("never held across a panic")
-            .capture
-            .clone();
+        let inst = self.inst(who).await?;
+        let (keyhive, capture) = (&inst.keyhive, &inst.capture);
         // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
         // what it announced before it ends, so there is nothing left from before. A secret found
         // here was announced outside one, or by a run that was cut off (the loop ending drops
@@ -887,7 +1053,7 @@ where
         // graph (which counts the document itself), and any new route to a document starts
         // with a new delegation whose subject already has that standing, so the subjects of what
         // the operation brings, and of the events waiting that it may release, are enough.
-        let subjects = self.operation_subjects(&keyhive, &op).await?;
+        let subjects = self.operation_subjects(keyhive, &op).await?;
         let mut affected = self.affected(named, subjects).await?;
         let standing_before = self.standing(affected.iter().copied()).await?;
         let readers_before = Self::readers_of(&standing_before);
@@ -898,8 +1064,16 @@ where
         // the frontier that published them, are handed to it here, in the same run, for every
         // document the hive names.
         if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
-            self.set_content_heads(&keyhive, named.values().copied())
-                .await?;
+            // the documents this individual has views of: another's are ones this instance may
+            // not have joined, which keyhive could not set heads for
+            self.set_content_heads(
+                &inst,
+                named
+                    .iter()
+                    .filter(|(doc, _)| mine.contains(doc))
+                    .map(|(_, keyhive_doc)| *keyhive_doc),
+            )
+            .await?;
         }
 
         let Applied {
@@ -907,7 +1081,7 @@ where
             handed,
             handed_digests,
             founded,
-        } = ops::apply(&keyhive, op).await?;
+        } = ops::apply(keyhive, op).await?;
         // A founded document is named to the hive here, in the operation that makes it, so what the
         // run reports of it (that it is loaded, that its epoch and readers moved, the part rows of
         // its readers) is not missed. The name is kept once the commit lands.
@@ -940,15 +1114,13 @@ where
             standing_before.clone()
         };
         let readers_after = Self::readers_of(&standing_after);
-        let hydrated: Vec<DocId> = {
-            let mut loaded = Vec::new();
-            for (doc, keyhive_doc) in named.iter() {
-                if keyhive.has_document(*keyhive_doc).await {
-                    loaded.push(*doc);
-                }
-            }
-            loaded
-        };
+        let hydrated = inst
+            .loaded(
+                named
+                    .iter()
+                    .filter(|(doc, _)| mine.contains(doc) || found_doc == Some(**doc)),
+            )
+            .await;
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
@@ -956,7 +1128,7 @@ where
         let tx = self.parts.adopt(tx).await.map_err(fault)?;
         let cgka_docs = ops::cgka_docs(reported.iter().chain(&handed));
         let (durable, epochs_before, epochs_after) = {
-            let session = self.store.session(tx.executor());
+            let session = inst.store.session(tx.executor());
             let epochs_before = self.epochs(&session, &cgka_docs).await?;
             // The secrets keyhive made during this run, as it announced them: the cost follows what
             // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
@@ -974,8 +1146,7 @@ where
                     source,
                 )
                 .await?;
-            self.write_pending(&session, &pending_now, pending_events)
-                .await?;
+            Self::write_pending(&inst, &session, &pending_now, pending_events).await?;
             let epochs_after = self.epochs(&session, &cgka_docs).await?;
             (durable, epochs_before, epochs_after)
         };
@@ -992,6 +1163,7 @@ where
         let prekeys = keyhive.individual().prekeys().await.len();
         let mut state = self.state.lock().expect("never held across a panic");
         state.locked = Some(Locked {
+            who,
             tx,
             pending: pending_now,
         });
@@ -1114,12 +1286,16 @@ where
 
     /// The waiting events: put the new ones, drop the ones that applied or can never apply.
     async fn write_pending(
-        &self,
+        inst: &Inst<D, S, R>,
         session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
         now: &HashSet<Digest<StaticEvent<Ref>>>,
         events: Vec<StaticEvent<Ref>>,
     ) -> Result<(), Fail> {
-        let held = self.persisted(|state| state.persisted_pending.clone());
+        let held = inst
+            .persisted_pending
+            .lock()
+            .expect("never held across a panic")
+            .clone();
         let put: Vec<_> = events
             .into_iter()
             .filter(|event| !held.contains(&event.digest()))
@@ -1253,10 +1429,6 @@ where
         Ok(())
     }
 
-    fn persisted<T>(&self, read: impl FnOnce(&State<D, S, R>) -> T) -> T {
-        read(&self.state.lock().expect("never held across a panic"))
-    }
-
     /// The named documents whose readers an operation concerning `subjects` can change. A subject
     /// that is a named document affects it with no query, and every subject is probed against each
     /// other named document (a group may govern it, a document may be its coparent), which costs a
@@ -1379,13 +1551,13 @@ where
     /// that never published a frontier has none, and a revocation leaves it out.
     async fn set_content_heads(
         &self,
-        keyhive: &Kh<D, S, R>,
+        inst: &Inst<D, S, R>,
         docs: impl Iterator<Item = DocumentId>,
     ) -> Result<(), Fail> {
         let reader = self.db.begin_read().await.map_err(fault)?;
         let mut published = Vec::new();
         for doc in docs {
-            let heads = self
+            let heads = inst
                 .store
                 .session(&reader)
                 .load_content_heads(doc)
@@ -1395,10 +1567,7 @@ where
         }
         D::end_read(reader).await.map_err(fault)?;
         for (doc, heads) in published {
-            // A restarted instance holds no document until it is hydrated, and the heads have
-            // nowhere to go in one it does not hold.
-            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
-            keyhive
+            inst.keyhive
                 .set_content_heads(doc, heads)
                 .await
                 .expect("a document that published a frontier is one this replica joined");
@@ -1511,12 +1680,16 @@ where
             .locked
             .take()
             .expect("a commit follows a run");
-        let Locked { tx, pending } = locked;
+        let Locked { who, tx, pending } = locked;
         tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
-        let mut state = self.state.lock().expect("never held across a panic");
-        state.persisted_pending = pending;
-        drop(state);
+        let inst = self
+            .open_inst(who)
+            .expect("the instance that ran stays open until its commit lands");
+        *inst
+            .persisted_pending
+            .lock()
+            .expect("never held across a panic") = pending;
         // after the commit is durable, so a test that waits for it waits for the rows
         self.note("commit");
         Ok(())
@@ -1541,23 +1714,16 @@ where
         Ok(())
     }
 
-    /// Drop the instance and open a new one, which holds our identity and the waiting events
-    /// and nothing else. Whatever was prepared on the old one is gone with it.
-    pub(crate) async fn reopen(&self) -> Result<(), Fail> {
+    /// Drop every instance, the failed run's and its siblings': they share the Keyline store's
+    /// record of citations, in which a rolled back insert stays. Each opens again when next asked
+    /// for, holding its individual and its waiting events and nothing else. Whatever was prepared
+    /// on them is gone. Returns the individuals whose instance was open, whose machines are told
+    /// ([`KeyhiveBoundary::instance_lost`](crate::keyhive_boundary::KeyhiveBoundary::instance_lost)).
+    pub(crate) fn reopen(&self) -> Vec<IndividualId> {
         self.note("reopen");
-        let (keyhive, capture, persisted_pending) = Self::instance(
-            &self.signer,
-            &self.make_rng,
-            &self.routed_keyline,
-            &self.routed_store,
-        )
-        .await?;
         let mut state = self.state.lock().expect("never held across a panic");
-        state.keyhive = keyhive;
-        state.capture = capture;
         state.prepared.clear();
-        state.persisted_pending = persisted_pending;
-        Ok(())
+        std::mem::take(&mut state.instances).into_keys().collect()
     }
 
     /// The driver is going away: drop whatever transaction is open, which rolls it back and

@@ -62,6 +62,7 @@ use keyhive_core::contact_card::ContactCard;
 use keyhive_core::contact_card::ContactCardError;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::bytes::Bytes;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::memory::MemorySigner;
@@ -140,7 +141,7 @@ impl Sessions {
     /// Open the session with the peer that signs as `peer`: a new [`SessionId`] (a reconnect gets
     /// another, which is how the machine keeps "once per connection"), told to the driver with
     /// the peer's principal. One session per peer at a time.
-    pub fn open(&self, handle: &Handle, peer: &KeyhivePeerId) -> SessionId {
+    pub fn open(&self, handle: &Handle, peer: &KeyhivePeerId, who: IndividualId) -> SessionId {
         let mut table = self.inner.lock().expect("never held across a panic");
         let session = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
         let key = *peer.verifying_key();
@@ -149,6 +150,7 @@ impl Sessions {
         handle.session_opened(
             session,
             Identifier::from_bytes(key).expect("a peer's identity is a valid key"),
+            who,
         );
         session
     }
@@ -210,6 +212,8 @@ struct Serving {
 pub struct Access {
     handle: Handle,
     sessions: Sessions,
+    /// The individual of ours whose keyhive instance this node's reads and operations are of.
+    who: IndividualId,
     /// Who the protocol signs and introduces itself as, if not the keyhive the driver owns.
     serving: Option<Arc<Serving>>,
 }
@@ -217,11 +221,12 @@ pub struct Access {
 impl Dupe for Access {}
 
 impl Access {
-    /// The access of the node that serves as the keyhive's own individual.
-    pub fn new(handle: Handle, sessions: Sessions) -> Self {
+    /// The access of the node that serves as `who`, one of our individuals.
+    pub fn new(handle: Handle, sessions: Sessions, who: IndividualId) -> Self {
         Self {
             handle,
             sessions,
+            who,
             serving: None,
         }
     }
@@ -233,11 +238,17 @@ impl Access {
     /// it attaches to the first. A serving identity needs no more than that to run rounds: no
     /// prekey secret (it joins no CGKA, so nothing is ever encrypted to it) and no individual in
     /// the keyhive's active set. Its card is the one [`serving_card`] makes.
-    pub async fn serving_as(handle: Handle, sessions: Sessions, seed: &[u8; 32]) -> Self {
+    pub async fn serving_as(
+        handle: Handle,
+        sessions: Sessions,
+        who: IndividualId,
+        seed: &[u8; 32],
+    ) -> Self {
         let card = serving_card(seed).await.to_bytes();
         Self {
             handle,
             sessions,
+            who,
             serving: Some(Arc::new(Serving {
                 signer: MemorySigner(ed25519_dalek::SigningKey::from_bytes(seed)),
                 card,
@@ -261,7 +272,7 @@ impl Access {
     }
 
     async fn serve(&self, request: ServeRequest) -> Result<Served, AccessError> {
-        Ok(self.handle.serve(request).await?)
+        Ok(self.handle.serve(self.who, request).await?)
     }
 
     fn session_of(&self, peer: &KeyhivePeerId) -> Result<SessionId, AccessError> {
@@ -401,7 +412,7 @@ impl KeyhiveAccess<Sendable> for Access {
                     Err(_) => undecodable.push(bytes),
                 }
             }
-            self.handle.ingest(session, &decoded).await?;
+            self.handle.ingest(self.who, session, &decoded).await?;
             Ok(NotIngested {
                 pending: Vec::new(),
                 undecodable,
@@ -419,7 +430,9 @@ impl KeyhiveAccess<Sendable> for Access {
             let session = self.sessions.of(&card.id().to_bytes()).ok_or_else(|| {
                 AccessError::NoSession(KeyhivePeerId::from_bytes(card.id().to_bytes()))
             })?;
-            self.handle.receive_contact_card(session, &card).await?;
+            self.handle
+                .receive_contact_card(self.who, session, &card)
+                .await?;
             Ok(StaticEvent::from(Event::<Ref>::from(card.op().clone()))
                 .encode()
                 .into_bytes())

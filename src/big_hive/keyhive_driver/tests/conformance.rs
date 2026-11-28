@@ -1,5 +1,5 @@
 //! The [`Cipher`] contract, run against both implementations: the strict fake the machines' tests
-//! use ([`FakeCipher`]) and the real one (the keyhive driver's [`Handle`]). The same script goes
+//! use ([`FakeCipher`]) and the real one (the keyhive driver's `Handle`). The same script goes
 //! to each, and what each answers (refusals included) is compared. A fake that is laxer than
 //! the real thing is how two bugs once passed every machine test and failed only on keyhive (a
 //! burst of changes whose predecessor key was not stored yet, and bytes concatenated where one
@@ -27,6 +27,7 @@ use super::keys::executor;
 use super::keys::joined;
 use super::keys::plan;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
@@ -45,7 +46,6 @@ use crate::executor::Verdict;
 use crate::executor::suite::Doc;
 use crate::executor::suite::Rig;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 
 /// What a script can do to a [`Subject`].
@@ -150,7 +150,7 @@ impl Subject for Strict {
 /// The keyhive driver over a real SQLite hive that holds a document, with a third party to add
 /// to it and remove from it.
 struct Real<'a> {
-    handle: &'a Handle,
+    handle: &'a Mine,
     world: &'a World<Database>,
     scene: &'a Scene,
     third: keyhive_crypto::identifier::Identifier,
