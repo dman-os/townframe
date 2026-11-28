@@ -217,6 +217,11 @@ pub struct Partitions {
 #[derive(Clone, Default)]
 pub(crate) struct Capture {
     events: Deque<Ref>,
+    /// Pushed by keyhive's own listener callbacks (`&self`, from inside a keyhive call) and taken
+    /// by the locked operation that made them: a few non-await statements over a plain `Vec`,
+    /// between keyhive's callback and this driver's call, which no loop owns. Kept a `std` mutex.
+    /// (The old runtime's keyhive listener held its storage the same way,
+    /// `big_repo/keyhive_listener.rs:38`.)
     secrets: Arc<Mutex<Vec<(ShareKey, ShareSecretKey)>>>,
 }
 
@@ -372,13 +377,19 @@ pub(crate) struct Inst<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// The individual's own handle on the stores, which the driver reads committed state through
     /// (epochs, cached keys) and writes through a transaction it owns.
     store: SqliteKeyhiveStore<Ref, D>,
-    /// The waiting events the store holds, so a locked operation writes only what is new.
+    /// The waiting events the store holds, so a locked operation writes only what is new. Read
+    /// and replaced only by the exclusive operation (the one writer), at its write and at its
+    /// commit, so nothing contends; the mutex is what lets an `Arc<Inst>` shared with the
+    /// concurrent shared-lock calls be updated through `&self`. A `std` mutex, cloned out and
+    /// never held across an await.
     persisted_pending: Mutex<HashSet<Digest<StaticEvent<Ref>>>>,
     /// The keys opened items listed for content whose key we do not hold: it is in no batch yet,
     /// and the batch it arrives in may hold nothing that names it (its descendant was read
     /// earlier). Memory only: a restart starts a document's reading over from the whole tree, so
     /// a batch then holds both. An entry leaves when its content is opened, and only content with
-    /// no key of ours is kept, so what stays is what has not arrived.
+    /// no key of ours is kept, so what stays is what has not arrived. A `std` mutex: the
+    /// hydrations of different documents overlap under the shared lock and each holds this for a
+    /// few non-await statements over a plain map.
     ///
     /// Not the key cache of the store: that one holds the keys of content we wrote (opened
     /// before its rotation is applied) and read, and opening from it would make a write's own
@@ -433,6 +444,12 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
+    /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
+    /// driver's calls are futures in one pool of the loop, and the shared-lock ones run
+    /// concurrently (see the module docs of [`super`]), so each reaches this through `&self`:
+    /// a single `&mut` owner would serialize calls the machine lets overlap. Held for a few
+    /// non-await statements only, so a `std` mutex. The old runtime kept the same kind of state
+    /// inside its keyhive actor (`big_repo/runtime2/keyhive_dispatcher.rs:49`).
     state: Mutex<State<D, S, R>>,
     /// Keyhive calls of the shared kind in flight, and whether the exclusive lock is held: the
     /// machine promises these never overlap, and the driver checks the promise.

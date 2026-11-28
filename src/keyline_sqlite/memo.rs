@@ -32,6 +32,9 @@ struct Entry<W> {
 }
 
 pub struct Memo<W> {
+    /// Shared by every clone of the Keyline handle, which reads on any task and warms on commit;
+    /// a bounded verification cache consulted and filled in a few non-await statements, so a
+    /// `std` mutex. (No old counterpart: the old runtime verified certificates in keyhive.)
     entries: Mutex<HashMap<Key, Entry<W>>>,
 }
 

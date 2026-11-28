@@ -118,6 +118,12 @@ impl Index {
 /// The hive's registry of views. Clones share it.
 pub(crate) struct DocDirectory<D> {
     db: D,
+    /// Read by every machine and node that names a document (translator, executor, catalog,
+    /// policies, nodes: the `Directory` trait they all take is synchronous and `&self`) and
+    /// written when a view is registered, so it is shared by many loops and a reader-writer
+    /// lock fits. No guard is held across an await: the row is made durable first
+    /// ([`register`](Self::register)) and the name becomes visible after. (The old runtime had no
+    /// such registry: it named a document by its `DocumentId` everywhere.)
     index: Arc<RwLock<Index>>,
 }
 
