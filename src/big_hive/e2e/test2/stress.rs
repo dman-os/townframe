@@ -1183,18 +1183,15 @@ impl Cluster {
     ) {
         let ledger = &self.ledgers[doc];
         let id = ledger.id;
-        // Only a component with a node that holds the document is owed it: standing nodes that
-        // no connection joins to a holder have nothing to be sent.
-        let mut groups = Vec::new();
-        for group in self.components(doc, members) {
-            let mut held = false;
-            for &node in &group {
-                held |= self.nodes[node].tree_heads(&id).await.is_some();
-            }
-            if held {
-                groups.push(group);
-            }
-        }
+        // Only the component of the owner is owed the document: the owner holds every grant and
+        // revocation of it, and a standing node it is not joined to has nothing that tells it of
+        // the latest ones (the final settle, over the full mesh, joins them all).
+        let owner = self.acl.docs[doc].owner;
+        let groups: Vec<_> = self
+            .components(doc, members)
+            .into_iter()
+            .filter(|group| group.contains(&owner))
+            .collect();
         let owed = |node: usize| groups.iter().any(|group| group.contains(&node));
         let mut seen: Vec<(usize, Obs)> = Vec::new();
         for &node in members {
