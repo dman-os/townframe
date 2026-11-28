@@ -42,7 +42,7 @@
 //!
 //! Between phases the links among the nodes that must settle are reshaped to a random sparse
 //! topology (a random chain plus extra edges), so a document has to cross several hops and the
-//! nodes outside a chain of standing nodes are not owed it ([`Cluster::reachable`]). The last
+//! nodes outside a chain of standing nodes are not owed it ([`Cluster::components`]). The last
 //! settle of a run is over the full mesh, where every reader is owed every document.
 //!
 //! # Determinism
@@ -1174,20 +1174,6 @@ impl Cluster {
         groups
     }
 
-    /// Whether `node` can be expected to hold `doc` among `members`: another reader of the
-    /// document is in its component. A reader that is alone with the document, or whose only
-    /// neighbours have no standing on it, is not owed it until the connections change.
-    fn reachable(&self, doc: usize, node: usize, members: &[usize]) -> bool {
-        self.components(doc, members)
-            .iter()
-            .filter(|group| group.contains(&node))
-            .any(|group| {
-                group
-                    .iter()
-                    .any(|&other| other != node && self.acl.may_read(doc, other))
-            })
-    }
-
     async fn judge_doc(
         &self,
         doc: usize,
@@ -1197,12 +1183,25 @@ impl Cluster {
     ) {
         let ledger = &self.ledgers[doc];
         let id = ledger.id;
+        // Only a component with a node that holds the document is owed it: standing nodes that
+        // no connection joins to a holder have nothing to be sent.
+        let mut groups = Vec::new();
+        for group in self.components(doc, members) {
+            let mut held = false;
+            for &node in &group {
+                held |= self.nodes[node].tree_heads(&id).await.is_some();
+            }
+            if held {
+                groups.push(group);
+            }
+        }
+        let owed = |node: usize| groups.iter().any(|group| group.contains(&node));
         let mut seen: Vec<(usize, Obs)> = Vec::new();
         for &node in members {
             if Some(node) == self.relay {
                 continue;
             }
-            if self.acl.may_read(doc, node) && self.reachable(doc, node, members) {
+            if self.acl.may_read(doc, node) && owed(node) {
                 match observe(&self.nodes[node], id, true).await {
                     Ok(obs) => {
                         let state = self.nodes[node].doc_head_state(&id).await.expect("held");
@@ -1251,7 +1250,6 @@ impl Cluster {
             }
         }
         // the readers of one component agree, and hold every write acknowledged to a writer of it
-        let groups = self.components(doc, members);
         for group in &groups {
             let readers: Vec<&(usize, Obs)> = seen
                 .iter()
