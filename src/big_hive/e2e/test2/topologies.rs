@@ -98,6 +98,51 @@ async fn a_star_converges_through_its_hub() {
     }
 }
 
+/// A hub with three `Edit` spokes that are not connected to each other, where the hub and every
+/// spoke write a key of their own: sync is two-way with the hub, so each of the four reads every
+/// key and all four stand at the same heads.
+#[tokio::test]
+async fn a_star_whose_every_spoke_writes_converges_through_its_hub() {
+    const KEYS: [&str; 4] = ["from-hub", "from-1", "from-2", "from-3"];
+    let hub = Node::open(1).await;
+    let spokes = [
+        Node::open(2).await,
+        Node::open(3).await,
+        Node::open(4).await,
+    ];
+    let doc = hub.create_doc().await.unwrap();
+    for spoke in &spokes {
+        link(&hub, spoke).await;
+        hub.grant_doc_access(doc, spoke.local_peer_id(), Power::Edit)
+            .await
+            .unwrap();
+    }
+    write(&hub, doc, KEYS[0], "wrote").await;
+    // each spoke writes once it holds the document, the three at about the same time
+    for (spoke, key) in spokes.iter().zip(&KEYS[1..]) {
+        assert_eq!(
+            read(spoke, &doc, "from-hub").await.as_deref(),
+            Some("wrote")
+        );
+        write(spoke, doc, key, "wrote").await;
+    }
+    let nodes: Vec<&Node> = std::iter::once(&hub).chain(spokes.iter()).collect();
+    for node in &nodes {
+        for key in KEYS {
+            assert_eq!(
+                read(node, &doc, key).await.as_deref(),
+                Some("wrote"),
+                "{key}"
+            );
+        }
+    }
+    until_converged(&nodes, doc).await;
+    hub.shutdown().await;
+    for spoke in spokes {
+        spoke.shutdown().await;
+    }
+}
+
 /// How many commits and fragments `node` stores of `doc`'s tree.
 async fn stored(node: &Node, doc: DocumentId) -> usize {
     node.doc_head_state(&doc)
