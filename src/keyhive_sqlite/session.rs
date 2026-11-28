@@ -44,7 +44,7 @@ const CGKA_OP: &str = "kh_cgka_op";
 const CONTENT_HEADS: &str = "kh_content_heads";
 const CONTENT_KEY: &str = "kh_content_key";
 const PENDING_EVENT: &str = "kh_pending_event";
-const IDENTITY: &str = "kh_identity";
+const INDIVIDUAL: &str = "kh_individual";
 
 /// The store's operations through `tx`, a transaction or read snapshot the caller owns:
 /// [`KeyhiveStore`](keyhive_core::store::KeyhiveStore)'s methods without its futures, and
@@ -57,30 +57,30 @@ const IDENTITY: &str = "kh_identity";
 /// store's `_in` entry point, commit once. Keyline answers can be read in the same snapshot as
 /// keyhive's by sharing a read transaction the same way.
 ///
-/// A session is one identity's: what it reads and writes of the secret tables (`kh_key_pair`,
-/// `kh_content_key`, `kh_pending_event` and the DEKs in `kh_dek`) is that identity's rows and no
-/// other's, sealed under DEKs that the identity's own key-encryption keys wrap. The rest (the
-/// prekey and CGKA operations, the epochs, the content heads) is one copy every identity shares.
+/// A session is one individual's: what it reads and writes of the secret tables (`kh_key_pair`,
+/// `kh_content_key`, `kh_pending_event` and the DEKs in `kh_dek`) is that individual's rows and no
+/// other's, sealed under DEKs that the individual's own key-encryption keys wrap. The rest (the
+/// prekey and CGKA operations, the epochs, the content heads) is one copy every individual shares.
 pub struct Session<'a, T, E> {
     pub(crate) tx: &'a E,
-    pub(crate) identity: [u8; 32],
+    pub(crate) individual: [u8; 32],
     pub(crate) keks: &'a dyn KekSource,
     _content: PhantomData<fn() -> T>,
 }
 
 impl<'a, T, E> Session<'a, T, E> {
-    pub(crate) fn new(tx: &'a E, identity: [u8; 32], keks: &'a dyn KekSource) -> Self {
+    pub(crate) fn new(tx: &'a E, individual: [u8; 32], keks: &'a dyn KekSource) -> Self {
         Self {
             tx,
-            identity,
+            individual,
             keks,
             _content: PhantomData,
         }
     }
 
-    /// The identity's id as a column value.
+    /// The individual's id as a column value.
     pub(crate) fn who(&self) -> Vec<u8> {
-        self.identity.to_vec()
+        self.individual.to_vec()
     }
 }
 
@@ -209,7 +209,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
                 let dek = self.dek(KEY_PAIR, &row.dek_id, row.dek_version).await?;
                 deks.insert(key.clone(), dek);
             }
-            let aad = row_aad(KEY_PAIR, &[&self.identity, &row.public_key]);
+            let aad = row_aad(KEY_PAIR, &[&self.individual, &row.public_key]);
             let secret = open(&deks[&key], &aad, &row.nonce, &row.sealed).map_err(|source| {
                 Error::Secret {
                     table: KEY_PAIR,
@@ -299,16 +299,18 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             .collect()
     }
 
-    /// Every identity this database holds secrets for ([`register_identity`](Self::register_identity)),
-    /// in id order, whichever identity the session is.
-    pub async fn identities(&self) -> Result<Vec<IndividualId>, Error> {
-        queries::identities(self.tx)
+    /// Every individual this database holds secrets for
+    /// ([`register_individual`](Self::register_individual)), in id order, whichever individual the
+    /// session is. (Not [`list_individuals`](Self::list_individuals), which lists every individual
+    /// with prekey operations, ours and others'.)
+    pub async fn registered_individuals(&self) -> Result<Vec<IndividualId>, Error> {
+        queries::individuals_registered(self.tx)
             .await?
             .iter()
             .map(|id| {
-                Identifier::decode_field(id, "identity_id")
+                Identifier::decode_field(id, "individual_id")
                     .map(IndividualId::from)
-                    .map_err(|e| stored(IDENTITY, id, e))
+                    .map_err(|e| stored(INDIVIDUAL, id, e))
             })
             .collect()
     }
@@ -410,7 +412,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             return Ok(None);
         };
         let dek = self.dek(CONTENT_KEY, &row.dek_id, row.dek_version).await?;
-        let aad = row_aad(CONTENT_KEY, &[&self.identity, &doc, &content_ref]);
+        let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc, &content_ref]);
         let key = open(&dek, &aad, &row.nonce, &row.sealed).map_err(|source| Error::Secret {
             table: CONTENT_KEY,
             source,
@@ -440,11 +442,12 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
 }
 
 impl<T: ContentRef, E: Executor> Session<'_, T, E> {
-    /// Record that this database holds secrets for the session's identity. Recording it again
-    /// changes nothing. The secret tables do not require it (an identity's rows are its own
-    /// whether or not it is listed); it is what [`identities`](Self::identities) lists.
-    pub async fn register_identity(&self) -> Result<(), Error> {
-        queries::identity_insert(self.tx, self.who()).await?;
+    /// Record that this database holds secrets for the session's individual. Recording it again
+    /// changes nothing. The secret tables do not require it (an individual's rows are its own
+    /// whether or not it is listed); it is what
+    /// [`registered_individuals`](Self::registered_individuals) lists.
+    pub async fn register_individual(&self) -> Result<(), Error> {
+        queries::individual_insert(self.tx, self.who()).await?;
         Ok(())
     }
 
@@ -456,7 +459,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let rows = pairs
             .iter()
             .map(|(public, secret)| {
-                let aad = row_aad(KEY_PAIR, &[&self.identity, public.as_bytes()]);
+                let aad = row_aad(KEY_PAIR, &[&self.individual, public.as_bytes()]);
                 let (sealed, nonce) = seal(&dek, &aad, secret.as_slice());
                 (
                     self.who(),
@@ -468,7 +471,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_key_pair\n     ( identity_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ";
+        let head = "INSERT OR IGNORE INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ";
         insert_rows(self.tx, head, 6, rows, "").await
     }
 
@@ -542,7 +545,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let dek = self.dek_for_write(CONTENT_KEY, Kind::ContentKey).await?;
         let doc = document_bytes(doc);
         let content_ref = encoded(content_ref);
-        let aad = row_aad(CONTENT_KEY, &[&self.identity, &doc, &content_ref]);
+        let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc, &content_ref]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
         queries::content_key_put(
             self.tx,
@@ -569,7 +572,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_pending_event\n     ( identity_id\n     , digest\n     , event\n     )\nVALUES ";
+        let head = "INSERT OR IGNORE INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ";
         insert_rows(self.tx, head, 3, rows, "").await
     }
 
@@ -578,7 +581,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         digests: &[Digest<StaticEvent<T>>],
     ) -> Result<(), Error> {
         for chunk in digests_bytes(digests).chunks(MAX_PARAMS - 1) {
-            let mut sql = Sql::new("DELETE FROM kh_pending_event\n WHERE identity_id = ");
+            let mut sql = Sql::new("DELETE FROM kh_pending_event\n WHERE individual_id =");
             sql.bind(self.who()).push("\n   AND digest IN ");
             sql.bind_list(chunk.iter().cloned());
             sql.execute(self.tx).await?;

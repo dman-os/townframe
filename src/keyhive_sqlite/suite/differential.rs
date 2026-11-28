@@ -281,7 +281,7 @@ impl Reopenable {
 
     fn open(path: &std::path::Path) -> (Database, Store) {
         let db = RUNTIME.database(path, MIGRATIONS, MIGRATION_TABLE);
-        let store = Store::new(db.clone(), super::identity(0), kek());
+        let store = Store::new(db.clone(), super::individual(0), kek());
         (db, store)
     }
 

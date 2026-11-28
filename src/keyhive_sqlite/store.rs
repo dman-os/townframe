@@ -30,15 +30,16 @@ use crate::KekSource;
 use crate::error::Error;
 use crate::session::Session;
 
-/// The keyhive state of one replica in a SQLite database, as one identity sees it.
+/// The keyhive state of one replica in a SQLite database, as one individual sees it.
 ///
-/// A database holds the secrets of several identities over one shared copy of everything public
-/// (prekey and CGKA operations, epochs, content heads). A store is one identity's handle: the
+/// A database holds the secrets of several individuals over one shared copy of everything public
+/// (prekey and CGKA operations, epochs, content heads). A store is one individual's handle: the
 /// secret tables it reads and writes (key pairs, cached content keys, waiting events, the DEKs
-/// that seal them) are that identity's rows, sealed under key-encryption keys that identity's
-/// `keks` provides, and the rest is the shared copy. Another identity's secrets are not reachable
-/// through it: a read does not return them, and its own keys do not open them.
-/// [`for_identity`](Self::for_identity) makes the handle of another identity over the same database.
+/// that seal them) are that individual's rows, sealed under key-encryption keys that individual's
+/// `keks` provides, and the rest is the shared copy. Another individual's secrets are not
+/// reachable through it: a read does not return them, and its own keys do not open them.
+/// [`for_individual`](Self::for_individual) makes the handle of another individual over the same
+/// database.
 ///
 /// Clones share the database handle and the key source. Used as a [`KeyhiveStore`], each call is
 /// its own transaction (a read snapshot, or a writer transaction that commits when the call
@@ -46,7 +47,7 @@ use crate::session::Session;
 /// [`session`](Self::session).
 pub struct SqliteKeyhiveStore<T, D: SqliteDb> {
     db: D,
-    identity: IndividualId,
+    individual: IndividualId,
     keks: Arc<dyn KekSource>,
     /// Set on a handle made by [`routed`](Self::routed).
     route: Option<SharedTx<D::Write>>,
@@ -57,7 +58,7 @@ impl<T, D: SqliteDb> Clone for SqliteKeyhiveStore<T, D> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
-            identity: self.identity,
+            individual: self.individual,
             keks: Arc::clone(&self.keks),
             route: self.route.clone(),
             _content: PhantomData,
@@ -66,35 +67,35 @@ impl<T, D: SqliteDb> Clone for SqliteKeyhiveStore<T, D> {
 }
 
 impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
-    /// Attach to `db` as `identity`, which must have been registered with
+    /// Attach to `db` as `individual`, which must have been registered with
     /// [`MIGRATIONS`](crate::MIGRATIONS) under [`MIGRATION_TABLE`](crate::MIGRATION_TABLE).
-    /// `identity`'s secrets are sealed under DEKs that `keks` wraps.
-    pub fn new(db: D, identity: IndividualId, keks: impl KekSource) -> Self {
+    /// `individual`'s secrets are sealed under DEKs that `keks` wraps.
+    pub fn new(db: D, individual: IndividualId, keks: impl KekSource) -> Self {
         Self {
             db,
-            identity,
+            individual,
             keks: Arc::new(keks),
             route: None,
             _content: PhantomData,
         }
     }
 
-    /// The handle of `identity` over the same database, and the same routed transaction if this
+    /// The handle of `individual` over the same database, and the same routed transaction if this
     /// one is routed. It reads and writes the shared copy as this one does, and secrets of its
     /// own, under the key-encryption keys of `keks`.
-    pub fn for_identity(&self, identity: IndividualId, keks: impl KekSource) -> Self {
+    pub fn for_individual(&self, individual: IndividualId, keks: impl KekSource) -> Self {
         Self {
             db: self.db.clone(),
-            identity,
+            individual,
             keks: Arc::new(keks),
             route: self.route.clone(),
             _content: PhantomData,
         }
     }
 
-    /// The identity whose secrets this handle reads and writes.
-    pub fn identity(&self) -> IndividualId {
-        self.identity
+    /// The individual whose secrets this handle reads and writes.
+    pub fn individual(&self) -> IndividualId {
+        self.individual
     }
 
     /// A handle to the same state whose trait calls run inside the transaction opened on `tx`,
@@ -109,7 +110,7 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
     pub fn routed(&self, tx: SharedTx<D::Write>) -> Self {
         Self {
             db: self.db.clone(),
-            identity: self.identity,
+            individual: self.individual,
             keks: Arc::clone(&self.keks),
             route: Some(tx),
             _content: PhantomData,
@@ -119,10 +120,9 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
     /// The operations of this store through `tx`, a transaction or snapshot of this database that
     /// the caller owns. See [`Session`].
     pub fn session<'a, E>(&'a self, tx: &'a E) -> Session<'a, T, E> {
-        Session::new(tx, Identifier::from(self.identity).to_bytes(), &*self.keks)
+        Session::new(tx, Identifier::from(self.individual).to_bytes(), &*self.keks)
     }
 }
-
 /// Run `$body` over a session of a fresh read snapshot, then end the snapshot. A routed handle
 /// with a transaction open reads through that one instead, and leaves it open. An error before the
 /// end drops the snapshot, which releases it.

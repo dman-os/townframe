@@ -30,7 +30,7 @@ use crate::MIGRATIONS;
 use crate::SqliteKeyhiveStore;
 
 mod differential;
-mod identities;
+mod individuals;
 mod plans;
 mod secrets;
 mod transactions;
@@ -63,8 +63,8 @@ pub(crate) fn kek() -> Kek {
     Kek::new(1, [7; 32])
 }
 
-/// The `n`th identity of the pool: the one whose secrets a store of the suites holds.
-pub(crate) fn identity(n: usize) -> IndividualId {
+/// The `n`th individual of the pool: the one whose secrets a store of the suites holds.
+pub(crate) fn individual(n: usize) -> IndividualId {
     POOL.individuals[n]
 }
 
@@ -77,7 +77,7 @@ pub(crate) fn fresh_db() -> Database {
 
 pub(crate) fn fresh_store() -> (Database, Store) {
     let db = fresh_db();
-    (db.clone(), Store::new(db, identity(0), kek()))
+    (db.clone(), Store::new(db, individual(0), kek()))
 }
 
 /// Everything the differential draws from: a few individuals and documents, and a fixed set of

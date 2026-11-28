@@ -1,4 +1,4 @@
-//! Several identities in one database: each reads and writes its own secrets, and the public
+//! Several individuals in one database: each reads and writes its own secrets, and the public
 //! tables are one copy for all of them.
 
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use super::Ref;
 use super::Store;
 use super::content_key;
 use super::fresh_db;
-use super::identity;
+use super::individual;
 use crate::Error;
 use crate::Kek;
 use crate::SecretFault;
@@ -34,12 +34,12 @@ macro_rules! kv {
 /// A and B over one database, under different key-encryption keys.
 fn two() -> (Database, Store, Store) {
     let db = fresh_db();
-    let a = Store::new(db.clone(), identity(0), Kek::new(1, [7; 32]));
-    let b = Store::new(db.clone(), identity(1), Kek::new(1, [8; 32]));
+    let a = Store::new(db.clone(), individual(0), Kek::new(1, [7; 32]));
+    let b = Store::new(db.clone(), individual(1), Kek::new(1, [8; 32]));
     (db, a, b)
 }
 
-/// The key pairs of the pool that identity `n` of two holds: disjoint halves.
+/// The key pairs of the pool that individual `n` of two holds: disjoint halves.
 fn pairs(n: usize) -> Vec<(ShareKey, ShareSecretKey)> {
     let half = POOL.key_pairs.len() / 2;
     POOL.key_pairs[n * half..(n + 1) * half].to_vec()
@@ -50,7 +50,7 @@ fn bytes(id: IndividualId) -> Vec<u8> {
 }
 
 #[test]
-fn an_identity_reads_none_of_anothers_secrets() {
+fn an_individual_reads_none_of_anothers_secrets() {
     block_on(async {
         let (_, a, b) = two();
         let (doc, content) = (POOL.docs[0], &POOL.refs[0]);
@@ -67,7 +67,7 @@ fn an_identity_reads_none_of_anothers_secrets() {
         assert_eq!(
             kv!(get_cached_content_key(&b, doc, content)).await.unwrap(),
             None,
-            "a key one identity cached does not open content for another"
+            "a key one individual cached does not open content for another"
         );
         assert!(kv!(load_pending_events(&b)).await.unwrap().is_empty());
 
@@ -107,14 +107,14 @@ fn an_identity_reads_none_of_anothers_secrets() {
 }
 
 #[test]
-fn a_secret_row_copied_to_another_identity_does_not_open() {
+fn a_secret_row_copied_to_another_individual_does_not_open() {
     block_on(async {
-        // Both identities under the same key-encryption key, so only what binds a row to its
-        // identity can refuse the copy.
+        // Both individuals under the same key-encryption key, so only what binds a row to its
+        // individual can refuse the copy.
         let db = fresh_db();
         let kek = || Kek::new(1, [7; 32]);
-        let a = Store::new(db.clone(), identity(0), kek());
-        let b = Store::new(db.clone(), identity(1), kek());
+        let a = Store::new(db.clone(), individual(0), kek());
+        let b = Store::new(db.clone(), individual(1), kek());
         kv!(put_key_pairs(&a, &pairs(0))).await.unwrap();
         kv!(cache_content_key(
             &a,
@@ -124,11 +124,11 @@ fn a_secret_row_copied_to_another_identity_does_not_open() {
         ))
         .await
         .unwrap();
-        let (from, to) = (bytes(identity(0)), bytes(identity(1)));
+        let (from, to) = (bytes(individual(0)), bytes(individual(1)));
 
         // The rows alone: B has no DEK for them.
         db.execute(
-            "UPDATE kh_key_pair SET identity_id = ? WHERE identity_id = ?",
+            "UPDATE kh_key_pair SET individual_id = ? WHERE individual_id = ?",
             (to.clone(), from.clone()),
         )
         .await
@@ -140,7 +140,7 @@ fn a_secret_row_copied_to_another_identity_does_not_open() {
 
         // With the DEKs copied as well (the wrap is bound to A too), the seal still refuses.
         db.execute(
-            "INSERT INTO kh_dek SELECT ?, dek_id, dek_version, algorithm, nonce, wrapped_dek, kek_version FROM kh_dek WHERE identity_id = ?",
+            "INSERT INTO kh_dek SELECT ?, dek_id, dek_version, algorithm, nonce, wrapped_dek, kek_version FROM kh_dek WHERE individual_id = ?",
             (to.clone(), from.clone()),
         )
         .await
@@ -152,7 +152,7 @@ fn a_secret_row_copied_to_another_identity_does_not_open() {
 
         // Content keys, likewise.
         db.execute(
-            "UPDATE kh_content_key SET identity_id = ? WHERE identity_id = ?",
+            "UPDATE kh_content_key SET individual_id = ? WHERE individual_id = ?",
             (to, from),
         )
         .await
@@ -167,22 +167,22 @@ fn a_secret_row_copied_to_another_identity_does_not_open() {
 }
 
 #[test]
-fn an_identitys_rows_do_not_open_under_anothers_key_encryption_key() {
+fn an_individuals_rows_do_not_open_under_anothers_key_encryption_key() {
     block_on(async {
         let (_, a, _) = two();
         kv!(put_key_pairs(&a, &pairs(0))).await.unwrap();
         // A's handle, given B's key-encryption key.
-        let wrong = a.for_identity(identity(0), Kek::new(1, [8; 32]));
+        let wrong = a.for_individual(individual(0), Kek::new(1, [8; 32]));
         let Err(Error::Secret { source, .. }) = kv!(load_key_pairs(&wrong)).await.map(|_| ())
         else {
-            panic!("another identity's key opened the rows");
+            panic!("another individual's key opened the rows");
         };
         assert!(matches!(source, SecretFault::Open), "{source}");
     });
 }
 
 #[test]
-fn the_public_tables_are_one_copy_for_every_identity() {
+fn the_public_tables_are_one_copy_for_every_individual() {
     block_on(async {
         let (_, a, b) = two();
         let pool = &*POOL;
@@ -234,7 +234,7 @@ fn the_public_tables_are_one_copy_for_every_identity() {
 }
 
 #[test]
-fn a_kek_rotation_rewraps_only_the_identity_that_rotates() {
+fn a_kek_rotation_rewraps_only_the_individual_that_rotates() {
     block_on(async {
         let (db, a, b) = two();
         kv!(put_key_pairs(&a, &pairs(0))).await.unwrap();
@@ -249,8 +249,8 @@ fn a_kek_rotation_rewraps_only_the_identity_that_rotates() {
         .unwrap();
 
         // A holds two DEKs (key pairs, content keys), B one; A moves to a new key.
-        let rotated = a.for_identity(
-            identity(0),
+        let rotated = a.for_individual(
+            individual(0),
             Keks(vec![Kek::new(1, [7; 32]), Kek::new(2, [9; 32])]),
         );
         let tx = db.begin_write().await.unwrap();
@@ -260,8 +260,8 @@ fn a_kek_rotation_rewraps_only_the_identity_that_rotates() {
         // B is untouched: its key-encryption key is still version 1, and its DEK is unchanged.
         let unrotated = db
             .query(
-                "SELECT count(*) FROM kh_dek WHERE identity_id = ? AND kek_version = 1",
-                (bytes(identity(1)),),
+                "SELECT count(*) FROM kh_dek WHERE individual_id = ? AND kek_version = 1",
+                (bytes(individual(1)),),
             )
             .await
             .unwrap()
@@ -270,7 +270,7 @@ fn a_kek_rotation_rewraps_only_the_identity_that_rotates() {
         assert_eq!(unrotated, 1);
         assert_eq!(kv!(load_key_pairs(&b)).await.unwrap().len(), pairs(1).len());
         // A reads under the new key alone.
-        let only_new = a.for_identity(identity(0), Kek::new(2, [9; 32]));
+        let only_new = a.for_individual(individual(0), Kek::new(2, [9; 32]));
         assert_eq!(
             kv!(load_key_pairs(&only_new)).await.unwrap().len(),
             pairs(0).len()
@@ -279,16 +279,16 @@ fn a_kek_rotation_rewraps_only_the_identity_that_rotates() {
 }
 
 #[test]
-fn an_identity_is_listed_once_however_often_it_is_registered() {
+fn an_individual_is_listed_once_however_often_it_is_registered() {
     block_on(async {
         let (db, a, b) = two();
         assert!(listed(&db, &a).await.is_empty());
         for store in [&a, &b, &a] {
             let tx = db.begin_write().await.unwrap();
-            store.session(&tx).register_identity().await.unwrap();
+            store.session(&tx).register_individual().await.unwrap();
             Database::commit(tx).await.unwrap();
         }
-        let mut expected = vec![identity(0), identity(1)];
+        let mut expected = vec![individual(0), individual(1)];
         expected.sort_by_key(|id| bytes(*id));
         assert_eq!(listed(&db, &b).await, expected);
     });
@@ -296,7 +296,7 @@ fn an_identity_is_listed_once_however_often_it_is_registered() {
 
 async fn listed(db: &Database, store: &Store) -> Vec<IndividualId> {
     let read = db.begin_read().await.unwrap();
-    let identities = store.session(&read).identities().await.unwrap();
+    let registered = store.session(&read).registered_individuals().await.unwrap();
     Database::end_read(read).await.unwrap();
-    identities
+    registered
 }
