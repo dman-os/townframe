@@ -281,3 +281,52 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
         "ciphertext keyhive cannot open is a refusal, not a trap"
     );
 }
+
+/// A revocation hands keyhive the content heads each document last published, and a document
+/// published before a restart is not in the new instance's memory until it is hydrated: setting
+/// its heads before that has nowhere to put them.
+#[tokio::test]
+async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydrated() {
+    let mut world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let exec = executor(&world);
+    driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        handle.ingest(SOURCE, &intro).await.unwrap();
+        handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(scene.doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        // the Document published a frontier: its heads are stored with it
+        let prepared = handle
+            .prepare_encrypt(DOC, vec![Author::new().change("a")])
+            .await
+            .unwrap();
+        let mut commit = plan(scene.doc, &prepared);
+        commit.keyhive.content_heads = vec![(scene.doc, vec![[1; 32]])];
+        let verdict = exec.execute(commit).await.unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(prepared.token, true);
+    })
+    .await;
+
+    world.restart().await;
+    driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, scene.doc).await;
+        handle
+            .membership(Membership::Revoke {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(scene.doc),
+                retain_others: false,
+            })
+            .await
+            .unwrap();
+    })
+    .await;
+}

@@ -1390,6 +1390,9 @@ where
         }
         D::end_read(reader).await.map_err(fault)?;
         for (doc, heads) in published {
+            // A restarted instance holds no document until it is hydrated, and the heads have
+            // nowhere to go in one it does not hold.
+            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
             keyhive
                 .set_content_heads(doc, heads)
                 .await
