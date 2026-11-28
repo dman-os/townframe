@@ -287,22 +287,25 @@ module document {
     } else endWrite(forgetWrite(upd(x, idle), false), b, if (res == "denied") "denied" else "failed")
   }
 
+  // A hydration serves what it can read and blocks on the rest, as a live read does (`decrypted`).
+  // It parks only when nothing is readable at all: there is nothing to serve.
   pure def hydrated(x: X, done: bool): X = {
     val s = x.s
     if (not(done)) upd(x, { ...failed(s), phase: "cold", hsnap: Set() })
     else {
       val blocked = blockedIn(s.tree, s.hsnap)
-      if (blocked.size() > 0) upd(x, { ...s, phase: "parked", missing: blocked, hsnap: Set() })
+      val found = treeSet(s.tree).filter(c => keyedIn(c, s.hsnap))
+      val rev = s.tree.length()
+      if (blocked.size() > 0 and found.size() == 0)
+        upd(x, { ...s, phase: "parked", missing: blocked, hsnap: Set() })
       else {
-        val found = treeSet(s.tree)
-        val rev = s.tree.length()
         val known1 = max2(s.known, rev)
         val frev1 = max2(s.frev, s.wfrev)
         val frontier1 = if (s.frontier == "pub") "pub" else if (frev1 >= rev) "cur" else "stale"
-        val remote1 = if (known1 > rev) "behind" else "up"
+        val remote1 = if (known1 > rev) "behind" else if (blocked.size() > 0) "blocked" else "up"
         val tell = HYDRATE_NOTIFIES and s.h and found != s.told
-        val s1 = { ...s, phase: "live", missing: Set(), remote: remote1, applied: found,
-                   appliedRev: rev, known: known1, frev: frev1, frontier: frontier1, hsnap: Set(),
+        val s1 = { ...s, phase: "live", missing: if (remote1 == "blocked") blocked else Set(), remote: remote1,
+                   applied: found, appliedRev: rev, known: known1, frev: frev1, frontier: frontier1, hsnap: Set(),
                    told: if (tell) found else s.told }
         if (tell) emit(upd(x, s1), { ...cmd("Notify"), s: "remote", set: found }) else upd(x, s1)
       }

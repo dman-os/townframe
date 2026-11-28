@@ -536,6 +536,130 @@ fn law_6_a_cold_hydration_serves_what_it_can_read_beside_content_without_a_key()
     );
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
 }
+/// A restart where every key is present: the cold document serves all of it and is not blocked.
+#[test]
+fn law_6_a_cold_hydration_with_every_key_serves_everything() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, true);
+    sim.deliver_all();
+    sim.quiesce();
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).starts_with("live"), "{}", sim.describe(0));
+    assert!(!sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1", "r2"])));
+}
+
+/// What a cold hydration left blocked opens when its key arrives, as it does on the live path:
+/// the epoch move reads again and the document is no longer blocked.
+#[test]
+fn law_6_a_key_arriving_after_a_cold_hydration_opens_what_it_blocked() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+    sim.grant_keys(0);
+    sim.deliver_all();
+    sim.quiesce();
+    assert!(!sim.describe(0).contains("blocked"), "{}", sim.describe(0));
+    assert_eq!(sim.live(0), Some(keys(&["r1", "r2"])));
+}
+
+/// A hydrated document blocked on content it cannot read still follows the retain watermark: the
+/// driver's audit reports a change that is no longer admissible, the document is rebuilt from
+/// storage, and what it hydrates next leaves the change out and stays blocked on the rest.
+#[test]
+fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted() {
+    use automerge::ActorId;
+    use automerge::Automerge;
+    use automerge::ROOT;
+    use automerge::transaction::Transactable;
+
+    use crate::document::Command;
+    use crate::document::Config;
+    use crate::document::ContentRef;
+    use crate::document::Document;
+    use crate::document::Materialized;
+    use crate::document::Outcome;
+    use crate::document::Start;
+
+    let mut author = Automerge::new().with_actor(ActorId::from(vec![9]));
+    let mut changes = vec![];
+    for key in ["a", "b"] {
+        let mut tx = author.transaction();
+        tx.put(ROOT, key, 0_i64).expect("the author writes");
+        tx.commit();
+        changes.push(
+            author
+                .get_last_local_change()
+                .expect("the change just made"),
+        );
+    }
+    let blocked = vec![ContentRef([1; 32])];
+    let materialized = |changes: Vec<automerge::Change>| Materialized {
+        changes,
+        bundles: vec![],
+        rev: 1,
+        frontier_rev: 0,
+        blocked: blocked.clone(),
+        withheld: false,
+    };
+
+    let mut doc = Document::<()>::new(
+        Config::default(),
+        Start {
+            generation: 1,
+            actor: ActorId::from(vec![1]),
+            readable: true,
+            heads: true,
+            known_rev: 1,
+            frontier_rev: 0,
+        },
+    );
+    let now = web_time::Instant::now();
+    let mut out = vec![];
+    doc.opened();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a handle hydrates: {out:?}");
+    };
+    doc.hydrated(call, Outcome::Done(materialized(changes.clone())));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Notify { heads, .. }] = &out[..] else {
+        panic!("it serves what it read: {out:?}");
+    };
+    assert_eq!(heads, &[changes[1].hash()]);
+    assert_eq!(doc.missing(), &blocked[..], "and is blocked on the rest");
+
+    // the audit finds the second change ruled out by a revocation that arrived
+    doc.retracted();
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Hydrate { call }] = out[..] else {
+        panic!("a retraction rebuilds from storage: {out:?}");
+    };
+    doc.hydrated(call, Outcome::Done(materialized(changes[..1].to_vec())));
+    out.clear();
+    doc.flush(now, &mut out);
+    let [Command::Notify { heads, .. }] = &out[..] else {
+        panic!("the rebuilt document is told: {out:?}");
+    };
+    assert_eq!(heads, &[changes[0].hash()], "the retracted change is gone");
+    assert_eq!(doc.missing(), &blocked[..]);
+}
 
 /// Content that arrives can carry the key of what a document is parked on (a write's envelope
 /// lists its predecessors' keys), with no epoch move to say so: the tree change wakes it.
