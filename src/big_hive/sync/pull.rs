@@ -22,14 +22,16 @@ use subduction_core::timeout::call::CallTimeout;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
-/// "Fetch sedimentree `tree` from `peer`": what the outbox's fetch of a document is. No `Send`
-/// bound on the future, as for the drivers' other backends.
+/// "Fetch sedimentree `tree` from `peer`": what a fetch of a document is. No `Send` bound on the
+/// future, as for the drivers' other backends.
 pub trait Pull {
     /// Bring the local copy of `tree` up to date with `peer`'s, storing what the peer has that
     /// we lack in the hive's [`SedimentreeStore`](crate::sedimentree). Cancel-safe and
-    /// idempotent. An error is a network-level failure (a transport error, a timeout); the outbox
-    /// tries the next provider and backs off. A peer that does not serve the tree (it refuses, or
-    /// does not hold it) is [`NotServed`], which is its final answer, not a failure to retry.
+    /// idempotent. An error is a network-level failure (a transport error, a timeout): the
+    /// driver backs the fetch off and retries it. A pull that was not served is [`NotServed`]:
+    /// our own policy's denial (checked before anything is disclosed), or the peer's `NotFound`
+    /// or `Unauthorized`; the fetch decides which by our Keyline's state (see the
+    /// [sync module](super)).
     fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
 
     /// Whether the local copy of `tree` holds every one of `heads`: see [`Holds`]. A peer that

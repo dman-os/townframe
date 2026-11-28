@@ -1027,6 +1027,32 @@ document is a separate, later, queued step.
 | P-17 | Selective sync of one document | interest-driven per-object routes (`drive_sync_demand`, F45) | whole-part replay only (`facade/content.rs:34-39`) | a node pulls **every** tree its part names, readable or not |
 | P-18 | Materialization after sync | `Ready` receipt: worker hydrates/merges; frontier publishes via the AFW later | Hub catch-up task per stale readable doc, durable cursor (`hub.rs` "The durable cursor") | decoupled; a lag between "stored" and "readable" exists and is not bounded by the sync call |
 
+### 9.1a Lane 85, phase 0: the hive's sync is the driver's fetch; the table above is the state before it
+
+The operator's correction: the hive does not use the durable outbox (it is for systems that wait on
+several signals before they can fetch, like `big_blobs`). `PeerBackend::record` returns `Settle::Fetch`
+and the `PeerDriver` calls `PeerBackend::fetch` (the subduction pull); **the part's cursor passes an
+item only after its fetch returned `Ok`** (`ObjectJobs::fetch_ended` settles on success only and a
+failed fetch only arms the backoff, law 5/6/8; verified), `fetch_cap` (4) fetches run at once, and a
+restart resumes from the cursor with the head-equality shortcut skipping what is held. No wants
+table, no per-provider heads identity (lane 80b), no `Fetched::Refused`. Row by row:
+
+| # | Status after phase 0 |
+|---|---|
+| P-1 | **changed**: done is "the fetch returned `Ok`": the pull succeeded and the tree holds the advertised heads (`PeerBackend::fetch`), then the cursor passes. No `land` |
+| P-3 | **closed: no materialization condition, on purpose.** The shortcut is "the advertised sedimentree heads are held, so done" (`record` answers `Done`). The old `Materialized` gate (`backend.rs:125-140`) was about *decryption* (`MaterializationState`, `runtime2/mod.rs:177-188`), not missing blobs, whatever its comment said; heads are computed from the stored graph, so equal held heads are the same minimized tree (minimization only makes heads unequal); and the gate was a workaround for the old doc worker reconsidering blocked refs on a re-run, where a parked Document now wakes on a tree change or epoch move (Hub law 4). Reasoning at the site |
+| P-4 | unchanged: no timeout of our own (subduction's `CallTimeout::Default`); a hung fetch holds one of `fetch_cap` slots |
+| P-5 | **closer to old**: an `Err` holds the cursor and is retried on the driver's own backoff (`DriverConfig::min_backoff`/`max_backoff`, 1 s to 60 s by default, doubling), as `big_sync` rescheduled a failed task. No other-provider-first (each peer's driver fetches its own notifications) |
+| P-6, P-7, P-8 | **re-shaped, and ported as old**: the pinned subduction (`75c4cbb`) answers our own policy's denial (checked before the document id or inventory is sent: the live short-circuit), the peer's `NotFound` and the peer's `Unauthorized` as one `Ok(None)`, and its `SyncStats` carries no rejection kinds (they exist only in `5f41812`), so they stay one `NotServed`. `fetch` classifies it as old `sync_obj` did the remote's `Unauthorized`: **a keyhive round with the provider first (E17, `Reconcile`)**, then our Keyline's word of our standing (`Documents::entitlement`, replacing lane 74's pre-pull `serving`): `Revoked` (a delegation to us reached our Keyline and none is live) settles, `Unknown` and `Entitled` are `Refusal` errors, retried. `NotFound` of a revoked reader settles where old retried (the pinned fork cannot tell them apart). The local-state diagnostic of P-8 is still gone: the `Refusal` error names the object and provider, but not the keyhive admission ledger |
+| P-11 | **answered**: a peer cannot trigger it; documented at the site (`sync/backend.rs`, `record`): a route-only job exists only for an object route of ours, and the hive adds part routes only |
+| P-14, P-15 | **moot**: no wants, no providers list, no heads identity; durability is the cursor |
+
+Not built, and why: a "retry now" nudge to `ObjectJobs` when a Keyline ingest names the document.
+`ObjectJobs` has no way to nudge a held item, so it needs a new `PeerDriver` input, a machine
+method and law, a change to its oracle and sim, and an API bless in `big_automata`, plus a hive-side
+trigger from the keyhive driver's epoch notices. It is not small; the cost it saves is at most the
+backoff cap (60 s) per held item.
+
 ### 9.2 What this means for "ported"
 
 The pipeline is **replaced, not ported**: the old guarantee ("when `sync_doc_with_peer` returns, this
