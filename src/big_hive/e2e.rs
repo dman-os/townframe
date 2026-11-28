@@ -355,6 +355,10 @@ impl Backend for Faulty {
         self.inner.tree_rev(doc).await
     }
 
+    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, [u8; 32])> {
+        self.inner.tree_heads(doc).await
+    }
+
     async fn rejudge_covering(&self, docs: &[DocId]) {
         self.inner.rejudge_covering(docs).await;
     }
@@ -430,6 +434,8 @@ pub(crate) struct FakeCipher {
     pub withheld: Mutex<BTreeSet<DocId>>,
     /// Single commits whose key has not arrived, whatever their document.
     pub withheld_commits: Mutex<BTreeSet<CommitId>>,
+    /// Documents due a checkpoint (the fake has no CGKA graph to ask).
+    pub due: Mutex<BTreeSet<DocId>>,
     /// Every [`Plain`] a preparation was handed, in order: what the cipher was told to name as
     /// predecessors.
     pub plains: Mutex<Vec<(DocId, Plain)>>,
@@ -517,6 +523,7 @@ impl FakeCipher {
             opened: Mutex::default(),
             withheld: Mutex::default(),
             withheld_commits: Mutex::default(),
+            due: Mutex::default(),
             plains: Mutex::default(),
             bump: Mutex::default(),
         }
@@ -693,6 +700,15 @@ impl FakeCipher {
     /// The caller's side of the contract: `bytes` is one automerge change in chunk form, `head`
     /// is its hash and `parents` are its dependencies.
     fn check_plain(head: CommitId, parents: &BTreeSet<CommitId>, bytes: &[u8]) {
+        if bytes == crate::cipher::CHECKPOINT {
+            // a checkpoint is no change: its id is a hash of the group's epoch and what it
+            // covers, with the prefix that keeps it at depth zero
+            assert!(
+                head.as_bytes().starts_with(b"ckpt"),
+                "a checkpoint's id has its prefix"
+            );
+            return;
+        }
         let mut change = automerge::Change::from_bytes(bytes.to_vec())
             .expect("the bytes are exactly one automerge change");
         assert_eq!(
@@ -865,6 +881,21 @@ impl Cipher for FakeCipher {
             }
         }
         self.settled.lock().unwrap().push((token, applied));
+    }
+
+    /// Due when a test says so ([`FakeCipher::due`]): the fake has no CGKA graph for the rule to
+    /// read. It covers every head it is given.
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(CommitId, [u8; 32])>,
+    ) -> Result<Option<Plain>, Refused> {
+        if !self.due.lock().unwrap().contains(&doc) {
+            return Ok(None);
+        }
+        let covered: BTreeSet<CommitId> = heads.into_iter().map(|(head, _)| head).collect();
+        let epoch = BTreeSet::from([[doc as u8; 32]]);
+        Ok(Some(crate::cipher::checkpoint_of(&epoch, covered)))
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {

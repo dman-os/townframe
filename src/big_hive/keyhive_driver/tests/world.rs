@@ -426,6 +426,14 @@ impl crate::cipher::Cipher for Mine {
     ) -> Result<Vec<crate::cipher::Opened>, crate::cipher::Refused> {
         self.handle.decrypt(doc, sealed).await
     }
+
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, [u8; 32])>,
+    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+        self.handle.checkpoint(doc, heads).await
+    }
 }
 
 /// Drive `world`'s hive with a loop beside `body`, which acts as the world's first individual,

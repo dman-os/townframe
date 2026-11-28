@@ -57,6 +57,46 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         read
     }
 
+    /// The heads of tree `id`: the loose commits and fragment heads that no stored commit names
+    /// as a parent and no fragment as a boundary, each with the hash of the PCS update its
+    /// ciphertext was made under (`None` for a plaintext item, which a checkpoint has no use for
+    /// and is left out). Checkpoints are left out too: they are not content.
+    pub async fn heads_with_epochs(
+        &self,
+        id: SedimentreeId,
+    ) -> Result<Vec<(CommitId, [u8; 32])>, Error> {
+        self.snapshot(async |tx| {
+            let tree_id = id.as_bytes().to_vec();
+            let mut candidates: Vec<(CommitId, Option<Vec<u8>>)> = Vec::new();
+            let mut named: BTreeSet<CommitId> = BTreeSet::new();
+            for row in queries::commit_epochs(tx, tree_id.clone()).await? {
+                let commit = commit_of(&row.signed, Vec::new())?;
+                named.extend(commit.payload().parents().iter().copied());
+                candidates.push((commit_id_of(&row.commit_id), row.pcs_update_hash));
+            }
+            for row in queries::fragment_epochs(tx, tree_id).await? {
+                let fragment = fragment_of(&row.signed, Vec::new())?;
+                named.extend(fragment.payload().boundary().iter().copied());
+                candidates.push((commit_id_of(&row.fragment_head), row.pcs_update_hash));
+            }
+            Ok(candidates
+                .into_iter()
+                .filter(|(head, _)| !named.contains(head) && !head.as_bytes().starts_with(b"ckpt"))
+                .filter_map(|(head, epoch)| {
+                    epoch.map(|epoch| {
+                        (
+                            head,
+                            epoch
+                                .try_into()
+                                .expect("a PCS update hash is 32 bytes (CHECK)"),
+                        )
+                    })
+                })
+                .collect())
+        })
+        .await
+    }
+
     /// What one snapshot of tree `id` holds that the caller has not seen: the tree's `rev` (0 if
     /// it was never written), the loose commits and the fragments whose heads are not in
     /// `seen_commits` and `seen_fragments`. One id scan per kind and one row read per unseen

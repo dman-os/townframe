@@ -165,6 +165,16 @@
 //! 11. *The plaintext is whatever was encrypted.* A peer may encrypt anything; the cipher returns
 //!     it as it is, and the caller parses it.
 //!
+//! **Checkpointing** ([`checkpoint`](Cipher::checkpoint)):
+//!
+//! 13. *A checkpoint is due when a member cannot derive a head's epoch.* Given the tree's heads
+//!     with the CGKA operation each ciphertext was made under, the answer is the checkpoint
+//!     ([`checkpoint_of`]: a commit covering the heads the rule names, its id a hash of the group's
+//!     epoch and what it covers) or none. It changes nothing; the caller encrypts it as a write
+//!     (which a reader cannot do: [`Refused`]) and commits it. Once an update follows both the
+//!     member's add and the head's epoch, nothing is due. The fake answers by plant
+//!     ([`FakeCipher::due`](crate::e2e::FakeCipher)), having no operation graph.
+//!
 //! **Failure.** A keyhive refusal is [`Refused`] (a predecessor without a key, a writer without
 //! access, ciphertext keyhive rejects). A storage failure is not an answer: the boundary traps and
 //! never replies. Contention never surfaces.
@@ -293,4 +303,41 @@ pub trait Cipher {
         doc: DocId,
         sealed: Vec<Sealed>,
     ) -> impl Future<Output = Result<Vec<Opened>, Refused>>;
+
+    /// The checkpoint `doc` is due, if any (rule 13): `heads` are the heads of the document's
+    /// tree, each with the hash of the CGKA operation its ciphertext was encrypted under. Changes
+    /// nothing; the checkpoint is encrypted and committed like a write.
+    fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(CommitId, [u8; 32])>,
+    ) -> impl Future<Output = Result<Option<Plain>, Refused>>;
+}
+
+/// What a checkpoint's plaintext is: nothing for Automerge, and no change.
+pub const CHECKPOINT: &[u8] = b"townframe/hive/checkpoint/v1";
+
+/// The checkpoint that covers `covered`, written under the CGKA group's current `epoch` (the heads
+/// of its operation graph). A checkpoint is a commit whose parents are the covered heads and whose
+/// envelope therefore carries their keys; its id is a hash of the epoch and what it covers, so
+/// writers that see the same group write the same commit. The id starts with `ckpt`, which keeps
+/// its depth at zero under every depth metric the tree uses: a checkpoint is never a fragment
+/// boundary, and a checkpoint is told from a change by its plaintext ([`CHECKPOINT`]).
+pub fn checkpoint_of(epoch: &BTreeSet<[u8; 32]>, covered: BTreeSet<CommitId>) -> Plain {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"townframe/hive/checkpoint/id/v1");
+    for op in epoch {
+        hasher.update(op);
+    }
+    for head in &covered {
+        hasher.update(head.as_bytes());
+    }
+    let mut id = *hasher.finalize().as_bytes();
+    id[..4].copy_from_slice(b"ckpt");
+    Plain {
+        head: CommitId::new(id),
+        parents: covered,
+        bytes: CHECKPOINT.to_vec(),
+        fragment: None,
+    }
 }

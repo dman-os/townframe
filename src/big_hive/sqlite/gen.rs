@@ -42,6 +42,25 @@ pub async fn commit_blobs_by_pcs_update(db: &impl crate::sqlite_rs_alias::QueryE
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitEpochsRow {
+    pub commit_id: Vec<u8>,
+    pub pcs_update_hash: Option<Vec<u8>>,
+    pub signed: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for CommitEpochsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(CommitEpochsRow { commit_id: row.get::<Vec<u8>>("commit_id")?, pcs_update_hash: row.get::<Option<Vec<u8>>>("pcs_update_hash")?, signed: row.get::<Vec<u8>>("signed")? })
+    }
+}
+
+pub const COMMIT_EPOCHS_SQL: &str = include_str!("queries/commit_epochs.sql");
+pub async fn commit_epochs(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<CommitEpochsRow>> {
+    let set = db.query(COMMIT_EPOCHS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.all()
+}
+
 pub const COMMIT_IDS_SQL: &str = include_str!("queries/commit_ids.sql");
 pub async fn commit_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(COMMIT_IDS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
@@ -138,6 +157,25 @@ pub async fn feed_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> Sql
 pub const FRAGMENT_BLOBS_BY_PCS_UPDATE_SQL: &str = include_str!("queries/fragment_blobs_by_pcs_update.sql");
 pub async fn fragment_blobs_by_pcs_update(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>, pcs_update_hash: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(FRAGMENT_BLOBS_BY_PCS_UPDATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(pcs_update_hash)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentEpochsRow {
+    pub fragment_head: Vec<u8>,
+    pub pcs_update_hash: Option<Vec<u8>>,
+    pub signed: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for FragmentEpochsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(FragmentEpochsRow { fragment_head: row.get::<Vec<u8>>("fragment_head")?, pcs_update_hash: row.get::<Option<Vec<u8>>>("pcs_update_hash")?, signed: row.get::<Vec<u8>>("signed")? })
+    }
+}
+
+pub const FRAGMENT_EPOCHS_SQL: &str = include_str!("queries/fragment_epochs.sql");
+pub async fn fragment_epochs(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<FragmentEpochsRow>> {
+    let set = db.query(FRAGMENT_EPOCHS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
     set.all()
 }
 

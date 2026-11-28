@@ -294,6 +294,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
+
+use sedimentree_core::loose_commit::id::CommitId;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -350,7 +352,6 @@ mod hive;
 pub(crate) mod tests;
 mod wire;
 
-use hive::Decrypted;
 use hive::Fail;
 use hive::Held;
 use hive::Hive;
@@ -444,9 +445,11 @@ enum Input {
     },
     Decrypt {
         doc: DocId,
-        /// A [`codec::encode_batch`] of the ciphertexts.
+        /// A [`codec::encode_request`].
         payload: Vec<u8>,
-        reply: oneshot::Sender<Result<Vec<Opened>, crate::cipher::Refused>>,
+        /// The answer's bytes, which the asker decodes: [`codec::decode_decrypted_batch`] or
+        /// [`codec::decode_cover_answer`].
+        reply: oneshot::Sender<Result<Vec<u8>, crate::cipher::Refused>>,
     },
     EpochKey {
         doc: DocId,
@@ -816,13 +819,16 @@ impl Handle {
         if sealed.is_empty() {
             return Ok(Vec::new());
         }
-        let payload = codec::encode_batch(sealed.into_iter().map(|item| item.blob));
+        let payload = codec::encode_request(codec::Request::Open(
+            sealed.into_iter().map(|item| item.blob).collect(),
+        ));
         self.ask(|reply| Input::Decrypt {
             doc,
             payload,
             reply,
         })
         .await
+        .map(codec::decode_decrypted_batch)
     }
 
     /// The key `doc`'s members seal ephemeral messages under in its current epoch, with the
@@ -896,12 +902,28 @@ impl Cipher for Handle {
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
         self.open(doc, sealed).await
     }
+
+    /// Asked as a decryption is, with the tree's heads in the payload (see [`codec::Request`]).
+    async fn checkpoint(
+        &self,
+        doc: DocId,
+        heads: Vec<(CommitId, [u8; 32])>,
+    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+        let payload = codec::encode_request(codec::Request::Cover(heads));
+        self.ask(|reply| Input::Decrypt {
+            doc,
+            payload,
+            reply,
+        })
+        .await
+        .map(|answer| codec::decode_cover_answer(&answer))
+    }
 }
 
 /// Who waits for an answer a machine will produce.
 enum Waiter {
     Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
-    Decrypt(oneshot::Sender<Result<Vec<Opened>, crate::cipher::Refused>>),
+    Decrypt(oneshot::Sender<Result<Vec<u8>, crate::cipher::Refused>>),
     EpochKey {
         view: EpochView,
         /// The read is of the current epoch.
@@ -1004,7 +1026,7 @@ enum Call {
 enum Answer {
     Hydrate(Result<(), Fail>),
     Encrypt(Result<(Prepared, Held), Fail>),
-    Decrypt(Result<Vec<Decrypted>, Fail>),
+    Decrypt(Result<Vec<u8>, Fail>),
     EpochKey(Result<Option<Vec<u8>>, Fail>),
     Serve(Result<Served, Fail>),
     Apply(Result<(), Fail>),
@@ -1045,7 +1067,18 @@ where
             Answer::Encrypt(hive.encrypt(who, id, doc, &items).await)
         }
         Call::Decrypt { who, doc, payload } => {
-            Answer::Decrypt(hive.decrypt(who, doc, payload).await)
+            Answer::Decrypt(match codec::decode_request(payload) {
+                codec::Request::Open(blobs) => hive
+                    .decrypt(who, doc, blobs)
+                    .await
+                    .map(codec::encode_decrypted_batch),
+                codec::Request::Cover(heads) => hive
+                    .read(who, "checkpoint", async |keyhive| {
+                        hive::ops::checkpoint(keyhive, doc, &heads).await
+                    })
+                    .await
+                    .map(codec::encode_cover_answer),
+            })
         }
         Call::EpochKey { who, doc, epoch } => Answer::EpochKey(
             hive.read(who, "epoch_key", async |keyhive| {
@@ -1581,7 +1614,7 @@ where
                 self.shared_out -= 1;
                 // the machine's answer carries the plaintext, so whether there was a key travels
                 // inside it
-                let ended = self.ended(result.map(codec::encode_decrypted_batch));
+                let ended = self.ended(result);
                 self.lane(who).machine.decrypted(call, ended);
             }
             Answer::EpochKey(result) => {
@@ -1767,7 +1800,7 @@ where
                     panic!("a decryption is answered to its asker");
                 };
                 let answer = match outcome {
-                    Outcome::Done(payload) => Ok(codec::decode_decrypted_batch(payload)),
+                    Outcome::Done(payload) => Ok(payload),
                     Outcome::Failed => Err(crate::cipher::Refused),
                     other => panic!("a decryption is done or failed: {other:?}"),
                 };

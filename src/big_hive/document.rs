@@ -199,6 +199,41 @@
 //! worker) costs more than the bundle on every write, and the bundle is wanted before the commit,
 //! not after, so inline is the placement.
 //!
+//! # Checkpoints (GAP4): the driver's, not the machine's
+//!
+//! **What old big_repo did.** A worker wrote a *causal checkpoint* for every writable document on
+//! every epoch (`causal_checkpoint_worker.rs`, `reconcile_causal_coverage`, and
+//! `ensure_frontier_checkpointed` before a write): a commit under the current epoch whose parents
+//! were the materialized heads, so its envelope carried their keys, with an id deterministic in
+//! (epoch, covered heads) so concurrent writers wrote the same commit and a rewrite was a no-op, and
+//! a plaintext Automerge never saw.
+//!
+//! **When one is needed here.** Keyhive gives a member added after content the secrets of before
+//! it joined: the invitation wraps what its adder could derive, and every update wraps the earlier
+//! secrets its author could derive. The one gap is an epoch concurrent with an add: a member whose
+//! add and a head's epoch are concurrent, with no update after both by a member who held that
+//! epoch's secret, cannot derive the head. The precise rule is
+//! [`uncovered_heads`](crate::keyhive_driver) over keyhive's operation graph, and it is the
+//! cipher's ([`Cipher::checkpoint`](crate::cipher::Cipher::checkpoint)); the writer is any node
+//! with `Edit` that holds the heads, and its write is what closes the gap (its rotation follows
+//! both, and its envelope names the heads). A reader or relay cannot write one, so a new reader
+//! stays stuck until such a writer comes online, as in old big_repo. The same rule covers the
+//! symmetric case, a member added on a head's branch who cannot derive the current epoch, because
+//! it runs over every head of the tree.
+//!
+//! **Who owns the trigger.** This module's driver ([`driver`]), after a read of the tree applied
+//! what it found (incoming sync bytes) and after a local write's commit: it asks the cipher with
+//! the tree's heads, each with the epoch its ciphertext was made under, and if one is due commits
+//! it as a write of its own (`translate::checkpoint`). It is not in the machine because a
+//! checkpoint is no change of the document: it adds nothing to the live document, moves neither
+//! the heads nor the frontier, and answers nobody, so the machine has no state it would change and
+//! the model has nothing to say about it (the pipeline's laws are about changes). What the driver
+//! remembers is the heads it last asked about, so a checkpoint is asked for once per change of
+//! the tree's heads; and what the machine gets is the same as from any other commit: the feed row
+//! of the tree, and a read that finds the checkpoint, which `translate::materialize` counts as
+//! delivered and never hands to Automerge. The Keyhive boundary is unchanged: the question rides
+//! the opaque payload of its `Decrypt` slot, a read of a loaded document.
+//!
 //! # Inputs
 //!
 //! From handles: [`Document::opened`], [`Document::handle_dropped`],

@@ -158,6 +158,10 @@ pub trait Backend {
     /// The revision of `doc`'s tree now (0 if it was never written).
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
 
+    /// The heads of `doc`'s tree with the hash of the PCS update each ciphertext was made under
+    /// (see [`SedimentreeStore::heads_with_epochs`]): what [`Cipher::checkpoint`] is asked about.
+    fn tree_heads(&self, doc: DocId) -> impl Future<Output = Vec<(CommitId, [u8; 32])>>;
+
     /// Judge again which stored fragments of `docs` may cover, after the local Keyline's standing
     /// over them moved: a fragment stored before its author's grant arrived is promoted now, and
     /// what it covers is pruned (the sedimentree store's law 1). Moves a tree's revision only if
@@ -333,6 +337,13 @@ where
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.trees
             .rev(self.translator.names(doc).tree)
+            .await
+            .expect("the sedimentree store failed a read")
+    }
+
+    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, [u8; 32])> {
+        self.trees
+            .heads_with_epochs(self.translator.names(doc).tree)
             .await
             .expect("the sedimentree store failed a read")
     }
