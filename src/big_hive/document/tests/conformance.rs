@@ -880,9 +880,10 @@ impl Rig {
                         match self.by_hash.get(&parsed.hash()) {
                             Some((id, _)) => *id,
                             None => {
-                                let id = self.built.lock().unwrap().pop_front().expect(
-                                    "a write's closure ran before its change was prepared",
-                                );
+                                let id =
+                                    self.built.lock().unwrap().pop_front().expect(
+                                        "a write's closure ran before its change was prepared",
+                                    );
                                 self.learn(id, parsed);
                                 id
                             }

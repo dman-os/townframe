@@ -4,6 +4,8 @@
 //! [`Power::Relay`] over a document stores and forwards its tree, never reads it and never
 //! materializes it (law L9) -- including when the writer has gone by the time the reader asks.
 
+use big_automata::ObjKey;
+use big_automata::part_store::PartStoreRead as _;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 
@@ -13,6 +15,7 @@ use super::super::nodes::introduce;
 use super::super::nodes::link;
 use super::super::nodes::until;
 use super::heads;
+use super::stored_anywhere;
 use super::write;
 use crate::document::Rejected;
 
@@ -141,6 +144,78 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     assert!(state.tree_rev > 0);
     a.shutdown().await;
     relay.shutdown().await;
+}
+
+/// What the owner writes in the relay tests, and which nothing a relay stores may contain.
+const SECRET: &str = "a-secret-only-members-read";
+
+/// A reader linked **only** to a relay (owner to relay to reader, the owner and the reader never
+/// connected) reads the owner's document, including what is written after the reader connected.
+/// The relay is a node like any other (the same `serve`), whose identity holds `Relay` and
+/// nothing else: it stores and forwards the ciphertext, never starts a Document for it, and has
+/// the plaintext nowhere in its database.
+#[tokio::test]
+async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
+    let (owner, relay, reader) = (
+        Node::open(1).await,
+        Node::open(2).await,
+        Node::open(3).await,
+    );
+    link(&owner, &relay).await;
+    link(&reader, &relay).await;
+    // the owner names the reader to grant it, which needs its card and no connection
+    introduce(&owner, &reader).await;
+    let doc = owner.create_doc().await.unwrap();
+    write(&owner, doc, "first", SECRET).await;
+    owner
+        .grant_doc_access(doc, relay.local_peer_id(), Power::Relay)
+        .await
+        .unwrap();
+    owner
+        .grant_doc_access(doc, reader.local_peer_id(), Power::Read)
+        .await
+        .unwrap();
+    assert_eq!(read(&reader, &doc, "first").await.as_deref(), Some(SECRET));
+
+    // a write made after the reader is connected reaches it the same way
+    write(&owner, doc, "second", "wrote").await;
+    assert_eq!(
+        read(&reader, &doc, "second").await.as_deref(),
+        Some("wrote")
+    );
+    until_converged(&[&owner, &reader], doc).await;
+
+    // the relay holds the tree and never started a Document for it (nothing has asked it for one)
+    until_stores_what_the_owner_does(&relay, &owner, doc).await;
+    assert_eq!(
+        relay.documents_running(),
+        0,
+        "a Document never starts for what the node cannot read"
+    );
+    assert!(
+        !stored_anywhere(&relay, SECRET.as_bytes()).await,
+        "the relay holds ciphertext only"
+    );
+
+    // a frontier (automerge heads, which only a node that materializes has) is local: the owner
+    // and the reader published one, and it is in no part a peer may replay, anywhere
+    let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+    for node in [&owner, &relay, &reader] {
+        let state = node
+            .node()
+            .part_store()
+            .obj_states(std::slice::from_ref(&frontier))
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(
+            state.is_none_or(|state| state.parts.is_empty()),
+            "a frontier is in a part"
+        );
+    }
+    owner.shutdown().await;
+    relay.shutdown().await;
+    reader.shutdown().await;
 }
 
 /// A member between a writer and a reader that are never connected keeps what the writer wrote

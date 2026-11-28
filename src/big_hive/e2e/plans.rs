@@ -50,7 +50,7 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
             let (heads, frontier_rev, parts) = world.frontier(doc).await.unwrap();
             assert_eq!(heads.len(), 1);
             assert_eq!(frontier_rev, rev0);
-            assert_eq!(parts, BTreeSet::from([group()]));
+            assert!(parts.is_empty(), "a frontier is local: it is in no part");
         }
 
         // each document applied its change
