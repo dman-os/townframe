@@ -39,6 +39,7 @@ use keyhive_content::envelope::Envelope;
 use keyhive_content::store::memory::MemoryCiphertextStore;
 use keyhive_core::certificate::decode_stored;
 use keyhive_core::content::heads::ContentHeads;
+use keyhive_core::error::not_found::NotFound;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::keyhive::EncryptContentError;
@@ -86,11 +87,11 @@ use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
 use crate::executor::PartRows;
 use crate::keyhive_boundary::EventId;
-use crate::keyhive_boundary::ServeRequest;
-use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
+use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 
 pub(super) mod ops;
@@ -1591,10 +1592,19 @@ where
         }
         D::end_read(reader).await.map_err(fault)?;
         for (doc, heads) in published {
-            inst.keyhive
-                .set_content_heads(doc, heads)
-                .await
-                .expect("a document that published a frontier is one this replica joined");
+            // The frontier rows are shared by every individual (they name the heads some view of
+            // the document applied), and the instance of an individual opened from its rows holds
+            // no document until it is asked to. So hydrate it; and a document this individual's
+            // replica never joined (it has a view of it and no standing) has no watermark of its
+            // own to record: the revocation leaves it out, as it does a document that never
+            // published a frontier.
+            inst.keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+            match inst.keyhive.set_content_heads(doc, heads).await {
+                Ok(()) | Err(NotFound::Unknown(_)) => {}
+                Err(not_loaded @ NotFound::NotLoaded(_)) => {
+                    unreachable!("hydrated just above: {not_loaded:?}")
+                }
+            }
         }
         Ok(())
     }
