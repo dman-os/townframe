@@ -160,6 +160,7 @@ use net::SlotRounds;
 pub use content::Backoff;
 pub use content::PeerRpc;
 pub use net::NetError;
+pub use net::NodeEphemeral;
 #[cfg(test)]
 pub(crate) use net::NodeSpawn;
 pub use net::ServingNode;
