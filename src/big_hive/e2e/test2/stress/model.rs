@@ -175,4 +175,44 @@ pub(super) struct Ledger {
     /// Per revoked node: the tokens of writes made after the writer's own keyhive knew of the
     /// revocation, which the revoked node must never hold.
     pub(super) poison: BTreeMap<usize, BTreeSet<String>>,
+    /// Per write: the tokens its writer's live copy held when it was made, its causal ancestry.
+    pub(super) pre: BTreeMap<String, BTreeSet<String>>,
+    /// Per revoked node: the tokens the owner's copy held when it revoked, which is what the
+    /// revocation's retain watermark names; the revoked node's other changes are withheld.
+    pub(super) retained: BTreeMap<usize, BTreeSet<String>>,
+}
+
+impl Ledger {
+    /// The tokens of acknowledged writes that readers are not owed, because the hive withholds
+    /// the change that carries them (ADR 070, decision 5): a revoked author's change applies only
+    /// if its revoker had seen it when it revoked (`retained`: what the owner held then), and a
+    /// held-back change stalls its descendants, honest ones included. A write's ancestry is what
+    /// its writer's copy held when it made it (`pre`), so a token is withheld when its writer was
+    /// revoked and the owner had not seen it, or when anything its writer's copy held was
+    /// withheld. Tokens are numbered in the order they were made, so one pass in that order sees
+    /// every ancestor before its descendants.
+    pub(super) fn withheld(&self, revoked: impl Fn(usize) -> bool) -> BTreeSet<String> {
+        let mut ordered: Vec<(&String, &usize)> = self.tokens.iter().collect();
+        ordered.sort_by_key(|(token, _)| {
+            token[1..]
+                .parse::<u64>()
+                .expect("a token is `w` and its number")
+        });
+        let mut withheld = BTreeSet::new();
+        for (token, &writer) in ordered {
+            let unseen = revoked(writer)
+                && self
+                    .retained
+                    .get(&writer)
+                    .is_none_or(|seen| !seen.contains(token));
+            let stalled = self
+                .pre
+                .get(token)
+                .is_some_and(|pre| !pre.is_disjoint(&withheld));
+            if unseen || stalled {
+                withheld.insert(token.clone());
+            }
+        }
+        withheld
+    }
 }

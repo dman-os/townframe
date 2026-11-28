@@ -21,8 +21,13 @@
 //!   the relay stores is what the editors store, whatever the layout of loose commits and
 //!   fragments.
 //! - **Nothing acknowledged is lost.** Each write carries a unique commit message, its token. Every
-//!   reader holds the token of every write acknowledged on the document, except a write by a node
-//!   that has since been revoked: its unsynced writes are refused by the revoker, by design.
+//!   reader holds the token of every write acknowledged on the document, except what the hive
+//!   withholds by design (ADR 070, decision 5): a write by a node since revoked that its revoker
+//!   had not seen when it revoked, and every write built on one (a held-back change stalls its
+//!   descendants, honest ones included; [`model::Ledger::withheld`]). Every revoker here holds
+//!   the documents it revokes (a document's owner founds its groups), so the watermark names
+//!   them all; a revocation from a node that never held a document would withhold the revoked
+//!   author's whole history on it, and the script never makes one.
 //! - **Relays hold ciphertext only.** A relay has `Relay` standing and nothing above it; it never
 //!   hydrates ([`BigHive::documents_running`] is 0 throughout, and the script never opens a
 //!   document on it), yet it holds the tree of every document it was given standing on.
@@ -671,6 +676,8 @@ impl Cluster {
             id,
             tokens: BTreeMap::new(),
             poison: BTreeMap::new(),
+            pre: BTreeMap::new(),
+            retained: BTreeMap::new(),
         });
         self.acl.docs.push(DocAcl {
             owner,
@@ -755,6 +762,22 @@ impl Cluster {
             };
             if !mask.actors.contains(&owner) || !self.acl.allows(op) {
                 continue;
+            }
+            // a revocation carries the heads the revoker had seen of each document it affects: note
+            // what the owner's copy holds of each now, the changes of the revoked node it retains
+            let affected: Vec<usize> = match op {
+                AclOp::Revoke { doc, .. } => vec![doc],
+                AclOp::GroupRemove { group, .. } => (0..self.ledgers.len())
+                    .filter(|&doc| self.acl.docs[doc].group == Some(group))
+                    .collect(),
+                AclOp::Grant { .. } | AclOp::GroupAdd { .. } => Vec::new(),
+            };
+            for doc in affected {
+                let seen = observe(&self.nodes[owner], self.ledgers[doc].id, true)
+                    .await
+                    .map(|obs| obs.tokens)
+                    .unwrap_or_default();
+                self.ledgers[doc].retained.entry(node).or_insert(seen);
             }
             let whom = self.id(node);
             let hive = &self.nodes[owner];
@@ -857,6 +880,13 @@ impl Cluster {
             }
         }
         self.note(format!("node {node} is writing d{doc} ({kind:?})"));
+        // what the writer's copy holds is the new write's ancestry. A copy that cannot be read
+        // now (the probe gave up) is taken to hold nothing, which only ever makes the model
+        // expect more, never less.
+        let pre = observe(&self.nodes[node], id, true)
+            .await
+            .map(|obs| obs.tokens)
+            .unwrap_or_default();
         let tokens = match kind {
             WriteKind::Burst => {
                 let count = self.rng.gen_range(2..6);
@@ -873,6 +903,7 @@ impl Cluster {
                     .insert(token.clone());
             }
             self.ledgers[doc].tokens.insert(token.clone(), node);
+            self.ledgers[doc].pre.insert(token.clone(), pre.clone());
         }
         self.note(format!(
             "node {node} writes d{doc} {kind:?} {tokens:?} (blind to {blind:?})"
@@ -1247,6 +1278,8 @@ impl Cluster {
             }
         }
         // the readers of one component agree, and hold every write acknowledged to a writer of it
+        // (minus what the hive withholds by design: see [`Ledger::withheld`])
+        let withheld = ledger.withheld(|node| self.acl.lost(doc, node));
         for group in &groups {
             let readers: Vec<&(usize, Obs)> = seen
                 .iter()
@@ -1255,7 +1288,7 @@ impl Cluster {
             let expected: Vec<&String> = ledger
                 .tokens
                 .iter()
-                .filter(|(_, writer)| group.contains(*writer))
+                .filter(|(token, writer)| group.contains(*writer) && !withheld.contains(*token))
                 .map(|(token, _)| token)
                 .collect();
             if let Some((first, reference)) = readers.first() {
