@@ -511,6 +511,32 @@ fn law_6_parked_means_blocked() {
     assert_eq!(sim.live(0), Some(keys(&["r1"])));
 }
 
+/// A document that serves what it can read while it is live (a change that arrived with no key is
+/// `blocked`, law 5) serves the same when it is hydrated from the same rows after an eviction or a
+/// restart: hydration does not park the whole document on one change it cannot open. Found by
+/// the stress: a node read a document, restarted with no peer that could send the missing key,
+/// and could no longer read what it had read.
+#[test]
+fn law_6_a_cold_hydration_serves_what_it_can_read_beside_content_without_a_key() {
+    let mut sim = live();
+    sim.remote_write(0, true);
+    sim.remote_write(0, false);
+    sim.deliver_all();
+    sim.quiesce();
+    assert_eq!(sim.live(0), Some(keys(&["r1"])), "live, it serves r1");
+    sim.drop_handle(0, 0);
+    sim.quiesce();
+    sim.evict(0);
+    sim.open(0);
+    assert!(sim.complete_kind(0, "hydrate", false));
+    assert!(
+        !sim.describe(0).starts_with("parked"),
+        "cold, it serves r1 as it did live: {}",
+        sim.describe(0)
+    );
+    assert_eq!(sim.live(0), Some(keys(&["r1"])));
+}
+
 /// Content that arrives can carry the key of what a document is parked on (a write's envelope
 /// lists its predecessors' keys), with no epoch move to say so: the tree change wakes it.
 #[test]
