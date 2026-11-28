@@ -184,6 +184,10 @@ impl Pull for Probe {
         }
         self.inner.pull(peer, tree).await
     }
+
+    async fn holds(&self, tree: SedimentreeId, heads: &[String]) -> bool {
+        self.inner.holds(tree, heads).await
+    }
 }
 
 /// A hive's serving half, which a peer's driver calls in process: the real responders over the
@@ -402,7 +406,9 @@ impl Hive {
     /// head), readable by `reader`.
     async fn publish(&self, doc: u8, chain: &[u8], reader: &PeerKey) {
         self.commit_chain(doc, chain).await;
-        let heads = serde_json::json!({ "heads": [head(*chain.last().unwrap()).to_string()] });
+        // the commit id the chain's last commit has, as `commit_chain` made it: a payload that
+        // named other heads would advertise what the tree does not hold
+        let heads = serde_json::json!({ "heads": [pooled(*chain.last().unwrap()).to_string()] });
         self.publish_payload(doc, heads, reader).await;
     }
 
@@ -562,6 +568,55 @@ async fn a_tree_change_on_a_becomes_a_want_on_b_and_a_pull_of_the_tree() {
         .await;
     assert_eq!(b.heads(1).await.len(), 3);
     assert_eq!(b.pulls(), 2);
+}
+
+/// A peer advertises heads its tree does not serve yet (its part is ahead of the tree its
+/// responder answers from): a pull of it brings what it has, which is not what it advertised, and
+/// the want must stay and be asked again, not land and be forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_want_stays_until_the_heads_it_advertised_are_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
+    a.commit_chain(1, &[0]).await;
+    a.publish_payload(
+        1,
+        serde_json::json!({ "heads": [pooled(1).to_string()] }),
+        &b.key,
+    )
+    .await;
+    b.follow(&a).await;
+    // pulled and found short, again and again: the want is not landed
+    b.until(async || b.pulls() >= 3).await;
+    assert_eq!(b.wants().await, 1, "the heads were not held, so the want stays");
+
+    // the tree catches up with the advert
+    a.commit_chain(1, &[0, 1]).await;
+    b.until(async || b.heads(1).await == a.heads(1).await && b.wants().await == 0)
+        .await;
+}
+
+/// A relay's advert of what we already hold must not replace a writer's advert that we do not
+/// hold yet: the writer's want would be cancelled and never fetched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_advert_of_heads_we_hold_does_not_supersede_a_want_we_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
+    // B holds commit 0 already; A advertises commit 0 (held) as a replay of what B has
+    b.commit_chain(1, &[0]).await;
+    a.publish(1, &[0], &b.key).await;
+    b.follow(&a).await;
+    // witness that the notification was taken and settled: a second document is wanted and pulled
+    b.member_added(2).await;
+    a.publish(2, &[0], &b.key).await;
+    b.until(async || b.heads(2).await == a.heads(2).await && b.wants().await == 0)
+        .await;
+    assert_eq!(
+        *b.probe.calls.lock().unwrap(),
+        vec![(a.key.clone(), tree(2))],
+        "the advert of what B holds was not a want, so only the second document was pulled"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
