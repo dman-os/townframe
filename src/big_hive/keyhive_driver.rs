@@ -1432,7 +1432,14 @@ where
                 self.lane(who).machine.decrypt(call, doc, payload);
             }
             Input::EpochKey { doc, epoch, reply } => {
-                let (keyhive_doc, who) = self.names.view(doc);
+                // a view the hub has not yet named to the driver holds no key: the ephemeral side
+                // asks as soon as the directory lists a view, which can be before the hub reads it
+                let Some(&(keyhive_doc, who)) = self.names.by_id.get(&doc) else {
+                    if reply.send(None).is_err() {
+                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                    }
+                    return;
+                };
                 let view = (who, keyhive_doc);
                 let hit = match epoch {
                     None => self.keys.current(view),

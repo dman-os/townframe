@@ -213,7 +213,8 @@ impl Directory for TestDirectory {
     }
 
     fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
-        (0..=u8::MAX)
+        // `tree(doc)` is `doc + 1` repeated, so 255 is not a test document
+        (0..u8::MAX)
             .find(|doc| tree(*doc) == tree_id)
             .map(DocId::from)
             .into_iter()
