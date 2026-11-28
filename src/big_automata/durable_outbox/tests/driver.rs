@@ -489,6 +489,10 @@ impl OutboxBackend for LandsInATransaction {
         Ok(Fetched::Durable)
     }
 
+    async fn refuse(&self, _: &ObjKey, _: Version, _: &PeerKey) -> Res<bool> {
+        unreachable!("no provider of this test refuses")
+    }
+
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
         let _writer = self
             .writer
@@ -574,6 +578,10 @@ impl OutboxBackend for GatedFetch {
         self.started.notify_one();
         self.release.notified().await;
         Ok(Fetched::Durable)
+    }
+
+    async fn refuse(&self, _: &ObjKey, _: Version, _: &PeerKey) -> Res<bool> {
+        unreachable!("no provider of this test refuses")
     }
 
     async fn land(&self, _obj: &ObjKey, _version: Version) -> Res<bool> {

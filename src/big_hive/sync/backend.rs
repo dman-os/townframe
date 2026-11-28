@@ -171,19 +171,22 @@ where
             .by_object(&job.obj)
             .ok_or_else(|| eyre::eyre!("no document for the tree object {}", job.obj))?;
         self.inner.docs.register(&names).await;
-        match self.inner.pull.pull(&job.provider, names.tree).await {
+        // Not served is ambiguous: the provider refused (a revocation can land between its replay
+        // and our fetch), or our own policy withheld the exchange because our Keyline has not
+        // yet heard of the standing it asks of both ends, the race with our keyhive's pull of the
+        // grant. Only the first is the provider's answer: it is final for that provider (law 16),
+        // and its next notification of the object brings it back. The second is a gap of ours,
+        // so it is a retry (the outbox's next provider, then its backoff), which the keyhive
+        // pull closes. Our Keyline is asked **before** the pull: asked after, a grant that landed
+        // meanwhile would make our own refusal look like the provider's.
+        let mut ends = vec![job.provider.clone()];
+        ends.extend(self.inner.local.clone());
+        let serving = self.inner.docs.serving(&names, &ends).await;
+        let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
+        match pulled {
             Ok(()) => Ok(Fetched::Durable),
             Err(error) if error.downcast_ref::<NotServed>().is_some() => {
-                // Not served is ambiguous: the provider refused (a revocation can land between
-                // its replay and our fetch), or our own policy withheld the exchange because
-                // our Keyline has not yet heard of the standing it asks of both ends, the race
-                // with our keyhive's pull of the grant. Only the first is the provider's
-                // answer: it is final for that provider (law 16), and its next notification of
-                // the object brings it back. The second is a gap of ours, so it is a retry (the
-                // outbox's next provider, then its backoff), which the keyhive pull closes.
-                let mut ends = vec![job.provider.clone()];
-                ends.extend(self.inner.local.clone());
-                if self.inner.docs.serving(&names, &ends).await {
+                if serving {
                     tracing::debug!(%error, "a provider refused a want; dropping it for the object");
                     Ok(Fetched::Refused)
                 } else {
