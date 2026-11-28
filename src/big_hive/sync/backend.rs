@@ -154,6 +154,19 @@ where
             peer,
         }
     }
+
+    /// Whether the local tree already holds the heads a want's `identity` names (see
+    /// [`identity_of`]): an advert of heads we hold has nothing to fetch, and a fetch is not done
+    /// until we hold them.
+    async fn holds(&self, names: &DocNames, identity: &ByteKey) -> bool {
+        let identity = std::str::from_utf8(identity.as_bytes()).expect("an identity is utf-8");
+        let heads: Vec<String> = identity
+            .split(',')
+            .filter(|head| !head.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.inner.pull.holds(names.tree, &heads).await
+    }
 }
 
 impl<D, P, N> OutboxBackend for HiveSync<D, P, N>
@@ -184,7 +197,19 @@ where
         let serving = self.inner.docs.serving(&names, &ends).await;
         let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
         match pulled {
-            Ok(()) => Ok(Fetched::Durable),
+            Ok(()) => {
+                // The provider advertised heads, and a want settles only once we hold them: a
+                // pull that served less (its tree lagged its advert) is a failed fetch, retried
+                // after a backoff, never a landing that drops the want and with it the only
+                // record that the heads exist.
+                eyre::ensure!(
+                    self.holds(&names, &job.identity).await,
+                    "{} advertised heads of {} that its pull did not bring",
+                    job.provider,
+                    job.obj
+                );
+                Ok(Fetched::Durable)
+            }
             Err(error) if error.downcast_ref::<NotServed>().is_some() => {
                 if serving {
                     tracing::debug!(%error, "a provider refused a want; dropping it for the object");
@@ -257,13 +282,20 @@ where
             }
         };
         // A key that names no document is a peer's malformed input too.
-        if inner.docs.by_object(&job.obj).is_none() {
+        let Some(names) = inner.docs.by_object(&job.obj) else {
             inner.rejected.fetch_add(1, Ordering::Relaxed);
             tracing::warn!(
                 peer = ?self.peer,
                 obj = ?job.obj,
                 "rejected a peer's notification of an object that is no document's"
             );
+            return Ok(Settle::Done);
+        };
+        // An advert of heads we hold says nothing new, and recording it would replace (and
+        // cancel the fetch of) a want of another peer whose heads we do not hold yet: a relay
+        // echoing what it learned from us must not supersede a writer's advert. (A notification
+        // with no heads names nothing we could hold: it is always a pull.)
+        if !identity.as_bytes().is_empty() && self.sync.holds(&names, &identity).await {
             return Ok(Settle::Done);
         }
         // Every notification is a want, whether or not our own keyhive has made us a member yet:
