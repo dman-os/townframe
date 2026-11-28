@@ -47,8 +47,11 @@ pub(super) async fn epoch<D: SqliteDb>(
     world: &World<D>,
     doc: keyhive_core::principal::document::id::DocumentId,
 ) -> u64 {
-    let store =
-        keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::new(world.db.clone(), super::world::kek());
+    let store = keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::new(
+        world.db.clone(),
+        world.us,
+        super::world::kek(),
+    );
     let reader = world.db.begin_read().await.unwrap();
     let epoch = store.session(&reader).doc_epoch(doc).await.unwrap();
     D::end_read(reader).await.unwrap();

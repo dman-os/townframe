@@ -9,15 +9,38 @@
 //!
 //! | table | key | holds |
 //! |---|---|---|
-//! | `kh_key_pair` | public key | the secret keys this identity holds: its prekeys and the leaf keys it sampled for CGKA groups. **Sealed.** |
-//! | `kh_prekey_op` | `(individual, digest)` | each individual's signed prekey operations |
+//! | `kh_identity` | identity | the identities this database holds secrets for (the id only: the signing seed and the key-encryption key are the embedder's) |
+//! | `kh_key_pair` | `(identity, public key)` | the secret keys an identity holds: its prekeys and the leaf keys it sampled for CGKA groups. **Sealed, per identity.** |
+//! | `kh_prekey_op` | `(individual, digest)` | each individual's signed prekey operations (shared: public) |
 //! | `kh_cgka_op` | `(doc, digest)` | each document's signed CGKA operations, in a rowid table so the digest index carries no operation bytes |
 //! | `kh_doc_epoch` | doc | the document's key epoch: how many CGKA operations it holds, bumped by a trigger on each insert |
 //! | `kh_cgka_op_pred` | `(doc, digest, predecessor)` | the CGKA dependency graph without the operations, with a reverse index `(doc, predecessor, digest)` |
 //! | `kh_content_heads` | doc | the content heads the application last set, replaced on each set |
-//! | `kh_content_key` | `(doc, content ref)` | the key of each piece of content this replica wrote or read. **Sealed.** |
-//! | `kh_pending_event` | digest | events that waited for a dependency, as received |
-//! | `kh_dek` | `(kind, version)` | the wrapped data-encryption keys of the sealed columns |
+//! | `kh_content_key` | `(identity, doc, content ref)` | the key of each piece of content an identity wrote or read. **Sealed, per identity.** |
+//! | `kh_pending_event` | `(identity, digest)` | events that waited for a dependency in an identity's replica, as received |
+//! | `kh_dek` | `(identity, kind, version)` | the wrapped data-encryption keys of an identity's sealed columns |
+//!
+//! # Identities
+//!
+//! One database serves several identities (keyhive individuals a host acts as) over one shared
+//! copy of what is public: the Keyline certificates (`keyline_sqlite`), the prekey and CGKA
+//! operations, the epochs and the content heads. What differs per identity is what it must not
+//! share, and those tables lead their key with the identity (`kh_key_pair`, `kh_content_key`,
+//! `kh_pending_event`, `kh_dek`). A [`SqliteKeyhiveStore`] is one identity's handle
+//! ([`SqliteKeyhiveStore::new`], [`for_identity`](SqliteKeyhiveStore::for_identity)), so:
+//!
+//! - a read names its identity and is served by the primary key; no other identity's row is
+//!   returned or scanned;
+//! - an identity's DEKs are wrapped under that identity's key-encryption keys (the embedder asks
+//!   for them per identity), and every sealed value and wrapped DEK is bound to the identity in
+//!   its associated data, so a row copied under another identity does not open, and a read as the
+//!   wrong identity fails instead of returning a wrong secret;
+//! - the cached content keys are per identity because keyhive opens a document it has not loaded
+//!   with a cached key alone: a key one identity cached must not open content for another.
+//!
+//! `kh_prekey_op` is shared because its rows are public (signed operations, found by the
+//! individual that issued them); which a peer is sent is decided by what the sent certificates
+//! and operations reference.
 //!
 //! Signed values are stored as their wire frames. Reading one decodes the frame, verifies the
 //! signature, and compares its identity (digest, issuer or public key) with its row's, because

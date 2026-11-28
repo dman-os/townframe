@@ -6,6 +6,7 @@ pub const MIGRATION_TABLE: &str = "_keyhive_sqlite_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
+    Migration { version: 2, name: "002_identity.sql", sql: include_str!("migrations/002_identity.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,14 +71,15 @@ impl crate::sqlite_rs_alias::FromRow for ContentKeyGetRow {
 }
 
 pub const CONTENT_KEY_GET_SQL: &str = include_str!("queries/content_key_get.sql");
-pub async fn content_key_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: Vec<u8>, content_ref: Vec<u8>) -> SqlResult<Option<ContentKeyGetRow>> {
-    let set = db.query(CONTENT_KEY_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref)]).await?;
+pub async fn content_key_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>, doc_id: Vec<u8>, content_ref: Vec<u8>) -> SqlResult<Option<ContentKeyGetRow>> {
+    let set = db.query(CONTENT_KEY_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref)]).await?;
     set.optional()
 }
 
 pub const CONTENT_KEY_PUT_SQL: &str = include_str!("queries/content_key_put.sql");
-pub async fn content_key_put(db: &impl crate::sqlite_rs_alias::Executor, doc_id: Vec<u8>, content_ref: Vec<u8>, sealed: Vec<u8>, nonce: Vec<u8>, dek_id: String, dek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(CONTENT_KEY_PUT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref), crate::sqlite_rs_alias::IntoValue::into_value(sealed), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await
+#[allow(clippy::too_many_arguments)]
+pub async fn content_key_put(db: &impl crate::sqlite_rs_alias::Executor, identity_id: Vec<u8>, doc_id: Vec<u8>, content_ref: Vec<u8>, sealed: Vec<u8>, nonce: Vec<u8>, dek_id: String, dek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(CONTENT_KEY_PUT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(content_ref), crate::sqlite_rs_alias::IntoValue::into_value(sealed), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,14 +97,15 @@ impl crate::sqlite_rs_alias::FromRow for DekGetRow {
 }
 
 pub const DEK_GET_SQL: &str = include_str!("queries/dek_get.sql");
-pub async fn dek_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, dek_id: String, dek_version: i64) -> SqlResult<Option<DekGetRow>> {
-    let set = db.query(DEK_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await?;
+pub async fn dek_get(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>, dek_id: String, dek_version: i64) -> SqlResult<Option<DekGetRow>> {
+    let set = db.query(DEK_GET_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await?;
     set.optional()
 }
 
 pub const DEK_INSERT_SQL: &str = include_str!("queries/dek_insert.sql");
-pub async fn dek_insert(db: &impl crate::sqlite_rs_alias::Executor, dek_id: String, dek_version: i64, algorithm: String, nonce: Vec<u8>, wrapped_dek: Vec<u8>, kek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DEK_INSERT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version), crate::sqlite_rs_alias::IntoValue::into_value(algorithm), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(wrapped_dek), crate::sqlite_rs_alias::IntoValue::into_value(kek_version)]).await
+#[allow(clippy::too_many_arguments)]
+pub async fn dek_insert(db: &impl crate::sqlite_rs_alias::Executor, identity_id: Vec<u8>, dek_id: String, dek_version: i64, algorithm: String, nonce: Vec<u8>, wrapped_dek: Vec<u8>, kek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DEK_INSERT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version), crate::sqlite_rs_alias::IntoValue::into_value(algorithm), crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(wrapped_dek), crate::sqlite_rs_alias::IntoValue::into_value(kek_version)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,14 +124,14 @@ impl crate::sqlite_rs_alias::FromRow for DekLatestRow {
 }
 
 pub const DEK_LATEST_SQL: &str = include_str!("queries/dek_latest.sql");
-pub async fn dek_latest(db: &impl crate::sqlite_rs_alias::QueryExecutor, dek_id: String) -> SqlResult<Option<DekLatestRow>> {
-    let set = db.query(DEK_LATEST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(dek_id)]).await?;
+pub async fn dek_latest(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>, dek_id: String) -> SqlResult<Option<DekLatestRow>> {
+    let set = db.query(DEK_LATEST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_id)]).await?;
     set.optional()
 }
 
 pub const DEK_REWRAP_SQL: &str = include_str!("queries/dek_rewrap.sql");
-pub async fn dek_rewrap(db: &impl crate::sqlite_rs_alias::Executor, nonce: Vec<u8>, wrapped_dek: Vec<u8>, kek_version: i64, dek_id: String, dek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DEK_REWRAP_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(wrapped_dek), crate::sqlite_rs_alias::IntoValue::into_value(kek_version), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await
+pub async fn dek_rewrap(db: &impl crate::sqlite_rs_alias::Executor, nonce: Vec<u8>, wrapped_dek: Vec<u8>, kek_version: i64, identity_id: Vec<u8>, dek_id: String, dek_version: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DEK_REWRAP_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(nonce), crate::sqlite_rs_alias::IntoValue::into_value(wrapped_dek), crate::sqlite_rs_alias::IntoValue::into_value(kek_version), crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_id), crate::sqlite_rs_alias::IntoValue::into_value(dek_version)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,8 +151,8 @@ impl crate::sqlite_rs_alias::FromRow for DeksStaleRow {
 }
 
 pub const DEKS_STALE_SQL: &str = include_str!("queries/deks_stale.sql");
-pub async fn deks_stale(db: &impl crate::sqlite_rs_alias::QueryExecutor, kek_version: i64) -> SqlResult<Vec<DeksStaleRow>> {
-    let set = db.query(DEKS_STALE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(kek_version)]).await?;
+pub async fn deks_stale(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>, kek_version: i64) -> SqlResult<Vec<DeksStaleRow>> {
+    let set = db.query(DEKS_STALE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id), crate::sqlite_rs_alias::IntoValue::into_value(kek_version)]).await?;
     set.all()
 }
 
@@ -163,6 +166,17 @@ pub const DOCUMENTS_SQL: &str = include_str!("queries/documents.sql");
 pub async fn documents(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(DOCUMENTS_SQL, &[]).await?;
     set.all()
+}
+
+pub const IDENTITIES_SQL: &str = include_str!("queries/identities.sql");
+pub async fn identities(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(IDENTITIES_SQL, &[]).await?;
+    set.all()
+}
+
+pub const IDENTITY_INSERT_SQL: &str = include_str!("queries/identity_insert.sql");
+pub async fn identity_insert(db: &impl crate::sqlite_rs_alias::Executor, identity_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(IDENTITY_INSERT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id)]).await
 }
 
 pub const INDIVIDUALS_SQL: &str = include_str!("queries/individuals.sql");
@@ -187,8 +201,8 @@ impl crate::sqlite_rs_alias::FromRow for KeyPairsAllRow {
 }
 
 pub const KEY_PAIRS_ALL_SQL: &str = include_str!("queries/key_pairs_all.sql");
-pub async fn key_pairs_all(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<KeyPairsAllRow>> {
-    let set = db.query(KEY_PAIRS_ALL_SQL, &[]).await?;
+pub async fn key_pairs_all(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>) -> SqlResult<Vec<KeyPairsAllRow>> {
+    let set = db.query(KEY_PAIRS_ALL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id)]).await?;
     set.all()
 }
 
@@ -205,8 +219,8 @@ impl crate::sqlite_rs_alias::FromRow for PendingEventsAllRow {
 }
 
 pub const PENDING_EVENTS_ALL_SQL: &str = include_str!("queries/pending_events_all.sql");
-pub async fn pending_events_all(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<PendingEventsAllRow>> {
-    let set = db.query(PENDING_EVENTS_ALL_SQL, &[]).await?;
+pub async fn pending_events_all(db: &impl crate::sqlite_rs_alias::QueryExecutor, identity_id: Vec<u8>) -> SqlResult<Vec<PendingEventsAllRow>> {
+    let set = db.query(PENDING_EVENTS_ALL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(identity_id)]).await?;
     set.all()
 }
 

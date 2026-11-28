@@ -24,7 +24,7 @@ use crate::keyhive_driver::Ref;
 
 /// How many secret keys the store holds.
 async fn stored_key_pairs(world: &World<Database>) -> usize {
-    let store = SqliteKeyhiveStore::<Ref, Database>::new(world.db.clone(), kek());
+    let store = SqliteKeyhiveStore::<Ref, Database>::new(world.db.clone(), world.us, kek());
     let reader = world.db.begin_read().await.unwrap();
     let held = store.session(&reader).load_key_pairs().await.unwrap().len();
     Database::end_read(reader).await.unwrap();

@@ -22,3 +22,4 @@ default_features = true
 
 [migrations]
 "src/keyhive_sqlite/sqlite/migrations/001_init.sql" = "42c166784a8c649679aaa426ba05c325bde8069f351f59f3d8b5aff3b15c754b"
+"src/keyhive_sqlite/sqlite/migrations/002_identity.sql" = "9a9dc8ccfc0e2a3fbca380391d9b30d7ba84604aacd746c371df329825879128"
