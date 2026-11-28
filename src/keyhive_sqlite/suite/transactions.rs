@@ -16,7 +16,7 @@ use super::Store;
 use super::content_key;
 use super::fresh_store;
 
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 10] = [
     "kh_dek",
     "kh_key_pair",
     "kh_prekey_op",
@@ -25,6 +25,7 @@ const TABLES: [&str; 9] = [
     "kh_cgka_op_pred",
     "kh_content_heads",
     "kh_content_key",
+    "kh_learned_key",
     "kh_pending_event",
 ];
 
@@ -60,6 +61,9 @@ async fn write_everything(store: &Store, tx: &sqlite_rs::Tx) {
     s.append_cgka_ops(pool.docs[0], &cgka).await.unwrap();
     s.put_content_heads(pool.docs[0], &pool.refs).await.unwrap();
     s.cache_content_key(pool.docs[0], &pool.refs[0], &content_key(0, 0))
+        .await
+        .unwrap();
+    s.cache_learned_content_key(pool.docs[0], &pool.refs[0], &content_key(0, 0))
         .await
         .unwrap();
     s.put_pending_events(&pool.events).await.unwrap();

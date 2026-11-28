@@ -480,6 +480,9 @@ struct Strict {
     /// Content whose key an item that opened listed, and that no batch has held yet (contract
     /// 10a): it opens when it arrives.
     listed: BTreeSet<(DocId, CommitId)>,
+    /// Content that opened through a key learned from a descendant: it opens on its own from then
+    /// on, a reload included (contract 10a). Never content the cipher wrote (contract 9).
+    learned: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
     /// Rotating preparations settled as dropped, whose document keyhive reads again from the rows
@@ -861,10 +864,14 @@ impl Cipher for FakeCipher {
         // contract 10a: a closed item opens through an item that opens and lists it as a parent,
         // whatever the order of the batch (a document that has no key has nothing open to start
         // from), or through one an earlier batch opened and listed it
+        let by_cgka = closed.clone();
         for (at, item) in sealed.iter().enumerate() {
+            // (a key learned and kept opens the content on its own, even after a reload)
+            let mut strict = self.strict.lock().unwrap();
             if closed[at]
                 && !withheld
-                && self.strict.lock().unwrap().listed.remove(&(doc, item.head))
+                && (strict.learned.contains(&(doc, item.head))
+                    || strict.listed.remove(&(doc, item.head)))
             {
                 closed[at] = false;
             }
@@ -892,6 +899,12 @@ impl Cipher for FakeCipher {
         {
             let heads: BTreeSet<CommitId> = sealed.iter().map(|item| item.head).collect();
             let mut strict = self.strict.lock().unwrap();
+            // the ones that opened through a listing, not the group's key, are learned
+            for ((item, closed), by_cgka) in sealed.iter().zip(&closed).zip(&by_cgka) {
+                if *by_cgka && !closed {
+                    strict.learned.insert((doc, item.head));
+                }
+            }
             for (item, closed) in sealed.iter().zip(&closed) {
                 if *closed {
                     continue;
