@@ -12,6 +12,7 @@ impl<O> Document<O> {
     pub fn flush(&mut self, now: Instant, out: &mut Vec<Command<O>>) {
         self.read_clock(now);
         self.pump();
+        self.start_cover();
         self.tick_idle(now);
         out.append(&mut self.pending);
         #[cfg(test)]
@@ -37,6 +38,8 @@ impl<O> Document<O> {
             && self.reads.is_empty()
             && self.stopping.is_empty()
             && self.awaiting_actor.is_none()
+            && self.covering.is_none()
+            && !self.cover_due()
             && self.pending.is_empty()
             && !matches!(self.frontier, Frontier::Publishing { .. })
             && !matches!(self.phase, Phase::Hydrating { .. })
@@ -324,6 +327,37 @@ impl<O> Document<O> {
             self.start_publish();
         }
         false
+    }
+
+    /// Whether the checkpoint question is worth asking now (GAP4, module docs): the document is
+    /// live, readable and in the heads scope (a node asks only for the documents it materializes
+    /// heads for, so a relay out of the scope never writes checkpoints), has applied everything the
+    /// tree holds that it can read (a blocked read waits for keys, which a checkpoint cannot
+    /// supply), holds no write (the tree is about to change under it), and has not asked about this
+    /// revision under these keys. The rule itself (`uncovered_heads`) reads keyhive's operation
+    /// graph and is the cipher's; this decides only when to ask.
+    fn cover_due(&self) -> bool {
+        let Phase::Live(live) = &self.phase else {
+            return false;
+        };
+        self.readable
+            && self.publishes
+            && matches!(live.remote, Remote::UpToDate)
+            && matches!(self.writes, Writes::Idle)
+            && self.covered != Some(live.applied_rev)
+    }
+
+    fn start_cover(&mut self) {
+        if self.covering.is_some() || !self.cover_due() {
+            return;
+        }
+        let Phase::Live(live) = &self.phase else {
+            unreachable!("a cover is due only for a live document");
+        };
+        self.covered = Some(live.applied_rev);
+        let call = self.fresh_call();
+        self.covering = Some(call);
+        self.pending.push(Command::Cover { call });
     }
 
     fn start_decrypt(&mut self) {

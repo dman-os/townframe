@@ -138,6 +138,16 @@ The graphs have no ghost variables; `check`, `live*` and the safety mutants have
   it).
 * **A stopped machine is one node.** After `Stopped` the driver loop ends, so the model has only the
   stutter `none`.
+* **Checkpoints (law 15).** The causal checkpoint's *trigger* is the machine's (`Command::Cover`,
+  `cov`, `coverDue`, `coverStep`); its *rule* (`uncovered_heads` over keyhive's operation graph) and
+  the write are the cipher's and the driver's, and the model has no operation graph, so no
+  checkpoint is ever due here. The driver answers the question in the step that asks it (the rig
+  calls `covered(Done)` as it records the command), so the model has no call in flight for it (the
+  Rust machine's `covering` is always `None` between steps) and no answer event. `cov` is the
+  applied revision last asked at (`-1` for none), cleared by every epoch move. The heads scope is not
+  modelled: every document is in it (the scope is `heads_moved`, which no configuration toggles), and
+  the Rust tests (`tests/laws.rs`, `checkpoint_trigger`) cover the out-of-scope document and the
+  question in flight (evictability, a cancelled one asked again).
 * **Handles.** One handle and one interest lease at most (a second changes no machine state but a
   count). Stale handles (`Rejected::StaleHandle`) are not modelled.
 * **Actor ids** and the automerge bundles (`apply_found`'s stuck handling for an empty document) are
@@ -177,6 +187,10 @@ mutant is reported by `noViolation`; `GHOSTS` turns them on):
 * **Law 14** (flag `law14_atomic`, and `law3_ack`): a batch lands whole: after its commit the tree
   holds every change of it, and the ticket is answered only then. `mutantPartialBatch` lands the first
   change only.
+* **Law 15** (`s15`): a live, readable, up-to-date document with no write in flight has asked the
+  checkpoint question about the revision it applied (so the trigger is never missed), and `cov` is
+  never ahead of the tree. An evictable machine owes no question (`evictable` includes `not(coverDue)`,
+  which `s7` and the stop's guard use).
 * **The key's order** (`sKeyOrder`): at most one preparation (a batch) is unsettled, and it is exactly the
   write in flight, so a batch's encryption is prepared only after the previous one was settled. (The Rust
   rig also checks the order of the machine's own commands: `PrepareEncrypt` never follows a
@@ -217,9 +231,11 @@ TLC on mothership-alpha, 2026-11-27 (a machine shared with other lanes, so wall 
 indicative; "wall" below includes about 45s of compilation per run). The model was brought up to the
 machine of laws 10 to 14 (a burst is one batch, `enc(denied)`) and every number below was rerun on it.
 
-**Safety.** `check` (`safety`, ghosts on): holds, exhaustive: 134,829,878 states generated,
-19,672,123 distinct, TLC 22m53s (wall 23m37s, on a loaded machine). `livePark` (`safety`): holds,
-4,606,212 generated, 613,341 distinct, TLC 33s. No law is violated by the machine as modelled.
+**Safety.** `check` (`safety`, ghosts on): holds, exhaustive (rerun with law 15 and the `cov` variable, lane 95, 2026-11-28): 209,468,570
+states generated, 30,340,417 distinct, TLC 34m35s (wall 35m34s, on a loaded machine; includes `s15`).
+`livePark` (`safety`) and the liveness runs and mutants below were NOT rerun for the `cov` variable
+(they are the numbers of the model before it); the four conformance graphs were regenerated.
+No law is violated by the machine as modelled.
 
 **Liveness** (all hold):
 
@@ -271,11 +287,11 @@ state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `docume
 
 | fixture              | module         | nodes | edges  | size    |
 |----------------------|----------------|-------|--------|---------|
-| `park.graph.json`    | `graphPark`    | 1,229 | 7,871  | 0.19 MB |
-| `write.graph.json`   | `graphWrite`   | 884   | 4,577  | 0.14 MB |
-| `mixed.graph.json`   | `graphMixed`   | 1,157 | 6,536  | 0.18 MB |
-| `cancel.graph.json`  | `graphCancel`  | 2,685 | 17,153 | 0.42 MB |
-| total                |                | 5,955 | 36,137 | 0.93 MB |
+| `park.graph.json`    | `graphPark`    | 1,289 | 8,223  | 0.20 MB |
+| `write.graph.json`   | `graphWrite`   | 1,530 | 8,027  | 0.24 MB |
+| `mixed.graph.json`   | `graphMixed`   | 1,678 | 9,430  | 0.27 MB |
+| `cancel.graph.json`  | `graphCancel`  | 2,909 | 18,531 | 0.46 MB |
+| total                |                | 7,406 | 44,211 | 1.18 MB |
 
 Regenerate with `python3 document.py regen` (about 4 minutes). `quint compile` starts an Apalache
 server on a fixed port, so the exporter retries while another `quint` holds it.

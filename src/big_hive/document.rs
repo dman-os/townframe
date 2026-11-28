@@ -199,14 +199,15 @@
 //! worker) costs more than the bundle on every write, and the bundle is wanted before the commit,
 //! not after, so inline is the placement.
 //!
-//! # Checkpoints (GAP4): the driver's, not the machine's
+//! # Checkpoints (GAP4): the machine decides when, the driver executes
 //!
 //! **What old big_repo did.** A worker wrote a *causal checkpoint* for every writable document on
 //! every epoch (`causal_checkpoint_worker.rs`, `reconcile_causal_coverage`, and
 //! `ensure_frontier_checkpointed` before a write): a commit under the current epoch whose parents
 //! were the materialized heads, so its envelope carried their keys, with an id deterministic in
 //! (epoch, covered heads) so concurrent writers wrote the same commit and a rewrite was a no-op, and
-//! a plaintext Automerge never saw.
+//! a plaintext Automerge never saw. Its scope was its own knob (`causal_checkpoint_group_scope`);
+//! here the checkpoint rides the heads scope (below).
 //!
 //! **When one is needed here.** Keyhive gives a member added after content the secrets of before
 //! it joined: the invitation wraps what its adder could derive, and every update wraps the earlier
@@ -221,18 +222,29 @@
 //! symmetric case, a member added on a head's branch who cannot derive the current epoch, because
 //! it runs over every head of the tree.
 //!
-//! **Who owns the trigger.** This module's driver ([`driver`]), after a read of the tree applied
-//! what it found (incoming sync bytes) and after a local write's commit: it asks the cipher with
-//! the tree's heads, each with the epoch its ciphertext was made under, and if one is due commits
-//! it as a write of its own (`translate::checkpoint`). It is not in the machine because a
-//! checkpoint is no change of the document: it adds nothing to the live document, moves neither
-//! the heads nor the frontier, and answers nobody, so the machine has no state it would change and
-//! the model has nothing to say about it (the pipeline's laws are about changes). What the driver
-//! remembers is the heads it last asked about, so a checkpoint is asked for once per change of
-//! the tree's heads; and what the machine gets is the same as from any other commit: the feed row
-//! of the tree, and a read that finds the checkpoint, which `translate::materialize` counts as
-//! delivered and never hands to Automerge. The Keyhive boundary is unchanged: the question rides
-//! the opaque payload of its `Decrypt` slot, a read of a loaded document.
+//! **Who owns what.** The machine owns *when the question is asked*; the cipher owns the rule that
+//! answers it; the driver executes. The machine emits [`Command::Cover`] when the document is live,
+//! readable and in the heads scope ([`Document::heads_moved`]: a node asks only for the documents
+//! it materializes heads for, so a relay that narrowed its scope writes no checkpoint for the rest),
+//! has applied everything the tree holds that it could read (a blocked read waits on keys, which a
+//! checkpoint cannot supply), holds no write (the tree is about to change under it), and has not
+//! asked about the revision it applied under the current keys. It remembers the revision it last
+//! asked at (`covered`), so a question is asked once per applied revision, and forgets it on
+//! [`Document::epoch_moved`]: a membership change alters the rule's answer with no commit to show
+//! for it, and old big_repo wrote its checkpoints on every epoch for the same reason. The driver
+//! reads the tree's heads and the epoch each was made under, asks the cipher, and if one is due
+//! commits it as a write of its own (`translate::checkpoint`: no machine, no plan, no frontier row),
+//! then answers [`Document::covered`]. A checkpoint is no change of the document: it adds nothing
+//! to the live document, moves neither the heads nor the frontier, and answers nobody, so the
+//! machine's only state for it is `covered` and the call in flight. What the machine gets from a
+//! checkpoint that was written is the same as from any other commit: the feed row of the tree, a
+//! read that finds it (which `translate::materialize` counts as delivered and never hands to
+//! Automerge), and then, being a new revision, one more question, which the cipher answers "none"
+//! because the checkpoint covers the heads. A question in flight keeps the machine from being
+//! evictable (law 15). The outcome is ignored beyond ending the call: a reader that cannot write
+//! the checkpoint is asked once per revision, not retried; a failed question waits for the tree or
+//! the epoch to move. The Keyhive boundary is unchanged: the question rides the opaque payload of
+//! its `Decrypt` slot, a read of a loaded document.
 //!
 //! # Inputs
 //!
@@ -250,7 +262,7 @@
 //! [`Document::abort`].
 //!
 //! Outcomes: [`Document::hydrated`], [`Document::decrypted`], [`Document::encrypted`],
-//! [`Document::committed`] and [`Document::published`]. Each names the [`CallId`] of its
+//! [`Document::committed`], [`Document::published`] and [`Document::covered`]. Each names the [`CallId`] of its
 //! command, and an outcome for a call that is not in flight changes nothing. A call ends as
 //! [`Outcome::Done`], [`Outcome::Failed`] or [`Outcome::Cancelled`].
 //!
@@ -263,7 +275,8 @@
 //! tells the Keyhive boundary whether a prepared encryption was applied or dropped.
 //! [`Command::Prepared`] answers the Write coordinator. [`Command::Reply`] answers a handle.
 //! [`Command::Notify`] tells change listeners that heads moved. [`Command::PublishFrontier`]
-//! writes the frontier row. [`Command::Cancel`] asks the driver to abort a call, which still
+//! writes the frontier row. [`Command::Cover`] asks the driver whether the tree is due a causal
+//! checkpoint and to write it if so. [`Command::Cancel`] asks the driver to abort a call, which still
 //! reports. [`Command::Evictable`] reports an idle machine to the Hub.
 //!
 //! # Multi-document plans
@@ -356,6 +369,13 @@
 //!     cancellation or crash the store holds all of them or none. (A burst of one commit per
 //!     change would leave a prefix.) The machine, for its part, never answers a burst before
 //!     that one commit has landed.
+//! 15. **A checkpoint is asked about once per applied revision and epoch, and only when it can
+//!     help.** [`Command::Cover`] is issued only for a live, readable document in the heads scope
+//!     that is up to date (not behind, not blocked on keys) with no write in flight, at most once
+//!     per applied tree revision and per [`Document::epoch_moved`], and never while one is already
+//!     out. A document out of the heads scope is never asked about, so never checkpointed. A
+//!     document with a question out or one due is not evictable. (Whether a checkpoint is *due* is
+//!     the cipher's, over keyhive's operation graph; the machine's law is only when to ask.)
 //!
 //! # How a local commit and remote content meet
 //!
@@ -391,7 +411,6 @@
 //!   `Hydrate` and `Decrypt`, which are changes the driver has already filtered.
 //! - Write pipelining: one commit in flight per document. The `Writes` enum is where
 //!   pipelining would change.
-//! - Checkpoint coverage: not here; it can ride `epoch_moved` or a wake from the Hub.
 //! - A bound on the held-write queue (refuse writes when it is full): not built.
 
 mod draft;
@@ -732,6 +751,14 @@ pub enum Command<O> {
     NewActor {
         call: CallId,
     },
+    /// Ask the cipher whether the tree is due a causal checkpoint (GAP4: see the module docs) and
+    /// write it if so; answered by [`Document::covered`]. The machine decided that the question is
+    /// worth asking (the document is live, readable, in the heads scope and has applied a tree
+    /// revision nobody has asked about under the current keys); the driver only reads the tree's
+    /// heads, asks, and writes the commit.
+    Cover {
+        call: CallId,
+    },
     /// The machine has been idle for the configured time and may be stopped.
     Evictable,
 }
@@ -950,6 +977,12 @@ pub struct Document<O> {
     retry: Retry,
     /// A call out for a fresh actor: nothing is hydrated until it is answered.
     awaiting_actor: Option<CallId>,
+    /// The checkpoint question in flight ([`Command::Cover`]), and the tree revision the last one
+    /// was asked at. `covered` is `None` until the first is asked and after an epoch move (the
+    /// rule reads keyhive's operation graph, which a membership change alters without any new
+    /// commit), so a question is asked once per applied revision and once per epoch move.
+    covering: Option<CallId>,
+    covered: Option<Rev>,
     /// The heads the last [`Command::Notify`] named: what the handles were last told, empty
     /// before the first. A hydration that ends on other heads notifies (law 9).
     told: Vec<ChangeHash>,
@@ -991,6 +1024,8 @@ impl<O> Document<O> {
             pending: Vec::new(),
             retry: Retry::default(),
             awaiting_actor: None,
+            covering: None,
+            covered: None,
             told: Vec::new(),
             #[cfg(test)]
             plant,
