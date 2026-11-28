@@ -10,6 +10,7 @@ use std::sync::Arc;
 use beekem::operation::CgkaChange;
 use beekem::operation::CgkaOperation;
 use future_form::Sendable;
+use keyhive_codec::traits::Decode;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
@@ -626,13 +627,15 @@ pub(crate) fn uncovered_heads(
 }
 
 /// The checkpoint `doc` is due, if any (see [`uncovered_heads`] for the rule): `heads` are the
-/// tree's heads (checkpoints left out) with the hash of the CGKA operation each was encrypted
-/// under. The checkpoint covers the heads the rule names, under the group's current epoch: the
-/// heads of its operation graph, so writers that see the same group write the same commit.
+/// tree's heads (checkpoints left out) with their ciphertexts, whose headers name the CGKA
+/// operation each was encrypted under (a ciphertext that does not decode was not made by keyhive:
+/// it is refused). The checkpoint covers the heads the rule names, under the group's current
+/// epoch: the heads of its operation graph, so writers that see the same group write the same
+/// commit.
 pub(crate) async fn checkpoint<D, S, R>(
     keyhive: &Kh<D, S, R>,
     doc: DocumentId,
-    heads: &[(sedimentree_core::loose_commit::id::CommitId, [u8; 32])],
+    heads: &[(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)],
 ) -> Result<Option<crate::cipher::Plain>, Fail>
 where
     D: SqliteDb,
@@ -642,7 +645,16 @@ where
     let Some(ops) = keyhive.cgka_ops_for_doc(&doc).await else {
         return Ok(None);
     };
-    let due = uncovered_heads(&ops, heads);
+    let mut epochs = Vec::with_capacity(heads.len());
+    for (head, blob) in heads {
+        let Ok(encrypted) =
+            keyhive_content::encrypted::EncryptedContent::<Vec<u8>, Ref>::decode(blob)
+        else {
+            return Err(Fail::Refused);
+        };
+        epochs.push((*head, *encrypted.group_secret_origin_hash.raw.as_bytes()));
+    }
+    let due = uncovered_heads(&ops, &epochs);
     if due.is_empty() {
         return Ok(None);
     }

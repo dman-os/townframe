@@ -12,7 +12,8 @@
 //!
 //! Real keyhive throughout. Where the keys are not enough, GAP4 (known problems P4, lane 84):
 //! content written concurrently with a member's invitation is not covered by the invitation's
-//! wrapping, and the member opens it only through a descendant that names it.
+//! wrapping, and the member opens it only through a descendant that names it, or through the
+//! checkpoint an editor who holds both writes when it sees the head.
 
 use keyline::power::Power;
 
@@ -36,11 +37,11 @@ use crate::SyncDocReceipt;
 /// of the write exists the reader reads it through the descendant (old
 /// `tier6_concurrent_member_add_and_offline_old_epoch_write_converges`).
 ///
-/// GAP4-pending (lane 84, known problems P4): with no descendant, the reader does not open the
-/// write, which the old test required of the checkpoint the old runtime wrote on the admin's
-/// grant ("healing admin did not materialize the offline write", "new reader did not materialize
-/// the healed offline write"). Today the reader's pull says `Pending` for that one write; when the
-/// causal checkpoint is built it is `Applied`, and the assertion marked below flips.
+/// GAP4 (lane 84, known problems P4): with no descendant, the reader could not open the write
+/// until the admin, who holds both the write and the reader's epoch, writes a checkpoint of it
+/// (the old runtime wrote one on the admin's grant: "healing admin did not materialize the
+/// offline write", "new reader did not materialize the healed offline write"). The reader's pull
+/// of the tree with the checkpoint in it is `Applied`.
 #[tokio::test]
 async fn an_offline_writers_old_epoch_write_reaches_the_admin_and_the_reader_through_a_descendant()
 {
@@ -95,7 +96,18 @@ async fn an_offline_writers_old_epoch_write_reaches_the_admin_and_the_reader_thr
         "the offline writer keeps its own write"
     );
 
-    // the reader asks the admin for the tree, with the write in it and nothing after it
+    // The admin holds the write and an epoch the reader's add is concurrent with, so its driver
+    // writes a checkpoint of the write (a loose commit beside the base and the offline write):
+    // the old runtime wrote one on the grant, here it is on the bytes that arrived.
+    until("the admin wrote the checkpoint", async || {
+        admin
+            .doc_head_state(&doc)
+            .await
+            .is_some_and(|state| state.loose_commits + state.fragments >= 3)
+    })
+    .await;
+
+    // the reader asks the admin for the tree, with the write and its checkpoint
     reader
         .node()
         .sync_keyhive_with_peer(admin.local_peer_id())
@@ -106,23 +118,18 @@ async fn an_offline_writers_old_epoch_write_reaches_the_admin_and_the_reader_thr
         .sync_doc_with_peer(doc, admin.local_peer_id())
         .await
         .expect("the reader pulls from the admin");
-    // GAP4-pending: `SyncDocReceipt::Applied` once the causal checkpoint on the write path is
-    // built (lane 84); today the write's key is not derivable by the reader
-    assert!(
-        matches!(receipt, SyncDocReceipt::Pending { .. }),
-        "{receipt:?}"
+    assert_eq!(receipt, SyncDocReceipt::Applied, "through the checkpoint");
+    assert_eq!(
+        peek(&reader, doc, "offline").await.as_deref(),
+        Some("old-epoch-write"),
+        "the new reader materializes the healed offline write"
     );
 
-    // a descendant that names the write carries the key the reader lacks
+    // and a descendant of the write opens it for the reader as well
     write(&admin, doc, "after-heal", "descendant").await;
     assert_eq!(
         read(&reader, &doc, "after-heal").await.as_deref(),
         Some("descendant")
-    );
-    assert_eq!(
-        read(&reader, &doc, "offline").await.as_deref(),
-        Some("old-epoch-write"),
-        "the reader materializes the healed offline write through its descendant"
     );
     until_converged(&[&writer, &admin, &reader], doc).await;
     admin_reader.cut().await;

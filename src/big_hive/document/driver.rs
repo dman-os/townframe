@@ -355,7 +355,7 @@ enum Call {
     /// The driver's own: whether the tree is due a checkpoint, and writing it if so (see
     /// [`cover`]). `asked` is what the last one asked about, which is not asked again.
     Cover {
-        asked: Option<Vec<(CommitId, [u8; 32])>>,
+        asked: Option<Vec<CommitId>>,
     },
 }
 
@@ -395,7 +395,7 @@ enum Done {
     /// A [`Call::Cover`] ended, having asked about `asked`.
     Covered {
         call: CallId,
-        asked: Vec<(CommitId, [u8; 32])>,
+        asked: Vec<CommitId>,
     },
     Cancelled {
         call: CallId,
@@ -506,19 +506,23 @@ async fn cover<B: Backend, C: Cipher>(
     cipher: &C,
     doc: DocId,
     call: CallId,
-    asked: Option<Vec<(CommitId, [u8; 32])>>,
+    asked: Option<Vec<CommitId>>,
 ) -> Done {
     let mut heads = backend.tree_heads(doc).await;
     heads.sort();
-    let done = |heads| Done::Covered { call, asked: heads };
-    if heads.is_empty() || asked.as_ref() == Some(&heads) {
-        return done(heads);
+    let ids: Vec<CommitId> = heads.iter().map(|(head, _)| *head).collect();
+    let done = |ids| Done::Covered { call, asked: ids };
+    if heads.is_empty() || asked.as_ref() == Some(&ids) {
+        return done(ids);
     }
-    let Ok(Some(plain)) = cipher.checkpoint(doc, heads.clone()).await else {
-        return done(heads);
+    let due = cipher.checkpoint(doc, heads).await;
+    tracing::debug!(doc, heads = ids.len(), due = ?due.as_ref().map(|due| due.is_some()), "checkpoint asked");
+    let Ok(Some(plain)) = due else {
+        return done(ids);
     };
     let Outcome::Done((batch, extras)) = translate::checkpoint(cipher, doc, plain).await else {
-        return done(heads);
+        tracing::debug!(doc, "a checkpoint is due and could not be written");
+        return done(ids);
     };
     let token = batch.token;
     let write = Write {
@@ -533,7 +537,7 @@ async fn cover<B: Backend, C: Cipher>(
     );
     // a commit that went stale or whose outcome was lost is dropped, as the machine's would be
     cipher.settle(token, landed);
-    done(heads)
+    done(ids)
 }
 
 /// Read the commits of the tree not in `seen` and open them.
@@ -613,7 +617,7 @@ struct Driver<B, C, O> {
     /// The call of the [`cover`] in flight, and what the last one asked about. The calls the
     /// machine issues count up from zero; these count down from the top, so they never meet.
     covering: Option<CallId>,
-    last_cover: Option<Vec<(CommitId, [u8; 32])>>,
+    last_cover: Option<Vec<CommitId>>,
     next_cover: CallId,
     plans: CoordinatorHandle<O>,
     reports: Reports,

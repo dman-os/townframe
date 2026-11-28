@@ -348,9 +348,8 @@ pub(crate) fn decode_decrypted_batch(payload: Vec<u8>) -> Vec<Opened> {
 pub(crate) enum Request {
     /// Open a batch of ciphertexts ([`encode_batch`]).
     Open(Vec<Vec<u8>>),
-    /// Whether the document is due a checkpoint: the tree's heads, each with the hash of the CGKA
-    /// operation its ciphertext was made under.
-    Cover(Vec<(CommitId, [u8; 32])>),
+    /// Whether the document is due a checkpoint: the tree's heads, each with its ciphertext.
+    Cover(Vec<(CommitId, Vec<u8>)>),
 }
 
 const OPEN: u8 = 0;
@@ -365,10 +364,11 @@ pub(crate) fn encode_request(request: Request) -> Vec<u8> {
         }
         Request::Cover(heads) => {
             let mut out = vec![COVER];
-            for (head, epoch) in heads {
-                out.extend_from_slice(head.as_bytes());
-                out.extend_from_slice(&epoch);
-            }
+            out.extend(encode_batch(heads.into_iter().map(|(head, mut blob)| {
+                let mut item = head.as_bytes().to_vec();
+                item.append(&mut blob);
+                item
+            })));
             out
         }
     }
@@ -379,14 +379,13 @@ pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     match payload[0] {
         OPEN => Request::Open(decode_batch(rest)),
         COVER => Request::Cover(
-            rest.as_chunks::<64>()
-                .0
-                .iter()
-                .map(|pair| {
-                    let (head, epoch) = pair.split_at(32);
+            decode_batch(rest)
+                .into_iter()
+                .map(|item| {
+                    let (head, blob) = item.split_at(32);
                     (
                         CommitId::new(head.try_into().expect("32 bytes")),
-                        epoch.try_into().expect("32 bytes"),
+                        blob.to_vec(),
                     )
                 })
                 .collect(),

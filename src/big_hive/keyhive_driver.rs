@@ -934,7 +934,7 @@ impl Cipher for Handle {
     async fn checkpoint(
         &self,
         doc: DocId,
-        heads: Vec<(CommitId, [u8; 32])>,
+        heads: Vec<(CommitId, Vec<u8>)>,
     ) -> Result<Option<Plain>, crate::cipher::Refused> {
         let payload = codec::encode_request(codec::Request::Cover(heads));
         self.ask(|reply| Input::Decrypt {

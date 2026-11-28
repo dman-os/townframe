@@ -370,7 +370,7 @@ impl Backend for Faulty {
         self.inner.align_heads(docs).await;
     }
 
-    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, [u8; 32])> {
+    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, Vec<u8>)> {
         self.inner.tree_heads(doc).await
     }
 
@@ -854,7 +854,7 @@ impl Cipher for FakeCipher {
     async fn checkpoint(
         &self,
         doc: DocId,
-        heads: Vec<(CommitId, [u8; 32])>,
+        heads: Vec<(CommitId, Vec<u8>)>,
     ) -> Result<Option<Plain>, Refused> {
         if !self.due.lock().unwrap().contains(&doc) {
             return Ok(None);
@@ -1310,10 +1310,13 @@ impl<C: Cipher + 'static> World<C> {
             .fragments()
             .map(|fragment| fragment.head())
             .collect();
+        // (a checkpoint is no change of the DAG: the driver commits one when a member cannot
+        // derive a head's epoch, which a generated membership change can bring about)
         let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
             .commits(doc)
             .await
             .iter()
+            .filter(|commit| !commit.payload().head().as_bytes().starts_with(b"ckpt"))
             .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
             .collect();
         assert_eq!(

@@ -431,7 +431,7 @@ impl crate::cipher::Cipher for Mine {
     async fn checkpoint(
         &self,
         doc: DocId,
-        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, [u8; 32])>,
+        heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
     ) -> Result<Option<Plain>, crate::cipher::Refused> {
         self.handle.checkpoint(doc, heads).await
     }

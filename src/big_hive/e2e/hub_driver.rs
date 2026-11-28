@@ -207,7 +207,7 @@ impl Backend for LocalForm {
     async fn tree_heads(
         &self,
         doc: DocId,
-    ) -> Vec<(sedimentree_core::loose_commit::id::CommitId, [u8; 32])> {
+    ) -> Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)> {
         self.0.tree_heads(doc).await
     }
 
