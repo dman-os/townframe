@@ -295,6 +295,11 @@ impl std::fmt::Debug for ActorBase {
 /// copies the hive made of what it was handed.
 #[derive(Default)]
 struct Opened {
+    /// Written by whichever machine first opens an individual (the keyhive driver's loop, a node
+    /// start) and read by the translator, the executor and the nodes, each on its own loop, so
+    /// the table is shared. It only grows and every use is one lookup or insert with no await, so
+    /// `std` mutexes. (The old runtime held a single identity seed in its `Config`, with no table
+    /// to share: `node_identity_seed`, `big_repo/lib.rs:219`.)
     signers: Mutex<BTreeMap<IndividualId, SubductionSigner>>,
     keks: Mutex<BTreeMap<IndividualId, Arc<dyn KekSource>>>,
 }
@@ -514,6 +519,10 @@ impl<T> DocLookup<T> {
 /// that panicked is reported.
 #[derive(Clone, Default)]
 struct Spawner {
+    /// Spawned into by the Hub driver's loop (`Spawn::spawn` takes `&self`) and joined by
+    /// shutdown, which is not that loop: two owners across the hive's lifetime. A `std` mutex
+    /// held for a reap and a spawn, neither of which awaits. (The old runtime kept its child
+    /// tasks in an `AbortableJoinSet` shared the same way, `big_repo/runtime2/native.rs:137`.)
     loops: Arc<Mutex<JoinSet<()>>>,
 }
 
@@ -568,7 +577,10 @@ pub struct BigHive<D: SqliteDb> {
     keyhive: Handle,
     directory: DocDirectory<D>,
     /// The individuals this database holds ([`BigHive::register_individual`]). Every operation
-    /// that acts as one is of a member.
+    /// that acts as one is of a member. Public methods of a hive that clones freely
+    /// (`register_individual(&self)`, `individuals`, and every operation's membership check), so
+    /// callers on any task contend for it; each use is an insert or a `contains` with no await,
+    /// so a `std` mutex.
     registered: Mutex<BTreeSet<IndividualId>>,
     keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and

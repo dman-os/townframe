@@ -67,6 +67,12 @@ pub struct KeylineCatalog<N, D: SqliteDb> {
     /// database), not the keyhive driver's routed one.
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     keyhive: Handle,
+    /// The documents already named. `readable` takes `&self` and the Hub driver issues its calls
+    /// as futures that overlap (the feed's and an epoch move's), so the memo is shared; it is
+    /// read and extended in a few non-await statements, so a `std` mutex. A document named twice
+    /// by two overlapping calls is harmless (naming is idempotent). The same fact is memoized by
+    /// `Naming` for the content path (`facade/content.rs`); the old runtime had no such memo,
+    /// its keyhive actor named nothing.
     named: Mutex<BTreeSet<DocId>>,
 }
 
