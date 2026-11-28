@@ -990,8 +990,7 @@ impl Cluster {
         }
         self.note(format!(
             "restart node {node}, which holds trees {:?} and reads tokens {:?}",
-            before.trees,
-            before.tokens
+            before.trees, before.tokens
         ));
         self.nodes[node].restart().await;
         // what is stored is what was stored, with no peer to ask: no tree went back
@@ -1122,6 +1121,31 @@ impl Cluster {
         wrong
     }
 
+    /// Whether a revoked `node` can be told of its revocation among `members`: a live connection
+    /// joins it to a node that has the owner's events, which are the owner and the nodes standing
+    /// on the document that are joined to it by such connections. A node that is not a member of the document
+    /// is not sent its events (keyhive sends an agent what its access reaches), so a revoked node
+    /// whose only neighbours stand nowhere on the document learns nothing until the links change.
+    fn told_by_owner(&self, doc: usize, node: usize, members: &[usize]) -> bool {
+        let owner = self.acl.docs[doc].owner;
+        let mut seen = BTreeSet::from([owner]);
+        let mut frontier = vec![owner];
+        while let Some(at) = frontier.pop() {
+            for other in members.iter().copied() {
+                if !seen.contains(&other)
+                    && other != node
+                    && self.acl.effective(doc, other).is_some()
+                    && self.links.contains_key(&Self::key(at, other))
+                {
+                    seen.insert(other);
+                    frontier.push(other);
+                }
+            }
+        }
+        seen.iter()
+            .any(|&holder| self.links.contains_key(&Self::key(holder, node)))
+    }
+
     /// Whether `node` can be expected to hold `doc` among `members`: another reader of the
     /// document is joined to it by a chain of live connections through nodes that stand on the
     /// document (ciphertext only travels through those). A reader that is alone with the
@@ -1183,7 +1207,7 @@ impl Cluster {
                 let told = self.nodes[node]
                     .agent_access_on(self.id(node), Identifier::from(id))
                     .await;
-                if told.is_some() {
+                if told.is_some() && self.told_by_owner(doc, node, members) {
                     pending.push(format!(
                         "d{doc}: revoked node {node} has not learned it ({told:?})"
                     ));
