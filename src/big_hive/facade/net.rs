@@ -715,7 +715,7 @@ impl<D: SqliteDb> Peers<D> {
         let (node, listener, manager, handler) = SubductionBuilder::new()
             .signer(signer.clone())
             .storage(trees.clone(), Arc::new(policy))
-            .minimized_tree_store(trees)
+            .minimized_tree_store(trees.clone())
             .spawner(NodeSpawn)
             .timer(Timer)
             .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
@@ -741,6 +741,7 @@ impl<D: SqliteDb> Peers<D> {
             clock,
             directory.clone(),
             Arc::clone(&node),
+            trees,
             us,
             PartKey::new(us.as_bytes()),
             primary,

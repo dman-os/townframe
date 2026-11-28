@@ -6,6 +6,7 @@ use big_automata::PeerKey;
 use future_form::Sendable;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::id::SedimentreeId;
+use sedimentree_core::loose_commit::id::CommitId;
 use subduction_core::connection::Connection;
 use subduction_core::connection::managed::ManagedCall;
 use subduction_core::connection::managed::ManagedConnection;
@@ -31,10 +32,19 @@ pub trait Pull {
     /// does not hold it) is [`NotServed`], which is its final answer, not a failure to retry.
     fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
 
-    /// Whether the local copy of `tree` holds every one of `heads` (hex commit ids), as a head of
-    /// its own or something a commit or fragment of it refers to. A peer that advertised heads is
-    /// done with once the local tree holds them, and not before, whatever a pull of it answered.
-    fn holds(&self, tree: SedimentreeId, heads: &[String]) -> impl Future<Output = bool>;
+    /// Whether the local copy of `tree` holds every one of `heads`: see [`Holds`]. A peer that
+    /// advertised heads is done with once the local tree holds them, and not before, whatever a
+    /// pull of it answered.
+    fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> impl Future<Output = bool>;
+}
+
+/// What the local copy of a tree holds, by an indexed lookup of the stored rows (not by loading
+/// the tree).
+pub trait Holds {
+    /// Whether every one of `heads` is a commit the tree stores or the head of a fragment it
+    /// stores. A commit that is only referred to (the parent of a commit we hold, the boundary of
+    /// a fragment) is not held: it is exactly what is still to be fetched.
+    fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> impl Future<Output = bool>;
 }
 
 /// The real [`Pull`]: a subduction batch sync of one tree over the session that reaches the peer
@@ -43,22 +53,30 @@ pub trait Pull {
 /// The node's `Storage` and `MinimizedTreeStore` are the hive's
 /// [`SedimentreeStore`](crate::sedimentree::SedimentreeStore), so what the pull ingests lands in
 /// the hive's database and moves the tree's `rev`.
-pub struct SubductionPull<Node, Sessions> {
+pub struct SubductionPull<Node, Sessions, Trees> {
     node: Arc<Node>,
     sessions: Sessions,
+    /// The tree store the node stores into, asked what the pull left held.
+    trees: Trees,
 }
 
-impl<Node, Sessions> SubductionPull<Node, Sessions> {
+impl<Node, Sessions, Trees> SubductionPull<Node, Sessions, Trees> {
     /// Pull through `node`. `sessions` names the session that reaches a peer (the connection's
     /// remote and the local principal its handshake signed as), `None` while there is none.
-    pub fn new(node: Arc<Node>, sessions: Sessions) -> Self {
-        Self { node, sessions }
+    /// `trees` is the store the node stores into.
+    pub fn new(node: Arc<Node>, sessions: Sessions, trees: Trees) -> Self {
+        Self {
+            node,
+            sessions,
+            trees,
+        }
     }
 }
 
-impl<E, Conn, Hdl, Metric, Sessions> Pull
-    for SubductionPull<Subduction<'static, Sendable, E, Conn, Hdl, Metric>, Sessions>
+impl<E, Conn, Hdl, Metric, Sessions, Trees> Pull
+    for SubductionPull<Subduction<'static, Sendable, E, Conn, Hdl, Metric>, Sessions, Trees>
 where
+    Trees: Holds,
     E: Effects<Sendable>,
     Conn: Connection<Sendable, Hdl::Message> + PartialEq + Clone + 'static,
     Hdl: Handler<Sendable, Conn> + RemoteHeadsNotifier,
@@ -106,26 +124,8 @@ where
         Ok(())
     }
 
-    async fn holds(&self, tree: SedimentreeId, heads: &[String]) -> bool {
-        if heads.is_empty() {
-            return true;
-        }
-        let (Some(commits), Some(fragments)) = (
-            self.node.get_commits(tree).await,
-            self.node.get_fragments(tree).await,
-        ) else {
-            return false;
-        };
-        let mut known = std::collections::BTreeSet::new();
-        for commit in &commits {
-            known.insert(commit.head().to_string());
-            known.extend(commit.parents().iter().map(ToString::to_string));
-        }
-        for fragment in &fragments {
-            known.insert(fragment.head().to_string());
-            known.extend(fragment.boundary().iter().map(ToString::to_string));
-        }
-        heads.iter().all(|head| known.contains(head))
+    async fn holds(&self, tree: SedimentreeId, heads: &[CommitId]) -> bool {
+        self.trees.holds(tree, heads).await
     }
 }
 
