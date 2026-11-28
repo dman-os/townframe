@@ -550,3 +550,65 @@ async fn a_cursor_write_waiting_for_the_writer_does_not_starve_the_landing_that_
     assert!(!task.is_finished());
     task.abort();
 }
+
+/// A backend whose fetch ends when the test says so.
+struct GatedFetch {
+    release: Arc<tokio::sync::Notify>,
+    started: Arc<tokio::sync::Notify>,
+}
+
+impl OutboxBackend for GatedFetch {
+    async fn fetch(&self, _job: &Job) -> Res<Fetched> {
+        self.started.notify_one();
+        self.release.notified().await;
+        Ok(Fetched::Durable)
+    }
+
+    async fn land(&self, _obj: &ObjKey, _version: Version) -> Res<bool> {
+        unreachable!("the want was withdrawn: its fetch's result is stale and nothing lands")
+    }
+}
+
+/// A fetch that ends while the loop writes the cursor of the page that withdrew its want: the
+/// machine took the page and owes a cancel of the call, which the loop issues at its next flush.
+/// The call's outcome must reach the machine after that flush (the abort handle of a call is
+/// forgotten once its outcome is reported, and cancelling a forgotten call panics), as the stale
+/// result of a call that was cancelled as it ended.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_that_ends_while_the_cursor_is_written_is_cancelled_before_its_outcome_is_fed() {
+    let world = world(2, false, &[]);
+    let writer = Arc::new(tokio::sync::Mutex::new(()));
+    let store = OneWriter {
+        inner: world.wants.store().clone(),
+        writer: Arc::clone(&writer),
+    };
+    let release = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(tokio::sync::Notify::new());
+    let (handle, run) = OutboxHandle::start(
+        config(2),
+        clock(),
+        store,
+        GatedFetch {
+            release: Arc::clone(&release),
+            started: Arc::clone(&started),
+        },
+    );
+    let task = tokio::spawn(run);
+    handle.peer_connected(peer(1));
+    world.record(1, 1, 0, 1, 0);
+    within(started.notified()).await;
+    // the withdrawal's page is taken by the machine and then waits for the writer
+    let held = writer.lock().await;
+    world.withdraw(1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // the call ends while the cursor write waits
+    release.notify_one();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(held);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(
+        !task.is_finished(),
+        "the loop crashed on the outcome of a call it had cancelled"
+    );
+    task.abort();
+}
