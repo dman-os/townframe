@@ -1591,7 +1591,7 @@ dependencies = [
  "service_utils_rs",
  "sha2 0.10.9",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "surelock",
  "tempfile",
  "thiserror 2.0.21",
@@ -1651,7 +1651,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1841,6 +1841,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_hive_iroh"
+version = "0.1.0"
+dependencies = [
+ "automerge 0.12.0",
+ "big_automata",
+ "big_automata_iroh",
+ "big_automata_sqlite",
+ "big_hive",
+ "ed25519-dalek 2.2.0",
+ "futures",
+ "iroh",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
+ "method_core",
+ "n0-future",
+ "rand 0.8.8",
+ "service_client_iroh_rs",
+ "service_utils_rs",
+ "sqlite_rs",
+ "subduction_core 0.21.0",
+ "subduction_iroh 0.13.0",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utils_rs",
+ "web-time",
+]
+
+[[package]]
 name = "big_hive_web"
 version = "0.1.0"
 dependencies = [
@@ -1950,7 +1981,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "tempfile",
  "tokio",
  "tracing",
@@ -2078,7 +2109,7 @@ dependencies = [
  "subduction_core 0.18.2",
  "subduction_crypto 0.9.2",
  "subduction_ephemeral 0.8.2",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "subduction_keyhive 0.9.0",
  "subduction_websocket",
  "surelock",
@@ -4630,7 +4661,7 @@ dependencies = [
  "sqlite_rs",
  "struct-patch",
  "structstruck",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "surelock",
  "tempfile",
  "thiserror 2.0.21",
@@ -16412,6 +16443,24 @@ dependencies = [
  "subduction_crypto 0.9.2",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_iroh"
+version = "0.13.0"
+source = "git+https://github.com/dman-os/subduction?rev=029a0672fac8cad32d2db179eeeeb7f08b01a4f1#029a0672fac8cad32d2db179eeeeb7f08b01a4f1"
+dependencies = [
+ "async-channel",
+ "async-lock",
+ "future_form",
+ "futures",
+ "iroh",
+ "rand 0.8.8",
+ "sedimentree_core 0.17.0",
+ "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
