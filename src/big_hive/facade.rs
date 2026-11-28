@@ -172,6 +172,7 @@ use net::SlotRounds;
 
 pub use content::Backoff;
 pub use content::PeerRpc;
+pub use net::Connection;
 pub use net::NetError;
 pub use net::NodeEphemeral;
 #[cfg(test)]

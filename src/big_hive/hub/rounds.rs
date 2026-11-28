@@ -76,8 +76,30 @@ pub enum RoundState {
     },
 }
 
+/// What names one connection of a peer to a node: unique across the hive (the node mints it).
+pub type Connection = u64;
+
+/// The connections a peer has as one of our principals: the **current** one, which is the newest,
+/// and the ones it replaced, oldest first. (The Hub keys what it holds by `(peer, principal)`;
+/// the connection is what a reconnect that lands before the old end is told apart by.)
+#[derive(Debug)]
+struct Connections {
+    current: Connection,
+    replaced: Vec<Connection>,
+}
+
+impl Connections {
+    fn new(current: Connection) -> Self {
+        Self {
+            current,
+            replaced: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PeerRound {
+    connections: Connections,
     state: RoundState,
     /// The waiters the round in flight resolves.
     admitted: BTreeSet<Waiter>,
@@ -92,8 +114,9 @@ pub struct PeerRound {
 }
 
 impl PeerRound {
-    pub fn new() -> Self {
+    pub fn new(connection: Connection) -> Self {
         Self {
+            connections: Connections::new(connection),
             state: RoundState::Idle,
             admitted: BTreeSet::new(),
             waiting: BTreeSet::new(),
@@ -104,11 +127,52 @@ impl PeerRound {
     }
 }
 
+impl PeerRound {
+    /// A new connection replaces the current one, which stays until it ends.
+    pub(super) fn replace(&mut self, connection: Connection) {
+        assert!(
+            connection != self.connections.current
+                && !self.connections.replaced.contains(&connection),
+            "connection {connection} was reported twice"
+        );
+        let old = std::mem::replace(&mut self.connections.current, connection);
+        self.connections.replaced.push(old);
+    }
+
+    /// A connection ended. `true` if it was the peer's last, so the peer is gone; otherwise
+    /// `false`, with a survivor promoted if it was the current one.
+    pub(super) fn end(&mut self, connection: Connection) -> bool {
+        if connection != self.connections.current {
+            self.connections.replaced.retain(|held| *held != connection);
+            return false;
+        }
+        match self.connections.replaced.pop() {
+            Some(survivor) => {
+                self.connections.current = survivor;
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// The connection the peer is current on.
+    pub fn current(&self) -> Connection {
+        self.connections.current
+    }
+}
+
 impl<P, L> Hub<P, L>
 where
     P: Ord + Clone + Debug,
     L: Ord + Clone + Debug,
 {
+    /// The connection the peer is current on as `principal`, if it is connected.
+    pub fn connection_of(&self, peer: &P, principal: &L) -> Option<Connection> {
+        self.peers
+            .get(&(peer.clone(), principal.clone()))
+            .map(PeerRound::current)
+    }
+
     /// Somebody wants the peer's keyhive state reconciled: a caller that waits (`waiter`), or a
     /// notification that the peer has something. A waiter is refused at once for a peer that is
     /// not connected ([`RoundEnd::NotConnected`]), and while draining ([`RoundEnd::Draining`]).

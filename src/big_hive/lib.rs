@@ -45,6 +45,7 @@ use sqlite_rs as sqlite_rs_alias;
 pub use facade::Backoff;
 pub use facade::BigDocHandle;
 pub use facade::BigHive;
+pub use facade::Connection;
 pub use facade::Config;
 pub use facade::DocEdit;
 pub use facade::DocHeadState;

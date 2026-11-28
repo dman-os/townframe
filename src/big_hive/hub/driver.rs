@@ -273,14 +273,19 @@ impl<O> Documents<O> for Registry<O> {
 /// the same names ([`Hub::peer_connected`], and so on).
 #[derive(Debug, Clone)]
 pub enum Peering<P, L> {
+    /// A connection of `peer` as our `default_principal` is up, named `connection` by the node.
+    /// A peer that is already connected as that principal is **replaced** by it (see
+    /// [`Hub::peer_connected`]).
     Connected {
         peer: P,
         default_principal: L,
+        connection: super::Connection,
     },
-    /// The connection of `peer` as our `principal` is gone.
+    /// A connection of `peer` as our `principal` ended: the peer goes only if it was its last.
     Disconnected {
         peer: P,
         principal: L,
+        connection: super::Connection,
     },
     /// The sessions that may serve `doc`, the full replacement.
     Standing {
@@ -1126,9 +1131,16 @@ where
                 Peering::Connected {
                     peer,
                     default_principal,
-                } => self.hub.peer_connected(peer, default_principal),
-                Peering::Disconnected { peer, principal } => {
-                    self.hub.peer_disconnected(&peer, &principal);
+                    connection,
+                } => self
+                    .hub
+                    .peer_connected(peer, default_principal, connection),
+                Peering::Disconnected {
+                    peer,
+                    principal,
+                    connection,
+                } => {
+                    self.hub.peer_disconnected(&peer, &principal, connection);
                 }
                 Peering::Standing { doc, eligible } => self.hub.standing(doc, eligible),
                 Peering::Refused { doc, session } => self.hub.refused(doc, session),

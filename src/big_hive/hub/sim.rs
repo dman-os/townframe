@@ -187,6 +187,10 @@ pub(super) struct Sim {
     peer_standing: BTreeSet<(u8, usize)>,
     local_standing: BTreeSet<(u8, usize)>,
     connected: BTreeSet<u8>,
+    /// Each connected peer's open connections, oldest first: the last is the current one (the
+    /// oracle of what the Hub's connection table must say, law 14).
+    conns: BTreeMap<u8, Vec<u64>>,
+    next_conn: u64,
     leases: BTreeMap<usize, usize>,
     dial_flights: BTreeMap<CallId, Session>,
     net_open: BTreeSet<Session>,
@@ -248,6 +252,8 @@ impl Sim {
             peer_standing: BTreeSet::new(),
             local_standing: BTreeSet::new(),
             connected: BTreeSet::new(),
+            conns: BTreeMap::new(),
+            next_conn: 0,
             leases: BTreeMap::new(),
             dial_flights: BTreeMap::new(),
             net_open: BTreeSet::new(),
@@ -943,8 +949,11 @@ impl Sim {
         let mut rows: Vec<_> = rows.into_iter().map(|(doc, rev)| (rev, doc)).collect();
         rows.sort();
         self.feed_log = rows.into();
+        // the process died with its connections: the peers reconnect over one each
         for peer in self.connected.clone() {
-            self.hub.peer_connected(peer, 0);
+            self.next_conn += 1;
+            self.conns.insert(peer, vec![self.next_conn]);
+            self.hub.peer_connected(peer, 0, self.next_conn);
         }
         self.pump();
     }

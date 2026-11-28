@@ -348,7 +348,7 @@ fn law_8_notices_coalesce_inside_the_window() {
 fn law_9_rounds_coalesce_defer_and_resolve_once() {
     let now = Instant::now();
     let mut h = hub();
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     h.keyhive_wanted(&1, &0, Some(10));
     h.keyhive_wanted(&1, &0, Some(11));
     h.keyhive_wanted(&1, &0, None);
@@ -424,7 +424,7 @@ fn rounds_started(out: &[Command<u8, u8>]) -> Vec<CallId> {
 fn law_9b_a_cancelled_waiter_starts_no_round_and_is_never_resolved() {
     let now = Instant::now();
     let mut h = hub();
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     h.keyhive_wanted(&1, &0, Some(10));
     let [first] = rounds_started(&flush(&mut h, now))[..] else {
         panic!("one round");
@@ -479,7 +479,7 @@ fn a_round_that_outlives_the_slow_threshold_is_reported_once_and_runs_on() {
         ..Config::default()
     });
     let t0 = Instant::now();
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     h.keyhive_wanted(&1, &0, Some(1));
     let slow_reports = |out: &[Command<u8, u8>]| {
         out.iter()
@@ -540,7 +540,7 @@ fn a_wait_for_a_round_ends_typed() {
         resolutions(&flush(&mut h, now)),
         vec![(1, RoundEnd::NotConnected)]
     );
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     // a round that failed, and why
     h.keyhive_wanted(&1, &0, Some(2));
     let [call] = rounds_started(&flush(&mut h, now))[..] else {
@@ -554,7 +554,7 @@ fn a_wait_for_a_round_ends_typed() {
     // the connection lost while a round waited
     h.keyhive_wanted(&1, &0, Some(3));
     flush(&mut h, now);
-    h.peer_disconnected(&1, &0);
+    h.peer_disconnected(&1, &0, 1);
     assert_eq!(
         resolutions(&flush(&mut h, now)),
         vec![(3, RoundEnd::PeerLost)]
@@ -572,7 +572,7 @@ fn a_wait_for_a_round_ends_typed() {
 fn law_10_draining_ends_when_nothing_is_in_flight_and_says_so_once() {
     let now = Instant::now();
     let mut h = hub();
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     h.keyhive_wanted(&1, &0, Some(1));
     h.demand(1).unwrap();
     let g = h.doc(1).generation.unwrap();
@@ -635,7 +635,7 @@ fn law_10_draining_ends_when_nothing_is_in_flight_and_says_so_once() {
 fn law_11_routes_follow_standing_through_the_wiring() {
     let now = Instant::now();
     let mut h = hub();
-    h.peer_connected(1, 0);
+    h.peer_connected(1, 0, 1);
     h.interest_acquired(7).unwrap();
     let eligible: BTreeMap<(u8, u8), Tier> = [((1, 0), Tier::Default)].into();
     h.standing(7, eligible);
@@ -843,8 +843,8 @@ fn availability_tells_missing_pending_parked_and_ready() {
 fn p9_a_peer_connected_as_two_principals_has_independent_rounds_and_sessions() {
     let now = Instant::now();
     let mut h = hub();
-    h.peer_connected(1, 0);
-    h.peer_connected(1, 1);
+    h.peer_connected(1, 0, 1);
+    h.peer_connected(1, 1, 2);
     h.keyhive_wanted(&1, &0, Some(10));
     h.keyhive_wanted(&1, &1, Some(11));
     let out = flush(&mut h, now);
@@ -870,7 +870,7 @@ fn p9_a_peer_connected_as_two_principals_has_independent_rounds_and_sessions() {
 
     // the connection as principal 0 goes: its round is cancelled and its waiter resolved, and
     // the other connection's round runs on
-    h.peer_disconnected(&1, &0);
+    h.peer_disconnected(&1, &0, 1);
     assert_eq!(h.round_of(&1, &0), None);
     assert!(matches!(
         h.round_of(&1, &1),

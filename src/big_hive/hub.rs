@@ -178,6 +178,12 @@
 //!     first [`ACTOR_TAG`] bytes of `blake3(base ++ nonce ++ counter)`, so the embedder's claim
 //!     in the leading bytes (big_cabinet's node key, which its attribution gate reads back out of
 //!     a change) survives, and so does the actor's length.
+//! 14. **A stale connection's end changes nothing.** A peer that connects again as a principal it
+//!     is connected as, before the old connection's end is reported, **replaces** it: the
+//!     session and the round carry on, and the replaced connection's end (or an end reported
+//!     twice, or of a connection the Hub never heard of) changes nothing. The peer goes only
+//!     with its last connection, and when the current one ends the newest that remains is
+//!     current (the old Hub's `Arc::ptr_eq` gate and promotion of the survivor).
 //! 13. **A Document a coordinator plan holds or is owed a prepare by is never stopped.** Callers
 //!     are served only by a machine that runs and is not being asked to stop ([`Hub::serving`]),
 //!     and a plan keeps its documents demanded until its reply, so the Hub does not ask for a
@@ -201,6 +207,7 @@ pub use availability::Settled;
 mod driver_faults;
 mod peers;
 mod rounds;
+pub use rounds::Connection;
 pub use rounds::RoundEnd;
 pub use rounds::RoundFailure;
 pub use rounds::RoundResult;
@@ -647,6 +654,8 @@ pub(crate) enum Plant {
     LoseWaiters,
     /// A waiter that gave up stays queued for the next round, which starts for it (law 9b).
     CascadeCancelled,
+    /// The end of a connection that was replaced takes the peer down (law 14).
+    StaleLoss,
     /// The Hub says it is drained while a round is in flight (law 10).
     DrainEarly,
     /// A revoke of standing is not passed on (law 11).
