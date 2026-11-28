@@ -1183,13 +1183,16 @@ impl<D: SqliteDb> ServingNode<D> {
             pump,
             ..
         } = self;
+        tracing::info!("INSTR node shutdown: stopping pump");
         stop_pump.send(()).expect("the pump outlives the node");
         let pumped = pump.await.expect("the node's pump ended cleanly");
+        tracing::info!("INSTR node shutdown: pump stopped");
         // nothing tells the node of the keyhive driver's word from here on
         hive.slot.empty_out(peers.us);
         // the node's connections go, which reports each session lost to the receiver the pump
         // handed back, held until they have
         peers.stop(tasks).await;
+        tracing::info!("INSTR node shutdown: peers stopped");
         drop(pumped);
     }
 

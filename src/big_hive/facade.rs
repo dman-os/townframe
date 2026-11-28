@@ -596,7 +596,7 @@ impl<D: SqliteDb> BigHive<D> {
                 Arc::strong_count(&hive) - 1
             )
         });
-        // the pump holds a Hub handle and reads the keyhive driver's notices: it stops first
+        tracing::info!("INSTR hive shutdown: stopping pump");
         loops
             .stop_pump
             .send(())
@@ -605,19 +605,24 @@ impl<D: SqliteDb> BigHive<D> {
             notices,
             mut faults,
         } = loops.pump.await.expect("the pump ended cleanly");
+        tracing::info!("INSTR hive shutdown: draining the hub");
         // draining stops every Document (nothing demands one now), which ends the loops
         hub.drain().await;
         drop(hub);
+        tracing::info!("INSTR hive shutdown: hub loop");
         loops.hub.await.expect("the hub loop ended cleanly");
+        tracing::info!("INSTR hive shutdown: plans loop");
         loops
             .plans
             .await
             .expect("the coordinator loop ended cleanly");
+        tracing::info!("INSTR hive shutdown: document loops");
         let mut documents =
             std::mem::take(&mut *loops.documents.loops.lock().expect("not poisoned"));
         while let Some(ended) = std::future::poll_fn(|cx| documents.poll_join_next(cx)).await {
             ended.expect("a document loop ended cleanly");
         }
+        tracing::info!("INSTR hive shutdown: keyhive loop");
         // every other holder of the keyhive driver's handle (the cipher, the catalog, the nodes'
         // handlers) went with the loops above, so this is the last, and the driver ends
         drop(keyhive);
