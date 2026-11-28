@@ -112,6 +112,22 @@ pub enum Refusal {
     Unreconciled { obj: ObjKey, provider: PeerKey },
 }
 
+/// Why a caller's pull of a document ([`HiveSync::sync_doc`]) did not bring it.
+#[derive(Debug)]
+pub enum SyncDocFailure {
+    /// The peer does not hold the tree.
+    NotFound,
+    /// The peer refused us.
+    Unauthorized,
+    /// Our own policy denied the pull before it disclosed anything: our Keyline does not give the
+    /// provider the standing. `local_state` is what it holds ([`Documents::local_state`]).
+    LocalPolicy { local_state: String },
+    /// There is no connection to the peer.
+    NotConnected,
+    /// The transport failed, or the call timed out.
+    Failed(eyre::Report),
+}
+
 struct Inner<P, N, R> {
     pull: P,
     docs: N,
@@ -195,6 +211,41 @@ where
     /// opened: each was settled (its part's cursor passed it) and fetched nowhere.
     pub fn rejected_payloads(&self) -> u64 {
         self.inner.rejected.load(Ordering::Relaxed)
+    }
+
+    /// Pull the tree of `names` from `provider` on a caller's behalf (the API's pull, which
+    /// shares the pull of a fetch, not a pipeline) and say why it did not bring it. No head is
+    /// checked: a caller asked for whatever the provider holds. The refusal kinds are the old
+    /// `SyncDocError`'s (`runtime2/handle.rs:399`, `hub.rs:1741-1779`): our own policy's denial,
+    /// the peer's `NotFound` and the peer's `Unauthorized`, with no keyhive round and no
+    /// classification: the caller decides what to do with them.
+    ///
+    /// Overlap with a driver's fetch of the same tree from the same peer is safe, and is not
+    /// serialized: see the [module docs](super), "Concurrent pulls of one tree".
+    pub async fn sync_doc(
+        &self,
+        provider: &PeerKey,
+        names: &DocNames,
+    ) -> Result<(), SyncDocFailure> {
+        let inner = &self.inner;
+        inner.docs.register(names).await;
+        let error = match inner.pull.pull(provider, names.tree).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if let Some(not_served) = error.downcast_ref::<NotServed>() {
+            return Err(match not_served.why {
+                SyncRefusal::RemoteNotFound => SyncDocFailure::NotFound,
+                SyncRefusal::RemoteUnauthorized => SyncDocFailure::Unauthorized,
+                SyncRefusal::LocalPolicy => SyncDocFailure::LocalPolicy {
+                    local_state: inner.docs.local_state(names, provider, &inner.us).await,
+                },
+            });
+        }
+        if error.downcast_ref::<super::NoConnection>().is_some() {
+            return Err(SyncDocFailure::NotConnected);
+        }
+        Err(SyncDocFailure::Failed(error))
     }
 
     /// The `SyncBackend` of the driver that pulls from `peer`.

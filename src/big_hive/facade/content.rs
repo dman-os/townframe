@@ -89,6 +89,7 @@ use crate::sync::Entitlement;
 use crate::sync::HiveSync;
 use crate::sync::Reconcile;
 use crate::sync::SubductionPull;
+use crate::sync::SyncDocFailure;
 use crate::translate::DocNames;
 
 /// How fast the content path retries, which a test wants small and a deployment wants backed
@@ -319,6 +320,18 @@ impl<D: SqliteDb> Content<D> {
             drivers: Mutex::default(),
             loops: Mutex::new(JoinSet::new()),
         }
+    }
+
+    /// Pull the tree of `names` from `provider` on a caller's behalf, registering the document
+    /// first ([`HiveSync::sync_doc`]).
+    pub(super) async fn sync_doc(
+        &self,
+        provider: PeerId,
+        names: &DocNames,
+    ) -> Result<(), SyncDocFailure> {
+        self.sync
+            .sync_doc(&PeerKey::new(provider.as_bytes()), names)
+            .await
     }
 
     /// A connection to `peer` is up, with `rpc` to its part store: pull our part from it.
