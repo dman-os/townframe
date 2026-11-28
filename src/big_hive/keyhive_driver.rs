@@ -842,9 +842,18 @@ where
         loop {
             let mut evictions = Vec::new();
             let (issued, trapped) = self.flush(&mut evictions);
-            for doc in evictions {
-                self.hive.evict(doc).await;
-            }
+            // An eviction waits for keyhive's loading lock, which a hydration of the pool holds
+            // across its store reads: the pool is driven meanwhile (law 9 of the skeleton). The
+            // calls of this batch join it after, so their hydrations still follow the evictions;
+            // the outcomes that came meanwhile are fed after the flush that follows.
+            let hive = &self.hive;
+            let ((), ended) = calls
+                .drive(async {
+                    for doc in evictions {
+                        hive.evict(doc).await;
+                    }
+                })
+                .await;
             calls.extend(issued);
             if let Some(during) = trapped {
                 // nothing of what was in flight is reported: the hive is torn down, and dropping
@@ -855,6 +864,14 @@ where
                     during,
                     cause: self.cause.take(),
                 };
+            }
+            if !ended.is_empty() {
+                // the flush above already issued every cancel the machine owed, so they are
+                // heard now, and the machine's next flush comes before the loop waits
+                for done in ended {
+                    self.feed(done);
+                }
+                continue;
             }
             let now = (self.clock)();
             let due = self.machine.next_due();

@@ -210,6 +210,53 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
     assert_eq!(world.hive.shared_calls.load(Ordering::SeqCst), 0);
 }
 
+/// Law 9 of the driver skeleton (`big_automata::kit::calls`), for this loop: an inline await of
+/// the loop never starves a pooled call that holds the lock it needs. Evicting a document waits
+/// for keyhive's loading lock, which a pooled hydration of another document holds across its
+/// store reads. The loop ran that wait inline, so an eviction asked while a hydration was in
+/// flight waited for a call nobody polled. Missed because no test asked for an eviction beside
+/// a hydration of another document: they evicted the document they had just used.
+#[tokio::test]
+async fn law_9_an_eviction_does_not_starve_a_hydration_that_holds_the_loading_lock() {
+    use keyhive_core::principal::document::id::DocumentId;
+    use keyhive_crypto::identifier::Identifier;
+
+    const OTHER: crate::coordinator::DocId = DOC + 1;
+    let world = World::on(fresh_db().await).await;
+    let Scene { doc, events, .. } = world.founded().await;
+    let other = peer().await;
+    let sealed = || {
+        vec![Sealed {
+            kind: Kind::Commit,
+            head: CommitId::new([0; 32]),
+            parents: Default::default(),
+            blob: vec![0; 4],
+        }]
+    };
+    let (_, exit) = driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, doc).await;
+        handle
+            .name_doc(OTHER, DocumentId::from(Identifier::from(other.id())))
+            .await;
+        handle.ingest(SOURCE, &events).await.unwrap();
+        // the first document is loaded: an eviction of it is a command of the machine
+        assert_eq!(handle.decrypt(DOC, sealed()).await, Err(Refused));
+        // an eviction asked while another document's hydration is in flight
+        let (decrypted, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            futures::join!(handle.decrypt(OTHER, sealed()), async {
+                handle.evict(DOC);
+            })
+        })
+        .await
+        .expect("an eviction waited for a hydration that nobody polled");
+        assert_eq!(decrypted, Err(Refused));
+        // the loop is alive: it answers
+        assert_eq!(handle.decrypt(DOC, sealed()).await, Err(Refused));
+    })
+    .await;
+    assert!(matches!(exit, crate::keyhive_driver::Exit::Closed));
+}
+
 #[tokio::test]
 async fn a_prekey_shortfall_is_refilled_in_a_locked_operation() {
     let mut world = World::on(fresh_db().await).await;
