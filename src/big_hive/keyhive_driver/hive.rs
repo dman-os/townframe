@@ -138,6 +138,61 @@ pub(crate) fn fault(error: impl Into<Box<dyn Error + Send + Sync>>) -> Fail {
 
 /// A signature that cannot be made is keyhive saying no; any other failure of a served read is the
 /// store's.
+/// Instrumentation: what a decryption left closed, and whether the CGKA operation each closed
+/// item's group secret came from is in this instance's graph of the document (`origin_known`:
+/// false means the operation never reached us, a keyhive pull gap; true with the item still closed
+/// means the operation is here and the secret cannot be derived, GAP4's shape).
+async fn report_closed<D, S, R>(
+    inst: &Inst<D, S, R>,
+    doc: DocumentId,
+    items: &[Arc<EncryptedContent<Vec<u8>, Ref>>],
+    plains: &[Option<Vec<u8>>],
+    (closed_after_cgka, start): (usize, usize),
+    listed: &BTreeMap<Ref, SymmetricKey>,
+) where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    let still: Vec<&Arc<EncryptedContent<Vec<u8>, Ref>>> = items
+        .iter()
+        .zip(plains)
+        .filter(|(_, plain)| plain.is_none())
+        .map(|(item, _)| item)
+        .collect();
+    if still.is_empty() {
+        return;
+    }
+    let hex_prefix = |bytes: &[u8]| {
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3]
+        )
+    };
+    let known: BTreeSet<[u8; 32]> = inst
+        .keyhive
+        .cgka_ops_for_doc(&doc)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|op| *op.digest().raw.as_bytes())
+        .collect();
+    tracing::info!(
+        ?doc,
+        items = items.len(),
+        closed_after_cgka,
+        start,
+        still_closed = still.len(),
+        closed_refs = ?still.iter().map(|item| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
+        origin_known = ?still
+            .iter()
+            .map(|item| known.contains(item.group_secret_origin_hash.raw.as_bytes()))
+            .collect::<Vec<_>>(),
+        listed_but_absent = ?listed.keys().map(|content_ref| hex_prefix(content_ref)).collect::<Vec<_>>(),
+        "INSTR decrypt left items closed"
+    );
+}
+
 /// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
 /// what each opened item lists as its ancestors to `listed`. Answers the references it opened,
 /// with the key. A key that does not open its item leaves it closed.
@@ -1007,25 +1062,15 @@ where
             // the walk's ancestors that no batch has
             listed.extend(walked.next);
         }
-        let still_closed = plains.iter().filter(|plain| plain.is_none()).count();
-        if still_closed > 0 {
-            let hex_prefix = |content_ref: &Ref| {
-                format!(
-                    "{:02x}{:02x}{:02x}{:02x}",
-                    content_ref[0], content_ref[1], content_ref[2], content_ref[3]
-                )
-            };
-            tracing::info!(
-                ?doc,
-                items = items.len(),
-                closed_after_cgka = closed.len(),
-                start = start.len(),
-                still_closed,
-                closed_refs = ?plains.iter().zip(&items).filter(|(plain, _)| plain.is_none()).map(|(_, item)| hex_prefix(&item.content_ref)).collect::<Vec<_>>(),
-                listed_but_absent = ?listed.keys().map(hex_prefix).collect::<Vec<_>>(),
-                "INSTR decrypt left items closed"
-            );
-        }
+        report_closed(
+            &inst,
+            doc,
+            &items,
+            &plains,
+            (closed.len(), start.len()),
+            &listed,
+        )
+        .await;
         // The keys listed for content this batch does not hold and we have no key for: it may
         // arrive later, when nothing will name it (see the limit this closes, in the driver docs).
         // The store is asked which of them are new, which is one read per listed reference.
