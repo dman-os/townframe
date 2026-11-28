@@ -866,32 +866,63 @@ impl Cipher for FakeCipher {
         self.opened.lock().unwrap().push((doc, sealed.len()));
         let withheld = self.withheld.lock().unwrap().contains(&doc);
         let withheld_commits = self.withheld_commits.lock().unwrap().clone();
-        let mut opened = Vec::with_capacity(sealed.len());
-        for sealed in sealed {
-            // a write's rotation is a CGKA operation this instance holds only once the
-            // preparation is applied; until then keyhive cannot derive the root secret the
-            // content was encrypted under, even once the commit that carries it landed
-            // a blob the cipher did not make is ciphertext keyhive rejects
-            let Some((prepared, body)) = Self::split(&sealed.blob) else {
+        // a blob the cipher did not make is ciphertext keyhive rejects, before anything is opened
+        let mut bodies = Vec::with_capacity(sealed.len());
+        for item in &sealed {
+            let Some((prepared, body)) = Self::split(&item.blob) else {
                 return Err(Refused);
             };
-            let rotation_pending = prepared.is_some_and(|token| {
-                let strict = self.strict.lock().unwrap();
-                strict
-                    .outstanding
-                    .get(&token)
-                    .is_some_and(|held| held.rotates)
-            });
-            if withheld || rotation_pending || withheld_commits.contains(&sealed.head) {
+            bodies.push((prepared, body));
+        }
+        // a write's rotation is a CGKA operation this instance holds only once the preparation
+        // is applied; until then keyhive cannot derive the root secret the content was encrypted
+        // under, even once the commit that carries it landed
+        let mut closed: Vec<bool> = sealed
+            .iter()
+            .zip(&bodies)
+            .map(|(item, (prepared, _))| {
+                let rotation_pending = prepared.is_some_and(|token| {
+                    let strict = self.strict.lock().unwrap();
+                    strict
+                        .outstanding
+                        .get(&token)
+                        .is_some_and(|held| held.rotates)
+                });
+                withheld || rotation_pending || withheld_commits.contains(&item.head)
+            })
+            .collect();
+        // contract 10a: a closed item opens through an item that opens and lists it as a parent,
+        // whatever the order of the batch (a document that has no key opens nothing)
+        while !withheld {
+            let mut opens = Vec::new();
+            for (at, item) in sealed.iter().enumerate() {
+                if closed[at]
+                    && sealed.iter().zip(&closed).any(|(other, other_closed)| {
+                        !other_closed && other.parents.contains(&item.head)
+                    })
+                {
+                    opens.push(at);
+                }
+            }
+            if opens.is_empty() {
+                break;
+            }
+            for at in opens {
+                closed[at] = false;
+            }
+        }
+        let mut opened = Vec::with_capacity(sealed.len());
+        for ((item, (_, body)), closed) in sealed.iter().zip(bodies).zip(closed) {
+            if closed {
                 opened.push(Opened::NoKey);
                 continue;
             }
             let plaintext: Vec<u8> = body.iter().map(|byte| byte ^ MASK).collect();
-            if sealed.kind == Kind::Commit {
+            if item.kind == Kind::Commit {
                 // keyhive keeps the key it opened with under the content reference the blob names,
                 // which is the commit id by the sender's convention; the plaintext may be anything
                 // (a peer can encrypt garbage), so it is not checked
-                self.strict.lock().unwrap().keys.insert((doc, sealed.head));
+                self.strict.lock().unwrap().keys.insert((doc, item.head));
             }
             opened.push(Opened::Plain(plaintext));
         }
