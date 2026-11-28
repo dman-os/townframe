@@ -19,6 +19,7 @@ use sedimentree_core::id::SedimentreeId;
 
 use super::*;
 use crate::document::Work;
+use crate::hub::RoundEnd;
 use crate::hub::driver::Catalog;
 use crate::hub::driver::Config;
 use crate::hub::driver::HubHandle;
@@ -97,16 +98,25 @@ impl Network<Peer, Principal> for FakeNetwork {
     }
 }
 
-/// Rounds that reconcile at once, having covered no admissions, and count themselves.
+/// Rounds that reconcile at once, having covered no admissions, and count themselves: or, while
+/// a test holds the gate shut, when it opens it.
 #[derive(Default)]
 struct FakeRounds {
     started: AtomicUsize,
+    /// While `Some`, a round waits for the gate to open (`true`).
+    gate: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
 impl Rounds<Peer, Principal> for FakeRounds {
-    async fn round(&self, _: Peer, _: Principal) -> crate::document::Outcome<u64> {
+    async fn round(&self, _: Peer, _: Principal) -> Result<u64, crate::hub::RoundFailure> {
         self.started.fetch_add(1, Ordering::SeqCst);
-        crate::document::Outcome::Done(0)
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(mut gate) = gate {
+            gate.wait_for(|open| *open)
+                .await
+                .expect("the test holds the gate");
+        }
+        Ok(0)
     }
 }
 
@@ -800,15 +810,20 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
         let world = HubWorld::real(Config::default(), &[0]).await;
         world.enroll(0).await;
 
-        assert!(
-            !world.hub.reconcile(1, 7).await,
+        assert_eq!(
+            world.hub.reconcile(1, 7).await,
+            RoundEnd::NotConnected,
             "a peer that is not connected is refused"
         );
         world.hub.peering(Peering::Connected {
             peer: 1,
             default_principal: 7,
         });
-        assert!(world.hub.reconcile(1, 7).await, "the round reconciled");
+        assert_eq!(
+            world.hub.reconcile(1, 7).await,
+            RoundEnd::Reconciled,
+            "the round reconciled"
+        );
 
         let lease = world.hub.lease(0).await.unwrap();
         world.hub.peering(Peering::Standing {
@@ -831,6 +846,59 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
     });
 }
 
+/// Hub law 9b through the driver, and the old `KeyhiveSyncWaiterGuard`: a caller that drops its
+/// `reconcile` while a round runs is forgotten, so the follow-up round that its queued want asked
+/// for does not run. (Missed before: a dropped `reconcile` left its waiter in the Hub, and a round
+/// started for nobody.)
+#[test]
+fn a_reconcile_that_is_dropped_while_a_round_runs_starts_no_follow_up_round() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        let (open, gate) = tokio::sync::watch::channel(false);
+        *world.rounds.gate.lock().unwrap() = Some(gate);
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+        });
+        // the first caller's round is out, held at the gate
+        let first_end = {
+            let first = world.hub.reconcile(1, 7);
+            let mut first = std::pin::pin!(first);
+            assert!(futures::poll!(first.as_mut()).is_pending());
+            world
+                .until(async || world.rounds.started.load(Ordering::SeqCst) == 1)
+                .await;
+            // a second caller queues for the next round, and gives up
+            {
+                let second = world.hub.reconcile(1, 7);
+                let mut second = std::pin::pin!(second);
+                assert!(futures::poll!(second.as_mut()).is_pending());
+            }
+            // (the loop takes inputs in order: once it answers this, it has taken the second
+            // caller's want and its cancel, which is what the round finishing must find)
+            world.hub.availability(0).await;
+            open.send(true).unwrap();
+            first.await
+        };
+        assert_eq!(first_end, RoundEnd::Reconciled);
+
+        // a later caller is served by a round of its own, and the count says the abandoned
+        // waiter started none before it
+        assert_eq!(world.hub.reconcile(1, 7).await, RoundEnd::Reconciled);
+        assert_eq!(
+            world.rounds.started.load(Ordering::SeqCst),
+            2,
+            "one round for the first caller, one for the later one, none for the one that left"
+        );
+
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+        });
+        world.finish().await;
+    });
+}
+
 #[test]
 fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_does_not() {
     local(async {
@@ -843,7 +911,7 @@ fn a_notification_from_a_connected_peer_starts_a_round_and_one_from_a_stranger_d
         });
         // the inputs are taken in order, so the stranger's notification was dropped before this
         // reconcile's round started
-        assert!(world.hub.reconcile(1, 7).await);
+        assert_eq!(world.hub.reconcile(1, 7).await, RoundEnd::Reconciled);
         assert_eq!(
             world.rounds.started.load(Ordering::SeqCst),
             1,

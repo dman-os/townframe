@@ -80,6 +80,7 @@ use subduction_core::peer::session::Session;
 
 use super::directory::NodeDocs;
 use super::net::Node;
+use crate::hub::RoundEnd;
 use crate::hub::driver::HubHandle;
 use crate::keyhive_driver::Handle;
 use crate::sedimentree::SedimentreeStore;
@@ -206,7 +207,7 @@ pub(super) struct HubReconcile(HubHandle<super::Output, PeerId, PeerId>, PeerId)
 impl Reconcile for HubReconcile {
     async fn reconcile(&self, peer: &PeerKey) -> bool {
         let id: [u8; 32] = peer.as_bytes().try_into().expect("a peer key is 32 bytes");
-        self.0.reconcile(PeerId::new(id), self.1).await
+        self.0.reconcile(PeerId::new(id), self.1).await == RoundEnd::Reconciled
     }
 }
 

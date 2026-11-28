@@ -137,7 +137,6 @@ use crate::keyhive_driver::KeyUnavailable;
 
 use super::directory::DocDirectory;
 use super::directory::NodeDocs;
-use crate::document::Outcome;
 use crate::ephemeral;
 use crate::ephemeral::Ephemeral;
 use crate::ephemeral::EphemeralConfig;
@@ -147,6 +146,7 @@ use crate::ephemeral::PublishError;
 use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
 use crate::ephemeral::WallClock;
+use crate::hub::RoundFailure;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Network;
 use crate::hub::driver::Peering;
@@ -466,18 +466,18 @@ pub(super) struct NetRounds {
 
 impl NetRounds {
     /// A keyhive round with `peer`, over the node this runs for.
-    pub(super) async fn round(&self, peer: PeerId) -> Outcome<u64> {
+    pub(super) async fn round(&self, peer: PeerId) -> Result<u64, RoundFailure> {
         let id = Identifier::from_bytes(*peer.as_bytes())
             .expect("a peer that signed a handshake has a valid key");
         match self.access.is_known_agent(id).await {
             Ok(true) => {}
             Ok(false) => {
                 tracing::warn!(%peer, "no keyhive round: we hold no contact card of the peer");
-                return Outcome::Failed;
+                return Err(RoundFailure::NoContactCard);
             }
             Err(error) => {
                 tracing::warn!(%peer, %error, "no keyhive round: keyhive could not be asked");
-                return Outcome::Failed;
+                return Err(RoundFailure::Unavailable);
             }
         }
         let mut pending = self.waits.expect(peer);
@@ -488,11 +488,11 @@ impl NetRounds {
             .await
         {
             tracing::warn!(%peer, %error, "a keyhive round could not be started");
-            return Outcome::Failed;
+            return Err(RoundFailure::NotStarted);
         }
         match pending.settled().await {
-            Round::Answered => Outcome::Done(0),
-            Round::Failed => Outcome::Failed,
+            Round::Answered => Ok(0),
+            Round::Failed => Err(RoundFailure::PeerFailed),
             Round::Waiting => unreachable!("settled waits for an outcome"),
         }
     }
@@ -626,10 +626,11 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 pub(super) struct SlotRounds<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 
 impl<D: SqliteDb> Rounds<PeerId, PeerId> for SlotRounds<D> {
-    async fn round(&self, peer: PeerId, principal: PeerId) -> Outcome<u64> {
+    async fn round(&self, peer: PeerId, principal: PeerId) -> Result<u64, RoundFailure> {
         match self.0.rounds(principal) {
             Some(rounds) => rounds.round(peer).await,
-            None => Outcome::Failed,
+            // the node ended between the Hub's start of the round and now
+            None => Err(RoundFailure::NotStarted),
         }
     }
 }

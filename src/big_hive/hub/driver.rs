@@ -26,7 +26,7 @@
 //! | `Close`, `AddRoute`, `RemoveRoute` | [`Network`] |
 //! | `StartRound` | a call on [`Rounds`]; its outcome is `Hub::round_done` |
 //! | `CancelRound` | drop the call's future; it still reports `Cancelled` |
-//! | `RoundResolved` | answer the caller of [`HubHandle::reconcile`] |
+//! | `RoundResolved` | answer the caller of [`HubHandle::reconcile`] with how its wait ended ([`RoundEnd`]); a caller that dropped its future is forgotten ([`Hub::keyhive_cancelled`], law 9b) |
 //! | `Drained` | answer the callers of [`HubHandle::drain`] |
 //!
 //! `StartDocument` and `SaveCursor` are the two commands executed *inline* (the loop awaits
@@ -106,6 +106,8 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use big_automata::kit::Clock;
 use big_automata::kit::calls::Aborts;
@@ -130,6 +132,9 @@ use super::Draining;
 use super::EpochMove;
 use super::FeedRow;
 use super::Hub;
+use super::RoundEnd;
+use super::RoundFailure;
+use super::RoundResult;
 use super::ToDoc;
 use super::Waiter;
 use crate::backend::Backend;
@@ -140,7 +145,6 @@ use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
 use crate::document::CallId;
-use crate::document::Outcome;
 use crate::document::Rejected;
 use crate::document::Start;
 use crate::document::Work;
@@ -182,7 +186,7 @@ pub trait Network<P, L> {
 /// Keyhive sync rounds with a peer over the connection as one of our principals. A round ends with the admission sequence number it covered
 /// (see [`Hub::round_done`]), or failed.
 pub trait Rounds<P, L> {
-    fn round(&self, peer: P, principal: L) -> impl Future<Output = Outcome<u64>>;
+    fn round(&self, peer: P, principal: L) -> impl Future<Output = Result<u64, RoundFailure>>;
 }
 
 /// How the embedder runs a loop: `tokio::spawn` natively (`Spawn<Sendable>`, which needs the loop
@@ -320,8 +324,13 @@ enum Input<O, P, L> {
     Reconcile {
         peer: P,
         principal: L,
-        reply: oneshot::Sender<bool>,
+        /// Named by the handle, so the caller can cancel it (`CancelReconcile`) without the
+        /// loop's answer.
+        waiter: Waiter,
+        reply: oneshot::Sender<RoundEnd>,
     },
+    /// The caller of a [`HubHandle::reconcile`] gave up.
+    CancelReconcile(Waiter),
     KeyhiveChanged(P, L),
     Drain(oneshot::Sender<()>),
 }
@@ -330,6 +339,8 @@ enum Input<O, P, L> {
 pub struct HubHandle<O, P, L> {
     inputs: async_channel::Sender<Input<O, P, L>>,
     plans: CoordinatorHandle<O>,
+    /// The source of the waiter ids of [`reconcile`](Self::reconcile), shared by every clone.
+    waiters: Arc<AtomicU64>,
     /// Test-only routing: a plan of one document goes through the Write coordinator too, which
     /// is how the equivalence suite (`e2e::write_equiv`) runs the two implementations of the
     /// write protocol against each other.
@@ -342,6 +353,7 @@ impl<O, P, L> Clone for HubHandle<O, P, L> {
         Self {
             inputs: self.inputs.clone(),
             plans: self.plans.clone(),
+            waiters: Arc::clone(&self.waiters),
             #[cfg(test)]
             through_coordinator: self.through_coordinator,
         }
@@ -372,6 +384,26 @@ impl<O, P, L> Drop for Held<O, P, L> {
         }
         self.inputs
             .try_send(Input::Undemand(self.doc))
+            .expect("the Hub loop outlives its handles");
+    }
+}
+
+/// A caller waiting for a round ([`HubHandle::reconcile`]): dropped before the answer, it tells
+/// the loop to forget the waiter, which is the old `KeyhiveSyncWaiterGuard` (`handle.rs:759`).
+struct Waiting<'a, O, P, L> {
+    inputs: &'a async_channel::Sender<Input<O, P, L>>,
+    waiter: Waiter,
+    answered: bool,
+}
+
+impl<O, P, L> Drop for Waiting<'_, O, P, L> {
+    fn drop(&mut self) {
+        // see `Held`: no second panic while unwinding from the loop's
+        if self.answered || std::thread::panicking() {
+            return;
+        }
+        self.inputs
+            .try_send(Input::CancelReconcile(self.waiter))
             .expect("the Hub loop outlives its handles");
     }
 }
@@ -486,7 +518,6 @@ impl<O, P, L> HubHandle<O, P, L> {
             aborts: Aborts::default(),
             serving: Vec::new(),
             reconciling: BTreeMap::new(),
-            next_waiter: 0,
             drains: Vec::new(),
             draining: false,
             ready: Vec::new(),
@@ -496,6 +527,7 @@ impl<O, P, L> HubHandle<O, P, L> {
             Self {
                 inputs,
                 plans,
+                waiters: Arc::default(),
                 #[cfg(test)]
                 through_coordinator: false,
             },
@@ -626,16 +658,29 @@ impl<O, P, L> HubHandle<O, P, L> {
         self.send(Input::KeyhiveChanged(peer, principal));
     }
 
-    /// Wait until the peer's keyhive state has been reconciled by a round (`true`), or the round
-    /// was refused or failed.
-    pub async fn reconcile(&self, peer: P, principal: L) -> bool {
+    /// Wait until the peer's keyhive state has been reconciled by a round that began after this
+    /// call ([`RoundEnd::Reconciled`]), or say why it was not: the peer is not connected, its
+    /// connection was lost, the round failed ([`RoundFailure`]), or the Hub is draining. There is
+    /// no deadline (a round may run over a slow network): a caller that gives up drops the
+    /// future, which cancels its waiter (Hub law 9b), so a caller that gave up never keeps
+    /// another round going.
+    pub async fn reconcile(&self, peer: P, principal: L) -> RoundEnd {
+        let waiter = self.waiters.fetch_add(1, Ordering::Relaxed) + 1;
         let (reply, answer) = oneshot::channel();
         self.send(Input::Reconcile {
             peer,
             principal,
+            waiter,
             reply,
         });
-        answer.await.expect("the loop answers every reconcile")
+        let mut waiting = Waiting {
+            inputs: &self.inputs,
+            waiter,
+            answered: false,
+        };
+        let end = answer.await.expect("the loop answers every reconcile");
+        waiting.answered = true;
+        end
     }
 
     /// End new work and wait until nothing is in flight: every Document stopped (so every
@@ -711,7 +756,7 @@ enum Done<T: RevSource<Key = SedimentreeId, Value = ()>> {
     },
     Round {
         call: CallId,
-        outcome: Outcome<u64>,
+        outcome: RoundResult,
     },
     Fed {
         feed: Feed<T>,
@@ -745,7 +790,10 @@ async fn run_call<B: Backend, K: Catalog, N: Network<P, L>, R: Rounds<P, L>, P, 
             principal,
         } => Done::Round {
             call,
-            outcome: rounds.round(peer, principal).await,
+            outcome: match rounds.round(peer, principal).await {
+                Ok(admitted) => RoundResult::Done(admitted),
+                Err(why) => RoundResult::Failed(why),
+            },
         },
         Call::Feed { mut feed, scan } => {
             match scan {
@@ -864,8 +912,7 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     aborts: Aborts<CallId>,
     /// Demands waiting for a serving machine.
     serving: Vec<(DocId, Demanded<O>)>,
-    reconciling: BTreeMap<Waiter, oneshot::Sender<bool>>,
-    next_waiter: Waiter,
+    reconciling: BTreeMap<Waiter, oneshot::Sender<RoundEnd>>,
     drains: Vec<oneshot::Sender<()>>,
     /// A drain was asked: the feed takes no further step.
     draining: bool,
@@ -1014,12 +1061,16 @@ where
             Input::Reconcile {
                 peer,
                 principal,
+                waiter,
                 reply,
             } => {
-                self.next_waiter += 1;
-                self.reconciling.insert(self.next_waiter, reply);
-                self.hub
-                    .keyhive_wanted(&peer, &principal, Some(self.next_waiter));
+                self.reconciling.insert(waiter, reply);
+                self.hub.keyhive_wanted(&peer, &principal, Some(waiter));
+            }
+            Input::CancelReconcile(waiter) => {
+                // (absent if the answer was already on its way when the caller gave up)
+                self.reconciling.remove(&waiter);
+                self.hub.keyhive_cancelled(waiter);
             }
             Input::KeyhiveChanged(peer, principal) => {
                 self.hub.keyhive_wanted(&peer, &principal, None);
@@ -1191,7 +1242,7 @@ where
                 run,
                 Done::Round {
                     call,
-                    outcome: Outcome::Cancelled,
+                    outcome: RoundResult::Cancelled,
                 },
             )),
             None => Either::Right(run),
@@ -1290,12 +1341,13 @@ where
                     }));
                 }
                 Command::CancelRound { call } => self.aborts.cancel(&call),
-                Command::RoundResolved { waiter, ok } => {
-                    // a caller that stopped waiting needs no answer
+                Command::RoundResolved { waiter, end } => {
+                    // a waiter that gave up is forgotten by the Hub too (law 9b), so a resolved
+                    // one is still waiting here; its caller may be gone and need no answer
                     self.reconciling
                         .remove(&waiter)
                         .expect("a resolved waiter is waiting")
-                        .send(ok)
+                        .send(end)
                         .ok();
                 }
                 Command::Drained => {

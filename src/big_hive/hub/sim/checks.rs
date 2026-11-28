@@ -146,7 +146,7 @@ impl Sim {
             }
         }
         assert!(
-            self.waiters.keys().all(|w| self.resolved.contains(w)),
+            self.waiters.keys().all(|w| self.answered(w)),
             "a waiter was never resolved (law 9)"
         );
         if self.draining {

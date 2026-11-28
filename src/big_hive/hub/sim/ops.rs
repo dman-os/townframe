@@ -27,6 +27,8 @@ pub(in super::super) enum Op {
     Lose(usize),
     Refuse(usize, usize),
     Want(u8, bool),
+    /// The caller of one of the waiters that still wait gives up.
+    Cancel(usize),
     RoundDone(usize, bool),
     Admit(u8),
     Advance(usize),
@@ -58,6 +60,7 @@ pub(in super::super) fn op() -> impl Strategy<Value = Op> {
         1 => any::<usize>().prop_map(Op::Lose),
         2 => (doc, any::<usize>()).prop_map(|(d, i)| Op::Refuse(d, i)),
         3 => (0..PEERS, any::<bool>()).prop_map(|(p, w)| Op::Want(p, w)),
+        2 => any::<usize>().prop_map(Op::Cancel),
         3 => (any::<usize>(), prop::bool::weighted(0.8)).prop_map(|(i, ok)| Op::RoundDone(i, ok)),
         2 => (1..4u8).prop_map(Op::Admit),
         4 => (0..5usize).prop_map(Op::Advance),
@@ -138,6 +141,7 @@ impl Sim {
             }
             Op::Disconnect(p) => {
                 if self.connected.remove(&p) {
+                    self.asks.remove(&p);
                     self.hub.peer_disconnected(&p, &0);
                 }
             }
@@ -164,7 +168,29 @@ impl Sim {
                     self.waiters.insert(self.next_waiter, p);
                     self.next_waiter
                 });
+                // the Hub takes the want only for a connected peer, while it is open
+                if self.connected.contains(&p) && !self.draining {
+                    self.asks
+                        .entry(p)
+                        .or_default()
+                        .insert(waiter.map_or(RoundAsk::Notify, RoundAsk::Waiter));
+                }
                 self.hub.keyhive_wanted(&p, &0, waiter);
+            }
+            Op::Cancel(pick) => {
+                let waiting: Vec<Waiter> = self
+                    .waiters
+                    .keys()
+                    .copied()
+                    .filter(|w| !self.resolved.contains(w) && !self.cancelled.contains(w))
+                    .collect();
+                if let Some(&waiter) = waiting.get(pick % waiting.len().max(1)) {
+                    self.cancelled.insert(waiter);
+                    if let Some(asks) = self.asks.get_mut(&self.waiters[&waiter]) {
+                        asks.remove(&RoundAsk::Waiter(waiter));
+                    }
+                    self.hub.keyhive_cancelled(waiter);
+                }
             }
             Op::RoundDone(pick, ok) => self.round_done(pick, ok),
             Op::Admit(n) => {
@@ -181,6 +207,7 @@ impl Sim {
             Op::Restart => self.restart(),
             Op::Drain => {
                 self.draining = true;
+                self.asks.clear();
                 self.hub.drain();
             }
         }
@@ -433,14 +460,19 @@ impl Sim {
         };
         self.round_flights.remove(&call);
         if !live {
-            self.hub.round_done(call, Outcome::Cancelled);
+            self.hub.round_done(call, RoundResult::Cancelled);
         } else if ok {
             self.next_seq += 1;
             let seq = self.admission_head + self.next_seq % 3;
             self.completed_seq.insert(peer, seq);
-            self.hub.round_done(call, Outcome::Done(seq));
+            self.hub.round_done(call, RoundResult::Done(seq));
         } else {
-            self.hub.round_done(call, Outcome::Failed);
+            // a failed round does not start again on a notification alone: the Hub drops it
+            if let Some(asks) = self.asks.get_mut(&peer) {
+                asks.remove(&RoundAsk::Notify);
+            }
+            self.hub
+                .round_done(call, RoundResult::Failed(RoundFailure::PeerFailed));
         }
     }
 
@@ -517,6 +549,11 @@ impl Sim {
             && self.plans.is_empty()
             && self.round_flights.is_empty()
             && self.dial_flights.is_empty()
-            && self.waiters.keys().all(|w| self.resolved.contains(w))
+            && self.waiters.keys().all(|w| self.answered(w))
+    }
+
+    /// A waiter is answered once it was resolved, or its caller gave up.
+    pub(super) fn answered(&self, waiter: &Waiter) -> bool {
+        self.resolved.contains(waiter) || self.cancelled.contains(waiter)
     }
 }

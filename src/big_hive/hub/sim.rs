@@ -80,6 +80,13 @@ pub(super) use ops::Op;
 type Out = u64;
 type Session = (u8, u8);
 
+/// What asks for a round of a peer (see [`Sim::asks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RoundAsk {
+    Waiter(Waiter),
+    Notify,
+}
+
 /// What the simulated embedder claims in every base actor (law 12).
 pub(super) const ACTOR_CLAIM: [u8; 3] = [0xca, 0xb1, 0x7e];
 pub(super) const DOCS: usize = 3;
@@ -190,6 +197,12 @@ pub(super) struct Sim {
     next_waiter: Waiter,
     waiters: BTreeMap<Waiter, u8>,
     resolved: BTreeSet<Waiter>,
+    /// Waiters whose caller gave up ([`Op::Cancel`]): the Hub must never resolve one afterwards.
+    cancelled: BTreeSet<Waiter>,
+    /// What asks for a round of each peer since a round of it last started, as the oracle sees
+    /// it: the waiters that still wait, and notifications. A round starts only for one of them
+    /// (law 9b), and a start takes them all.
+    asks: BTreeMap<u8, BTreeSet<RoundAsk>>,
     completed_seq: BTreeMap<u8, u64>,
     admission_head: u64,
     next_seq: u64,
@@ -242,6 +255,8 @@ impl Sim {
             next_waiter: 0,
             waiters: BTreeMap::new(),
             resolved: BTreeSet::new(),
+            cancelled: BTreeSet::new(),
+            asks: BTreeMap::new(),
             completed_seq: BTreeMap::new(),
             admission_head: 0,
             next_seq: 0,
@@ -365,6 +380,12 @@ impl Sim {
                         .any(|(p, live)| *p == peer && *live),
                     "two rounds for one peer"
                 );
+                // law 9b: a round starts for a waiter that still waits, or for a notification
+                let asked = self.asks.remove(&peer).unwrap_or_default();
+                assert!(
+                    !asked.is_empty(),
+                    "a round of peer {peer} started that nobody holds (law 9b)"
+                );
                 self.round_flights.insert(call, (peer, true));
             }
             Command::CancelRound { call } => {
@@ -374,14 +395,33 @@ impl Sim {
                     .expect("a round in flight");
                 flight.1 = false;
             }
-            Command::RoundResolved { waiter, ok } => {
+            Command::RoundResolved { waiter, end } => {
                 assert!(self.waiters.contains_key(&waiter), "an unknown waiter");
+                assert!(
+                    !self.cancelled.contains(&waiter),
+                    "waiter {waiter} was resolved after its caller gave up (law 9b)"
+                );
                 assert!(
                     self.resolved.insert(waiter),
                     "waiter {waiter} resolved twice"
                 );
-                if ok {
-                    let peer = self.waiters[&waiter];
+                let peer = self.waiters[&waiter];
+                match end {
+                    RoundEnd::NotConnected => assert!(
+                        !self.connected.contains(&peer),
+                        "waiter {waiter} was told its connected peer is not connected"
+                    ),
+                    RoundEnd::PeerLost => assert!(
+                        !self.connected.contains(&peer),
+                        "waiter {waiter} was told its peer's connection was lost, and it is up"
+                    ),
+                    RoundEnd::Draining => assert!(
+                        self.draining,
+                        "waiter {waiter} was told the Hub is draining, and it is not"
+                    ),
+                    RoundEnd::Failed(_) | RoundEnd::Reconciled => {}
+                }
+                if end == RoundEnd::Reconciled {
                     let seq = self.completed_seq.get(&peer).copied().unwrap_or(0);
                     assert!(
                         seq <= self.admission_head,
@@ -842,6 +882,7 @@ impl Sim {
         self.refused.clear();
         self.told_standing.clear();
         self.round_flights.clear();
+        self.asks.clear();
         self.waiters
             .keys()
             .copied()

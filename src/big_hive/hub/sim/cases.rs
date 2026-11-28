@@ -107,6 +107,14 @@ planted! {
     planted_cursor_past_unsettled_work_is_caught: CursorAhead,
     planted_ignored_window_is_caught: WindowIgnored,
     planted_lost_waiters_are_caught: LoseWaiters,
+    // a waiter queued for the next round gives up, and the round that follows starts for it
+    planted_a_cancelled_waiter_that_cascades_is_caught: CascadeCancelled = vec![
+        Op::Connect(0),
+        Op::Want(0, true),
+        Op::Want(0, true),
+        Op::Cancel(1),
+        Op::RoundDone(0, true),
+    ],
     // a round in flight when the Hub is told to drain
     planted_early_drain_is_caught: DrainEarly = vec![
         Op::Connect(0),
