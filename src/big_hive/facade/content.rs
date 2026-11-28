@@ -264,6 +264,12 @@ impl<D: SqliteDb> Documents for Naming<D> {
                 .insert(doc);
         }
     }
+
+    type Lent = super::directory::Asking;
+
+    fn lend(&self, names: &DocNames) -> Self::Lent {
+        self.docs.lend(names)
+    }
 }
 
 type SyncOf<D> = HiveSync<Puller<D>, Naming<D>, HubReconcile>;
