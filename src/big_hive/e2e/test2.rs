@@ -8,6 +8,8 @@
 mod access_matrix;
 mod capability;
 mod cgka;
+mod conn_lifecycle;
+mod convergence;
 mod encryption;
 mod keyhive_rpc;
 mod notifications;
