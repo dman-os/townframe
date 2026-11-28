@@ -19,6 +19,7 @@
 //! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
+mod authors;
 mod content;
 mod ephemeral;
 mod fragments;
@@ -114,7 +115,7 @@ pub(crate) type TestHive =
     SqliteBackend<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
 
 /// The seed of the node's signer, so a test can name its verifying key.
-const SIGNER_SEED: [u8; 32] = [42; 32];
+pub(crate) const SIGNER_SEED: [u8; 32] = [42; 32];
 
 /// Run `future` on a single-threaded runtime, with the local task set the loops spawn onto.
 pub(crate) fn local<T>(future: impl Future<Output = T>) -> T {

@@ -269,6 +269,15 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                 }
                 absorb(&mut keyhive, rows);
             }
+            // The heads the document has applied are the content heads keyhive records in a
+            // revocation's watermark (see `keyhive_driver`'s revocation): they are written with
+            // the frontier that publishes them, in the same transaction, and a change's hash is
+            // its content reference.
+            if let Some(row) = &write.frontier {
+                keyhive
+                    .content_heads
+                    .push((names.keyhive, row.heads.iter().map(|head| head.0).collect()));
+            }
             let frontier = write.frontier.map(|row| FrontierWrite {
                 obj: names.frontier,
                 like: names.object,
@@ -494,6 +503,8 @@ pub(crate) fn materialize(
             rev,
             frontier_rev,
             blocked,
+            // the backend left items out before they were opened: the driver says so
+            withheld: false,
         },
         delivered,
         skipped,
