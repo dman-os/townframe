@@ -256,6 +256,32 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             }
         }
     }
+    // the access feed is local too: the owner holds the document's entry (a feed the grants wrote),
+    // and no node tells any asker of its part, nor of the object that holds the entry
+    let entry = crate::access_feed::access_key(keyhive_crypto::identifier::Identifier::from_bytes(
+        doc.to_bytes(),
+    )
+    .unwrap());
+    assert!(
+        owner
+            .access_part_store()
+            .obj_states(std::slice::from_ref(&entry))
+            .await
+            .unwrap()
+            .remove(0)
+            .is_some(),
+        "the owner's feed holds the document's entry"
+    );
+    for node in [&owner, &relay] {
+        for asker in [&reader, &relay] {
+            assert!(
+                ask(node, asker, crate::BigHive::<sqlite_rs::Database>::access_part())
+                    .await
+                    .is_empty(),
+                "a peer was told of the access feed"
+            );
+        }
+    }
     owner.shutdown().await;
     relay.shutdown().await;
     reader.shutdown().await;

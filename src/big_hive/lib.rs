@@ -17,6 +17,7 @@
 //! than the revisions `big_repo` is pinned to; the two coexist in one workspace until `big_repo`
 //! is retired.
 
+pub mod access_feed;
 pub mod backend;
 pub mod cipher;
 pub mod coordinator;
