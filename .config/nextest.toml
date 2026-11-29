@@ -20,6 +20,16 @@ filter = 'package(big_node) and test(/blob_discovery::/)'
 test-group = 'big-node-blob-discovery'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# The big_hive stress canaries each run several hives with many writers. Alone the offline-transfer
+# run takes about 70 s; beside the rest of a full parallel suite it took over 240 s and hit its kill.
+# Run them one at a time so the canary measures the hive, not the machine's load.
+[test-groups.big-hive-stress]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(big_hive) and test(/e2e::test2::stress::/)'
+test-group = 'big-hive-stress'
+
 # The ignored heavy stress run (6 nodes, 3000 objects, 60 rounds) does one seed per run. Measured
 # on mothership-alpha in a debug build, with other agent lanes loading the machine: a seed
 # takes 27-30 minutes (1653 s passing, 1580-1764 s when it failed late), almost all of it in
