@@ -19,9 +19,12 @@ use sedimentree_core::id::SedimentreeId;
 
 use super::*;
 use crate::document::Work;
+use crate::hub::Availability;
 use crate::hub::Draining;
+use crate::hub::Name;
 use crate::hub::RoundEnd;
 use crate::hub::Settled;
+use crate::hub::Subject;
 use crate::hub::driver::Catalog;
 use crate::hub::driver::Config;
 use crate::hub::driver::HubHandle;
@@ -46,6 +49,8 @@ pub(crate) struct TestCatalog {
     unreadable: Mutex<BTreeSet<DocId>>,
     /// The documents the node holds less than `Edit` over (a test takes the standing away).
     pub(crate) unwritable: Mutex<BTreeSet<DocId>>,
+    /// The (individual, principal) pairs the node holds standing over, for a group's availability.
+    standing: Mutex<BTreeSet<(Name, Name)>>,
     asked: Mutex<Vec<Vec<DocId>>>,
 }
 
@@ -78,11 +83,27 @@ impl Catalog for TestCatalog {
         let unwritable = self.unwritable.lock().unwrap();
         docs.iter().map(|doc| !unwritable.contains(doc)).collect()
     }
+
+    async fn standing_over(&self, asks: &[(Name, Name)]) -> Vec<bool> {
+        let standing = self.standing.lock().unwrap();
+        asks.iter().map(|ask| standing.contains(ask)).collect()
+    }
 }
 
-/// Sessions that always open, and the routes the Hub installed.
+/// Sessions that always open, the routes the Hub installed, and the (subject, session) pairs a
+/// test says are caught up.
 struct FakeNetwork {
-    routes: watch::Sender<BTreeSet<(DocId, Peer, Principal)>>,
+    routes: watch::Sender<BTreeSet<(Subject, Peer, Principal)>>,
+    synced: Mutex<BTreeSet<(Subject, Peer, Principal)>>,
+}
+
+impl FakeNetwork {
+    fn new(routes: watch::Sender<BTreeSet<(Subject, Peer, Principal)>>) -> Self {
+        Self {
+            routes,
+            synced: Mutex::default(),
+        }
+    }
 }
 
 impl Network<Peer, Principal> for FakeNetwork {
@@ -92,22 +113,29 @@ impl Network<Peer, Principal> for FakeNetwork {
 
     fn close(&self, _: Peer, _: Principal) {}
 
-    fn add_route(&self, doc: DocId, peer: Peer, principal: Principal) {
+    fn add_route(&self, subject: Subject, peer: Peer, principal: Principal) {
         self.routes.send_modify(|routes| {
             assert!(
-                routes.insert((doc, peer, principal)),
+                routes.insert((subject, peer, principal)),
                 "a route is added once"
             );
         });
     }
 
-    fn remove_route(&self, doc: DocId, peer: Peer, principal: Principal) {
+    fn remove_route(&self, subject: Subject, peer: Peer, principal: Principal) {
         self.routes.send_modify(|routes| {
             assert!(
-                routes.remove(&(doc, peer, principal)),
+                routes.remove(&(subject, peer, principal)),
                 "only a route that exists is removed"
             );
         });
+    }
+
+    fn synced(&self, subject: &Subject, peer: &Peer, principal: &Principal) -> bool {
+        self.synced
+            .lock()
+            .unwrap()
+            .contains(&(*subject, *peer, *principal))
     }
 }
 
@@ -274,8 +302,9 @@ pub(crate) struct HubWorld<C = Watched<FakeCipher>, K = TestCatalog> {
     pub(crate) backend: Arc<Faulty>,
     pub(super) cipher: Arc<C>,
     pub(super) catalog: Arc<K>,
+    network: Arc<FakeNetwork>,
     rounds: Arc<FakeRounds>,
-    routes: watch::Receiver<BTreeSet<(DocId, Peer, Principal)>>,
+    routes: watch::Receiver<BTreeSet<(Subject, Peer, Principal)>>,
     documents: LocalSpawn,
     pub(crate) hub: HubHandle<Out, Peer, Principal>,
     config: Config,
@@ -397,6 +426,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
     ) -> Self {
         let (backend, faults) = Faulty::over(&db, &rig, directory);
         let (routes_tx, routes) = watch::channel(BTreeSet::new());
+        let network = Arc::new(FakeNetwork::new(routes_tx));
         let rounds = Arc::new(FakeRounds::default());
         let documents = LocalSpawn::default();
         let registry = Arc::new(Registry::default());
@@ -415,7 +445,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
             local_backend,
             Arc::clone(&cipher),
             Arc::clone(&catalog),
-            Arc::new(FakeNetwork { routes: routes_tx }),
+            Arc::clone(&network),
             Arc::clone(&rounds),
             documents.clone(),
             DocumentHandle::start,
@@ -429,6 +459,7 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
             backend,
             cipher,
             catalog,
+            network,
             rounds,
             routes,
             documents,
@@ -798,7 +829,10 @@ fn drain_stops_every_document_and_answers_once_nothing_is_in_flight() {
             world.hub.open(0).await.is_err(),
             "no new demand once drained"
         );
-        assert!(world.hub.lease(0).await.is_err(), "and no new interest");
+        assert!(
+            world.hub.lease(Subject::Doc(0)).await.is_err(),
+            "and no new interest"
+        );
         // a second drain is answered at once
         world.hub.drain().await;
         world.finish().await;
@@ -855,18 +889,156 @@ fn rounds_resolve_their_waiters_and_interest_routes_over_a_dialed_session() {
             "the round reconciled"
         );
 
-        let lease = world.hub.lease(0).await.unwrap();
+        let lease = world.hub.lease(Subject::Doc(0)).await.unwrap();
         world.hub.peering(Peering::Standing {
-            doc: 0,
+            subject: Subject::Doc(0),
             eligible: BTreeMap::from([((1, 7), Tier::Default)]),
         });
         world
             .routes
             .clone()
-            .wait_for(|routes| routes.contains(&(0, 1, 7)))
+            .wait_for(|routes| routes.contains(&(Subject::Doc(0), 1, 7)))
             .await
             .unwrap();
 
+        drop(lease);
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+            connection: 1,
+        });
+        world.finish().await;
+    });
+}
+
+/// A part is a subject like a document: leased, routed on the sessions it is eligible on, and
+/// read as `Missing` with no route, `Pending` while a routed session is not at the peer's head,
+/// `Ready` when every one is. A group is a part that waits for the individual to stand in it
+/// first. Releasing the last lease takes the routes away after the grace. The waits wake on
+/// [`HubHandle::moves`], which the network's sync facts move ([`Peering::NetworkMoved`]).
+#[test]
+fn a_part_and_a_group_are_leased_routed_and_read_like_a_document() {
+    local(async {
+        let mut config = Config::default();
+        config.hub.interest_grace = Duration::from_millis(1);
+        let world = HubWorld::new(config).await;
+        let (by, part, group) = ([7u8; 32], [9u8; 32], [8u8; 32]);
+        let part_subject = Subject::Part { by, part };
+        let group_subject = Subject::Group { by, group };
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+            connection: 1,
+        });
+        assert_eq!(
+            world.hub.availability(part_subject).await,
+            Availability::Missing,
+            "nothing is wanted yet"
+        );
+
+        let part_lease = world.hub.lease(part_subject).await.unwrap();
+        let group_lease = world.hub.lease(group_subject).await.unwrap();
+        for subject in [part_subject, group_subject] {
+            world.hub.peering(Peering::Standing {
+                subject,
+                eligible: BTreeMap::from([((1, 7), Tier::Default)]),
+            });
+        }
+        let mut routes = world.routes.clone();
+        routes
+            .wait_for(|routes| {
+                routes.contains(&(part_subject, 1, 7)) && routes.contains(&(group_subject, 1, 7))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            world.hub.availability(part_subject).await,
+            Availability::Pending,
+            "routed, and the session is not at the peer's head"
+        );
+        assert_eq!(
+            world.hub.availability(group_subject).await,
+            Availability::Missing,
+            "the individual does not stand in the group yet"
+        );
+
+        // the part's session reaches the peer's head, and the network says so
+        let mut moves = world.hub.moves();
+        moves.borrow_and_update();
+        world
+            .network
+            .synced
+            .lock()
+            .unwrap()
+            .insert((part_subject, 1, 7));
+        world.hub.peering(Peering::NetworkMoved);
+        moves.changed().await.unwrap();
+        assert_eq!(
+            world.hub.availability(part_subject).await,
+            Availability::Ready
+        );
+
+        // the group is ready once the individual stands in it and its own part is caught up
+        world.catalog.standing.lock().unwrap().insert((by, group));
+        world
+            .network
+            .synced
+            .lock()
+            .unwrap()
+            .insert((group_subject, 1, 7));
+        assert_eq!(
+            world.hub.availability(group_subject).await,
+            Availability::Ready
+        );
+
+        drop(part_lease);
+        drop(group_lease);
+        routes.wait_for(|routes| routes.is_empty()).await.unwrap();
+        assert_eq!(
+            world.hub.availability(part_subject).await,
+            Availability::Missing,
+            "nobody wants it any more"
+        );
+        world.hub.peering(Peering::Disconnected {
+            peer: 1,
+            principal: 7,
+            connection: 1,
+        });
+        world.finish().await;
+    });
+}
+
+/// A document the hive holds no view of is leased by its keyhive id: it routes like any subject,
+/// reads `Missing`, and starts no Document, because there is no machine to stand behind it.
+#[test]
+fn an_absent_document_is_leased_without_a_machine() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        let subject = Subject::Absent {
+            by: [7u8; 32],
+            doc: [5u8; 32],
+        };
+        world.hub.peering(Peering::Connected {
+            peer: 1,
+            default_principal: 7,
+            connection: 1,
+        });
+        let lease = world.hub.lease(subject).await.unwrap();
+        world.hub.peering(Peering::Standing {
+            subject,
+            eligible: BTreeMap::from([((1, 7), Tier::Default)]),
+        });
+        world
+            .routes
+            .clone()
+            .wait_for(|routes| routes.contains(&(subject, 1, 7)))
+            .await
+            .unwrap();
+        assert_eq!(world.hub.availability(subject).await, Availability::Missing);
+        assert!(
+            world.documents.loops.lock().unwrap().is_empty(),
+            "no Document was started for a document nobody holds"
+        );
         drop(lease);
         world.hub.peering(Peering::Disconnected {
             peer: 1,
@@ -965,7 +1137,7 @@ fn a_reconcile_that_is_dropped_while_a_round_runs_starts_no_follow_up_round() {
             }
             // (the loop takes inputs in order: once it answers this, it has taken the second
             // caller's want and its cancel, which is what the round finishing must find)
-            world.hub.availability(0).await;
+            world.hub.availability(Subject::Doc(0)).await;
             open.send(true).unwrap();
             first.await
         };
@@ -1093,6 +1265,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
     let cipher = Arc::new(Watched::new(FakeCipher::new(Arc::clone(&rig))));
     let (backend, mut faults) = Faulty::over(&db, &rig, TestDirectory::default());
     let (routes, _) = watch::channel(BTreeSet::new());
+    let routes = FakeNetwork::new(routes);
     let documents = TokioSpawn::default();
     let registry = Arc::new(Registry::default());
     let (plans, plans_loop) = CoordinatorHandle::start(
@@ -1108,7 +1281,7 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
         Arc::clone(&backend),
         Arc::clone(&cipher),
         Arc::new(TestCatalog::default()),
-        Arc::new(FakeNetwork { routes }),
+        Arc::new(routes),
         Arc::new(FakeRounds::default()),
         documents.clone(),
         DocumentHandle::start,

@@ -158,6 +158,7 @@ use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
 use crate::ephemeral::WallClock;
 use crate::hub::RoundFailure;
+use crate::hub::Subject;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Network;
 use crate::hub::driver::Peering;
@@ -670,6 +671,16 @@ pub(super) enum Event {
     Reevaluate(Vec<DocId>),
     /// Events were committed that the peer of the session may be interested in.
     Notified(SessionId),
+    /// The subjects the node's individual holds interest in changed, or who may serve them may
+    /// have: the Hub is told again (see [`Peers::standing_subjects`]).
+    Subjects,
+    /// Ask `peer` for `part`, besides our own, or stop asking: the Hub routed an interest in a
+    /// part to the session, or took the route away.
+    Route {
+        peer: PeerId,
+        part: PartKey,
+        wanted: bool,
+    },
 }
 
 impl<D: SqliteDb> Slot<D> {
@@ -709,6 +720,23 @@ impl<D: SqliteDb> Slot<D> {
             active
                 .events
                 .try_send(event.clone())
+                .expect("the node's pump holds the receiver while the slot is filled");
+        }
+    }
+
+    /// Tell the node serving as `principal`, if one runs. A route is the node's own to make: its
+    /// drivers belong to its loop.
+    fn tell_node(&self, principal: PeerId, event: Event) {
+        if let Some(active) = self
+            .nodes
+            .lock()
+            .expect("never held across a panic")
+            .iter()
+            .find(|active| active.principal == principal)
+        {
+            active
+                .events
+                .try_send(event)
                 .expect("the node's pump holds the receiver while the slot is filled");
         }
     }
@@ -764,10 +792,51 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 
     fn close(&self, _: PeerId, _: PeerId) {}
 
-    /// A document's route is the part route a connection starts (see the content module docs).
-    fn add_route(&self, _: DocId, _: PeerId, _: PeerId) {}
+    /// A document's route is the part route a connection starts (see the content module docs),
+    /// and so is a group's: what a group governs reaches us in our own part. Only the part of
+    /// another principal is a route of its own.
+    fn add_route(&self, subject: Subject, peer: PeerId, principal: PeerId) {
+        if let Subject::Part { part, .. } = subject {
+            self.0.tell_node(
+                principal,
+                Event::Route {
+                    peer,
+                    part: PartKey::new(&part),
+                    wanted: true,
+                },
+            );
+        }
+    }
 
-    fn remove_route(&self, _: DocId, _: PeerId, _: PeerId) {}
+    fn remove_route(&self, subject: Subject, peer: PeerId, principal: PeerId) {
+        if let Subject::Part { part, .. } = subject {
+            self.0.tell_node(
+                principal,
+                Event::Route {
+                    peer,
+                    part: PartKey::new(&part),
+                    wanted: false,
+                },
+            );
+        }
+    }
+
+    fn synced(&self, subject: &Subject, peer: &PeerId, principal: &PeerId) -> bool {
+        let Some(content) = self.0.content(*principal) else {
+            return false;
+        };
+        let part = match subject {
+            Subject::Part { part, .. } => PartKey::new(part),
+            Subject::Group { .. } => content.ours().clone(),
+            Subject::Doc(_) | Subject::Absent { .. } => {
+                unreachable!("the Hub asks of a document, whose readiness is its own")
+            }
+        };
+        content
+            .facts()
+            .synced(&big_automata::PeerKey::new(peer.as_bytes()), &part)
+            == Some(true)
+    }
 }
 
 /// The Hub's rounds, run by the node the peer is connected to; a peer of no node is a failed
@@ -777,7 +846,13 @@ pub(super) struct SlotRounds<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 impl<D: SqliteDb> Rounds<PeerId, PeerId> for SlotRounds<D> {
     async fn round(&self, peer: PeerId, principal: PeerId) -> Result<u64, RoundFailure> {
         match self.0.rounds(principal) {
-            Some(rounds) => rounds.round(peer).await,
+            Some(rounds) => {
+                let done = rounds.round(peer).await;
+                // what the round ingested may give a peer standing over a group or a part an
+                // individual wants, which no document's epoch move says
+                self.0.tell_node(principal, Event::Subjects);
+                done
+            }
             // the node ended between the Hub's start of the round and now
             None => Err(RoundFailure::NotStarted),
         }
@@ -805,6 +880,9 @@ pub(super) struct Peers<D: SqliteDb> {
     /// The node's own loop ([`node_pump`]): where a connection's [`Link`] reports its end,
     /// subduction its last connection's, and where connections are made and closed.
     commands: async_channel::Sender<Command>,
+    /// What the individuals of the hive hold interest in: the node tells the Hub who may serve
+    /// each of its own individual's.
+    interests: Arc<super::interest::Interests>,
 }
 
 impl<D: SqliteDb> Clone for Peers<D> {
@@ -824,6 +902,7 @@ impl<D: SqliteDb> Clone for Peers<D> {
             parts: self.parts.clone(),
             ephemeral: self.ephemeral.clone(),
             commands: self.commands.clone(),
+            interests: Arc::clone(&self.interests),
         }
     }
 }
@@ -888,6 +967,7 @@ impl<D: SqliteDb> Peers<D> {
         keyhive: Handle,
         me: IndividualId,
         hub: HubHandle<super::Output, PeerId, PeerId>,
+        interests: Arc<super::interest::Interests>,
     ) -> (Self, NetRounds, NodeTasks, async_channel::Receiver<Command>) {
         let us = PeerId::from(signer.verifying_key());
         let policy = KeylinePolicy::new(
@@ -987,6 +1067,7 @@ impl<D: SqliteDb> Peers<D> {
                 parts,
                 ephemeral,
                 commands,
+                interests,
             },
             rounds,
             tasks,
@@ -1057,20 +1138,70 @@ impl<D: SqliteDb> Peers<D> {
         if docs.is_empty() {
             return;
         }
-        let subjects: Vec<Identifier> = docs
+        let asked = docs
             .iter()
-            .map(|doc| self.directory.names(*doc).keyhive.into())
+            .map(|doc| {
+                (
+                    Subject::Doc(*doc),
+                    self.directory.names(*doc).keyhive.into(),
+                )
+            })
             .collect();
+        self.eligible(hub, asked).await;
+    }
+
+    /// Tell the Hub which connected peers may serve each subject the node's individual holds
+    /// interest in that is not a view of a document (those are [`standing`](Self::standing)'s):
+    /// a document the hive does not hold yet, a group, a part. The same floor, the peer's
+    /// standing over the principal the subject names.
+    pub(super) async fn standing_subjects(&self, hub: &HubHandle<super::Output, PeerId, PeerId>) {
+        let me = Identifier::from(self.me).to_bytes();
+        let asked: Vec<(Subject, Identifier)> = self
+            .interests
+            .of(self.me)
+            .into_iter()
+            .filter_map(|subject| {
+                let named = match subject {
+                    Subject::Doc(_) => return None,
+                    Subject::Absent { doc, .. } => doc,
+                    Subject::Group { group, .. } => group,
+                    Subject::Part { part, .. } => part,
+                };
+                debug_assert!(matches!(
+                    subject,
+                    Subject::Absent { by, .. } | Subject::Group { by, .. } | Subject::Part { by, .. }
+                        if by == me
+                ));
+                Some((
+                    subject,
+                    Identifier::from_bytes(named).expect("a subject names a valid key"),
+                ))
+            })
+            .collect();
+        if asked.is_empty() {
+            return;
+        }
+        self.eligible(hub, asked).await;
+    }
+
+    /// The Hub's full replacement of the eligible sessions of each subject asked, one grid of
+    /// (connected peer, subject) in one Keyline snapshot.
+    async fn eligible(
+        &self,
+        hub: &HubHandle<super::Output, PeerId, PeerId>,
+        asked: Vec<(Subject, Identifier)>,
+    ) {
         let us = PeerId::from(self.signer.verifying_key());
-        let mut eligible: Vec<BTreeMap<(PeerId, PeerId), Tier>> = vec![BTreeMap::new(); docs.len()];
-        // every connected peer over every view, as one grid in one snapshot
+        let mut eligible: Vec<BTreeMap<(PeerId, PeerId), Tier>> =
+            vec![BTreeMap::new(); asked.len()];
+        // every connected peer over every subject, as one grid in one snapshot
         let peers = self.sessions.peers();
         let asks: Vec<(Identifier, Identifier)> = peers
             .iter()
             .flat_map(|key| {
                 let audience =
                     Identifier::from_bytes(*key).expect("a peer's identity is a valid key");
-                subjects.iter().map(move |subject| (audience, *subject))
+                asked.iter().map(move |(_, named)| (audience, *named))
             })
             .collect();
         let powers = self
@@ -1087,11 +1218,8 @@ impl<D: SqliteDb> Peers<D> {
                 }
             }
         }
-        for (doc, eligible) in docs.iter().zip(eligible) {
-            hub.peering(Peering::Standing {
-                doc: *doc,
-                eligible,
-            });
+        for ((subject, _), eligible) in asked.into_iter().zip(eligible) {
+            hub.peering(Peering::Standing { subject, eligible });
         }
     }
 
@@ -1193,6 +1321,7 @@ impl<D: SqliteDb> Lifecycle<D> {
         peers
             .standing(&self.hub, &peers.directory.views_of_individual(peers.me))
             .await;
+        peers.standing_subjects(&self.hub).await;
         self.hub.keyhive_changed(peer, peers.us);
         Ok(Connection {
             peer: Identifier::from_bytes(*peer.as_bytes())
@@ -1341,6 +1470,7 @@ impl<D: SqliteDb> BigHive<D> {
             self.keyhive.clone(),
             me,
             self.hub.clone(),
+            Arc::clone(&self.interests),
         )
         .await;
         let (events_tx, events) = async_channel::unbounded();
@@ -1388,13 +1518,23 @@ async fn node_pump<D: SqliteDb>(
         links: BTreeMap::new(),
     };
     let mut stopped = stopped.fuse();
+    let mut facts = node.peers.content.facts().subscribe();
     loop {
         futures::select! {
             event = events.recv().fuse() => match event.expect("the slot holds the sender until the pump has stopped") {
-                Event::Standing(docs) => node.peers.standing(&node.hub, &docs).await,
+                Event::Standing(docs) => {
+                    node.peers.standing(&node.hub, &docs).await;
+                    node.peers.standing_subjects(&node.hub).await;
+                }
+                Event::Subjects => node.peers.standing_subjects(&node.hub).await,
+                Event::Route { peer, part, wanted } => {
+                    node.drivers.route(peer, part, wanted).await;
+                }
                 Event::Reevaluate(docs) => node.peers.reevaluate(&docs).await,
                 Event::Notified(session) => node.peers.notified(&node.hub, session),
             },
+            // a part's sync fact moved: whoever waits on a subject looks again
+            _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
                 Command::Lost(id) => node.ended(id).await,
                 Command::PeerLost(session) => node.lost(session).await,

@@ -572,7 +572,11 @@ async fn read(
     doc: DocumentId,
     key: &'static str,
 ) -> Option<String> {
-    let DocLookup::Ready(handle) = hive.get_doc(by, &doc).await.expect("the hive runs") else {
+    let DocLookup::Ready(handle) = hive
+        .get_doc(by, &doc, crate::OpenOptions::default())
+        .await
+        .expect("the hive runs")
+    else {
         panic!("the hive holds the document");
     };
     handle
@@ -644,7 +648,11 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 
     // A writes in its view, and B's view reads it: a change of the shared tree reaches every
     // view of the document
-    let DocLookup::Ready(through_a) = hive.get_doc(a, &doc).await.unwrap() else {
+    let DocLookup::Ready(through_a) = hive
+        .get_doc(a, &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("A holds the document");
     };
     assert_eq!(through_a.individual(), a);
@@ -658,7 +666,11 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     .await;
 
     // B writes in its own, and A's view reads that
-    let DocLookup::Ready(through_b) = hive.get_doc(b, &doc).await.unwrap() else {
+    let DocLookup::Ready(through_b) = hive
+        .get_doc(b, &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("B holds the document");
     };
     assert_eq!(through_b.individual(), b);
@@ -691,7 +703,11 @@ async fn an_individual_without_standing_does_not_read_the_document() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, c] = [who[0], who[1]];
     let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
-    let DocLookup::Ready(through_a) = hive.get_doc(a, &doc).await.unwrap() else {
+    let DocLookup::Ready(through_a) = hive
+        .get_doc(a, &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("A holds the document");
     };
     through_a
@@ -701,7 +717,11 @@ async fn an_individual_without_standing_does_not_read_the_document() {
 
     // C holds the hive's copy of the tree and the Keyline, and has no standing: it is handed a
     // view that refuses it
-    let DocLookup::Ready(through_c) = hive.get_doc(c, &doc).await.unwrap() else {
+    let DocLookup::Ready(through_c) = hive
+        .get_doc(c, &doc, crate::OpenOptions::default())
+        .await
+        .unwrap()
+    else {
         panic!("the hive holds the document, whoever asks");
     };
     let refused = through_c
