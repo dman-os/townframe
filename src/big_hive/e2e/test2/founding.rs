@@ -467,7 +467,11 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             )
             .await
             .expect("the retry commits");
-        let crate::DocLookup::Ready(handle) = hive.get_doc(me, &id).await.unwrap() else {
+        let crate::DocLookup::Ready(handle) = hive
+            .get_doc(me, &id, crate::OpenOptions::default())
+            .await
+            .unwrap()
+        else {
             panic!("the hive holds what it founded");
         };
         let mut heads = handle
