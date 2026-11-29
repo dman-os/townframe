@@ -27,7 +27,11 @@ async fn facade_known_as_tells_agents_groups_and_documents_apart_on_each_hive() 
     let doc = a.create_doc().await.unwrap();
     let group = a.create_group_with_parents(vec![]).await.unwrap();
     assert_eq!(a.known_as(doc.into()).await, Some(Known::Document));
-    assert_eq!(a.known_as(group.into()).await, Some(Known::Group));
+    assert_eq!(
+        a.known_as(group.into()).await,
+        Some(Known::Subject),
+        "a subject with no CGKA operation is not guessed to be a group"
+    );
     assert_eq!(
         b.known_as(doc.into()).await,
         None,

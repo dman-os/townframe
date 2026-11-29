@@ -48,12 +48,10 @@ async fn facade_end_a_session_the_hive_drops_with_its_transport_up_ends_the_conn
     a.node().drop_session(b.local_peer_id()).await;
     assert_eq!(dialed.ended().await, Ended::SessionDropped);
     assert!(dialed.is_closed());
-    assert!(
-        !ours.is_cut() && !theirs.is_cut(),
-        "the transport was never closed: the connection's end is the hive's word alone"
-    );
+    // the hive closed the transport it was left holding: no zombie link
+    assert!(ours.is_cut(), "the transport follows the dropped session");
     assert!(!a.node().has_session(b.local_peer_id()));
-    // the other side is its own connection, and its session stands until its own end
+    // (the test wire cuts one end only, so the peer's connection is not told: `accepted` stands)
     assert!(!accepted.is_closed());
     a.shutdown().await;
     b.shutdown().await;
@@ -78,30 +76,43 @@ async fn facade_end_a_frame_subduction_cannot_decode_ends_the_connection_as_a_dr
     b.shutdown().await;
 }
 
-/// A close ends exactly that connection, before `close_connection` returns, and a connection that
-/// replaced another of the peer is not ended by the old one's end.
+/// A connection that a newer one of the peer replaces ends as `Replaced`, with its transport
+/// closed, and the newer one stands; a close ends exactly the connection it names, and a second
+/// close is no second end.
 #[tokio::test]
-async fn facade_end_closing_a_connection_ends_it_and_not_the_one_that_replaced_it() {
+async fn facade_end_a_replaced_connection_ends_and_the_one_that_replaced_it_stands() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
     let (ours, theirs) = Cuttable::pair();
-    let (first, _) = link_over(&a, &b, ours, theirs).await;
-    let (ours, theirs) = Cuttable::pair();
-    let (second, _) = link_over(&a, &b, ours, theirs).await;
+    let (first, _) = link_over(&a, &b, ours.clone(), theirs).await;
+    let (ours2, theirs) = Cuttable::pair();
+    let (second, _) = link_over(&a, &b, ours2.clone(), theirs).await;
     assert_ne!(first, second);
     assert_eq!(first, first.clone());
 
-    a.node().close_connection(&first).await;
-    assert_eq!(first.ended().await, Ended::Closed);
-    assert!(first.is_closed());
+    // Both ends replace the old connection and close its transport, so this side learns it
+    // either from its own replacement or, if the peer's close lands first, from the transport.
+    let why = first.ended().await;
+    assert!(
+        matches!(why, Ended::Replaced | Ended::Transport(_)),
+        "{why:?}"
+    );
+    assert!(ours.is_cut(), "the replaced connection's transport closed");
     assert!(
         !second.is_closed(),
         "the connection that replaced it stands"
     );
+    assert!(!ours2.is_cut());
     assert!(a.node().has_session(b.local_peer_id()));
 
-    // a second close is no second end
+    // closing the ended one is no second end, and leaves the one that stands
     a.node().close_connection(&first).await;
-    assert_eq!(first.ended().await, Ended::Closed);
+    assert_eq!(first.ended().await, why);
+    assert!(!second.is_closed());
+
+    a.node().close_connection(&second).await;
+    assert_eq!(second.ended().await, Ended::Closed);
+    let (ours, theirs) = Cuttable::pair();
+    let (second, _) = link_over(&a, &b, ours, theirs).await;
     // the node stopping ends what still stands, for whoever holds the connection
     let a_id = a.local_peer_id();
     a.shutdown().await;

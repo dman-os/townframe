@@ -604,7 +604,11 @@ impl From<MembershipError> for CreateError {
 pub enum Known {
     /// An individual whose card some individual of the hive received.
     Agent,
-    Group,
+    /// The Keyline holds delegations about it and the hive holds no CGKA operation of it: a
+    /// group, or a document the hive was granted over and holds no content of yet. The two look
+    /// the same until the document's first operation arrives, so the hive does not say which.
+    Subject,
+    /// A document the hive holds, or one whose CGKA operations it holds.
     Document,
 }
 
@@ -1253,15 +1257,25 @@ impl<D: SqliteDb> BigHive<D> {
 
     /// What the hive knows `id` as, if anything: a document it holds, an agent whose card some
     /// individual received (every individual knows a received card, because the prekeys it
-    /// carries are public, so no one is named), or a group. The old `keyhive_agent_for_peer` and
-    /// `get_group_by_id` answered the same question per kind; cabinet used them to refuse a
-    /// forged or unknown principal.
+    /// carries are public, so no one is named), or a bare [`Known::Subject`]. The old
+    /// `keyhive_agent_for_peer` and `get_group_by_id` answered the same question per kind;
+    /// cabinet used them to refuse a forged or unknown principal.
     ///
-    /// A document the hive was granted over but holds no content of yet is, to the Keyline, a
-    /// subject like a group, and reads as [`Known::Group`] until its first content is registered.
-    /// A hive with no individual knows no agent.
+    /// The negative rule: a subject is never reported as a group. A group and a document the hive
+    /// was granted over but holds no content of look the same to the Keyline and to keyhive until
+    /// the document's first CGKA operation arrives, so a subject with no such operation is
+    /// [`Known::Subject`], and only a document the hive holds, or holds a CGKA operation of, is
+    /// [`Known::Document`].
+    ///
+    /// The agent question is put to the first registered individual (they all know the same
+    /// cards), so a hive with no individual knows no agent and answers `None` for one.
     pub async fn known_as(&self, id: Identifier) -> Option<Known> {
-        if self.directory.holds(DocumentId::from(id)) {
+        let doc = DocumentId::from(id);
+        if self.directory.holds(doc)
+            || keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::has_cgka_ops(&self.db, doc)
+                .await
+                .expect("the store answers whether it holds a CGKA operation")
+        {
             return Some(Known::Document);
         }
         let asker = self.individuals().into_iter().next();
@@ -1285,7 +1299,7 @@ impl<D: SqliteDb> BigHive<D> {
             .is_subject(id)
             .await
             .expect("Keyline answers whether it holds a subject")
-            .then_some(Known::Group)
+            .then_some(Known::Subject)
     }
 
     /// The members of each of `resources` and the power each holds, in the order given, from one
