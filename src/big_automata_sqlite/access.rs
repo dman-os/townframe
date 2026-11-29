@@ -157,4 +157,9 @@ impl<X: QueryExecutor> AccessPolicy<X> for SqliteAccessRows {
             },
         )
     }
+
+    /// The stock rows grant parts, never an object on its own.
+    async fn object_verdict(&self, _: &X, _: &ObjKey, _: &PeerKey) -> Res<Verdict> {
+        Ok(Verdict::Denied)
+    }
 }
