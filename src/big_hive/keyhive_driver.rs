@@ -1532,6 +1532,17 @@ where
             old.is_none_or(|old| old == (keyhive_doc, who)),
             "a view keeps its keyhive document and its individual"
         );
+        // A keyhive document is one view of an individual: the machine tracks whether a view's
+        // document is loaded in the instance, and the instance holds one copy of it, so a second
+        // view of the same document would be told by an eviction of its sibling's, never its own,
+        // and find it unloaded when it encrypts (keyhive's `NotLoaded`).
+        assert!(
+            self.names
+                .by_id
+                .iter()
+                .all(|(view, named)| *view == doc || *named != (keyhive_doc, who)),
+            "an individual has one view of a keyhive document"
+        );
         self.lane(who);
         if reply.send(()).is_err() {
             tracing::debug!(doc, "the namer dropped its wait");
