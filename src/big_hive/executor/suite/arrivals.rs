@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use big_automata::ObjKey;
+use big_automata::part_store::AccessPolicy as _;
 use big_automata::part_store::PartStoreRead as _;
-use big_automata_sqlite::SqliteAccessRows;
+use big_automata::part_store::Verdict;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
@@ -28,12 +29,12 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::arrival_obj;
 use crate::sedimentree::arrivals_part;
 
-async fn parts_over<D: SqliteDb>(db: D) -> SqlitePartStore<D> {
+async fn parts_over<D: SqliteDb>(db: D) -> crate::HivePartStore<D> {
     SqlitePartStore::open(
         db,
         Arc::new(web_time::Instant::now),
         big_automata::kit::Rng::os(),
-        SqliteAccessRows,
+        crate::GroupPartPolicy,
     )
     .await
     .unwrap()
@@ -140,21 +141,20 @@ fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_o
 }
 
 #[test]
-fn nobody_is_granted_the_arrivals_part() {
+fn the_arrivals_part_is_no_declared_principals_so_no_peer_is_served_it() {
     block_on(async {
         let db = fresh_db().await;
         let rig = publishing_rig(db.clone()).await;
         rig.run(vec![Doc::new(0).commits(&[0])]).await;
-        let granted = db
-            .query(
-                "SELECT count(*) FROM big_automata_access WHERE part_key = ?",
-                (arrivals_part().blob(),),
-            )
-            .await
-            .unwrap()
-            .one::<i64>()
-            .unwrap();
-        assert_eq!(granted, 0);
+        // the part is keyed by no principal, so the policy refuses it to every peer, whatever
+        // standing the peer holds: it is `UnknownPart`, never `Granted`
+        for peer in [[7u8; 32], [0; 32]] {
+            let verdict = crate::GroupPartPolicy
+                .verdict(&db, &arrivals_part(), &big_automata::PeerKey::new(&peer))
+                .await
+                .unwrap();
+            assert_eq!(verdict, Verdict::UnknownPart);
+        }
     });
 }
 
