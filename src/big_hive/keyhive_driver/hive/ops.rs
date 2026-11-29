@@ -709,3 +709,13 @@ pub(super) async fn epochs<D: SqliteDb>(
     }
     Ok(epochs)
 }
+
+/// The readers `standing` lists, without their powers.
+pub(super) fn readers_of(
+    standing: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+) -> BTreeMap<DocumentId, BTreeSet<Identifier>> {
+    standing
+        .iter()
+        .map(|(doc, members)| (*doc, members.keys().copied().collect()))
+        .collect()
+}
