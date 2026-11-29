@@ -124,11 +124,18 @@ impl FaultPlan {
         let mut faults = Vec::new();
         for (index, a) in nodes.iter().enumerate() {
             for b in &nodes[index + 1..] {
-                let mut rng = streams.fork("plan").fork(a.as_bytes()).fork(b.as_bytes()).rng();
+                let mut rng = streams
+                    .fork("plan")
+                    .fork(a.as_bytes())
+                    .fork(b.as_bytes())
+                    .rng();
                 let episodes = rng.next_u64() % (hostility.episodes() + 1);
                 for _ in 0..episodes {
                     let at = Duration::from_millis(
-                        rng.next_u64() % u64::try_from(horizon.as_millis()).expect("a horizon").max(1),
+                        rng.next_u64()
+                            % u64::try_from(horizon.as_millis())
+                                .expect("a horizon")
+                                .max(1),
                     );
                     let span = Duration::from_millis(
                         50 + rng.next_u64()
@@ -254,11 +261,7 @@ impl SimNet {
         });
         Route {
             link: link.clone(),
-            dir: if from <= to {
-                Dir::Forward
-            } else {
-                Dir::Back
-            },
+            dir: if from <= to { Dir::Forward } else { Dir::Back },
         }
     }
 
@@ -304,10 +307,14 @@ impl SimNet {
                 tokio::time::sleep_until(began + at).await;
                 let held = net.shared.held.load(Ordering::Relaxed);
                 if held && fault != Fault::Heal {
-                    net.shared.trace.record(&node, "net.skipped", &(&a, &b, fault));
+                    net.shared
+                        .trace
+                        .record(&node, "net.skipped", &(&a, &b, fault));
                     continue;
                 }
-                net.shared.trace.record(&node, "net.fault", &(&a, &b, fault));
+                net.shared
+                    .trace
+                    .record(&node, "net.fault", &(&a, &b, fault));
                 let link = net.route(&a, &b).link;
                 match fault {
                     Fault::Cut => link.cut(),

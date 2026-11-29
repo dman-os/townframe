@@ -443,10 +443,21 @@ impl Pipe {
                 let frame = side.inbox.recv().await.map_err(|_| Cut)?;
                 *side.pending.lock().expect("the pipe lock") = Some(frame);
             }
-            let due = side.pending.lock().expect("the pipe lock").as_ref().expect("held").0;
+            let due = side
+                .pending
+                .lock()
+                .expect("the pipe lock")
+                .as_ref()
+                .expect("held")
+                .0;
             tokio::time::sleep_until(due).await;
             self.shared.link.flows(sent_toward).await;
-            let (_, bytes) = side.pending.lock().expect("the pipe lock").take().expect("held");
+            let (_, bytes) = side
+                .pending
+                .lock()
+                .expect("the pipe lock")
+                .take()
+                .expect("held");
             Ok(bytes)
         };
         tokio::select! {

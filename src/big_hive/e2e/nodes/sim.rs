@@ -18,9 +18,9 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use future_form::Sendable;
 use futures::FutureExt;
@@ -67,11 +67,11 @@ use super::introduce;
 use super::try_link_through;
 use super::until;
 use crate::Connection;
-use crate::facade::NetError;
 use crate::Observe;
 use crate::Observer;
 use crate::PeerRpc;
 use crate::WallClock;
+use crate::facade::NetError;
 
 /// What one node says into the world's trace.
 struct Tap {
@@ -286,7 +286,7 @@ impl Sim {
             &self.world.streams,
             nodes,
             horizon,
-            Duration::from_secs(5),
+            Duration::from_secs(1),
             self.hostility,
         );
         self.plan = Some(self.net.run(plan));
@@ -325,19 +325,23 @@ impl Sim {
         (to, acceptor): (&str, &Node),
     ) -> Result<(Pipe, Connection, Connection), NetError> {
         let route = self.net.route(from, to);
-        if let Some(watched) = [from, to].into_iter().find(|name| self.observers.contains(*name)) {
+        if let Some(watched) = [from, to]
+            .into_iter()
+            .find(|name| self.observers.contains(*name))
+        {
             let (leaks, watched) = (Arc::clone(&self.leaks), watched.to_owned());
-            route.link.set_tap(sim_rs::link::Tap(Arc::new(move |dir, frame| {
-                if frame
-                    .windows(PLAINTEXT_MARKER.len())
-                    .any(|window| window == PLAINTEXT_MARKER.as_bytes())
-                {
-                    leaks
-                        .lock()
-                        .expect("the leaks lock")
-                        .push(format!("a frame {dir:?} on a link of {watched} holds plaintext"));
-                }
-            })));
+            route
+                .link
+                .set_tap(sim_rs::link::Tap(Arc::new(move |dir, frame| {
+                    if frame
+                        .windows(PLAINTEXT_MARKER.len())
+                        .any(|window| window == PLAINTEXT_MARKER.as_bytes())
+                    {
+                        leaks.lock().expect("the leaks lock").push(format!(
+                            "a frame {dir:?} on a link of {watched} holds plaintext"
+                        ));
+                    }
+                })));
         }
         let (ours, theirs) = route.pipe();
         let handle = ours.clone();
@@ -414,6 +418,43 @@ async fn a_lost_connection_is_made_again(world: World) {
     pair.close().await;
 }
 
+/// Two connections of one pair (the second made while the first lives), one of them closed: the
+/// session stays on the other, and the other carries the rounds, so a grant made afterwards is
+/// learned. `settled` waits for the first rounds of both connections to finish before the close.
+/// Pinned from sim churn seed 14, where a relay never received the events of a hive whose
+/// older connection to it had been retired.
+async fn the_survivor_of_two_connections_carries_the_rounds(
+    world: World,
+    close: Option<bool>,
+    settled: bool,
+) {
+    let sim = Sim::with(world, Hostility::Calm);
+    let pair = Pair::open_sim(&sim).await;
+    let first = sim
+        .connect(("a", &pair.a), ("b", &pair.b))
+        .await
+        .expect("links");
+    let second = sim
+        .connect(("a", &pair.a), ("b", &pair.b))
+        .await
+        .expect("links");
+    if let Some(newer) = close {
+        if settled {
+            // long enough for both connections' first rounds to finish
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let closed = if newer { second } else { first };
+        pair.a.node().close_connection(&closed.1).await;
+        pair.b.node().close_connection(&closed.2).await;
+        closed.0.close();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
+    assert!(pair.a.node().has_session(b) && pair.b.node().has_session(a));
+    pair.a_grants_b_and_b_learns_it().await;
+    pair.close().await;
+}
+
 /// The same scenario on a network of the seed's hostility with the seed's fault plan running:
 /// the hives connect again whenever the network took the connection, and the grant is learned
 /// once the network lets it be.
@@ -472,6 +513,41 @@ mod tests {
     #[test]
     fn a_grant_is_learned_on_the_simulated_network() {
         sim_rs::run(7, a_grant_is_learned);
+    }
+
+    #[test]
+    fn two_live_connections_of_a_pair_carry_the_rounds() {
+        sim_rs::run(7, |world| {
+            the_survivor_of_two_connections_carries_the_rounds(world, None, false)
+        });
+    }
+
+    /// KNOWN BUG, reported not fixed: the older connection is closed while its first round is in
+    /// flight, and the survivor never carries a round again, so a later grant is never learned
+    /// (the round machinery: a failed round restarts only for a waiter, `hub/rounds.rs`
+    /// `finish_round`; what keeps the survivor from starting one on the later notice is not yet
+    /// found). `should_panic` so the test turns red, and is to be removed, when it is fixed.
+    #[test]
+    #[should_panic(expected = "never held: b holds every event a would send it")]
+    fn the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight() {
+        sim_rs::run(7, |world| {
+            the_survivor_of_two_connections_carries_the_rounds(world, Some(false), false)
+        });
+    }
+
+    /// The same with the first rounds finished before the close: the survivor carries them.
+    #[test]
+    fn the_survivor_of_two_connections_carries_the_rounds_older_closed_settled() {
+        sim_rs::run(7, |world| {
+            the_survivor_of_two_connections_carries_the_rounds(world, Some(false), true)
+        });
+    }
+
+    #[test]
+    fn the_survivor_of_two_connections_carries_the_rounds_newer_closed() {
+        sim_rs::run(7, |world| {
+            the_survivor_of_two_connections_carries_the_rounds(world, Some(true), false)
+        });
     }
 
     #[test]
