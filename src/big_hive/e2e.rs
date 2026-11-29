@@ -127,7 +127,7 @@ use crate::translate::Write;
 pub(crate) type Out = Option<String>;
 
 pub(crate) type TestHive =
-    SqliteBackend<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory, Sendable>;
+    SqliteBackend<Database, CountLeadingZeroBytes, (), MemorySigner, TestDirectory>;
 
 /// The seed of the node's signer, so a test can name its verifying key.
 pub(crate) const SIGNER_SEED: [u8; 32] = [42; 32];
@@ -284,7 +284,7 @@ impl Faulty {
                 hive_rig.exec,
                 hive_rig.trees,
                 hive_rig.parts,
-                Translator::<Sendable, _, _>::new(
+                Translator::new(
                     Arc::new(|who| {
                         assert_eq!(who, fixture_individual(), "the test signs as its fixture");
                         MemorySigner::from_bytes(&SIGNER_SEED)
@@ -352,7 +352,6 @@ impl Drop for CancelGuard<'_> {
 
 impl Backend for Faulty {
     type Trees = <TestHive as Backend>::Trees;
-    type Form = Sendable;
 
     fn trees(&self) -> Self::Trees {
         self.inner.trees()

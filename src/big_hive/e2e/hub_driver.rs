@@ -11,9 +11,6 @@
 use std::time::Duration;
 
 use big_automata::sessions::interest::Tier;
-use future_form::Local;
-use futures::future::BoxFuture;
-use futures::future::LocalBoxFuture;
 use keyhive_core::principal::document::id::DocumentId;
 use sedimentree_core::id::SedimentreeId;
 
@@ -227,12 +224,11 @@ impl big_automata::rev::RevSource for TurnTrees {
     }
 }
 
-/// [`Faulty`] in the `Local` future form, as a browser hive runs: its loops need not be `Send`.
-struct LocalForm(Arc<Faulty>);
+/// [`Faulty`] whose change feed and frontier reads take the world's turn (see [`TurnTrees`]).
+struct Turned(Arc<Faulty>);
 
-impl Backend for LocalForm {
+impl Backend for Turned {
     type Trees = TurnTrees;
-    type Form = Local;
 
     fn trees(&self) -> Self::Trees {
         TurnTrees {
@@ -300,8 +296,8 @@ struct LocalSpawn {
     loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl Spawn<Local> for LocalSpawn {
-    fn spawn(&self, future: LocalBoxFuture<'static, ()>) {
+impl Spawn for LocalSpawn {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         self.loops
             .lock()
             .unwrap()
@@ -435,7 +431,7 @@ impl HubWorld<Watched<crate::keyhive_driver::tests::world::Mine>> {
     }
 }
 
-impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
+impl<C: Cipher + Send + Sync + 'static, K: Catalog + 'static> HubWorld<C, K> {
     /// A hive over `db` whose Documents, Write coordinator and Hub use `cipher`, and whose Hub
     /// asks `catalog` what is readable.
     pub(super) async fn with(
@@ -452,8 +448,8 @@ impl<C: Cipher + 'static, K: Catalog + 'static> HubWorld<C, K> {
         let rounds = Arc::new(FakeRounds::default());
         let documents = LocalSpawn::default();
         let registry = Arc::new(Registry::default());
-        // the loops run on the test's local set, in the `Local` future form
-        let local_backend = Arc::new(LocalForm(Arc::clone(&backend)));
+        // the loops run on the test's local set
+        let local_backend = Arc::new(Turned(Arc::clone(&backend)));
         let (plans, plans_loop) = CoordinatorHandle::start(
             coordinator::Config::default(),
             clock(),
@@ -1293,8 +1289,8 @@ struct TokioSpawn {
     loops: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl Spawn<Sendable> for TokioSpawn {
-    fn spawn(&self, future: BoxFuture<'static, ()>) {
+impl Spawn for TokioSpawn {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         self.loops.lock().unwrap().push(tokio::spawn(future));
     }
 }
