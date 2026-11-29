@@ -290,6 +290,9 @@ pub(super) struct ConnEnd {
     link: Mutex<LinkEnd>,
     lost: async_channel::Sender<Command>,
     over: watch::Sender<Option<Ended>>,
+    /// The connection's transport, for closing it when subduction no longer holds the connection
+    /// to disconnect it by ([`Lifecycle::hang_up`]). Set once, by [`Link::new`].
+    wires: std::sync::OnceLock<Arc<dyn Wires>>,
 }
 
 #[derive(Default)]
@@ -305,6 +308,7 @@ impl ConnEnd {
             link: Mutex::new(LinkEnd::default()),
             lost,
             over: watch::channel(None).0,
+            wires: std::sync::OnceLock::new(),
         })
     }
 
@@ -359,10 +363,11 @@ pub(super) struct Link {
 
 impl Link {
     fn new(transport: impl Transport<Sendable> + Send + Sync + 'static, end: Arc<ConnEnd>) -> Self {
-        Self {
-            wires: Arc::new(transport),
-            end,
-        }
+        let wires: Arc<dyn Wires> = Arc::new(transport);
+        end.wires
+            .set(Arc::clone(&wires))
+            .unwrap_or_else(|_| panic!("a connection has one transport"));
+        Self { wires, end }
     }
 }
 
@@ -1382,8 +1387,9 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// peer is connected and that its keyhive is wanted.
     ///
     /// A peer that connects again before the old connection's end is reported **replaces** it: the
-    /// new connection is the peer's current one, the old stays until it ends (see
-    /// [`Sessions::open`], [`Drivers::attach`], [`Hub::peer_connected`](crate::hub::Hub::peer_connected)).
+    /// new connection is the peer's current one and each old one ends with [`Ended::Replaced`],
+    /// its transport closed (see [`Sessions::open`], [`Drivers::attach`],
+    /// [`Hub::peer_connected`](crate::hub::Hub::peer_connected)).
     /// This is the case that used to panic ("a peer has one session at a time"). `end` is the
     /// connection's [`Link`] end, which the session names here.
     async fn established(
@@ -1396,6 +1402,8 @@ impl<D: SqliteDb> Lifecycle<D> {
         let peer = authenticated.peer_id();
         let session = authenticated.session();
         let ours = session.local();
+        // the peer's connections this one takes over from, ended below once it stands
+        let replaced = peers.sessions.all_of(peer.as_bytes());
         let id = peers.sessions.open(
             &peers.keyhive,
             &KeyhivePeerId::from_bytes(*peer.as_bytes()),
@@ -1425,6 +1433,11 @@ impl<D: SqliteDb> Lifecycle<D> {
             .await;
         peers.standing_subjects(&self.hub).await;
         self.hub.keyhive_changed(peer, peers.us);
+        // the peer is reached over the new connection from here, so the old ones end (the Hub
+        // takes the peer down only at its last)
+        for old in replaced {
+            self.hang_up(old, Ended::Replaced).await;
+        }
         Ok(Connection {
             peer: Identifier::from_bytes(*peer.as_bytes())
                 .expect("a handshake verified the peer's key"),
@@ -1465,7 +1478,7 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// transport up).
     async fn lost(&mut self, session: Session) {
         for id in self.peers.sessions.all_of(session.remote().as_bytes()) {
-            self.ended(id, Ended::SessionDropped).await;
+            self.hang_up(id, Ended::SessionDropped).await;
         }
     }
 
@@ -1474,12 +1487,32 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// connection that was closed (the old `CloseConn`, `hub.rs:866-900`, deregistered before it
     /// resolved the caller). Closing a replaced connection leaves the one that replaced it.
     async fn close_connection(&mut self, id: SessionId) {
-        if let Some((link, _)) = self.links.get(&id)
-            && let Err(error) = self.peers.node.disconnect(link).await
-        {
-            tracing::warn!(%error, "a connection could not be disconnected cleanly");
+        self.hang_up(id, Ended::Closed).await;
+    }
+
+    /// End connection `id` for `why` and close its transport, so that the session and the
+    /// transport end together and no zombie link is left standing. The transport is closed through
+    /// the node while subduction still holds the connection, and directly when subduction has
+    /// dropped it already (a session it dropped with the transport up). A connection that ended
+    /// already is left as it is.
+    async fn hang_up(&mut self, id: SessionId, why: Ended) {
+        if let Some((link, end)) = self.links.get(&id) {
+            let closed = match self.peers.node.disconnect(link).await {
+                Ok(true) => Ok(()),
+                Ok(false) => end
+                    .wires
+                    .get()
+                    .expect("a link made its connection's transport")
+                    .disconnect()
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            if let Err(error) = closed {
+                tracing::warn!(%error, "a connection could not be disconnected cleanly");
+            }
         }
-        self.ended(id, Ended::Closed).await;
+        self.ended(id, why).await;
     }
 
     /// The node stops: every connection still standing is over, as far as its holders are told.
