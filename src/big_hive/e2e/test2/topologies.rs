@@ -211,10 +211,14 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         if std::ptr::eq(node, &relay) {
             assert!(listed.is_empty(), "a relay publishes no frontier");
         } else {
-            let wanted: std::collections::BTreeSet<_> = object_parts
+            // the object lane (a hive-local part nobody is granted, which every held tree joins) is no
+            // group's: no frontier follows a tree into it. The hive-wide part lists every frontier.
+            let mut wanted: std::collections::BTreeSet<_> = object_parts
                 .iter()
+                .filter(|part| **part != crate::sedimentree::object_lane_part())
                 .map(crate::BigHive::<sqlite_rs::Database>::frontier_part)
                 .collect();
+            wanted.insert(crate::BigHive::<sqlite_rs::Database>::frontier_all_part());
             assert_eq!(listed, wanted, "frontiers are listed by group part");
             assert!(!wanted.is_empty());
         }

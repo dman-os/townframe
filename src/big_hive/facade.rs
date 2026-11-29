@@ -1070,6 +1070,13 @@ impl<D: SqliteDb> BigHive<D> {
         crate::executor::frontier_part(group)
     }
 
+    /// The frontier-scope part that lists **every** frontier the heads scope admits, including
+    /// those of documents in no group part, in
+    /// [`frontier_part_store`](Self::frontier_part_store).
+    pub fn frontier_all_part() -> PartKey {
+        crate::executor::frontier_all_part()
+    }
+
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
     /// subject (a document or a group), the whole set of principals that stand over it, written in
     /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with

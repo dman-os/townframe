@@ -58,7 +58,13 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             vec![automerge::ChangeHash(*commit.payload().head().as_bytes())]
         );
         assert_eq!(rev, world.tree_rev(0).await);
-        assert_eq!(parts, BTreeSet::from([frontier_part(&group())]));
+        assert_eq!(
+            parts,
+            BTreeSet::from([
+                frontier_part(&group()),
+                crate::executor::frontier_all_part()
+            ])
+        );
 
         // the encryption was settled as applied, and the writer reads its own write
         let settled: Vec<_> = world
@@ -524,7 +530,10 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let (_, _, parts) = world.frontier(0).await.expect("the frontier is published");
         assert_eq!(
             parts,
-            BTreeSet::from([frontier_part(&extra_part())]),
+            BTreeSet::from([
+                frontier_part(&extra_part()),
+                crate::executor::frontier_all_part()
+            ]),
             "the frontier follows the document's parts as of its own transaction, in the frontier scope"
         );
         world.finish().await;
