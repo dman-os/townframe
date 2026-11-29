@@ -29,16 +29,9 @@ pub async fn member_count(x: &impl QueryExecutor, part: &PartKey) -> Res<u64> {
         .map_or(0, |count| u64::try_from(count).expect(ERROR_IMPOSSIBLE)))
 }
 
-/// The objects' states, in the order asked.
-///
-/// With `principal`, only content readable through a part the principal may read: the live
-/// parts it may read, and `None` for an object with none. Without, the object's own state:
-/// with content, its live parts; without, its pending ones.
-pub async fn obj_states(
-    x: &impl QueryExecutor,
-    principal: Option<&PeerKey>,
-    objs: &[ObjKey],
-) -> Res<Vec<Option<ObjState>>> {
+/// The objects' states, in the order asked: with content, its live parts; without, its pending
+/// ones.
+pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Option<ObjState>>> {
     let asked = objs.iter().collect::<BTreeSet<_>>();
     let mut content = BTreeMap::new();
     let mut parts = BTreeMap::<ObjKey, BTreeSet<PartKey>>::new();
@@ -61,29 +54,13 @@ pub async fn obj_states(
             content.insert(ObjKey::from_blob(&obj), (payload, digest));
         }
 
-        let mut query = match principal {
-            Some(principal) => {
-                let mut query = Sql::new(
-                    "SELECT m.obj_key
-                          , m.part_key
-                       FROM big_automata_members AS m
-                       JOIN big_automata_access AS a
-                         ON a.part_key = m.part_key
-                        AND a.level IS NOT NULL
-                        AND a.principal = ",
-                );
-                query.bind(principal.blob());
-                query.push(" WHERE m.live = 1 AND m.obj_key IN ");
-                query
-            }
-            None => Sql::new(
-                "SELECT m.obj_key
-                      , m.part_key
-                   FROM big_automata_members AS m
-                  WHERE m.live = 1
-                    AND m.obj_key IN ",
-            ),
-        };
+        let mut query = Sql::new(
+            "SELECT m.obj_key
+                  , m.part_key
+               FROM big_automata_members AS m
+              WHERE m.live = 1
+                AND m.obj_key IN ",
+        );
         query.bind_list(keys());
         for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
             parts
@@ -92,40 +69,57 @@ pub async fn obj_states(
                 .insert(PartKey::from_blob(&part));
         }
 
-        if principal.is_none() {
-            let mut query = Sql::new(
-                "SELECT obj_key
-                      , part_key
-                   FROM big_automata_pending
-                  WHERE obj_key IN ",
-            );
-            query.bind_list(keys());
-            for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
-                pending
-                    .entry(ObjKey::from_blob(&obj))
-                    .or_default()
-                    .insert(PartKey::from_blob(&part));
-            }
+        let mut query = Sql::new(
+            "SELECT obj_key
+                  , part_key
+               FROM big_automata_pending
+              WHERE obj_key IN ",
+        );
+        query.bind_list(keys());
+        for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
+            pending
+                .entry(ObjKey::from_blob(&obj))
+                .or_default()
+                .insert(PartKey::from_blob(&part));
         }
     }
     Ok(objs
         .iter()
-        .map(|obj| match (content.get(obj), principal) {
-            (Some(content), None) => Some(ObjState {
+        .map(|obj| match content.get(obj) {
+            Some(content) => Some(ObjState {
                 content: Some(content.clone()),
                 parts: parts.get(obj).cloned().unwrap_or_default(),
             }),
-            (Some(content), Some(_)) => parts.get(obj).map(|parts| ObjState {
-                content: Some(content.clone()),
-                parts: parts.clone(),
-            }),
-            (None, None) => pending.get(obj).map(|parts| ObjState {
+            None => pending.get(obj).map(|parts| ObjState {
                 content: None,
                 parts: parts.clone(),
             }),
-            (None, Some(_)) => None,
         })
         .collect())
+}
+
+/// Every part the objects have a member row in, live or removed, with whether it is live.
+pub async fn member_parts(
+    x: &impl QueryExecutor,
+    objs: &[&ObjKey],
+) -> Res<BTreeMap<ObjKey, Vec<(PartKey, bool)>>> {
+    let mut rows = BTreeMap::<ObjKey, Vec<(PartKey, bool)>>::new();
+    for chunk in sql::chunk_rows(objs.to_vec(), 1, 0) {
+        let mut query = Sql::new(
+            "SELECT obj_key
+                  , part_key
+                  , live
+               FROM big_automata_members
+              WHERE obj_key IN ",
+        );
+        query.bind_list(chunk.iter().map(|obj| obj.blob()));
+        for (obj, part, live) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>, i64)>()? {
+            rows.entry(ObjKey::from_blob(&obj))
+                .or_default()
+                .push((PartKey::from_blob(&part), live == 1));
+        }
+    }
+    Ok(rows)
 }
 
 /// Objects that hold a payload and are a live member of no part, in key order after `after`:

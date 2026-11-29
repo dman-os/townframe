@@ -211,3 +211,18 @@ fn parking_a_live_id_twice_is_a_caller_bug() {
     rig.park(0, 1, &[1], 0, 100, linger(0, 0));
     rig.park(0, 1, &[1], 0, 100, linger(0, 0));
 }
+
+#[test]
+fn law_15_a_poke_wakes_its_watchers_at_once_whatever_the_rev() {
+    let mut rig = Rig::new();
+    rig.commit(0, 9, &[(7, 1)]);
+    // Both read through the head 9; one lingers a long window and wants a full page.
+    rig.park(1, 1, &[1], 9, FAR, linger(100, 1_000));
+    rig.park(1, 2, &[2], 9, FAR, linger(0, 0));
+    rig.park(1, 3, &[1, 2], 9, FAR, linger(0, 0));
+    assert_eq!(rig.poke(2, &[3]), [], "nobody watches it");
+    // The head has not moved, so `through_rev` is no higher than `after_rev`.
+    assert_eq!(rig.poke(3, &[1]), [ready(1, 9), ready(3, 9)]);
+    assert_eq!(rig.poke(4, &[1, 2]), [ready(2, 9)], "a waiter ends once");
+    assert_eq!(rig.poke(5, &[1, 2]), [], "and is gone");
+}

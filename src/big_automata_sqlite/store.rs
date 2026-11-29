@@ -5,9 +5,10 @@ use big_automata::BuckLevel;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::long_poll::LongPollHub;
-use big_automata::part_store::AccessLevel;
+use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
 use big_automata::part_store::Generation;
+use big_automata::part_store::Judge;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LogEntry;
 use big_automata::part_store::LogInterest;
@@ -21,6 +22,7 @@ use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PartSummary;
 use big_automata::part_store::PayloadDigest;
+use big_automata::part_store::PolicyChange;
 use big_automata::part_store::bucket_summary::BucketSummary;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -29,6 +31,7 @@ use big_automata::rev::RevSource;
 use big_automata::rev::RevWatch;
 use tokio::sync::watch;
 
+use crate::access::SqliteAccessRows;
 use crate::buckets;
 use crate::interlude::*;
 use crate::log;
@@ -40,28 +43,32 @@ use crate::sqlite::queries;
 use crate::write;
 use sqlite_rs::SqliteDb;
 
-/// The SQLite part store. Clones share the database handle and the watch.
+/// The SQLite part store over its access policy `P`: [`SqliteAccessRows`] unless the embedder
+/// plugs in another. Clones share the database handle and the watch.
 ///
 /// Open one store per database: the watch is the store's own, moved by the commits made
 /// through it, so two stores over one file would not wake each other's readers.
-pub struct SqlitePartStore<D: SqliteDb> {
+pub struct SqlitePartStore<D: SqliteDb, P = SqliteAccessRows> {
     pub(crate) db: D,
     /// The log's watch, moved after each stamping commit is visible to readers.
     wakeups: Arc<watch::Sender<Rev>>,
     /// The long-poll hub, told after each stamping commit is visible, with what the commit
-    /// stamped.
+    /// stamped, and after a change of policy.
     polls: LongPollHub<LogInterest>,
     /// Where [`mint_generation`](PartStoreWrite::mint_generation) draws.
     rng: Rng,
+    /// Asked inside every serving read's snapshot.
+    policy: P,
 }
 
-impl<D: SqliteDb> Clone for SqlitePartStore<D> {
+impl<D: SqliteDb, P: Clone> Clone for SqlitePartStore<D, P> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
             wakeups: Arc::clone(&self.wakeups),
             polls: self.polls.clone(),
             rng: self.rng.clone(),
+            policy: self.policy.clone(),
         }
     }
 }
@@ -69,24 +76,29 @@ impl<D: SqliteDb> Clone for SqlitePartStore<D> {
 /// A write transaction: the database's writer, held from [`SqlitePartStore::begin`] until
 /// [`commit`](Self::commit) or [`rollback`](Self::rollback); dropping it rolls it back.
 pub struct SqlitePartTx<D: SqliteDb> {
-    store: SqlitePartStore<D>,
+    wakeups: Arc<watch::Sender<Rev>>,
+    polls: LongPollHub<LogInterest>,
     pub(crate) tx: D::Write,
     /// The rev every row this transaction stamps gets: the log's rev at `begin`, plus one.
     rev: Rev,
     /// The log rows this transaction has stamped, which the hub is told of at commit. A
     /// transaction can stamp one key twice (an add then a remove): the log keeps one row.
     stamped: BTreeSet<LogKey>,
+    /// Changes of the access policy this transaction made, which the hub is told of at commit
+    /// ([`policy_changed`](Self::policy_changed)).
+    told: Vec<PolicyChange>,
     /// The okv tables this transaction has written, by namespace: their watches move after the
     /// commit, and never for a rollback (the map is dropped with the transaction).
     pub(crate) okv: BTreeMap<i64, Staged>,
 }
 
-impl<D: SqliteDb> SqlitePartStore<D> {
+impl<D: SqliteDb, P: Clone> SqlitePartStore<D, P> {
     /// Attach to `db`, applying its migrations if it has not run them. `db` must have been
     /// registered with [`MIGRATIONS`](crate::MIGRATIONS) under
     /// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE). The long-poll hub reads `clock`, the
-    /// embedder's injected time, and a minted generation draws on its injected `rng`.
-    pub async fn open(db: D, clock: Clock, rng: Rng) -> Res<Self> {
+    /// embedder's injected time, and a minted generation draws on its injected `rng`. Serving
+    /// reads ask `policy`.
+    pub async fn open(db: D, clock: Clock, rng: Rng, policy: P) -> Res<Self> {
         let reader = db.begin_read().await?;
         let rev = queries::meta_rev(&reader).await?;
         D::end_read(reader).await?;
@@ -96,7 +108,13 @@ impl<D: SqliteDb> SqlitePartStore<D> {
             wakeups: Arc::new(wakeups),
             polls: LongPollHub::new(clock),
             rng,
+            policy,
         })
+    }
+
+    /// The access policy the store asks.
+    pub fn policy(&self) -> &P {
+        &self.policy
     }
 
     /// Start a write transaction. It holds the database's writer until it ends.
@@ -111,10 +129,12 @@ impl<D: SqliteDb> SqlitePartStore<D> {
     pub async fn adopt(&self, tx: D::Write) -> Res<SqlitePartTx<D>> {
         let rev = sql::rev_from_sql(queries::meta_rev(&tx).await?) + 1;
         Ok(SqlitePartTx {
-            store: self.clone(),
+            wakeups: Arc::clone(&self.wakeups),
+            polls: self.polls.clone(),
             tx,
             rev,
             stamped: BTreeSet::new(),
+            told: Vec::new(),
             okv: BTreeMap::new(),
         })
     }
@@ -127,7 +147,7 @@ impl<D: SqliteDb> SqlitePartStore<D> {
         tx: &SqlitePartTx<D>,
         objs: &[ObjKey],
     ) -> Res<Vec<Option<ObjState>>> {
-        read::obj_states(&tx.tx, None, objs).await
+        read::obj_states(&tx.tx, objs).await
     }
 
     /// The member count of `part` as `tx` sees it: its own earlier writes included, the writer held.
@@ -149,10 +169,12 @@ impl<D: SqliteDb> SqlitePartTx<D> {
     /// `None` when no row changed (then no rev is consumed and the watch stays put).
     pub async fn commit(self) -> Res<Option<Rev>> {
         let Self {
-            store,
+            wakeups,
+            polls,
             tx,
             rev,
             stamped,
+            told,
             okv,
         } = self;
         if !stamped.is_empty() {
@@ -161,19 +183,33 @@ impl<D: SqliteDb> SqlitePartTx<D> {
         D::commit(tx).await?;
         if !stamped.is_empty() {
             // After the commit is visible: a woken reader must find it in place.
-            store.wakeups.send_replace(rev);
+            wakeups.send_replace(rev);
             let mut changes = BTreeMap::<LogInterest, u64>::new();
             for key in &stamped {
                 for interest in key.interests() {
                     *changes.entry(interest).or_default() += 1;
                 }
             }
-            store.polls.committed(rev, changes);
+            polls.committed(rev, changes);
+        }
+        // After the commit is visible, like the rows' own wake: a woken poll re-judges against
+        // the policy as committed.
+        for change in told {
+            polls.poked(change.interests());
         }
         for staged in okv.into_values() {
             staged.publish();
         }
         Ok((!stamped.is_empty()).then_some(rev))
+    }
+
+    /// The access policy changed in this transaction in a way that may move verdicts of
+    /// `change`'s polls: they wake when it commits, never when it rolls back. A policy whose
+    /// source is written in this transaction tells it here (the stock one does so on every grant
+    /// and revocation that changes a row); so does a driver that adds the certificates a policy
+    /// reads.
+    pub fn policy_changed(&mut self, change: PolicyChange) {
+        self.told.push(change);
     }
 
     /// The write transaction itself, so the other stores of the database can write through it
@@ -189,7 +225,7 @@ impl<D: SqliteDb> SqlitePartTx<D> {
     }
 }
 
-impl<D: SqliteDb> PartStoreWrite for SqlitePartStore<D> {
+impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreWrite for SqlitePartStore<D, P> {
     type Tx = SqlitePartTx<D>;
 
     async fn ensure_parts(&self, tx: &mut SqlitePartTx<D>, parts: &[PartKey]) -> Res<()> {
@@ -249,26 +285,6 @@ impl<D: SqliteDb> PartStoreWrite for SqlitePartStore<D> {
         D::commit(tx).await?;
         Ok(minted)
     }
-
-    async fn grant_access(
-        &self,
-        tx: &mut SqlitePartTx<D>,
-        grants: &[(PartKey, PeerKey, AccessLevel)],
-    ) -> Res<()> {
-        tx.stamped
-            .extend(write::grant_access(&tx.tx, tx.rev, grants).await?);
-        Ok(())
-    }
-
-    async fn revoke_access(
-        &self,
-        tx: &mut SqlitePartTx<D>,
-        revokes: &[(PartKey, PeerKey)],
-    ) -> Res<()> {
-        tx.stamped
-            .extend(write::revoke_access(&tx.tx, tx.rev, revokes).await?);
-        Ok(())
-    }
 }
 
 /// Run `$body` against a fresh read snapshot named `$reader`, then end the snapshot. An error
@@ -282,9 +298,9 @@ macro_rules! snapshot {
     }};
 }
 
-impl<D: SqliteDb> PartStoreRead for SqlitePartStore<D> {
+impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreRead for SqlitePartStore<D, P> {
     async fn obj_states(&self, objs: &[ObjKey]) -> Res<Vec<Option<ObjState>>> {
-        Ok(snapshot!(self, reader => read::obj_states(&reader, None, objs).await?))
+        Ok(snapshot!(self, reader => read::obj_states(&reader, objs).await?))
     }
 
     async fn bucket_summaries(&self, part: &PartKey, ids: &[BuckId]) -> Res<Vec<BucketSummary>> {
@@ -300,7 +316,7 @@ impl<D: SqliteDb> PartStoreRead for SqlitePartStore<D> {
     }
 }
 
-impl<D: SqliteDb> RevSource for SqlitePartStore<D> {
+impl<D: SqliteDb, P: Clone + Send + Sync> RevSource for SqlitePartStore<D, P> {
     type Key = LogKey;
     type Value = LogEntry;
     type Selector = LogSelector;
@@ -333,7 +349,11 @@ impl<D: SqliteDb> RevSource for SqlitePartStore<D> {
     }
 }
 
-impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
+impl<D, P> PartStoreServe for SqlitePartStore<D, P>
+where
+    D: SqliteDb,
+    P: AccessPolicy<D::Read> + Clone,
+{
     async fn latest_rev(&self) -> Res<Rev> {
         RevSource::latest_rev(self).await
     }
@@ -361,7 +381,8 @@ impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
         page: &mut AuthorizedPage,
     ) -> Res<()> {
         snapshot!(self, reader => {
-            serve::read_authorized(&reader, principal, routes, after, until, limits, page).await?;
+            let mut judge = Judge::new(&self.policy, &reader, principal);
+            serve::read_authorized(&reader, &mut judge, routes, after, until, limits, page).await?;
         });
         Ok(())
     }
@@ -371,7 +392,10 @@ impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
         principal: &PeerKey,
         parts: &[(PartKey, Rev)],
     ) -> Res<Vec<Option<PartSummary>>> {
-        Ok(snapshot!(self, reader => serve::part_summaries(&reader, principal, parts).await?))
+        Ok(snapshot!(self, reader => {
+            let mut judge = Judge::new(&self.policy, &reader, principal);
+            serve::part_summaries(&reader, &mut judge, parts).await?
+        }))
     }
 
     async fn readable_obj_states(
@@ -379,7 +403,10 @@ impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
         principal: &PeerKey,
         objs: &[ObjKey],
     ) -> Res<Vec<Option<ObjState>>> {
-        Ok(snapshot!(self, reader => read::obj_states(&reader, Some(principal), objs).await?))
+        Ok(snapshot!(self, reader => {
+            let mut judge = Judge::new(&self.policy, &reader, principal);
+            serve::readable_obj_states(&reader, &mut judge, objs).await?
+        }))
     }
 
     async fn bucket_list(
@@ -392,7 +419,8 @@ impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
         limit: usize,
     ) -> Res<Option<Vec<BucketSummary>>> {
         Ok(snapshot!(self, reader => {
-            serve::bucket_list(&reader, principal, part, from, to_level, since, limit).await?
+            let mut judge = Judge::new(&self.policy, &reader, principal);
+            serve::bucket_list(&reader, &mut judge, part, from, to_level, since, limit).await?
         }))
     }
 
@@ -406,7 +434,8 @@ impl<D: SqliteDb> PartStoreServe for SqlitePartStore<D> {
         byte_budget: usize,
     ) -> Res<Option<Vec<LeafPage>>> {
         Ok(snapshot!(self, reader => {
-            serve::bucket_leaves(&reader, principal, part, bucks, since, limit, byte_budget)
+            let mut judge = Judge::new(&self.policy, &reader, principal);
+            serve::bucket_leaves(&reader, &mut judge, part, bucks, since, limit, byte_budget)
                 .await?
         }))
     }

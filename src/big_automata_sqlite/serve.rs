@@ -1,13 +1,17 @@
-//! The responder's reads. Every function takes the one read snapshot its caller began, decides
-//! access from the principal's current access rows in it, and reads under it.
+//! The responder's reads. Every function takes the one read snapshot its caller began and the
+//! `Judge` of the principal's verdicts in it (the store's access policy, asked once per part),
+//! decides access from them, and reads under that snapshot.
 
 use big_automata::BuckLevel;
+use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
+use big_automata::part_store::Judge;
 use big_automata::part_store::LeafEntry;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LeafPageFill;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::ObjPayload;
+use big_automata::part_store::ObjState;
 use big_automata::part_store::PartDirtyCount;
 use big_automata::part_store::PartSummary;
 use big_automata::part_store::PayloadDigest;
@@ -32,82 +36,49 @@ use crate::read;
 use crate::sql;
 use crate::sqlite::queries;
 
-async fn permits(x: &impl QueryExecutor, principal: &PeerKey, part: &PartKey) -> Res<bool> {
-    Ok(queries::access_permits(x, part.blob(), principal.blob()).await? > 0)
-}
-
-/// Each part route's verdict, in the order of `parts`.
-async fn part_verdicts(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
-    parts: &[&PartKey],
+/// Each object route's verdict, and what it carries: permitted while the object is a live
+/// member of a part the policy grants, and then carrying its member rows (removals included) in
+/// every granted part it has a row in, each statement-sized group of them an arm.
+async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
+    routes: &'a LogRoutes,
+    arms: &mut Vec<Arm<'a>>,
 ) -> Res<Vec<ReadVerdict>> {
-    let mut known = BTreeMap::new();
-    for chunk in sql::chunk_rows(parts.to_vec(), 1, 1) {
-        let mut query = Sql::new(
-            "SELECT p.part_key
-                  , a.level IS NOT NULL
-               FROM big_automata_parts AS p
-               LEFT JOIN big_automata_access AS a
-                 ON a.part_key = p.part_key
-                AND a.principal = ",
-        );
-        query.bind(principal.blob());
-        query.push(" WHERE p.part_key IN ");
-        query.bind_list(chunk.iter().map(|part| part.blob()));
-        for (part, permitted) in query.query(x).await?.all::<(Vec<u8>, i64)>()? {
-            known.insert(PartKey::from_blob(&part), permitted == 1);
-        }
-    }
-    Ok(parts
-        .iter()
-        .map(|part| match known.get(*part) {
-            None => ReadVerdict::UnknownPart,
-            Some(true) => ReadVerdict::Permitted,
-            Some(false) => ReadVerdict::Denied,
-        })
-        .collect())
-}
-
-/// Each object route's verdict: permitted while the object is a live member of a part the
-/// principal may read.
-async fn object_verdicts(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
-    objs: &[&ObjKey],
-) -> Res<Vec<ReadVerdict>> {
-    let mut permitted = BTreeSet::new();
-    for chunk in sql::chunk_rows(objs.to_vec(), 1, 1) {
-        let mut query = Sql::new(
-            "SELECT DISTINCT m.obj_key
-               FROM big_automata_members AS m
-               JOIN big_automata_access AS a
-                 ON a.part_key = m.part_key
-                AND a.level IS NOT NULL
-                AND a.principal = ",
-        );
-        query.bind(principal.blob());
-        query.push(" WHERE m.live = 1 AND m.obj_key IN ");
-        query.bind_list(chunk.iter().map(|obj| obj.blob()));
-        for obj in query.query(x).await?.all::<Vec<u8>>()? {
-            permitted.insert(ObjKey::from_blob(&obj));
-        }
-    }
-    Ok(objs
-        .iter()
-        .map(|obj| {
-            if permitted.contains(*obj) {
-                ReadVerdict::Permitted
-            } else {
-                ReadVerdict::Denied
+    let objs = routes.objects.keys().collect::<Vec<_>>();
+    let member_parts = read::member_parts(x, &objs).await?;
+    let mut verdicts = Vec::with_capacity(objs.len());
+    for (obj, lo) in &routes.objects {
+        let mut permitted = false;
+        let mut granted = Vec::new();
+        for (part, live) in member_parts.get(obj).into_iter().flatten() {
+            if judge.grants(part).await? {
+                permitted |= live;
+                granted.push(part.clone());
             }
-        })
-        .collect())
+        }
+        verdicts.push(if permitted {
+            ReadVerdict::Permitted
+        } else {
+            ReadVerdict::Denied
+        });
+        if permitted {
+            // The object's key and the two bounds ride beside the parts of each statement.
+            for parts in sql::chunk_rows(granted, 1, 3) {
+                arms.push(Arm::ObjectIn {
+                    obj,
+                    lo: *lo,
+                    parts,
+                });
+            }
+        }
+    }
+    Ok(verdicts)
 }
 
-pub async fn read_authorized(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
+pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
     routes: &LogRoutes,
     after: Rev,
     until: Rev,
@@ -124,35 +95,26 @@ pub async fn read_authorized(
         "read until {until} past the committed rev {latest}"
     );
 
-    let part_keys = routes.parts.keys().collect::<Vec<_>>();
-    let obj_keys = routes.objects.keys().collect::<Vec<_>>();
-    page.parts = part_verdicts(x, principal, &part_keys).await?;
-    page.objects = object_verdicts(x, principal, &obj_keys).await?;
+    page.parts.clear();
+    for part in routes.parts.keys() {
+        page.parts.push(judge.verdict(part).await?.into());
+    }
+    let mut arms = Vec::new();
+    page.objects = object_routes(x, judge, routes, &mut arms).await?;
 
     if after == until {
         // The empty window: verdicts only.
         page.rows.entries.clear();
         page.rows.through = until;
     } else {
-        let arms = routes
-            .parts
-            .iter()
-            .zip(&page.parts)
-            .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
-            .map(|((part, lo), _)| Arm::Part { part, lo: *lo })
-            .chain(
-                routes
-                    .objects
-                    .iter()
-                    .zip(&page.objects)
-                    .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
-                    .map(|((obj, lo), _)| Arm::ReadableObject {
-                        obj,
-                        lo: *lo,
-                        principal,
-                    }),
-            )
-            .collect::<Vec<_>>();
+        arms.extend(
+            routes
+                .parts
+                .iter()
+                .zip(&page.parts)
+                .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
+                .map(|((part, lo), _)| Arm::Part { part, lo: *lo }),
+        );
         (page.rows.entries, page.rows.through) =
             log::read_arms(x, &arms, after, until, limits).await?;
     }
@@ -168,9 +130,6 @@ async fn page_payloads(x: &impl QueryExecutor, page: &mut AuthorizedPage) -> Res
         .filter(|entry| entry.value.is_some())
         .map(|entry| match &entry.key {
             big_automata::part_store::LogKey::Member { obj, .. } => obj,
-            big_automata::part_store::LogKey::Access { .. } => {
-                unreachable!("an authorized read carries no access row")
-            }
         })
         .collect::<BTreeSet<_>>();
     page.payloads.clear();
@@ -191,21 +150,20 @@ async fn page_payloads(x: &impl QueryExecutor, page: &mut AuthorizedPage) -> Res
     Ok(())
 }
 
-pub async fn part_summaries(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
+pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
     parts: &[(PartKey, Rev)],
 ) -> Res<Vec<Option<PartSummary>>> {
     let generation = read::generation(x).await?;
     let mut summaries = Vec::with_capacity(parts.len());
     for (part, since) in parts {
-        if !permits(x, principal, part).await? {
+        if !judge.grants(part).await? {
             summaries.push(None);
             continue;
         }
         let since = sql::rev_bound(*since);
         let member_changes = queries::part_member_changes(x, part.blob(), since).await?;
-        let access_rev = queries::access_rev(x, part.blob(), principal.blob()).await?;
         summaries.push(Some(PartSummary {
             generation,
             latest_cursor: sql::rev_from_sql(
@@ -217,23 +175,49 @@ pub async fn part_summaries(
             deepest_bucket_level: BuckId::MAX_LEVEL,
             dirty: PartDirtyCount {
                 member_changes: u64::try_from(member_changes).expect(ERROR_IMPOSSIBLE),
-                access_changes: u64::from(access_rev.is_some_and(|rev| rev > since)),
             },
         }));
     }
     Ok(summaries)
 }
 
-pub async fn bucket_list(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
+/// The objects' states as the principal may see them: the content, and the live parts the
+/// policy grants. `None` for an object that is a live member of none.
+pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
+    objs: &[ObjKey],
+) -> Res<Vec<Option<ObjState>>> {
+    let mut states = read::obj_states(x, objs).await?;
+    for state in &mut states {
+        let Some(state) = state.as_mut().filter(|state| state.content.is_some()) else {
+            *state = None;
+            continue;
+        };
+        let mut readable = BTreeSet::new();
+        for part in &state.parts {
+            if judge.grants(part).await? {
+                readable.insert(part.clone());
+            }
+        }
+        state.parts = readable;
+    }
+    Ok(states
+        .into_iter()
+        .map(|state| state.filter(|state| !state.parts.is_empty()))
+        .collect())
+}
+
+pub async fn bucket_list<P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
     part: &PartKey,
     from: BuckId,
     to_level: BuckLevel,
     since: Rev,
     limit: usize,
 ) -> Res<Option<Vec<BucketSummary>>> {
-    if !permits(x, principal, part).await? {
+    if !judge.grants(part).await? {
         return Ok(None);
     }
     let last = BuckId::new(to_level, u16::MAX);
@@ -269,16 +253,16 @@ pub async fn bucket_list(
 /// so the bucket is never read whole.
 const LEAF_CHUNK: usize = 32;
 
-pub async fn bucket_leaves(
-    x: &impl QueryExecutor,
-    principal: &PeerKey,
+pub async fn bucket_leaves<P: AccessPolicy<X>, X: QueryExecutor>(
+    x: &X,
+    judge: &mut Judge<'_, P, X>,
     part: &PartKey,
     bucks: &[(BuckId, Option<ObjKey>)],
     since: Rev,
     limit: usize,
     byte_budget: usize,
 ) -> Res<Option<Vec<LeafPage>>> {
-    if !permits(x, principal, part).await? {
+    if !judge.grants(part).await? {
         return Ok(None);
     }
     let mut leaves = Vec::with_capacity(bucks.len());

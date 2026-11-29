@@ -142,7 +142,7 @@ impl Sim {
         let local = self.local.members(part);
         let view = self.remote.view_at(at);
         assert!(
-            view.readable.contains(part),
+            self.remote.grants(part),
             "Synced({part}) at {at}, where the peer did not let us read it"
         );
         if self.remote.holds(part, &local, &view.members[part]) {
@@ -154,7 +154,7 @@ impl Sim {
                 && self
                     .remote
                     .views_from(at)
-                    .any(|later| later.readable.contains(part)
+                    .any(|later| self.remote.grants(part)
                         && self.remote.holds(part, &local, &later.members[part])),
             "Synced({part}) at {at} with local members {local:?}, the peer's readable members \
              then were {:?}",
@@ -246,7 +246,7 @@ impl Sim {
                     !self.wanted_parts.contains(part)
                         || self.sync.walking(part)
                         || self.sync.drained.get(part) != Some(&head)
-                        || !view.readable.contains(part)
+                        || !self.remote.grants(part)
                         || view.members[part].contains(&job.obj),
                     "fetch {call} adds {} to {part}, which the peer removed it from: \
                      it was not cancelled",
@@ -306,7 +306,7 @@ impl Sim {
         let head = self.remote.head();
         let view = self.remote.view_at(head);
         for part in &self.wanted_parts {
-            if view.readable.contains(part) {
+            if self.remote.grants(part) {
                 assert!(
                     self.remote
                         .holds(part, &self.local.members(part), &view.members[part]),

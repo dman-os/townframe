@@ -56,9 +56,8 @@ fn filled(n: usize) -> MemoryPartStore {
     block_on(async {
         let mut tx = store.begin();
         store
-            .grant_access(&mut tx, &[(part(0), principal(0), AccessLevel::Read)])
-            .await
-            .expect("grant");
+            .policy()
+            .grant(&mut tx, &[(part(0), principal(0), AccessLevel::Read)]);
         tx.commit();
         write_members(&store, 0..n).await;
     });

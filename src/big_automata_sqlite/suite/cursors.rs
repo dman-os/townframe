@@ -62,8 +62,13 @@ fn cursors_survive_reopening() -> Res<()> {
 fn cursors_share_a_database_with_the_part_store() -> Res<()> {
     block_on(async {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
-        let store =
-            SqlitePartStore::open(db.clone(), super::clock(), big_automata::kit::Rng::os()).await?;
+        let store = SqlitePartStore::open(
+            db.clone(),
+            super::clock(),
+            big_automata::kit::Rng::os(),
+            SqliteAccessRows,
+        )
+        .await?;
         let cursors = SqlitePeerCursors::new(db);
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {

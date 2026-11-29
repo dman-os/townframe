@@ -61,12 +61,11 @@ impl Timer for Expired {
     }
 }
 
-/// The peer's membership as of one rev. Membership is access-agnostic; `readable` is the
-/// parts our principal holds a grant on.
+/// The peer's membership as of one rev. Membership is access-agnostic, and so is the log: what
+/// our principal may read is the policy's verdict now ([`Remote::grants`]), never a fact of a rev.
 #[derive(Debug, Clone, Default)]
 pub(super) struct View {
     pub members: BTreeMap<PartKey, BTreeSet<ObjKey>>,
-    pub readable: BTreeSet<PartKey>,
 }
 
 pub(super) struct Remote {
@@ -139,7 +138,6 @@ impl Remote {
             0,
             View {
                 members: parts.iter().map(|part| (part.clone(), default())).collect(),
-                readable: default(),
             },
         )]
         .into()
@@ -248,6 +246,11 @@ impl Remote {
                 .is_some_and(|ghosts| ghosts.contains(obj))
     }
 
+    /// Whether the peer's policy grants our principal `part` now.
+    pub(super) fn grants(&self, part: &PartKey) -> bool {
+        self.oracle.grants().contains_key(&(part.clone(), me()))
+    }
+
     pub(super) fn head(&self) -> Rev {
         self.oracle.latest_rev()
     }
@@ -263,15 +266,7 @@ impl Remote {
         assert_eq!(rev, self.oracle.commit(writes));
         if let Some(rev) = rev {
             let live = self.oracle.live_members();
-            let mut view = View {
-                readable: self
-                    .parts
-                    .iter()
-                    .filter(|part| self.oracle.grants().contains_key(&((*part).clone(), me())))
-                    .cloned()
-                    .collect(),
-                ..default()
-            };
+            let mut view = View::default();
             for part in &self.parts {
                 let members: BTreeSet<ObjKey> = live
                     .iter()

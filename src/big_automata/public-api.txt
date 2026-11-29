@@ -31,16 +31,17 @@ impl Eq for big_automata::fingerprint::Fingerprint < T >
 impl ErasedStage for big_automata::okv::memory::Stage < K , V >
 impl ErasedTable for big_automata::okv::memory::OkvTable < K , V >
 impl From < BucketSummaryRaw > for big_automata::part_store::bucket_summary::BucketSummaryState
+impl From < Verdict > for big_automata::part_store::policy::ReadVerdict
 impl OkvStore for big_automata::okv::memory::MemoryOkv < K , V >
 impl Ord for big_automata::fingerprint::Fingerprint < T >
-impl PartStoreRead for big_automata::part_store::memory::MemoryPartStore
-impl PartStoreServe for big_automata::part_store::memory::MemoryPartStore
-impl PartStoreWrite for big_automata::part_store::memory::MemoryPartStore
+impl PartStoreRead for big_automata::part_store::memory::MemoryPartStore < P >
+impl PartStoreServe for big_automata::part_store::memory::MemoryPartStore < P >
+impl PartStoreWrite for big_automata::part_store::memory::MemoryPartStore < P >
 impl PartialEq for big_automata::fingerprint::Fingerprint < T >
 impl PartialOrd for big_automata::fingerprint::Fingerprint < T >
 impl PeerCursors for big_automata::driver::memory::MemoryPeerCursors
 impl RevSource for big_automata::okv::memory::MemoryOkv < K , V >
-impl RevSource for big_automata::part_store::memory::MemoryPartStore
+impl RevSource for big_automata::part_store::memory::MemoryPartStore < P >
 impl RevSource for big_automata::rev::Arc < S >
 impl RevSource for big_automata::rev::RevFilterKeys < S , F >
 impl RevSource for big_automata::rev::RevFilterMap < S , F >
@@ -98,7 +99,7 @@ pub big_automata::part_store::laws::async fn grant_returns_the_backlog < B : Bac
 pub big_automata::part_store::laws::async fn object_routes_follow_the_readable_parts < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::part_store::laws::async fn pending_goes_live_once < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::part_store::laws::async fn removals_reach_every_route_above_its_bound < B : Backend > (backend : & B) -> Res < () >
-pub big_automata::part_store::laws::async fn replay_reconstructs_membership_and_access < B : Backend > (backend : & B) -> Res < () >
+pub big_automata::part_store::laws::async fn replay_reconstructs_membership < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::part_store::laws::async fn revocation_hides_every_row_of_the_part < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::part_store::laws::async fn revocation_hides_the_parts_buckets < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::part_store::laws::async fn revocation_mid_stream_hides_the_unread_rows < B : Backend > (backend : & B) -> Res < () >
@@ -132,9 +133,11 @@ pub enum big_automata::kit::walk::Command< K > { # [doc = " Read at most `limit`
 pub enum big_automata::kit::walk::Start { # [doc = " Past this position: what the consumer stored last, or 0 for a new key."] At (Pos), # [doc = " At the source's head, whatever it is when the first [`Walk::head`] arrives: a consumer"] # [doc = " that wants no history."] Head }
 pub enum big_automata::okv::Mutation< K , V > { Put { key : K , value : V }, Delete { key : K } }
 pub enum big_automata::part_store::AccessLevel { Pull, Read, Write, Admin }
-pub enum big_automata::part_store::LogInterest { # [doc = " A part's rows: its member rows, and its access rows (they move verdicts of the part's"] # [doc = " route)."] Part (PartKey), # [doc = " An object's member rows in every part."] Object (ObjKey), # [doc = " Any access row of any part. A grant or a revocation moves the verdict of every object"] # [doc = " route that lives in the part, and the store does not index which, so object routes watch"] # [doc = " all of them. Access changes are rare."] Access }
+pub enum big_automata::part_store::LogInterest { # [doc = " A part's member rows, and a change of policy over the part."] Part (PartKey), # [doc = " An object's member rows in every part."] Object (ObjKey), # [doc = " A change of policy over a principal. Commits never change it: it is told by"] # [doc = " [`PolicyChange::Principals`] only."] Principal (PeerKey), # [doc = " Any change of policy ([`PolicyChange::Any`]). Commits never change it."] Policy }
 pub enum big_automata::part_store::ReadVerdict { Permitted, Denied, UnknownPart }
 pub enum big_automata::part_store::bucket_summary::BucketMemberKind { Absent, Live (PayloadDigest), Dead }
+pub enum big_automata::part_store::policy::PolicyChange { # [doc = " Anything: every parked poll re-judges."] Any, # [doc = " The verdicts of these principals' polls."] Principals (Vec < PeerKey >), # [doc = " The verdicts of polls with a route over these parts."] Parts (Vec < PartKey >) }
+pub enum big_automata::part_store::policy::Verdict { Granted (AccessLevel), Denied, # [doc = " The policy does not know the part (the store does not, or the embedder has not declared"] # [doc = " it yet). Not a denial: a route to it keeps its cursor like a denied one, but the two"] # [doc = " are told apart to the reader of [`ReadVerdict`]."] UnknownPart }
 pub enum big_automata::replay::client::RoundOutcome { # [doc = " The page was read; per-target outcomes are in the caller's buffer."] Answered, # [doc = " The answer is for an earlier session, or names a target the client has dropped since;"] # [doc = " the caller repeats the round from the same cursors (law 9)."] Stale, # [doc = " The server lost the session, or a target the client holds: the client moved to a fresh"] # [doc = " session, and rounds resume once its update is acknowledged."] Reset }
 pub enum big_automata::replay::client::TargetOutcome { # [doc = " Resume the target from `resume` (law 8). `drained` is a pacing hint (law 10)."] Advance { resume : Rev , drained : bool }, # [doc = " The client may not read the route now. The route is blocked and stays wanted; its"] # [doc = " cursor stays where it was (law 7)."] Refused }
 pub enum big_automata::replay::client::UpdateOutcome { # [doc = " The update applied; `blocked` of its additions were refused and are now blocked. The"] # [doc = " driver arms its backoff for [`ReplayClient::retry_blocked`] when it is not zero."] Applied { blocked : usize }, # [doc = " The answer is for a request that is no longer in flight; nothing changed."] Stale, # [doc = " The server lost the session (or holds one this client cannot have made): the client"] # [doc = " moved to a fresh session that re-states the whole wanted set."] Reset, # [doc = " The server refused the update whole for a limit. Its additions may still land from a"] # [doc = " late copy, so they are queued for removal and re-queued under fresh ids; the driver"] # [doc = " backs off before sending again."] Limit }
@@ -295,7 +298,7 @@ pub impl big_automata::part_store::LeafPageFill::fn new (limit : usize , byte_bu
 pub impl big_automata::part_store::LeafPageFill::fn push (& mut self , entry : LeafEntry) -> bool
 pub impl big_automata::part_store::LogKey::fn interests (& self) -> [LogInterest ; 2]
 pub impl big_automata::part_store::LogRoutes::fn carriers (& self , obj : & ObjKey , part : & PartKey , rev : Rev) -> (bool , bool)
-pub impl big_automata::part_store::LogRoutes::fn interests_into (& self , out : & mut Vec < LogInterest >)
+pub impl big_automata::part_store::LogRoutes::fn interests_into (& self , principal : & PeerKey , out : & mut Vec < LogInterest >)
 pub impl big_automata::part_store::LogSelector::fn selects (& self , key : & LogKey , rev : Rev) -> bool
 pub impl big_automata::part_store::PayloadDigest::fn of (payload : & ObjPayload) -> Res < Self >
 pub impl big_automata::part_store::bucket_summary::BucketSummaryState::const fn changed_at (& self) -> Rev
@@ -311,11 +314,16 @@ pub impl big_automata::part_store::laws::Harness < B >::async fn read (& self , 
 pub impl big_automata::part_store::laws::Harness < B >::async fn read_authorized (& self , principal : & PeerKey , routes : & LogRoutes , after : Rev , until : Rev , limits : Limits ,) -> Res < AuthorizedPage >
 pub impl big_automata::part_store::laws::Harness < B >::async fn rollback (& mut self , writes : Vec < PartWrite >) -> Res < () >
 pub impl big_automata::part_store::laws::LogStreams < B >::fn new (backend : B) -> Self
-pub impl big_automata::part_store::memory::MemoryPartStore::fn begin (& self) -> MemoryPartTx
+pub impl big_automata::part_store::memory::MemoryPartStore < P >::fn begin (& self) -> MemoryPartTx
+pub impl big_automata::part_store::memory::MemoryPartStore < P >::fn policy (& self) -> & P
+pub impl big_automata::part_store::memory::MemoryPartStore < P >::fn with_policy (policy : P) -> Self
 pub impl big_automata::part_store::memory::MemoryPartStore::fn deterministic (mints : Arc < std :: sync :: atomic :: AtomicU64 >) -> Self
 pub impl big_automata::part_store::memory::MemoryPartStore::fn snapshot (& self) -> Self
 pub impl big_automata::part_store::memory::MemoryPartStore::fn with_clock (clock : Clock) -> Self
 pub impl big_automata::part_store::memory::MemoryPartTx::fn commit (self) -> Option < Rev >
+pub impl big_automata::part_store::memory::MemoryPartTx::fn policy_changed (& mut self , change : PolicyChange)
+pub impl big_automata::part_store::memory::MemoryPartTx::fn stage_policy (& mut self , apply : impl FnOnce () -> Option < PolicyChange > + Send + 'static)
+pub impl big_automata::part_store::memory::MemoryRead < '_ >::fn knows_part (& self , part : & PartKey) -> bool
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_leaves (& self , principal : & PeerKey , part : & PartKey , bucks : & [(BuckId , Option < ObjKey >)] , since : Rev , limit : usize , byte_budget : usize ,) -> Option < Vec < LeafPage > >
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_list (& self , principal : & PeerKey , part : & PartKey , from : BuckId , to_level : BuckLevel , since : Rev , limit : usize ,) -> Option < Vec < BucketSummary > >
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_summary (& self , part : & PartKey , id : BuckId) -> BucketSummary
@@ -336,6 +344,14 @@ pub impl big_automata::part_store::oracle::PartOracle::fn readable_obj_state (& 
 pub impl big_automata::part_store::oracle::PartOracle::fn set_generation (& mut self , generation : Generation)
 pub impl big_automata::part_store::oracle::PartOracle::fn with_generation (generation : Generation) -> Self
 pub impl big_automata::part_store::oracle::PartOracle::fn without_member_drops (& self , writes : Vec < PartWrite >) -> Vec < PartWrite >
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::async fn grants (& mut self , part : & PartKey) -> Res < bool >
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::async fn verdict (& mut self , part : & PartKey) -> Res < Verdict >
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::fn grants_now (& mut self , part : & PartKey) -> Res < bool >
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::fn judged_grant (& self , part : & PartKey) -> bool
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::fn new (policy : & 'a P , tx : & 'a Tx , principal : & 'a PeerKey) -> Self
+pub impl big_automata::part_store::policy::Judge < 'a , P , Tx >::fn verdict_now (& mut self , part : & PartKey) -> Res < Verdict >
+pub impl big_automata::part_store::policy::PolicyChange::fn interests (& self) -> Vec < LogInterest >
+pub impl big_automata::part_store::policy::Verdict::fn is_granted (self) -> bool
 pub impl big_automata::replay::client::ReplayClient::fn acked (& self) -> impl Iterator < Item = (TargetId , & Route) >
 pub impl big_automata::replay::client::ReplayClient::fn blocked (& self) -> impl Iterator < Item = & Route >
 pub impl big_automata::replay::client::ReplayClient::fn is_acked (& self , route : & Route) -> bool
@@ -437,6 +453,7 @@ pub mod big_automata::part_store::bucket_summary
 pub mod big_automata::part_store::laws
 pub mod big_automata::part_store::memory
 pub mod big_automata::part_store::oracle
+pub mod big_automata::part_store::policy
 pub mod big_automata::replay
 pub mod big_automata::replay::client
 pub mod big_automata::replay::responder
@@ -491,7 +508,7 @@ pub struct big_automata::part_store::LeafEntry  { obj: ObjKey, live: Option < Pa
 pub struct big_automata::part_store::LeafPage  { entries: Vec < LeafEntry >, more: bool }
 pub struct big_automata::part_store::LeafPageFill  {  }
 pub struct big_automata::part_store::ObjState  { content: Option < (ObjPayload , PayloadDigest) >, parts: BTreeSet < PartKey > }
-pub struct big_automata::part_store::PartDirtyCount  { member_changes: u64, access_changes: u64 }
+pub struct big_automata::part_store::PartDirtyCount  { member_changes: u64 }
 pub struct big_automata::part_store::PartSummary  { generation: Generation, latest_cursor: Rev, member_count: u64, deepest_bucket_level: BuckLevel, dirty: PartDirtyCount }
 pub struct big_automata::part_store::PayloadDigest  { 0: [u8 ; 32] }
 pub struct big_automata::part_store::bucket_summary::BucketFingerprint  {  }
@@ -500,9 +517,11 @@ pub struct big_automata::part_store::bucket_summary::BucketSummaryRaw  { changed
 pub struct big_automata::part_store::bucket_summary::BucketSummaryState  {  }
 pub struct big_automata::part_store::laws::Harness< B : Backend >  {  }
 pub struct big_automata::part_store::laws::LogStreams< B : Backend >  {  }
-pub struct big_automata::part_store::memory::MemoryPartStore  {  }
+pub struct big_automata::part_store::memory::MemoryPartStore< P = MemoryAccessRows >  {  }
 pub struct big_automata::part_store::memory::MemoryPartTx  {  }
+pub struct big_automata::part_store::memory::MemoryRead< 'a >  {  }
 pub struct big_automata::part_store::oracle::PartOracle  {  }
+pub struct big_automata::part_store::policy::Judge< 'a , P : ? Sized , Tx : ? Sized >  {  }
 pub struct big_automata::replay::responder::Responder< S , T >  {  }
 pub struct big_automata::replay::wire::CloseSession  { session_id: SessionId }
 pub struct big_automata::replay::wire::PageSession  { session_id: SessionId, targets: Vec < (TargetId , Rev) >, limit: u32, hold_ms: u32, linger_ms: Option < u32 > }
@@ -535,9 +554,10 @@ pub trait big_automata::kit::walk::contract::Source { fn append (& mut self , co
 pub trait big_automata::okv::OkvStore { type Tx; fn apply (& self , tx : & mut Self :: Tx , mutations : Vec < Mutation < Self :: Key , Self :: Value > > ,) -> impl Future < Output = Res < Rev > > + Send; fn get (& self , tx : & mut Self :: Tx , key : & Self :: Key ,) -> impl Future < Output = Res < Option < Self :: Value > > > + Send; fn register_consumer (& self , consumer : & str) -> impl Future < Output = Res < Rev > > + Send; fn report_cursor (& self , consumer : & str , cursor : Rev) -> impl Future < Output = Res < () > > + Send; fn unregister_consumer (& self , consumer : & str) -> impl Future < Output = Res < () > > + Send; fn consumers (& self) -> impl Future < Output = Res < BTreeMap < String , Rev > > > + Send; fn prune (& self) -> impl Future < Output = Res < Pruned > > + Send }
 pub trait big_automata::okv::laws::Backend { type Db; type Store; async fn open (& self) -> Res < Self :: Db >; async fn table (& self , db : & Self :: Db) -> Res < Self :: Store >; async fn begin (& self , db : & Self :: Db) -> Res < Tx < Self > >; async fn commit (& self , tx : Tx < Self >) -> Res < () >; async fn rollback (& self , tx : Tx < Self >) -> Res < () > }
 pub trait big_automata::part_store::PartStoreRead { fn obj_states (& self , objs : & [ObjKey] ,) -> impl Future < Output = Res < Vec < Option < ObjState > > > > + Send; fn bucket_summaries (& self , part : & PartKey , ids : & [BuckId] ,) -> impl Future < Output = Res < Vec < BucketSummary > > > + Send; fn member_count (& self , part : & PartKey) -> impl Future < Output = Res < u64 > > + Send; fn partless_objects (& self , limit : usize , after : Option < & ObjKey > ,) -> impl Future < Output = Res < Vec < ObjKey > > > + Send }
-pub trait big_automata::part_store::PartStoreServe { fn latest_rev (& self) -> impl Future < Output = Res < Rev > > + Send; fn watch (& self) -> RevWatch; fn long_poll (& self) -> LongPollHub < LogInterest >; fn generation (& self) -> impl Future < Output = Res < Generation > > + Send; fn read_authorized (& self , principal : & PeerKey , routes : & LogRoutes , after : Rev , until : Rev , limits : Limits , page : & mut AuthorizedPage ,) -> impl Future < Output = Res < () > > + Send; fn part_summaries (& self , principal : & PeerKey , parts : & [(PartKey , Rev)] ,) -> impl Future < Output = Res < Vec < Option < PartSummary > > > > + Send; fn readable_obj_states (& self , principal : & PeerKey , objs : & [ObjKey] ,) -> impl Future < Output = Res < Vec < Option < ObjState > > > > + Send; fn bucket_list (& self , principal : & PeerKey , part : & PartKey , from : BuckId , to_level : BuckLevel , since : Rev , limit : usize ,) -> impl Future < Output = Res < Option < Vec < BucketSummary > > > > + Send; fn bucket_leaves (& self , principal : & PeerKey , part : & PartKey , bucks : & [(BuckId , Option < ObjKey >)] , since : Rev , limit : usize , byte_budget : usize ,) -> impl Future < Output = Res < Option < Vec < LeafPage > > > > + Send }
-pub trait big_automata::part_store::PartStoreWrite { type Tx; fn ensure_parts (& self , tx : & mut Self :: Tx , parts : & [PartKey] ,) -> impl Future < Output = Res < () > > + Send; fn set_payloads (& self , tx : & mut Self :: Tx , payloads : Vec < (ObjKey , ObjPayload) > ,) -> impl Future < Output = Res < () > > + Send; fn add_members (& self , tx : & mut Self :: Tx , members : & [(ObjKey , PartKey)] ,) -> impl Future < Output = Res < () > > + Send; fn remove_members (& self , tx : & mut Self :: Tx , members : & [(ObjKey , PartKey)] ,) -> impl Future < Output = Res < () > > + Send; fn drop_payloads (& self , tx : & mut Self :: Tx , objs : & [ObjKey] ,) -> impl Future < Output = Res < () > > + Send; fn mint_generation (& self) -> impl Future < Output = Res < Generation > > + Send; fn grant_access (& self , tx : & mut Self :: Tx , grants : & [(PartKey , PeerKey , AccessLevel)] ,) -> impl Future < Output = Res < () > > + Send; fn revoke_access (& self , tx : & mut Self :: Tx , revokes : & [(PartKey , PeerKey)] ,) -> impl Future < Output = Res < () > > + Send }
+pub trait big_automata::part_store::PartStoreServe { fn latest_rev (& self) -> impl Future < Output = Res < Rev > > + Send; fn watch (& self) -> RevWatch; fn long_poll (& self) -> LongPollHub < LogInterest >; fn policy_changed (& self , change : PolicyChange); fn generation (& self) -> impl Future < Output = Res < Generation > > + Send; fn read_authorized (& self , principal : & PeerKey , routes : & LogRoutes , after : Rev , until : Rev , limits : Limits , page : & mut AuthorizedPage ,) -> impl Future < Output = Res < () > > + Send; fn part_summaries (& self , principal : & PeerKey , parts : & [(PartKey , Rev)] ,) -> impl Future < Output = Res < Vec < Option < PartSummary > > > > + Send; fn readable_obj_states (& self , principal : & PeerKey , objs : & [ObjKey] ,) -> impl Future < Output = Res < Vec < Option < ObjState > > > > + Send; fn bucket_list (& self , principal : & PeerKey , part : & PartKey , from : BuckId , to_level : BuckLevel , since : Rev , limit : usize ,) -> impl Future < Output = Res < Option < Vec < BucketSummary > > > > + Send; fn bucket_leaves (& self , principal : & PeerKey , part : & PartKey , bucks : & [(BuckId , Option < ObjKey >)] , since : Rev , limit : usize , byte_budget : usize ,) -> impl Future < Output = Res < Option < Vec < LeafPage > > > > + Send }
+pub trait big_automata::part_store::PartStoreWrite { type Tx; fn ensure_parts (& self , tx : & mut Self :: Tx , parts : & [PartKey] ,) -> impl Future < Output = Res < () > > + Send; fn set_payloads (& self , tx : & mut Self :: Tx , payloads : Vec < (ObjKey , ObjPayload) > ,) -> impl Future < Output = Res < () > > + Send; fn add_members (& self , tx : & mut Self :: Tx , members : & [(ObjKey , PartKey)] ,) -> impl Future < Output = Res < () > > + Send; fn remove_members (& self , tx : & mut Self :: Tx , members : & [(ObjKey , PartKey)] ,) -> impl Future < Output = Res < () > > + Send; fn drop_payloads (& self , tx : & mut Self :: Tx , objs : & [ObjKey] ,) -> impl Future < Output = Res < () > > + Send; fn mint_generation (& self) -> impl Future < Output = Res < Generation > > + Send }
 pub trait big_automata::part_store::laws::Backend { type Store; async fn open (& self) -> Res < Self :: Store >; async fn begin (& self , store : & Self :: Store) -> Res < Tx < Self > >; async fn commit (& self , tx : Tx < Self >) -> Res < () >; async fn rollback (& self , tx : Tx < Self >) -> Res < () > }
+pub trait big_automata::part_store::policy::AccessPolicy< Tx : ? Sized > { fn verdict (& self , tx : & Tx , part : & PartKey , principal : & PeerKey ,) -> impl Future < Output = Res < Verdict > > + Send }
 pub trait big_automata::rev::RevSource { type Key; type Value; type Selector; fn latest_rev (& self) -> impl Future < Output = Res < Rev > > + Send; fn read (& self , selector : & Self :: Selector , after : Rev , until : Rev , limits : Limits , page : & mut Page < Self :: Key , Self :: Value > ,) -> impl Future < Output = Res < () > > + Send; fn watch (& self) -> RevWatch }
 pub trait big_automata::rev::RevSourceExt { fn map < F > (self , map : F) -> RevMap < Self , F >; fn filter_map < F > (self , filter_map : F) -> RevFilterMap < Self , F >; fn filter_keys < F > (self , keep : F) -> RevFilterKeys < Self , F > }
 pub trait big_automata::rev::laws::StreamBackend { type Source; type Writer; async fn open (& self) -> Res < (Self :: Source , Self :: Writer) >; async fn commit (& self , writer : & Self :: Writer , batches : Batches) -> Res < () >; async fn rollback (& self , writer : & Self :: Writer , batches : Batches) -> Res < () >; fn selector (& self , selector : & Selector < Bytes >) -> < Self :: Source as RevSource > :: Selector; fn expected (& self , oracle : & Oracle < Bytes , Bytes > , selector : & Selector < Bytes > , after : Rev , until : Rev , limits : Limits ,) -> Page < Key < Self > , Value < Self > > }
@@ -613,6 +633,13 @@ pub use big_automata::part_store::laws::payloads :: a_partless_object_is_listed_
 pub use big_automata::part_store::laws::payloads :: dropping_is_atomic_with_its_transaction
 pub use big_automata::part_store::laws::payloads :: dropping_the_payload_of_a_member_is_a_caller_bug
 pub use big_automata::part_store::laws::payloads :: removing_then_dropping_in_one_transaction_is_valid
+pub use big_automata::part_store::laws::policy :: MapPolicy
+pub use big_automata::part_store::laws::policy :: PolicyBackend
+pub use big_automata::part_store::laws::policy :: a_policy_decides_every_serving_path
+pub use big_automata::part_store::laws::policy :: a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted
+pub use big_automata::part_store::laws::policy :: grants_stamp_no_row_and_wake_polls_when_they_commit
+pub use big_automata::part_store::laws::policy :: policy_changed_wakes_a_parked_session_that_rejudges
+pub use big_automata::part_store::laws::universe :: GrantStore
 pub use big_automata::part_store::laws::universe :: add
 pub use big_automata::part_store::laws::universe :: drop_payloads
 pub use big_automata::part_store::laws::universe :: grant
@@ -624,4 +651,9 @@ pub use big_automata::part_store::laws::universe :: remove
 pub use big_automata::part_store::laws::universe :: revoke
 pub use big_automata::part_store::laws::universe :: set
 pub use big_automata::part_store::laws::universe :: stage
+pub use big_automata::part_store::memory::access :: MemoryAccessRows
+pub use big_automata::part_store::policy :: AccessPolicy
+pub use big_automata::part_store::policy :: Judge
+pub use big_automata::part_store::policy :: PolicyChange
+pub use big_automata::part_store::policy :: Verdict
 pub use big_automata::replay::responder::crate :: long_poll :: Timer

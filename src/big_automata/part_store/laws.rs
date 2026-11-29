@@ -9,8 +9,8 @@
 //!
 //! | Law | Where |
 //! | --- | --- |
-//! | replay of the log reconstructs membership and access | [`replay_reconstructs_membership_and_access`] |
-//! | collapse and tombstones (members and grants) | [`collapse_and_tombstones`], every check |
+//! | replay of the log reconstructs membership, and grants stamp no row | [`replay_reconstructs_membership`] |
+//! | collapse and tombstones | [`collapse_and_tombstones`], every check |
 //! | pending → live when the payload arrives, stamped exactly once | [`pending_goes_live_once`] |
 //! | authorization follows current access, both grant and revoke orders; unknown ≠ denied | [`authorization_follows_current_access`] |
 //! | after a revocation commits, no authorized read returns any row of the part, at any rev | [`revocation_hides_every_row_of_the_part`], [`revocation_mid_stream_hides_the_unread_rows`] |
@@ -22,6 +22,10 @@
 //! | a store has a generation from its creation, stable across writes and reads, new after a mint, and carried by every summary | [`generations_identify_the_log`], every check, [`differential`] |
 //! | the responder's rev and watch follow commits like the log's | every commit and rollback |
 //! | the long-poll hub is told, per commit, the interests of the rows it stamped with their counts, and nothing for a commit that stamped none | every commit ([`feed`]) |
+//! | every serving path asks the policy, and only it; verdicts are per principal; an unknown part is not a denial | [`a_policy_decides_every_serving_path`] |
+//! | a refused route keeps its cursor and reads the backlog once granted | [`a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted`], [`grant_returns_the_backlog`] |
+//! | `policy_changed` wakes exactly the polls it concerns, which re-judge | [`policy_changed_wakes_a_parked_session_that_rejudges`] |
+//! | a grant stamps no row and wakes its principal's polls once it commits, never before or on rollback | [`grants_stamp_no_row_and_wake_polls_when_they_commit`] |
 //! | an authorized read equals the oracle's filter of current access | every check, every authorized read in [`differential`] |
 //! | a route delivers every removal above its bound, whatever the membership's `added_at` | [`removals_reach_every_route_above_its_bound`], every route read in [`differential`] |
 //! | incremental bucket summaries equal a recompute | every check |
@@ -95,6 +99,14 @@ pub use generators::part_ops;
 pub use generators::part_writes;
 use generators::*;
 
+mod policy;
+pub use policy::MapPolicy;
+pub use policy::PolicyBackend;
+pub use policy::a_policy_decides_every_serving_path;
+pub use policy::a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted;
+pub use policy::grants_stamp_no_row_and_wake_polls_when_they_commit;
+pub use policy::policy_changed_wakes_a_parked_session_that_rejudges;
+
 mod payloads;
 pub use payloads::a_dropped_payload_is_gone;
 pub use payloads::a_partless_object_is_listed_until_its_payload_is_dropped;
@@ -108,6 +120,7 @@ type Tx<B> = <<B as Backend>::Store as PartStoreWrite>::Tx;
 #[async_trait]
 pub trait Backend: Clone + Send + Sync + 'static {
     type Store: PartStoreWrite<Tx: Send>
+        + GrantStore
         + PartStoreRead
         + PartStoreServe
         + RevSource<Key = LogKey, Value = LogEntry, Selector = LogSelector>
@@ -124,6 +137,7 @@ pub trait Backend: Clone + Send + Sync + 'static {
 }
 
 mod universe;
+pub use universe::GrantStore;
 use universe::OBJS;
 use universe::PARTS;
 use universe::PRINCIPALS;
@@ -481,30 +495,30 @@ fn row_parts(page: &Page<LogKey, LogEntry>) -> BTreeSet<PartKey> {
         .iter()
         .map(|entry| match &entry.key {
             LogKey::Member { part, .. } => part.clone(),
-            LogKey::Access { .. } => panic!("a route read returned an access row"),
         })
         .collect()
 }
 
-/// Folding a full replay of the log (live members and grants) gives back exactly the current
-/// membership and access.
-pub async fn replay_reconstructs_membership_and_access<B: Backend>(backend: &B) -> Res<()> {
+/// Folding a full replay of the log gives back exactly the current membership. The grants the
+/// run writes beside it are no log rows: nothing of them is in the replay, and a transaction
+/// that only grants or revokes stamps no rev.
+pub async fn replay_reconstructs_membership<B: Backend>(backend: &B) -> Res<()> {
     let mut harness = Harness::open(backend).await?;
     harness
         .commit(vec![set(&[(0, 1), (1, 1)]), add(&[(0, 0), (0, 1), (1, 0)])])
         .await?;
-    harness.commit(vec![grant(&[(0, 0), (1, 1)])]).await?;
+    assert_eq!(harness.commit(vec![grant(&[(0, 0), (1, 1)])]).await?, None);
     harness
         .commit(vec![remove(&[(0, 1)]), revoke(&[(1, 1)]), add(&[(2, 2)])])
         .await?;
     harness
         .commit(vec![set(&[(2, 0), (0, 2)]), grant(&[(2, 0)])])
         .await?;
+    assert_eq!(harness.commit(vec![revoke(&[(2, 0)])]).await?, None);
 
     let mut stream = RevStream::new(harness.store.clone(), LogSelector::All, 0);
     let mut page = Page::default();
     let mut members = BTreeSet::new();
-    let mut access = BTreeMap::new();
     while !stream.caught_up() {
         stream.next_into(&mut page, limits(2, None)).await?;
         for entry in page.entries.drain(..) {
@@ -515,26 +529,15 @@ pub async fn replay_reconstructs_membership_and_access<B: Backend>(backend: &B) 
                 (LogKey::Member { obj, part }, None) => {
                     members.remove(&(obj, part));
                 }
-                (LogKey::Access { part, principal }, Some(LogEntry::Access(level))) => {
-                    access.insert((part, principal), level);
-                }
-                (LogKey::Access { part, principal }, None) => {
-                    access.remove(&(part, principal));
-                }
-                (LogKey::Access { .. }, Some(LogEntry::Member(_)))
-                | (LogKey::Member { .. }, Some(LogEntry::Access(_))) => {
-                    panic!("a log row's value does not match its key")
-                }
             }
         }
     }
     assert_eq!(members, harness.oracle.live_members());
-    assert_eq!(&access, harness.oracle.grants());
     Ok(())
 }
 
-/// A member's row collapses to its last write; a removal and a revocation are tombstones; a
-/// re-add goes live at a new rev with a new `added_at`.
+/// A member's row collapses to its last write; a removal is a tombstone; a re-add goes live at a
+/// new rev with a new `added_at`. The grant and the revocation of the run leave no row.
 pub async fn collapse_and_tombstones<B: Backend>(backend: &B) -> Res<()> {
     let mut harness = Harness::open(backend).await?;
     assert_eq!(
@@ -558,26 +561,16 @@ pub async fn collapse_and_tombstones<B: Backend>(backend: &B) -> Res<()> {
             .iter()
             .map(|entry| (entry.key.clone(), entry.rev, entry.value.clone()))
             .collect::<Vec<_>>(),
-        vec![
-            (
-                LogKey::Access {
-                    part: part(0),
-                    principal: principal(0)
-                },
-                2,
-                None
-            ),
-            (
-                LogKey::Member {
-                    obj: obj(0),
-                    part: part(0)
-                },
-                3,
-                Some(LogEntry::Member(crate::part_store::Membership {
-                    added_at: 3
-                }))
-            ),
-        ]
+        vec![(
+            LogKey::Member {
+                obj: obj(0),
+                part: part(0)
+            },
+            3,
+            Some(LogEntry::Member(crate::part_store::Membership {
+                added_at: 3
+            }))
+        ),]
     );
     Ok(())
 }
@@ -791,8 +784,8 @@ pub async fn revocation_hides_the_parts_buckets<B: Backend>(backend: &B) -> Res<
 }
 
 /// Once a revocation commits, no authorized read by that principal returns a row of the part:
-/// not from any cursor, and not the rows written before the revocation either. An access row
-/// records a change; it never grants the rows before it. The part route is `Denied`; an object
+/// not from any cursor, and not the rows written before the revocation either. A verdict is the
+/// policy's now; it is no record of the rows before it. The part route is `Denied`; an object
 /// route stays `Permitted` while the object lives in another readable part and then carries only
 /// that part's rows; an object only in the revoked part is `Denied`.
 pub async fn revocation_hides_every_row_of_the_part<B: Backend>(backend: &B) -> Res<()> {
@@ -810,10 +803,12 @@ pub async fn revocation_hides_every_row_of_the_part<B: Backend>(backend: &B) -> 
     harness
         .commit(vec![set(&[(3, 1)]), add(&[(3, 0), (1, 0)])])
         .await?;
-    let revoked_at = harness
-        .commit(vec![revoke(&[(0, 0)])])
-        .await?
-        .expect("the revocation stamps");
+    assert_eq!(
+        harness.commit(vec![revoke(&[(0, 0)])]).await?,
+        None,
+        "a revocation stamps nothing"
+    );
+    let revoked_at = harness.oracle.latest_rev();
     let routes = LogRoutes {
         parts: [(part(0), 0), (part(1), 0)].into(),
         objects: [(obj(0), 0), (obj(1), 0), (obj(3), 0)].into(),
@@ -883,10 +878,8 @@ pub async fn revocation_mid_stream_hides_the_unread_rows<B: Backend>(backend: &B
     assert_eq!(page.rows.through, 1);
     assert_eq!(row_parts(&page.rows), [part(0), part(1)].into());
 
-    let revoked_at = harness
-        .commit(vec![revoke(&[(0, 0)])])
-        .await?
-        .expect("the revocation stamps");
+    assert_eq!(harness.commit(vec![revoke(&[(0, 0)])]).await?, None);
+    let revoked_at = harness.oracle.latest_rev();
     let mut after = page.rows.through;
     while after < written {
         let page = harness
@@ -1150,10 +1143,8 @@ pub async fn grant_returns_the_backlog<B: Backend>(backend: &B) -> Res<()> {
     assert_eq!(denied.parts, vec![ReadVerdict::Denied]);
     assert!(denied.rows.entries.is_empty());
 
-    let granted_at = harness
-        .commit(vec![grant(&[(0, 0)])])
-        .await?
-        .expect("the grant stamps");
+    assert_eq!(harness.commit(vec![grant(&[(0, 0)])]).await?, None);
+    let granted_at = harness.oracle.latest_rev();
     let backlog = harness
         .read_authorized(&principal(0), &routes, cursor, granted_at, all)
         .await?;
@@ -1259,21 +1250,18 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
                 .await
         }
     };
-    let summary = |member_changes, access_changes| {
+    let summary = |member_changes| {
         Some(crate::part_store::PartSummary {
             generation,
-            latest_cursor: 3,
+            latest_cursor: 2,
             member_count: 1,
             deepest_bucket_level: BuckId::MAX_LEVEL,
-            dirty: crate::part_store::PartDirtyCount {
-                member_changes,
-                access_changes,
-            },
+            dirty: crate::part_store::PartDirtyCount { member_changes },
         })
     };
     assert_eq!(
         summaries(0).await?,
-        vec![summary(2, 1), summary(1, 1), summary(0, 0)]
+        vec![summary(2), summary(1), summary(0)]
     );
     assert_eq!(summaries(1).await?, vec![None, None, None], "revoked");
     Ok(())
@@ -1352,7 +1340,6 @@ pub async fn removals_reach_every_route_above_its_bound<B: Backend>(backend: &B)
             .into_iter()
             .map(|entry| match entry.key {
                 LogKey::Member { obj, .. } => (obj, entry.rev),
-                LogKey::Access { .. } => panic!("a part route selected an access row"),
             })
             .collect::<Vec<_>>()
     };

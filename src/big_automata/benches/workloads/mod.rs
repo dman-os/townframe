@@ -121,9 +121,8 @@ pub fn filled_part(members: usize) -> MemoryPartStore {
     block_on(async {
         let mut tx = store.begin();
         store
-            .grant_access(&mut tx, &[(part(), reader(), AccessLevel::Read)])
-            .await
-            .expect("grant");
+            .policy()
+            .grant(&mut tx, &[(part(), reader(), AccessLevel::Read)]);
         tx.commit();
         for start in (0..members).step_by(100) {
             let chunk = start..(start + 100).min(members);

@@ -279,6 +279,41 @@ impl<K: Ord + Clone> LongPoll<K> {
         self.hit = hit;
     }
 
+    /// Something other than a commit changed what `interests` mean to the polls watching them (a
+    /// policy, say): every waiter watching one of them is ready at once, with no linger, to read
+    /// again. It names no rev, so `Ready.through_rev` is the machine's head and may be no higher
+    /// than the waiter's `after_rev` (law 11 holds for commits only): the poll re-reads the same
+    /// window and decides its verdicts afresh. A spurious poke costs one read.
+    pub fn poked(
+        &mut self,
+        now: Instant,
+        interests: impl IntoIterator<Item = K>,
+        out: &mut Vec<Output>,
+    ) {
+        let now = self.advance(now);
+        self.expire(now, out);
+        let mut hit = std::mem::take(&mut self.hit);
+        for interest in interests {
+            let Some(watchers) = self.index.get(&interest) else {
+                continue;
+            };
+            for waiter in watchers {
+                self.touched += 1;
+                hit.entry(*waiter).or_default();
+            }
+        }
+        for waiter in hit.keys() {
+            let entry = self.waiters.get_mut(waiter).expect(ERROR_IMPOSSIBLE);
+            // Whatever its linger, a poke is enough: the amount is its whole page.
+            entry.linger.min_amount = 0;
+        }
+        for (waiter, amount) in &hit {
+            self.accrue(now, *waiter, *amount, out);
+        }
+        hit.clear();
+        self.hit = hit;
+    }
+
     /// Advance time: end every waiter due by `now`.
     pub fn tick(&mut self, now: Instant, out: &mut Vec<Output>) {
         let now = self.advance(now);

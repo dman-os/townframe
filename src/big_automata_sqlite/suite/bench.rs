@@ -77,7 +77,8 @@ fn bench_commit_and_serve_baseline() -> Res<()> {
         let (part, principal) = (PartKey::new(b"bench-part"), PeerKey::new(b"bench-peer"));
         let mut tx = store.begin().await?;
         store
-            .grant_access(
+            .policy()
+            .grant(
                 &mut tx,
                 &[(part.clone(), principal.clone(), AccessLevel::Read)],
             )
