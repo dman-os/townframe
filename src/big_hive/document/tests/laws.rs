@@ -659,6 +659,34 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
     };
     assert_eq!(heads, &[changes[0].hash()], "the retracted change is gone");
     assert_eq!(doc.missing(), &blocked[..]);
+
+    // blocked, it is not asked about a checkpoint (the `Notify` above was all it issued); it is
+    // once the keys arrive and it has read everything
+    doc.tree_changed(2);
+    out.clear();
+    doc.flush(now, &mut out);
+    let Some(Command::Decrypt { call, .. }) = out
+        .iter()
+        .find(|command| matches!(command, Command::Decrypt { .. }))
+    else {
+        panic!("a tree change reads again: {out:?}");
+    };
+    assert!(
+        !out.iter()
+            .any(|command| matches!(command, Command::Cover { .. })),
+        "no cover while blocked: {out:?}"
+    );
+    let mut unblocked = materialized(changes.clone());
+    unblocked.rev = 2;
+    unblocked.blocked = vec![];
+    doc.decrypted(*call, Outcome::Done(unblocked));
+    out.clear();
+    doc.flush(now, &mut out);
+    assert!(
+        out.iter()
+            .any(|command| matches!(command, Command::Cover { .. })),
+        "unblocked, it is asked: {out:?}"
+    );
 }
 
 /// A hydration and a live read that are given the same answer end in the same phase: a document
