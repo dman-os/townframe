@@ -11,6 +11,9 @@ access feed (`stack/automata-103-access-feed`) and on `facade/interest.rs`
   principal's power over the document is at least Relay.
 - Declarations are **hive-wide and durable**. Keyline is one shared graph, so there are no
   per-individual scopes.
+- Membership and access rows are **local-only**: written only for documents this node holds a
+  payload for (a tree object). Never a pending row for a document we do not hold. Pulling uses
+  the remote's part, not ours.
 - Upkeep is **one chunked mechanism with two triggers**. A small change is written inline by a
   set-based join in the keyhive transaction. A large change, and a new declaration, set the part
   to `Backfilling` or `Rescanning`, and a resumable job re-derives it in short transactions.
@@ -55,17 +58,50 @@ A consumer opens a `RevStream` over `topic.frontier` with its own persisted revi
 access feed is walked. `topic()` is `None` for an undeclared part. A part that is not `Ready` is
 returned, and a consumer reads its state from `declared()` and treats it as incomplete.
 
-## 2. Small delta: inline in the keyhive transaction
+## 2. Local-only membership, and the small delta inline
 
-Upkeep runs per delegation. For each affected subject the transaction writes two set-based
-statements that join `keyline_reach` against the declared-parts table.
+### Two arrival orders
+
+A document is a member of a part only once we hold its payload. Keyline standing and the
+payload arrive in either order, and both are covered:
+
+- **Payload first.** The transaction that stores the tree adds the document's memberships with
+  one reverse-reach query: which declared principals reach this document at Relay or above. It
+  is a prefix read of `keyline_reach` on `(s = document)`, its primary key `(s, n, lvl)`,
+  joined to the declared table. (`keyline_reach_by_target ON (n, lvl, s)` is the other
+  direction: the documents of one principal, which backfill uses.)
+- **Standing first.** The per-delegation join below only writes documents we already hold a
+  payload for. When the payload arrives later, the first case writes the rows.
 
 ```sql
--- membership: each declared P gains the subjects it now reaches
+-- on payload arrival: the declared parts that reach this document
+INSERT INTO members (obj, part)
+SELECT :doc, d.part
+  FROM keyline_reach r
+  JOIN declared d ON d.principal = r.n
+ WHERE r.s = :doc AND r.lvl >= :relay
+    ON CONFLICT DO NOTHING;
+```
+
+This revises ADR 060 decision 1. It relied on pending membership to cover the race between a
+membership and its payload. Here membership is only written once the payload exists, and the
+arrival transaction covers the other order. Pending membership wrote no log row anyway, so
+nothing a peer could see is lost. Only documents have payloads, so the "is this key a document"
+question does not arise: groups and individuals never get rows.
+
+### Small delta
+
+Upkeep runs per delegation. For each affected subject the transaction writes two set-based
+statements that join `keyline_reach` against the declared-parts table, limited to local
+documents.
+
+```sql
+-- membership: each declared P gains the local documents it now reaches
 INSERT INTO members (obj, part)
 SELECT r.s, d.part
   FROM keyline_reach r
   JOIN declared d ON d.principal = r.n
+  JOIN payloads p ON p.obj = r.s          -- local documents only
  WHERE r.s IN (:affected) AND r.lvl >= :relay
     ON CONFLICT DO NOTHING;
 
@@ -86,15 +122,13 @@ is the shape of the set and not literal SQL. An unchanged membership stamps noth
   N.
 - Frontier rows follow in the same write: a frontier joins `frontier_part` of each declared part
   its document is in, when the heads scope admits the part.
-- Non-documents (groups, individuals) in reach become pending members. They have no payload, so
-  nothing replicates, and there is no "is this key a document" race.
 - The reach query must carry `lvl`. `positive_reach_of` drops it today (`reach_subjects.sql`).
   The build adds the column back.
 
 ## 3. Large delta, backfill and rescan: one chunked job
 
-One delegation can move `D*k` rows: `D` documents the changed group governs, `k` declared parts
-that reach it. Writing all of them holds the single writer. So the transaction first **counts**
+One delegation can move `D_local*k` rows: `D_local` documents the changed group governs that we
+hold, `k` declared parts that reach it. Writing all of them holds the single writer. So the transaction first **counts**
 the rows the join would write (the same join as `COUNT(*)`, an indexed range read) and compares
 the count to a threshold `T`.
 
@@ -115,6 +149,7 @@ part that is not `Ready`.
 INSERT INTO members (obj, part)
 SELECT r.s, :part
   FROM keyline_reach r
+  JOIN payloads p ON p.obj = r.s          -- local documents only
  WHERE r.n = :principal AND r.lvl >= :relay AND r.s > :cursor
  ORDER BY r.s
  LIMIT :b            -- start at about 1,000
@@ -141,7 +176,8 @@ revocation were written inline, and the membership is not served until the resca
 
 ### Worked example
 
-A group G governs 20,000 documents. Take `T = 2,000` and chunks of `b = 1,000`.
+A group G governs 20,000 documents, and this node holds all of them (`D_local = 20,000`, the
+relay case). Take `T = 2,000` and chunks of `b = 1,000`.
 
 | Case | Rows if inline | What happens |
 |---|---|---|
@@ -150,15 +186,42 @@ A group G governs 20,000 documents. Take `T = 2,000` and chunks of `b = 1,000`.
 | **C.** One document is added to G (`k = 50`) | 50 | Below `T`. Inline. |
 
 The inline writer hold in B would be a million rows. With chunks it is at most 1,000 rows at a
-time, and each part is refused until its 20 chunks are done.
+time, and each part is refused until its 20 chunks are done. A client node that holds 200 of
+the 20,000 documents would write 200 rows in A, below `T`, inline.
+
+### Relays
+
+A relay holds most documents, so `D_local ≈ D` and the large fan-outs above are its ordinary
+case. Relays are where `T` and the rescan matter. Two costs there:
+
+- **Per-write re-stamp.** Per ADR 061, a payload change re-stamps one row per part the document
+  is in. A document covered by `k` declared parts costs `k` log rows on every write to it, on top
+  of the one payload row. This is steady cost, not a one-off.
+- **The declared set grows with the subscriptions the relay serves**, because the higher layer
+  declares the same parts on both nodes. Nothing here bounds it.
+
+Proposed limit and gauge:
+
+- A relay-side cap on declared partitions, `max_declared`, set from the bench (start at 1,000).
+  `declare` past it fails with a typed error the higher layer must handle, since it is user
+  input in effect (a client's subscription), not a programming error.
+- Gauges: declared count, `max k_D` (the most parts any one document is in, which is the
+  per-write re-stamp factor), parts not `Ready`, and rescan chunks per second.
 
 ### The cost to measure
 
-I have not measured row cost. Add to `keyhive_driver/tests/costs.rs` a rows-per-second
-measurement of the inline join and of one chunk: `D` in {1k, 10k, 100k}, `k` in {1, 10, 100},
-reporting writer hold time and rows per second. It sets `T` and `b`. If a chunk of `b` rows is
-still too long a hold, the answer is a smaller `b`. If the count join is itself slow, the design
-needs another way to estimate the delta.
+I have not measured row cost. Add to `keyhive_driver/tests/costs.rs`, **relay-shaped cases
+first**, where `D_local ≈ D`:
+
+1. **Fan-out rows per second:** the inline join and one chunk, for `D` in {1k, 10k, 100k} and
+   `k` in {1, 10, 100}, reporting writer hold time and rows per second.
+2. **Re-stamp cost against `k`:** one payload change to a document covered by `k` in
+   {1, 10, 100, 1,000} declared parts, reporting the write's time and log rows.
+3. **Arrival cost:** the reverse-reach query for a document, against `k`.
+
+They set `T`, the chunk size `b`, and `max_declared`. If a chunk of `b` rows is still too long a
+hold, the answer is a smaller `b`. If the count join is itself slow, the design needs another
+way to estimate the delta.
 
 ## 4. Undeclare
 
@@ -231,7 +294,7 @@ declaring asks nothing of peers. The higher layer declares P on both nodes, then
 
 ## Open questions
 
-1. **Row cost, `T` and `b`.** Set by the bench in section 3.
+1. **Row cost, `T`, `b`, `max_declared`.** Set by the relay-first bench in section 3.
 2. **Undeclare.** Chunked deletes, or a part drop (needs `big_automata` support)?
 3. **Attenuation under revocations and disputes.** A build check (section 7).
 4. **Object routes do nothing today.** `content.rs` says per-document routes are accepted and
