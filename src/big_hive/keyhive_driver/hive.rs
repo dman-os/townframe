@@ -504,11 +504,17 @@ where
     S: Send + Sync + 'static,
     R: Send + Sync + 'static,
 {
-    /// Which of these views' documents this instance holds loaded.
-    async fn loaded<'a>(
+    /// Which of `named`'s documents this instance holds loaded: the views that are `mine`, and
+    /// `founded`, the view a founding in this run names.
+    async fn loaded(
         &self,
-        views: impl Iterator<Item = (&'a DocId, &'a DocumentId)>,
+        named: &BTreeMap<DocId, DocumentId>,
+        mine: &BTreeSet<DocId>,
+        founded: Option<DocId>,
     ) -> Vec<DocId> {
+        let views = named
+            .iter()
+            .filter(|(doc, _)| mine.contains(doc) || founded == Some(**doc));
         let mut loaded = Vec::new();
         for (doc, keyhive_doc) in views {
             if self.keyhive.has_document(*keyhive_doc).await {
@@ -1469,10 +1475,11 @@ where
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
-        // Keyhive generates prekeys only inside a locked run, which takes what it announced before
-        // it ends: a secret found here was announced outside one (or by a run cut off on a kept
-        // instance), its prekey is not in the store, and publishing from it would lose the
-        // secret. That is a bug, not a state.
+        // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
+        // what it announced before it ends, so there is nothing left from before. A secret found
+        // here was announced outside one, or by a run that was cut off (the loop ending drops
+        // the call) on an instance that was kept: its prekey is not in the store, and starting
+        // over from it would publish a key whose secret is lost. That is a bug, not a state.
         assert!(
             capture.take_secrets().is_empty(),
             "a prekey secret was announced outside a locked run and never persisted"
@@ -1488,20 +1495,25 @@ where
             _ => None,
         };
 
-        // The documents whose readers this operation can change, decided before it runs (the
-        // "before" of the diff can only be read now): a delegation or revocation changes who
-        // reads a document only if its subject has standing over it in the positive graph, and
-        // any new route to a document starts with a delegation whose subject already has that
-        // standing, so the subjects of what the operation brings (and releases) are enough.
+        // The documents whose readers this operation can change, decided before it runs: the
+        // "before" of the diff can only be read now. A delegation or revocation changes who
+        // reads a document only if its subject has standing over the document in the positive
+        // graph (which counts the document itself), and any new route to a document starts
+        // with a new delegation whose subject already has that standing, so the subjects of what
+        // the operation brings, and of the events waiting that it may release, are enough.
         let subjects = self.operation_subjects(keyhive, &op).await?;
         let mut affected = self.affected(named, subjects).await?;
         let standing_before = self.standing(affected.iter().copied()).await?;
-        let readers_before = Self::readers_of(&standing_before);
+        let readers_before = ops::readers_of(&standing_before);
 
         // A revocation records, for every document the revoked member may stand over, the content
-        // heads this replica last set for it (keyhive's `retain` watermark): see
-        // `set_content_heads`.
+        // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
+        // follow content, so the heads each Document applied, which the executor persisted with
+        // the frontier that published them, are handed to it here, in the same run, for every
+        // document the hive names.
         if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
+            // the documents this individual has views of: another's are ones this instance may
+            // not have joined, which keyhive could not set heads for
             self.set_content_heads(&inst, named, mine).await?;
         }
 
@@ -1511,8 +1523,9 @@ where
             handed_digests,
             founded,
         } = ops::apply(keyhive, op).await?;
-        // A founded document is named here, in the operation that makes it, so what the run
-        // reports of it is not missed. The name is kept once the commit lands.
+        // A founded document is named to the hive here, in the operation that makes it, so what the
+        // run reports of it (that it is loaded, that its epoch and readers moved, the part rows of
+        // its readers) is not missed. The name is kept once the commit lands.
         let mut named = Cow::Borrowed(named);
         let mut naming = None;
         if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
@@ -1520,7 +1533,9 @@ where
             affected.insert(id);
             naming = Some((doc, id));
         }
+        // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
+
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
         let (sealed, genesis_events) = self
             .encrypt_genesis(&inst, genesis, founded, &mut reported)
@@ -1535,22 +1550,11 @@ where
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
         let pending_events = keyhive.pending_events().await;
-        let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
-            .await
-            .map_err(fault)?;
-        let standing_after = if version_after != version_before {
-            self.standing(affected.iter().copied()).await?
-        } else {
-            standing_before.clone()
-        };
-        let readers_after = Self::readers_of(&standing_after);
-        let hydrated = inst
-            .loaded(
-                named
-                    .iter()
-                    .filter(|(doc, _)| mine.contains(doc) || found_doc == Some(**doc)),
-            )
-            .await;
+        let standing_after = self
+            .standing_after(version_before, &affected, &standing_before)
+            .await?;
+        let readers_after = ops::readers_of(&standing_after);
+        let hydrated = inst.loaded(&named, mine, found_doc).await;
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
@@ -1559,8 +1563,9 @@ where
         let (durable, epochs_before, epochs_after) = {
             let session = inst.store.session(tx.executor());
             let epochs_before = ops::epochs::<D>(&session, &cgka_docs).await?;
-            // The secrets keyhive made during this run, as it announced them (a preparation's
-            // leaf keys travel in its own rows).
+            // The secrets keyhive made during this run, as it announced them: the cost follows what
+            // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
+            // encryption path travel in that preparation's rows.)
             let new_keys = capture.take_secrets();
             #[cfg(test)]
             self.key_pairs_put
@@ -1887,7 +1892,7 @@ where
         &self,
         docs: impl Iterator<Item = DocumentId>,
     ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
-        Ok(Self::readers_of(&self.standing(docs).await?))
+        Ok(ops::readers_of(&self.standing(docs).await?))
     }
 
     /// The resources `op` concerns, as keyline will see them: a membership change's resource, and
@@ -1997,16 +2002,6 @@ where
         Ok(())
     }
 
-    /// The readers `standing` lists, without their powers.
-    fn readers_of(
-        standing: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
-    ) -> BTreeMap<DocumentId, BTreeSet<Identifier>> {
-        standing
-            .iter()
-            .map(|(doc, members)| (*doc, members.keys().copied().collect()))
-            .collect()
-    }
-
     /// The principals that may read each document, with the power each holds, as of the open
     /// transaction. The power is part of the answer because a document moved for the hub when a
     /// reader is *upgraded* too: a grant of `Edit` to a member who already read the document
@@ -2033,6 +2028,25 @@ where
             );
         }
         Ok(standing)
+    }
+
+    /// The standing of `affected` after a run that began with the Keyline at `version_before` and
+    /// `before` as their standing: what `before` was if the Keyline did not move, which is most
+    /// runs, and read again if it did.
+    async fn standing_after(
+        &self,
+        version_before: keyline::contract::Version,
+        affected: &BTreeSet<DocumentId>,
+        before: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+    ) -> Result<BTreeMap<DocumentId, BTreeMap<Identifier, Power>>, Fail> {
+        let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
+            .await
+            .map_err(fault)?;
+        if version_after != version_before {
+            self.standing(affected.iter().copied()).await
+        } else {
+            Ok(before.clone())
+        }
     }
 
     /// Give each durable event the name the machine knows it by. Prekey events have none: they
