@@ -137,8 +137,8 @@ fn law_2_stop_only_when_evictable_unwanted_and_granted() {
     };
     h.reported(2, g, settled(0, false, false, true));
     h.reported(2, g, Report::Evictable);
-    h.interest_acquired(2).unwrap();
-    h.interest_released(2);
+    h.interest_acquired(Subject::Doc(2)).unwrap();
+    h.interest_released(Subject::Doc(2));
     h.undemand(2);
     assert!(
         flush(&mut h, now)
@@ -392,7 +392,7 @@ fn law_8_notices_coalesce_inside_the_window() {
     for rev in 1..=3 {
         h.feed(stale(1, rev));
     }
-    h.interest_acquired(1).unwrap();
+    h.interest_acquired(Subject::Doc(1)).unwrap();
     let sent = flush(&mut h, now)
         .into_iter()
         .filter(|c| matches!(c, Command::ToDocument { .. }))
@@ -716,9 +716,9 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     let now = Instant::now();
     let mut h = hub();
     h.peer_connected(1, 0, 1);
-    h.interest_acquired(7).unwrap();
+    h.interest_acquired(Subject::Doc(7)).unwrap();
     let eligible: BTreeMap<(u8, u8), Tier> = [((1, 0), Tier::Default)].into();
-    h.standing(7, eligible);
+    h.standing(Subject::Doc(7), eligible);
     let out = flush(&mut h, now);
     let call = out
         .iter()
@@ -731,21 +731,91 @@ fn law_11_routes_follow_standing_through_the_wiring() {
     let out = flush(&mut h, now);
     assert!(
         out.contains(&Command::AddRoute {
-            doc: 7,
+            subject: Subject::Doc(7),
             peer: 1,
             principal: 0
         }),
         "{out:?}"
     );
-    h.standing(7, BTreeMap::new());
+    h.standing(Subject::Doc(7), BTreeMap::new());
     let out = flush(&mut h, now);
     assert!(
         out.contains(&Command::RemoveRoute {
-            doc: 7,
+            subject: Subject::Doc(7),
             peer: 1,
             principal: 0
         }),
         "{out:?}"
+    );
+}
+
+/// Law 16: a lease on a subject that is not a document has no machine behind it. It is routed on
+/// the sessions its owner's standing names and only those (two owners of one group are two
+/// subjects), it starts no Document and notifies none, it is released like any lease, and a
+/// draining Hub refuses it.
+#[test]
+fn law_16_a_group_or_a_part_is_a_subject_without_a_machine_owned_by_one_individual() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    let mine = Subject::Group {
+        by: [0; 32],
+        group: [9; 32],
+    };
+    let yours = Subject::Group {
+        by: [1; 32],
+        group: [9; 32],
+    };
+    let part = Subject::Part {
+        by: [0; 32],
+        part: [4; 32],
+    };
+    for subject in [mine, yours, part] {
+        h.interest_acquired(subject).unwrap();
+    }
+    h.standing(mine, [((1, 0), Tier::Default)].into());
+    h.standing(part, [((1, 0), Tier::Default)].into());
+    let out = flush(&mut h, now);
+    let call = out
+        .iter()
+        .find_map(|c| match c {
+            Command::Dial { call, .. } => Some(*call),
+            _ => None,
+        })
+        .expect("a subject with an eligible session needs it");
+    assert!(
+        !out.iter().any(|c| matches!(
+            c,
+            Command::StartDocument { .. } | Command::ToDocument { .. }
+        )),
+        "no machine stands behind a group or a part: {out:?}"
+    );
+    h.dialed(now, call, true);
+    let out = flush(&mut h, now);
+    let routed = |subject| {
+        out.contains(&Command::AddRoute {
+            subject,
+            peer: 1,
+            principal: 0,
+        })
+    };
+    assert!(routed(mine) && routed(part), "{out:?}");
+    assert!(
+        !routed(yours),
+        "another individual's lease of the group is not routed by ours: {out:?}"
+    );
+    assert_eq!(h.routed(&mine), vec![(1, 0)]);
+    assert!(h.routed(&yours).is_empty());
+
+    h.interest_released(part);
+    h.drain();
+    assert!(
+        h.interest_acquired(Subject::Part {
+            by: [0; 32],
+            part: [5; 32],
+        })
+        .is_err(),
+        "a draining Hub holds no new interest"
     );
 }
 
