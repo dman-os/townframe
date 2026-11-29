@@ -488,11 +488,18 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
                 Some(closure) => closure,
                 None => self.closure(document).await,
             };
-            // A re-issued delegation names the revocation it is issued past: that revocation
-            // is the one a re-grant supersedes.
+            // A re-issued delegation names the revocation it is issued past, and a heal re-issues
+            // to the audience the revoked delegation had: that (revocation, audience) pair is
+            // what a re-grant supersedes. A delegation to another audience citing the same
+            // revocation heals nobody here (the `citation` carries no semantics, so anyone may
+            // cite anything) and must not exempt it for this audience.
             let cited: BTreeSet<_> = delegations
                 .values()
-                .filter_map(|delegation| delegation.citation)
+                .filter_map(|delegation| {
+                    delegation
+                        .citation
+                        .map(|revocation| (revocation, delegation.audience))
+                })
                 .collect();
             let tx = self.db.begin_read().await.expect("a read begins");
             for (author, id) in revoked {
@@ -502,12 +509,12 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
                 let mut covered = false;
                 let mut unnamed = false;
                 for (revocation_id, revocation) in &revocations {
-                    if cited.contains(revocation_id) {
-                        continue;
-                    }
                     let Some(delegation) = delegations.get(&revocation.revoke) else {
                         continue;
                     };
+                    if cited.contains(&(*revocation_id, delegation.audience)) {
+                        continue;
+                    }
                     if !delegation.power.is_editor() {
                         continue;
                     }
