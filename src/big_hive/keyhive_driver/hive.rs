@@ -23,7 +23,6 @@ use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::part_store::AccessLevel;
-use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreWrite;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
@@ -1808,7 +1807,7 @@ where
         let mut revokes = Vec::new();
         for (who, change) in net {
             let part = (self.partitions.part)(who);
-            let held = i64::try_from(self.parts.member_count(&part).await.map_err(fault)?)
+            let held = i64::try_from(self.parts.member_count_in(tx, &part).await.map_err(fault)?)
                 .expect("a member count fits");
             let peer = (self.partitions.peer)(who);
             if held + change > 0 {
@@ -1972,7 +1971,11 @@ where
             .iter()
             .filter(|(doc, _)| mine.contains(doc))
             .map(|(_, keyhive_doc)| *keyhive_doc);
-        let reader = self.db.begin_read().await.map_err(fault)?;
+        // This runs inside the locked run, whose write transaction is open on the same single
+        // connection a browser database has: a snapshot of its own would wait forever for the
+        // writer the caller holds, so the read goes through the shared transaction (and is a
+        // snapshot only when none is open).
+        let reader = self.shared.reader(&self.db).await.map_err(fault)?;
         let mut published = Vec::new();
         for doc in docs {
             let heads = inst
@@ -1983,7 +1986,7 @@ where
                 .map_err(fault)?;
             published.extend(heads.map(|heads| (doc, heads)));
         }
-        D::end_read(reader).await.map_err(fault)?;
+        reader.end().await.map_err(fault)?;
         for (doc, heads) in published {
             // The frontier rows are shared by every individual (they name the heads some view of
             // the document applied), and the instance of an individual opened from its rows holds
