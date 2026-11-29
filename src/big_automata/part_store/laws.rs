@@ -38,6 +38,7 @@
 //! | dropping is a batch of its transaction | [`dropping_is_atomic_with_its_transaction`], [`differential`] |
 //! | a dropped part is gone with its tombstones and pending memberships, stamps nothing, and leaves its objects and other parts | [`a_dropped_part_is_gone`], [`differential`] |
 //! | a part has one incarnation for its life; a drop ends it and a part made again has a new one, with none of the old rows | [`a_part_made_again_is_a_new_incarnation`], every check |
+//! | an authorized read names, from its own snapshot, the incarnation of each permitted part route | [`a_read_names_the_incarnation_of_each_part_it_reads`], every authorized read in [`differential`] |
 //! | a client of the old incarnation ends with exactly the new membership | [`a_client_of_the_old_incarnation_ends_with_the_new_membership`] |
 //! | a transaction is atomic: nothing before commit, everything after, nothing on rollback | [`writes_are_atomic`] |
 //! | a write that changes nothing stamps nothing | [`unchanged_writes_stamp_nothing`] |
@@ -116,6 +117,7 @@ mod parts;
 pub use parts::a_client_of_the_old_incarnation_ends_with_the_new_membership;
 pub use parts::a_dropped_part_is_gone;
 pub use parts::a_part_made_again_is_a_new_incarnation;
+pub use parts::a_read_names_the_incarnation_of_each_part_it_reads;
 
 mod payloads;
 pub use payloads::a_dropped_payload_is_gone;

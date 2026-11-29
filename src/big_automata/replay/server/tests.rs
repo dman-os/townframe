@@ -41,6 +41,7 @@ fn update(
         session_id,
         generation,
         additions: additions.to_vec(),
+        incarnations: vec![],
         removals: removals.to_vec(),
     }
 }

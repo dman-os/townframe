@@ -227,6 +227,7 @@ fn apply_counting(
                     .iter()
                     .map(|(id, route)| (*id, part_route(*route)))
                     .collect(),
+                incarnations: vec![],
                 removals: removals.clone(),
             };
             let mut asked = 0;

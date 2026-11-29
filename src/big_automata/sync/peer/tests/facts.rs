@@ -111,7 +111,7 @@ fn law_13_a_reset_session_unsyncs_until_the_parts_drain_again() {
 }
 
 #[test]
-fn law_15_a_refused_part_route_is_unsynced_and_the_part_decides_again() {
+fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
     let mut rig = Rig::new();
     let (call, _, page) = rig.synced_at(1, 5);
     let verdicts = page
@@ -128,15 +128,10 @@ fn law_15_a_refused_part_route_is_unsynced_and_the_part_decides_again() {
     assert_eq!(cmds.edges(), [(part(1), false)]);
     let (removal, update) = cmds.sessions().remove(0);
     assert_eq!(update.removals.len(), 1, "the server may still hold the id");
-    // the part asks the peer who it is now, advertising the cursor it holds (nothing was
-    // applied, so none)
-    let (_, asked) = cmds.summaries().remove(0);
-    assert_eq!(asked, Map::from_iter([(part(1), 0)]));
     rig.sync.update_replied(removal, updated(&update));
-    // the peer still names the life the cursor was stored under: the route comes back, and the
-    // part reads on from the cursor
-    let decided = rig.decide(&cmds, &[(1, cursor_summary(5))]);
-    let (readd, update) = decided.sessions().remove(0);
+    assert!(rig.flush().sessions().is_empty(), "backing off");
+    rig.wait(1);
+    let (readd, update) = rig.flush().sessions().remove(0);
     assert_eq!(update.additions[0].1, part_route(1));
     rig.sync.update_replied(readd, updated(&update));
     let (call, _, page) = rig.flush().only_round();
@@ -144,6 +139,52 @@ fn law_15_a_refused_part_route_is_unsynced_and_the_part_decides_again() {
         rig.answer_round(call, &page, vec![], 5, true).edges(),
         [(part(1), true)]
     );
+}
+
+/// Law 15: a part whose route is answered `Reincarnated` is unsynced and decides again from the
+/// summary, which names the new incarnation, and its route is added again stating it, from the
+/// cursor it had persisted (none here: the restart of a part with a stored cursor is
+/// `PartLifecycle` law 10's, and the sim's).
+#[test]
+fn law_15_a_reincarnated_part_route_decides_again_and_is_added_under_the_new_incarnation() {
+    let mut rig = Rig::new();
+    let (call, _, page) = rig.synced_at(1, 5);
+    // the route was added under the incarnation the decision read
+    let added = Incarnation::default();
+    let verdicts = page
+        .targets
+        .iter()
+        .map(|(id, _)| (*id, Verdict::Reincarnated))
+        .collect();
+    let answer = SessionPage {
+        events: vec![],
+        verdicts,
+    };
+    rig.sync.round_replied(call, Reply::Answer(Ok(answer)));
+    let cmds = rig.flush();
+    assert_eq!(cmds.edges(), [(part(1), false)]);
+    let (removal, update) = cmds.sessions().remove(0);
+    assert_eq!(update.removals.len(), 1, "the server may still hold the id");
+    assert_eq!(cmds.summaries().len(), 1, "the part decides again");
+    rig.sync.update_replied(removal, updated(&update));
+    // the peer names the part's new life, at a log that reaches past the cursor
+    let new = Incarnation(Uuid::from_u128(77));
+    let summary = PartSummary {
+        incarnation: new,
+        ..cursor_summary(9)
+    };
+    let decided = rig.decide(&cmds, &[(1, summary)]);
+    let (readd, update) = decided.sessions().remove(0);
+    assert_eq!(update.additions[0].1, part_route(1));
+    assert_eq!(
+        update.incarnations,
+        [(update.additions[0].0, new)],
+        "the route states the new life"
+    );
+    assert_ne!(new, added);
+    rig.sync.update_replied(readd, updated(&update));
+    let (_, _, page) = rig.flush().only_round();
+    assert_eq!(page.targets[0].1, 0, "from the start of the new life");
 }
 
 #[test]

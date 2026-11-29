@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use crate::interlude::*;
 
+use crate::part_store::Incarnation;
 use crate::replay::wire::Generation;
 use crate::replay::wire::PageSession;
 use crate::replay::wire::Route;
@@ -52,6 +53,9 @@ strike! {
             /// Refused, by an update or a round; re-added by [`ReplayClient::retry_blocked`].
             Blocked,
         }>,
+        /// The incarnation each wanted part route was wanted under ([`ReplayClient::want_in`]),
+        /// stated with every addition of the route, whatever id it is added under.
+        lives: BTreeMap<Route, Incarnation>,
         /// The pending additions, by id: the next update's additions in id order.
         pending: BTreeMap<TargetId, Route>,
         /// The acknowledged targets, by id: what rounds name and answers resolve.
@@ -109,6 +113,10 @@ pub enum TargetOutcome {
     /// The client may not read the route now. The route is blocked and stays wanted; its
     /// cursor stays where it was (law 7).
     Refused,
+    /// The part is another incarnation than the one the route was wanted under (law 15): the
+    /// route is dropped as for a refusal, and the caller restarts the part from a fresh
+    /// decision, its cursor meaning nothing now.
+    Reincarnated,
 }
 
 impl ReplayClient {
@@ -120,6 +128,7 @@ impl ReplayClient {
             generation: 0,
             next_target: 0,
             routes: default(),
+            lives: default(),
             pending: default(),
             acked: default(),
             blocked: default(),
@@ -179,6 +188,17 @@ impl ReplayClient {
         self.pending.insert(id, route);
     }
 
+    /// [`want`](Self::want) the part route `route`, whose cursor is a position in the part's
+    /// `life`: every update that adds it states that incarnation, and the server answers
+    /// [`Verdict::Reincarnated`] once the part is another (replay law 15).
+    pub fn want_in(&mut self, route: Route, life: Incarnation) {
+        if self.routes.contains_key(&route) {
+            return;
+        }
+        self.lives.insert(route.clone(), life);
+        self.want(route);
+    }
+
     /// Stop following `route`: it leaves every index, and an id the server may hold for it
     /// (acknowledged, or carried by the update in flight) is queued for removal. Unwanting a
     /// route that is not wanted changes nothing. A route wanted again later gets a fresh id,
@@ -188,6 +208,7 @@ impl ReplayClient {
         let Some(standing) = self.routes.remove(route) else {
             return;
         };
+        self.lives.remove(route);
         match standing {
             Standing::Pending(id) => {
                 self.pending.remove(&id);
@@ -230,10 +251,17 @@ impl ReplayClient {
             if self.pending.is_empty() && self.removals.is_empty() {
                 return None;
             }
+            let additions: Vec<(TargetId, Route)> =
+                std::mem::take(&mut self.pending).into_iter().collect();
+            let incarnations = additions
+                .iter()
+                .filter_map(|(id, route)| Some((*id, *self.lives.get(route)?)))
+                .collect();
             let update = UpdateSession {
                 session_id: self.session_id,
                 generation: self.generation,
-                additions: std::mem::take(&mut self.pending).into_iter().collect(),
+                additions,
+                incarnations,
                 removals: std::mem::take(&mut self.removals).into_iter().collect(),
             };
             for (id, route) in &update.additions {
@@ -476,9 +504,13 @@ impl ReplayClient {
             let outcome = match verdict {
                 Verdict::Events { resume, drained } => TargetOutcome::Advance { resume, drained },
                 Verdict::Refused => TargetOutcome::Refused,
+                Verdict::Reincarnated => TargetOutcome::Reincarnated,
             };
             outcomes.push((id, route.clone(), outcome));
-            if outcome == TargetOutcome::Refused {
+            if matches!(
+                outcome,
+                TargetOutcome::Refused | TargetOutcome::Reincarnated
+            ) {
                 // The server keeps holding the id; dropping it and re-adding the route under
                 // a fresh id lets admission (law 4) decide when the route is readable again.
                 let route = self.acked.remove(&id).expect(ERROR_IMPOSSIBLE);

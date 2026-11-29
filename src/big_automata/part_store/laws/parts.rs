@@ -294,3 +294,56 @@ pub async fn a_client_of_the_old_incarnation_ends_with_the_new_membership<B: Bac
     assert_eq!(client.members, [obj(0), obj(1)].into());
     Ok(())
 }
+
+/// An authorized read tells, from the snapshot of its rows, the incarnation each permitted part
+/// route's part has (replay law 15): the one its summary names, the same across reads of one life,
+/// another after a drop and a recreation with no read between, and the default for a route that
+/// is not permitted or whose part is unknown. A target that stated the old incarnation is
+/// therefore told by the very read whose rows it would have taken.
+pub async fn a_read_names_the_incarnation_of_each_part_it_reads<B: Backend>(
+    backend: &B,
+) -> Res<()> {
+    let mut harness = Harness::open(backend).await?;
+    let reader = principal(0);
+    harness
+        .commit(vec![
+            set(&[(0, 1)]),
+            add(&[(0, 0), (0, 1)]),
+            grant(&[(0, 0)]),
+        ])
+        .await?;
+    let routes = LogRoutes {
+        // part 0 permitted, part 1 held but not granted, part 2 unknown
+        parts: [(part(0), 0), (part(1), 0), (part(2), 0)].into(),
+        objects: default(),
+    };
+    let head = harness.oracle.latest_rev();
+    let first = harness
+        .read_authorized(&reader, &routes, 0, head, limits(usize::MAX, None))
+        .await?
+        .incarnations;
+    let life = harness.oracle.incarnation(&part(0)).expect("seen");
+    assert_eq!(
+        first,
+        vec![life, Incarnation::default(), Incarnation::default()],
+        "only a permitted route names its part's life"
+    );
+    let again = harness
+        .read_authorized(&reader, &routes, 0, head, limits(usize::MAX, None))
+        .await?
+        .incarnations;
+    assert_eq!(again, first, "one life, one answer");
+
+    // dropped and made again in the next transaction, so no read falls between
+    harness.commit(vec![drop_part(0)]).await?;
+    harness.commit(vec![add(&[(0, 0)])]).await?;
+    let head = harness.oracle.latest_rev();
+    let after = harness
+        .read_authorized(&reader, &routes, 0, head, limits(usize::MAX, None))
+        .await?
+        .incarnations;
+    let new = harness.oracle.incarnation(&part(0)).expect("seen");
+    assert_ne!(new, life);
+    assert_eq!(after[0], new, "the read of the new life names the new life");
+    Ok(())
+}

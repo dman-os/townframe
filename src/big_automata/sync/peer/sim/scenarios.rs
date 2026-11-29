@@ -1081,3 +1081,37 @@ fn a_part_dropped_and_made_again_restarts_from_zero() {
         "the cursor persisted after the restart carries the new incarnation"
     );
 }
+
+/// The peer drops a part and makes it again with no round between: the client never saw a
+/// refusal, so only the target's stated incarnation tells its round that the cursor it asks from
+/// is under a life that is gone (replay law 15). The round answers `Reincarnated`, the part
+/// decides again and restarts from 0 under the new incarnation, and the client ends with the new
+/// life's members (the old life's are ghosts, kept as after a loss of data).
+#[test]
+fn a_part_dropped_and_made_again_between_two_rounds_restarts_from_zero() {
+    let mut sim = Sim::synced_with_two_members();
+    let old = sim.local.persisted[&part(0)];
+    sim.remote.drop_part(&part(0));
+    sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
+    sim.member(0, 0);
+    sim.member(2, 0);
+    sim.quiesce();
+    let new = sim.remote.incarnation(&part(0));
+    assert_ne!(new, old.incarnation);
+    assert_eq!(
+        sim.restarts,
+        [Restart {
+            part: part(0),
+            held: old,
+            peer_generation: old.generation,
+            peer_incarnation: new,
+            peer_latest: sim.remote.head(),
+        }]
+    );
+    let members = sim.local_members(0);
+    assert!(
+        members.contains(&obj(0)) && members.contains(&obj(2)),
+        "the new life's members: {members:?}"
+    );
+    assert_eq!(sim.local.persisted[&part(0)].incarnation, new);
+}

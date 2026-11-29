@@ -46,6 +46,7 @@ fn open(routes: std::ops::Range<usize>) -> UpdateSession {
         session_id: session(),
         generation: 0,
         additions: routes.map(route).collect(),
+        incarnations: vec![],
         removals: vec![],
     }
 }

@@ -140,12 +140,12 @@ pub enum big_automata::part_store::bucket_summary::BucketMemberKind { Absent, Li
 pub enum big_automata::part_store::policy::PolicyChange { # [doc = " Anything: every parked poll re-judges."] Any, # [doc = " The verdicts of these principals' polls."] Principals (Vec < PeerKey >), # [doc = " The verdicts of polls with a route over these parts."] Parts (Vec < PartKey >) }
 pub enum big_automata::part_store::policy::Verdict { Granted (AccessLevel), Denied, # [doc = " The policy does not know the part (the store does not, or the embedder has not declared"] # [doc = " it yet). Not a denial: a route to it keeps its cursor like a denied one, but the two"] # [doc = " are told apart to the reader of [`ReadVerdict`]."] UnknownPart }
 pub enum big_automata::replay::client::RoundOutcome { # [doc = " The page was read; per-target outcomes are in the caller's buffer."] Answered, # [doc = " The answer is for an earlier session, or names a target the client has dropped since;"] # [doc = " the caller repeats the round from the same cursors (law 9)."] Stale, # [doc = " The server lost the session, or a target the client holds: the client moved to a fresh"] # [doc = " session, and rounds resume once its update is acknowledged."] Reset }
-pub enum big_automata::replay::client::TargetOutcome { # [doc = " Resume the target from `resume` (law 8). `drained` is a pacing hint (law 10)."] Advance { resume : Rev , drained : bool }, # [doc = " The client may not read the route now. The route is blocked and stays wanted; its"] # [doc = " cursor stays where it was (law 7)."] Refused }
+pub enum big_automata::replay::client::TargetOutcome { # [doc = " Resume the target from `resume` (law 8). `drained` is a pacing hint (law 10)."] Advance { resume : Rev , drained : bool }, # [doc = " The client may not read the route now. The route is blocked and stays wanted; its"] # [doc = " cursor stays where it was (law 7)."] Refused, # [doc = " The part is another incarnation than the one the route was wanted under (law 15): the"] # [doc = " route is dropped as for a refusal, and the caller restarts the part from a fresh"] # [doc = " decision, its cursor meaning nothing now."] Reincarnated }
 pub enum big_automata::replay::client::UpdateOutcome { # [doc = " The update applied; `blocked` of its additions were refused and are now blocked. The"] # [doc = " driver arms its backoff for [`ReplayClient::retry_blocked`] when it is not zero."] Applied { blocked : usize }, # [doc = " The answer is for a request that is no longer in flight; nothing changed."] Stale, # [doc = " The server lost the session (or holds one this client cannot have made): the client"] # [doc = " moved to a fresh session that re-states the whole wanted set."] Reset, # [doc = " The server refused the update whole for a limit. Its additions may still land from a"] # [doc = " late copy, so they are queued for removal and re-queued under fresh ids; the driver"] # [doc = " backs off before sending again."] Limit }
 pub enum big_automata::replay::wire::PageEvent { # [doc = " The object is a live member of the parts behind `targets`, and this is its content."] Changed { rev : Rev , obj_key : ObjKey , targets : Vec < TargetId > , payload : ObjPayload , }, # [doc = " The object left the part behind `target`."] Removed { rev : Rev , obj_key : ObjKey , target : TargetId , } }
 pub enum big_automata::replay::wire::Route { # [doc = " Every membership change in the part, with the content of its live members."] Part { part_key : PartKey }, # [doc = " One object's content changes, in the parts the client may read."] Object { obj_key : ObjKey } }
 pub enum big_automata::replay::wire::SessionError { # [doc = " the server does not hold this session"] UnknownSession, # [doc = " the round named a target the session does not hold"] UnknownTarget { target : TargetId }, # [doc = " the request is over a server limit"] Limit, # [doc = " the request is malformed: {0}"] Invalid (String), # [doc = " the request context failed: {0}"] Context (# [from] method_core :: ContextError) }
-pub enum big_automata::replay::wire::Verdict { # [doc = " The page carries every row of the target in `(cursor, resume]`. `drained`: the read"] # [doc = " reached the newest revision of the round's snapshot."] Events { resume : Rev , drained : bool }, # [doc = " The client may not read the target now, or its route is unknown; the two answer alike."] Refused }
+pub enum big_automata::replay::wire::Verdict { # [doc = " The page carries every row of the target in `(cursor, resume]`. `drained`: the read"] # [doc = " reached the newest revision of the round's snapshot."] Events { resume : Rev , drained : bool }, # [doc = " The client may not read the target now, or its route is unknown; the two answer alike."] Refused, # [doc = " The target is a part that is on another incarnation than the one the client added it"] # [doc = " under: the part was dropped and made again, so the cursor of the round is a position"] # [doc = " among rows that are gone. The round carries no row of the target, whatever its cursor,"] # [doc = " and the client's cursor for it means nothing now (replay law 15)."] Reincarnated }
 pub enum big_automata::sessions::Grace { Starting, Until (Instant) }
 pub enum big_automata::sessions::interest::Command< K , S > { AddRoute { object : K , session : S }, RemoveRoute { object : K , session : S }, NeedSession { session : S }, ReleaseSession { session : S } }
 pub enum big_automata::sessions::interest::Phase { Wanted, Routed, Idle (Grace) }
@@ -376,6 +376,7 @@ pub impl big_automata::replay::client::ReplayClient::fn unwant (& mut self , rou
 pub impl big_automata::replay::client::ReplayClient::fn update_answered (& mut self , request : & UpdateSession , answer : & Result < SessionUpdated , SessionError > , acked : & mut Vec < Route > ,) -> Res < UpdateOutcome >
 pub impl big_automata::replay::client::ReplayClient::fn update_lost (& mut self , request : & UpdateSession)
 pub impl big_automata::replay::client::ReplayClient::fn want (& mut self , route : Route)
+pub impl big_automata::replay::client::ReplayClient::fn want_in (& mut self , route : Route , life : Incarnation)
 pub impl big_automata::replay::responder::Responder < S , T >::async fn admission (& mut self , principal : & PeerKey , update : & UpdateSession ,) -> Res < impl FnMut (& Route) -> bool + '_ >
 pub impl big_automata::replay::responder::Responder < S , T >::async fn page (& mut self , principal : & PeerKey , resolve : impl FnOnce (& mut Round) -> Result < () , SessionError > ,) -> Res < Result < & SessionPage , SessionError > >
 pub impl big_automata::replay::responder::Responder < S , T >::fn new (store : S , timer : T) -> Self
@@ -386,6 +387,7 @@ pub impl big_automata::replay::server::ReplayServer::fn sweep (& mut self , now 
 pub impl big_automata::replay::server::ReplayServer::fn update (& mut self , principal : & PeerKey , update : & UpdateSession , now : Instant , mut admits : impl FnMut (& Route) -> bool ,) -> Result < SessionUpdated , SessionError >
 pub impl big_automata::replay::server::Round::fn after (& self) -> Rev
 pub impl big_automata::replay::server::Round::fn answer (& mut self , read : & mut AuthorizedPage , until : Rev , out : & mut SessionPage)
+pub impl big_automata::replay::server::Round::fn has_reincarnated (& self , read : & AuthorizedPage) -> bool
 pub impl big_automata::replay::server::Round::fn hold (& self) -> Duration
 pub impl big_automata::replay::server::Round::fn limits (& self) -> Limits
 pub impl big_automata::replay::server::Round::fn linger (& self) -> Duration
@@ -511,7 +513,7 @@ pub struct big_automata::okv::laws::OkvStreams< B >  { 0: B }
 pub struct big_automata::okv::memory::Conflict  { base: Rev, current: Rev }
 pub struct big_automata::okv::memory::MemoryOkv< K , V >  {  }
 pub struct big_automata::okv::memory::MemoryTx  {  }
-pub struct big_automata::part_store::AuthorizedPage  { parts: Vec < ReadVerdict >, objects: Vec < ReadVerdict >, rows: Page < LogKey , LogEntry >, payloads: Vec < (ObjKey , ObjPayload) > }
+pub struct big_automata::part_store::AuthorizedPage  { parts: Vec < ReadVerdict >, incarnations: Vec < Incarnation >, objects: Vec < ReadVerdict >, rows: Page < LogKey , LogEntry >, payloads: Vec < (ObjKey , ObjPayload) > }
 pub struct big_automata::part_store::Generation  { 0: Uuid }
 pub struct big_automata::part_store::Incarnation  { 0: Uuid }
 pub struct big_automata::part_store::LeafEntry  { obj: ObjKey, live: Option < PayloadDigest > }
@@ -537,7 +539,7 @@ pub struct big_automata::replay::wire::CloseSession  { session_id: SessionId }
 pub struct big_automata::replay::wire::PageSession  { session_id: SessionId, targets: Vec < (TargetId , Rev) >, limit: u32, hold_ms: u32, linger_ms: Option < u32 > }
 pub struct big_automata::replay::wire::SessionPage  { events: Vec < PageEvent >, verdicts: Vec < (TargetId , Verdict) > }
 pub struct big_automata::replay::wire::SessionUpdated  { generation: Generation, refused: Vec < TargetId > }
-pub struct big_automata::replay::wire::UpdateSession  { session_id: SessionId, generation: Generation, additions: Vec < (TargetId , Route) >, removals: Vec < TargetId > }
+pub struct big_automata::replay::wire::UpdateSession  { session_id: SessionId, generation: Generation, additions: Vec < (TargetId , Route) >, incarnations: Vec < (TargetId , Incarnation) >, removals: Vec < TargetId > }
 pub struct big_automata::rev::Entry< K , V >  { key: K, rev: Rev, value: Option < V > }
 pub struct big_automata::rev::Limits  { max_entries: NonZeroUsize, max_bytes: Option < NonZeroUsize > }
 pub struct big_automata::rev::Page< K , V >  { entries: Vec < Entry < K , V > >, through: Rev }
@@ -641,6 +643,7 @@ pub use big_automata::part_store::laws::generators :: part_writes
 pub use big_automata::part_store::laws::parts :: a_client_of_the_old_incarnation_ends_with_the_new_membership
 pub use big_automata::part_store::laws::parts :: a_dropped_part_is_gone
 pub use big_automata::part_store::laws::parts :: a_part_made_again_is_a_new_incarnation
+pub use big_automata::part_store::laws::parts :: a_read_names_the_incarnation_of_each_part_it_reads
 pub use big_automata::part_store::laws::payloads :: a_dropped_payload_is_gone
 pub use big_automata::part_store::laws::payloads :: a_partless_object_is_listed_until_its_payload_is_dropped
 pub use big_automata::part_store::laws::payloads :: dropping_is_atomic_with_its_transaction

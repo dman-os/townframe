@@ -129,6 +129,7 @@ store_laws!(
     dropping_is_atomic_with_its_transaction,
     a_dropped_part_is_gone,
     a_part_made_again_is_a_new_incarnation,
+    a_read_names_the_incarnation_of_each_part_it_reads,
     a_client_of_the_old_incarnation_ends_with_the_new_membership,
     generations_identify_the_log,
     leaf_pages_are_the_longest_prefix_within_the_byte_budget,

@@ -258,7 +258,7 @@ impl Lanes {
         self.state_mut(lane).succeed();
         for (_, route, outcome) in outcomes {
             match (route, outcome) {
-                (_, TargetOutcome::Refused) => {
+                (_, TargetOutcome::Refused | TargetOutcome::Reincarnated) => {
                     self.routes.remove(route);
                 }
                 (Route::Object { .. }, TargetOutcome::Advance { .. }) => {}

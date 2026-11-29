@@ -196,6 +196,13 @@ fn a_part_made_again_is_a_new_incarnation() -> Res<()> {
 }
 
 #[test]
+fn a_read_names_the_incarnation_of_each_part_it_reads() -> Res<()> {
+    block_on(laws::a_read_names_the_incarnation_of_each_part_it_reads(
+        &Memory,
+    ))
+}
+
+#[test]
 fn a_client_of_the_old_incarnation_ends_with_the_new_membership() -> Res<()> {
     block_on(laws::a_client_of_the_old_incarnation_ends_with_the_new_membership(&Memory))
 }

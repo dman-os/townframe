@@ -162,6 +162,7 @@ impl Fixture {
             session_id: session(),
             generation,
             additions: additions.to_vec(),
+            incarnations: vec![],
             removals: default(),
         };
         let admits = block_on(self.responder.admission(&principal(0), &update)).unwrap();
@@ -212,6 +213,66 @@ impl Fixture {
     fn page(&mut self, targets: &[(TargetId, Rev)]) -> SessionPage {
         block_on(self.page_future(targets, 0))
     }
+}
+
+/// Law 15: a part target added under an incarnation is answered `Reincarnated` once the part is
+/// dropped and made again, with no refusal between: it carries no row, whatever its cursor and
+/// however much the new life holds, and the round does not hold for rows. A target that stated
+/// none, and one whose life is the current one, are answered as ever.
+#[test]
+fn a_target_under_a_dropped_part_s_old_incarnation_is_answered_reincarnated() {
+    let mut fixture = Fixture::new();
+    let first = fixture.commit(vec![
+        grant(&[(1, 0), (2, 0)]),
+        set(&[(1, 10), (2, 20)]),
+        add(&[(1, 1), (2, 1), (1, 2)]),
+    ]);
+    let life = |fixture: &Fixture, part_index: u8| {
+        block_on(PartStoreServe::part_summaries(
+            &fixture.store,
+            &principal(0),
+            &[(part(part_index), 0)],
+        ))
+        .unwrap()[0]
+            .expect("readable")
+            .incarnation
+    };
+    let old = life(&fixture, 1);
+    let update = UpdateSession {
+        session_id: session(),
+        generation: 0,
+        additions: vec![(1, part_route(1)), (2, part_route(2))],
+        incarnations: vec![(1, old), (2, life(&fixture, 2))],
+        removals: default(),
+    };
+    let admits = block_on(fixture.responder.admission(&principal(0), &update)).unwrap();
+    fixture
+        .server
+        .update(&principal(0), &update, fixture.now, admits)
+        .unwrap();
+    let page = fixture.page(&[(1, 0), (2, 0)]);
+    assert_eq!(
+        page.verdicts,
+        [(1, events(first, true)), (2, events(first, true))]
+    );
+
+    // part 1 is dropped and made again: object 2 is its only member now, at a rev above the
+    // cursors; part 2 is untouched
+    fixture.commit(vec![PartWrite::DropPart(part(1))]);
+    let second = fixture.commit(vec![grant(&[(1, 0)]), add(&[(2, 1)])]);
+    assert_ne!(life(&fixture, 1), old);
+    let page = fixture.page_future(&[(1, first), (2, first)], 5_000);
+    let page = block_on(page);
+    assert_eq!(
+        page.events,
+        [],
+        "the new life's rows are not a continuation"
+    );
+    assert_eq!(
+        page.verdicts,
+        [(1, Verdict::Reincarnated), (2, events(second, true))],
+        "told at once, though the round held"
+    );
 }
 
 #[test]

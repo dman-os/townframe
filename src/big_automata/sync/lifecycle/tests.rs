@@ -125,9 +125,9 @@ impl Rig {
         out
     }
 
-    fn refused(&mut self, p: u8) -> Vec<LifecycleCommand> {
+    fn reincarnated(&mut self, p: u8) -> Vec<LifecycleCommand> {
         let mut out = vec![];
-        self.lc.refused(&part(p), &mut out);
+        self.lc.reincarnated(&part(p), &mut out);
         out
     }
 
@@ -970,12 +970,12 @@ fn law_10_the_same_incarnation_of_another_generation_restarts() {
 /// walking part's unpersisted handover cursor not included; the next decision then compares
 /// the incarnation as law 10 says.
 #[test]
-fn law_11_a_refused_part_decides_again_from_its_persisted_cursor() {
+fn law_11_a_reincarnated_part_decides_again_from_its_persisted_cursor() {
     // a part in cursor, at 5 persisted
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
     assert_eq!(rig.applied(1, 7), [persist(1, 7)]);
     assert_eq!(
-        rig.refused(1),
+        rig.reincarnated(1),
         [LifecycleCommand::Retire { part: part(1) }],
         "the parent tears the part down"
     );
@@ -994,7 +994,7 @@ fn law_11_a_refused_part_decides_again_from_its_persisted_cursor() {
     // a part that returned as it was resumes where it left off
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
     rig.applied(1, 7);
-    rig.refused(1);
+    rig.reincarnated(1);
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(0, 12))]));
     assert_eq!(
@@ -1007,7 +1007,7 @@ fn law_11_a_refused_part_decides_again_from_its_persisted_cursor() {
 
     // a part that is still refused backs off like any unanswered part
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
-    rig.refused(1);
+    rig.reincarnated(1);
     let (call, _) = rig.decide();
     assert!(rig.decided(call, answered(&[])).is_empty());
     assert_eq!(rig.phase(1), Some(Phase::Unanswered));
@@ -1019,7 +1019,7 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
     // walking from a stored cursor 5: the handover cursor 9 was never persisted
     let (mut rig, _) = decide_held(5, walk_in(0, 9));
     assert_eq!(rig.lc.cursor(&part(1)), Some(9));
-    rig.refused(1);
+    rig.reincarnated(1);
     assert_eq!(rig.lc.cursor(&part(1)), Some(5));
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(0, 9))]));
@@ -1033,7 +1033,7 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
     // a part never seen has stored nothing: it decides again as if it had just been added, and
     // adopts whatever life the peer names, with no restart to report
     let (mut rig, _) = decide_held(0, cursor_in(3, 4));
-    rig.refused(1);
+    rig.reincarnated(1);
     assert_eq!(rig.lc.cursor(&part(1)), Some(0));
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(4, 6))]));
@@ -1051,14 +1051,14 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
 fn law_11_only_a_started_part_has_a_route_to_refuse() {
     let mut rig = Rig::new();
     rig.add(1, 5);
-    assert!(rig.refused(1).is_empty(), "queued");
+    assert!(rig.reincarnated(1).is_empty(), "queued");
     assert_eq!(rig.phase(1), Some(Phase::Deciding));
     let (call, _) = rig.decide();
-    assert!(rig.refused(1).is_empty(), "in a call");
+    assert!(rig.reincarnated(1).is_empty(), "in a call");
     rig.decided(call, answered(&[]));
-    assert!(rig.refused(1).is_empty(), "unanswered");
+    assert!(rig.reincarnated(1).is_empty(), "unanswered");
     assert_eq!(rig.phase(1), Some(Phase::Unanswered));
-    assert!(rig.refused(9).is_empty(), "unwanted");
+    assert!(rig.reincarnated(9).is_empty(), "unwanted");
 }
 
 #[test]
