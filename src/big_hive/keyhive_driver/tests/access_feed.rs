@@ -24,6 +24,7 @@ use super::world::driven;
 use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
+use super::world::started;
 use crate::access_feed::AccessDelta;
 use crate::access_feed::SubjectKind;
 use crate::access_feed::access_key;
@@ -335,6 +336,41 @@ async fn a_membership_of_a_group_moves_the_unnamed_documents_the_group_governs()
         };
         assert_eq!(kind(subject), Some(SubjectKind::Document));
         assert_eq!(kind(Identifier::from(group)), Some(SubjectKind::Group));
+    })
+    .await;
+}
+
+/// A founding, of a group or of a document, writes the entry with its founder's standing (and its
+/// members') in the founding transaction, so a consumer hears of a subject from the start and not
+/// from its first membership change.
+#[tokio::test]
+async fn a_founding_writes_the_entry_of_what_it_founds() {
+    let world = World::on(fresh_db().await).await;
+    let third = peer().await;
+    let them = Identifier::from(third.id());
+    let us = world.identifier();
+    started(&world, async |handle, _| {
+        handle
+            .receive_contact_card(1, &third.get_existing_contact_card().await)
+            .await
+            .unwrap();
+        let group = handle
+            .found_group(&crate::keyhive_driver::Founding {
+                coparents: vec![],
+                members: vec![(third.id().into(), Power::Edit)],
+            })
+            .await
+            .unwrap();
+        let doc = super::world::found(&handle).await;
+        let (deltas, _) = walk(&world, 0).await;
+        let entry = |of: Identifier| deltas.iter().rfind(|delta| delta.subject == of).unwrap();
+        let group = entry(Identifier::from(group));
+        assert_eq!(group.kind, SubjectKind::Group);
+        assert_eq!(group.agents.get(&us), Some(&Power::Admin));
+        assert_eq!(group.agents.get(&them), Some(&Power::Edit));
+        let doc = entry(Identifier::from(doc));
+        assert_eq!(doc.kind, SubjectKind::Document);
+        assert_eq!(doc.agents.get(&us), Some(&Power::Admin));
     })
     .await;
 }
