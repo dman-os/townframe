@@ -537,3 +537,63 @@ fn a_regrant_readmits_what_the_watermark_withheld() {
         world.finish().await;
     });
 }
+
+/// Grant, revoke (retaining `b`), re-grant, revoke again (retaining `d`), the re-grant being the
+/// delegation `regrant` (cited or not) and the second revocation naming it. Returns what the
+/// Document shows of `a` to `d`, whose `c` and `d` the author wrote after the first revocation's
+/// watermark.
+async fn shown_after_a_second_revocation(
+    regrant: impl FnOnce(
+        keyline::test_utils::Issued<keyline::delegation::Delegation>,
+        &keyline::test_utils::Issued<Revocation<Watermarks>>,
+    ) -> keyline::test_utils::Issued<keyline::delegation::Delegation>,
+) -> [bool; 4] {
+    let mut world = World::new().await;
+    let chain = arrive_cut_history(&world).await;
+    grant(&world, Power::Edit).await;
+    let first = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
+    let regrant = regrant(granted(Power::Edit), &first);
+    let second = revocation::<Watermarks>(document(), regrant.digest()).retaining(
+        [(document(), vec![chain[3].hash().0])]
+            .into_iter()
+            .map(|(subject, heads)| (subject, heads.into_iter().collect()))
+            .collect(),
+    );
+    insert(&world, first).await;
+    Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(regrant)])
+        .await
+        .expect("the re-grant is ingested");
+    insert(&world, second).await;
+    let doc = world.start(0).await;
+    let handle = doc.open().await;
+    let shown = shown(&doc, handle).await;
+    doc.close(handle);
+    drop(doc);
+    world.finish().await;
+    shown
+}
+
+/// A re-grant that cites the first revocation separates the episodes: the first revocation no
+/// longer reaches the author, and the second, whose watermark covers what was written under the
+/// second grant, is the only one that judges it. (Through keyhive's own grant path the citation
+/// is made by `Keyhive::unrevoked`; `content::a_writer_revoked_regranted_and_revoked_again_...`
+/// pins that over two real hives.)
+#[test]
+fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
+    let shown = local(shown_after_a_second_revocation(|regrant, first| {
+        regrant.reissue(first.digest())
+    }));
+    assert_eq!(shown, [true; 4]);
+}
+
+/// The remaining hole: a re-grant that does not cite the revocation (a foreign one, issued by
+/// someone that does not read the revocation, here a delegation at another power) leaves both
+/// revocations reaching the author, which keyline cannot order, so the second episode is judged
+/// by the intersection of the two watermarks and withheld.
+#[test]
+fn an_uncited_regrant_is_judged_by_both_revocations_and_fails_closed() {
+    let shown = local(shown_after_a_second_revocation(|_, _| {
+        granted(Power::Admin)
+    }));
+    assert_eq!(shown, CUT);
+}

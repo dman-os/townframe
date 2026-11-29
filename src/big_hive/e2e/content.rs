@@ -227,22 +227,48 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     // b holds nothing of the document, and has no standing: its part lists nothing of it at a,
     // and a's part lists nothing at b
     a.group_parts_ready().await;
-    assert_eq!(a.node().part_store().member_count(&part_of_b).await.unwrap(), 0);
-    assert_eq!(b.node().part_store().member_count(&part_of_a).await.unwrap(), 0);
+    assert_eq!(
+        a.node()
+            .part_store()
+            .member_count(&part_of_b)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        b.node()
+            .part_store()
+            .member_count(&part_of_a)
+            .await
+            .unwrap(),
+        0
+    );
 
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
         .await
         .expect("a grants b");
-    assert_eq!(read(b, &doc, "k").await.as_deref(), Some("v"), "the document arrives at b");
+    assert_eq!(
+        read(b, &doc, "k").await.as_deref(),
+        Some("v"),
+        "the document arrives at b"
+    );
     a.group_parts_ready().await;
     b.group_parts_ready().await;
     assert_eq!(
-        a.node().part_store().member_count(&part_of_b).await.unwrap(),
+        a.node()
+            .part_store()
+            .member_count(&part_of_b)
+            .await
+            .unwrap(),
         1,
         "a holds the document and b reads it"
     );
     assert_eq!(
-        b.node().part_store().member_count(&part_of_a).await.unwrap(),
+        b.node()
+            .part_store()
+            .member_count(&part_of_a)
+            .await
+            .unwrap(),
         1,
         "b holds the document now, and a's standing over it is in b's Keyline"
     );
@@ -320,6 +346,93 @@ async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
         assert_eq!(read(b, &doc, key).await.as_deref(), Some("raced"));
     }
 
+    drop(handle);
+    pair.close().await;
+}
+
+/// A writer that is revoked, re-granted and revoked again keeps what it wrote under the second
+/// grant, through the facade's own grant path. keyhive signs the re-grant as a re-issue citing
+/// the revocation that cut the grantee (`Keyhive::unrevoked`), and the backend's verdict skips a
+/// revocation that a delegation to the author cites, so the second revocation (whose watermark
+/// covers both writes, since `a` had applied them when it revoked) is the only one that judges
+/// the author. Without the citation both revocations would apply and the first, which had not
+/// seen the second episode's write, would withhold it.
+#[tokio::test]
+async fn a_writer_revoked_regranted_and_revoked_again_keeps_its_second_episode() {
+    let pair = Pair::open().await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "base", "a")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes");
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Edit)
+        .await
+        .expect("a grants b");
+    assert_eq!(read(b, &doc, "base").await.as_deref(), Some("a"));
+    let held = b
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("b holds it");
+
+    held.with_document(|tx| {
+        tx.put(ROOT, "first", "b")?;
+        Ok(())
+    })
+    .await
+    .expect("b writes under the first grant");
+    assert_eq!(read(a, &doc, "first").await.as_deref(), Some("b"));
+    a.revoke_doc_access(doc, b.local_peer_id())
+        .await
+        .expect("a revokes b");
+
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Edit)
+        .await
+        .expect("a grants b again");
+    // b learns of the re-grant before it can write under it
+    let written = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let tried = held
+                .with_document(|tx| {
+                    tx.put(ROOT, "second", "b")?;
+                    Ok(())
+                })
+                .await;
+            if tried.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(written.is_ok(), "b never wrote under the second grant");
+    assert_eq!(read(a, &doc, "second").await.as_deref(), Some("b"));
+
+    a.revoke_doc_access(doc, b.local_peer_id())
+        .await
+        .expect("a revokes b again");
+    // a judges the author again after the second revocation: give the audit and the rebuild
+    // time to run, then both episodes must still show
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(read(a, &doc, "first").await.as_deref(), Some("b"));
+    assert_eq!(read(a, &doc, "second").await.as_deref(), Some("b"));
+    assert_eq!(read(a, &doc, "base").await.as_deref(), Some("a"));
+
+    drop(held);
     drop(handle);
     pair.close().await;
 }
