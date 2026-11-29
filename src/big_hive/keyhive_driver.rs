@@ -323,13 +323,15 @@
 //!
 //! Contention is the SQLite driver's: a surviving `SQLITE_BUSY` panics here. A keyhive refusal
 //! is `Refused`: an encryption it refuses is answered as failed, a locked operation it refuses
-//! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`LockedError::Refused`].
+//! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`MembershipError::Refused`].
 //! Every other store error is `StoreFailed`, which the machine answers with a
 //! trap: the loop ends with [`Exit::Trapped`], whatever transaction it held is dropped (which rolls
-//! it back and frees the writer), and the supervisor tears the hive down. A trap is never
-//! answered to a [`Cipher`] call: the call stays pending until the hive is torn down and its
-//! future is dropped, and [`Cipher::settle`] to a loop that has ended does nothing. A locked
-//! operation waiting gets [`LockedError::Trapped`].
+//! it back and frees the writer), and the supervisor panics on it, which brings the process down.
+//! A trap is never answered to a [`Cipher`] call: the call stays pending until the hive is torn
+//! down and its future is dropped, and [`Cipher::settle`] to a loop that has ended does nothing.
+//! A locked operation waiting at the end of the loop gets [`MembershipError::Draining`]: the
+//! loop is gone, and a caller cannot tell a shutdown from a fault that is about to panic the
+//! hive, nor needs to.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -439,14 +441,19 @@ impl Default for Config {
     }
 }
 
-/// Why a locked operation did not commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockedError {
+/// Why a membership or founding operation did not commit.
+///
+/// A store fault is not an answer a caller can act on: it ends the driver with [`Exit::Trapped`]
+/// and the hive panics on it, so it never arrives here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MembershipError {
     /// Keyhive refused it (it is not allowed, or names something unknown). Nothing changed.
+    #[error("keyhive refused the operation")]
     Refused,
-    /// The driver ended before it answered: the store failed and the hive is being torn down.
-    /// Whether the operation landed is for the next start to find out.
-    Trapped,
+    /// The driver ended before it answered, because the hive is ending. Whether the operation
+    /// landed is for the next start to find out.
+    #[error("the hive is draining")]
+    Draining,
 }
 
 /// What the loop tells the hub.
@@ -597,13 +604,7 @@ impl Handle {
         S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
         R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
     {
-        let hive = Hive::open(
-            db,
-            parts,
-            embedding,
-            partitions,
-            config.event_memory,
-        );
+        let hive = Hive::open(db, parts, embedding, partitions, config.event_memory);
         Self::attach(
             config.boundary,
             config.idle,
@@ -708,7 +709,7 @@ impl Handle {
         &self,
         by: IndividualId,
         change: Membership,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(by, LockedOp::Membership(change.encode()), None)
             .await
             .map(|_| ())
@@ -721,7 +722,7 @@ impl Handle {
         by: IndividualId,
         from: SessionId,
         events: &[StaticEvent<Ref>],
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(
             by,
             LockedOp::Ingest {
@@ -757,7 +758,7 @@ impl Handle {
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
         genesis: Option<Genesis>,
-    ) -> Result<Founded, LockedError> {
+    ) -> Result<Founded, MembershipError> {
         let kind = codec::FoundKind::Document {
             reserved: reserved.map(|key| key.to_bytes()),
         };
@@ -779,7 +780,7 @@ impl Handle {
         &self,
         by: IndividualId,
         founding: &Founding,
-    ) -> Result<keyhive_core::principal::group::id::GroupId, LockedError> {
+    ) -> Result<keyhive_core::principal::group::id::GroupId, MembershipError> {
         let founded = self
             .locked(
                 by,
@@ -806,7 +807,7 @@ impl Handle {
         by: IndividualId,
         from: SessionId,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(
             by,
             LockedOp::ContactCard {
@@ -828,7 +829,7 @@ impl Handle {
         by: IndividualId,
         op: LockedOp,
         genesis: Option<Genesis>,
-    ) -> Result<Option<Founded>, LockedError> {
+    ) -> Result<Option<Founded>, MembershipError> {
         let (reply, answer) = oneshot::channel();
         let genesis = genesis.map(Box::new);
         if !self.request(Input::Locked {
@@ -837,12 +838,15 @@ impl Handle {
             genesis,
             reply,
         }) {
-            return Err(LockedError::Trapped);
+            return Err(MembershipError::Draining);
         }
         match answer.await {
             Ok(Ok(founded)) => Ok(founded),
-            Ok(Err(Refused)) => Err(LockedError::Refused),
-            Err(oneshot::Canceled) => Err(LockedError::Trapped),
+            Ok(Err(Refused)) => Err(MembershipError::Refused),
+            // The loop ended with the call unanswered: the hive is shutting down, or the store
+            // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
+            // not a condition for the caller.
+            Err(oneshot::Canceled) => Err(MembershipError::Draining),
         }
     }
 

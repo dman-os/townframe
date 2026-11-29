@@ -580,8 +580,10 @@ pub struct DocView {
     pub unsettled: Option<Rev>,
 }
 
-/// The Hub is draining: no new work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The hive is ending: no new work. The one name for this condition across the facade; each call's
+/// error converts it (`From<Draining>`) or is exactly it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the hive is draining")]
 pub struct Draining;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

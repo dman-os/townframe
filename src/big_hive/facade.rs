@@ -159,8 +159,8 @@ use crate::keyhive_driver::Founder;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::KeyUnavailable;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
@@ -518,7 +518,7 @@ impl<E: Embedder> Keyring for Keys<E> {
 ///
 /// Founding twice under one reservation is idempotent: the second finds the document the first
 /// made and changes nothing, so a caller that lost the answer of a founding (it failed with
-/// [`CreateError::Locked`], or its future was dropped after the founding committed) retries with
+/// [`CreateError::Draining`], or its future was dropped after the founding committed) retries with
 /// a clone. Two foundings under one reservation at the same time are a programming error.
 #[derive(Clone)]
 pub struct DocReservation {
@@ -563,21 +563,37 @@ pub struct NewDoc {
     pub reservation: Option<DocReservation>,
 }
 
+/// The acting individual has no live connection to the peer, whether it never had one or lost it
+/// while the call waited. The caller reconnects either way, so the two are not told apart.
+/// Shared by every call that needs a peer ([`SyncDocError`], [`SyncKeyhiveError`]); a peer's
+/// refusal is never this (it is [`SyncDocError::Unauthorized`], [`NetError::Refused`] ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not connected to the peer")]
+pub struct Disconnected;
+
 /// Why a document was not founded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CreateError {
-    /// The founding did not commit: nothing of the document exists.
-    #[error("the founding did not commit: {0:?}")]
-    Locked(LockedError),
+    /// Keyhive refused the founding (a parent it does not know, say): nothing of the document
+    /// exists.
+    #[error("keyhive refused the founding")]
+    Refused,
+    /// The hive ended before the founding was answered: whether it committed is for the next
+    /// start to find out (a retry under a reservation finds out).
+    #[error("the hive is draining")]
+    Draining,
     /// The content cannot be stored as commits: a change depends on more changes than a commit
     /// can name as parents, or a fragment is larger than the wire format holds. Nothing was done.
     #[error("the content cannot be stored: a change or a fragment exceeds what a commit holds")]
     Unstorable,
 }
 
-impl From<LockedError> for CreateError {
-    fn from(error: LockedError) -> Self {
-        Self::Locked(error)
+impl From<MembershipError> for CreateError {
+    fn from(error: MembershipError) -> Self {
+        match error {
+            MembershipError::Refused => Self::Refused,
+            MembershipError::Draining => Self::Draining,
+        }
     }
 }
 
@@ -1498,7 +1514,7 @@ impl<D: SqliteDb> BigHive<D> {
         doc_id: DocumentId,
         principal: Identifier,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.keyhive
             .membership(
                 self.acting(by),
@@ -1519,7 +1535,7 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         doc_id: DocumentId,
         principal: Identifier,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.keyhive
             .membership(
                 self.acting(by),
@@ -1539,7 +1555,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         by: IndividualId,
         parents: Vec<Identifier>,
-    ) -> Result<GroupId, LockedError> {
+    ) -> Result<GroupId, MembershipError> {
         self.keyhive
             .found_group(
                 self.acting(by),
@@ -1560,7 +1576,7 @@ impl<D: SqliteDb> BigHive<D> {
         member: Identifier,
         group: GroupId,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.keyhive
             .membership(
                 self.acting(by),
@@ -1581,7 +1597,7 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         member: Identifier,
         group: GroupId,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.keyhive
             .membership(
                 self.acting(by),

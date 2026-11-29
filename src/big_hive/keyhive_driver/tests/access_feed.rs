@@ -32,8 +32,8 @@ use crate::access_feed::access_selector;
 use crate::access_feed::access_subject;
 use crate::executor::suite::dump;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 use sqlite_rs::SqliteDb;
 
 const SOURCE: u64 = 7;
@@ -195,7 +195,7 @@ async fn a_refused_admission_leaves_no_entry_and_a_committed_one_leaves_it() {
             .hive
             .refuse_runs
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(handle.membership(add).await, Err(LockedError::Refused));
+        assert_eq!(handle.membership(add).await, Err(MembershipError::Refused));
         world
             .hive
             .refuse_runs

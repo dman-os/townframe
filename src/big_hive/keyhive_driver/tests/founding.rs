@@ -25,7 +25,7 @@ use crate::keyhive_boundary::Step;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Ref;
 use keyhive_core::content::heads::ContentHeads;
@@ -131,7 +131,7 @@ async fn a_refused_founding_leaves_nothing_and_names_nothing() {
                 },
             )
             .await;
-        assert_eq!(refused, Err(LockedError::Refused));
+        assert_eq!(refused, Err(MembershipError::Refused));
         assert!(
             dump(&world.db).await == before,
             "no row of the refused founding"
@@ -170,7 +170,7 @@ async fn a_store_failure_in_a_founding_traps_and_the_document_does_not_exist() {
         (result, dump(&db.inner).await == before)
     })
     .await;
-    assert_eq!(result.0, Err(LockedError::Trapped));
+    assert_eq!(result.0, Err(MembershipError::Draining));
     assert!(
         result.1,
         "the failed transaction left nothing of the document"
@@ -290,7 +290,7 @@ async fn a_founding_writes_the_hives_name_for_the_document_and_a_refused_one_lea
     })
     .await;
     let (refused, untouched, nameless, made, named, again, after) = outcome;
-    assert_eq!(refused, Err(LockedError::Refused));
+    assert_eq!(refused, Err(MembershipError::Refused));
     assert!(untouched && nameless, "a refused founding left no name");
     assert_eq!(made, Ok(Founded::Document { id, created: true }));
     let expected = vec![(i64::try_from(DOC).unwrap(), id.to_bytes().to_vec())];

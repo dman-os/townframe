@@ -32,8 +32,8 @@ use crate::cipher::Sealed;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 
 const SOURCE: u64 = 7;
 
@@ -116,7 +116,7 @@ async fn an_individual_founds_and_grants_as_itself() {
             .membership(world.us, grant(b))
             .await
             .expect_err("A is no admin of B's document");
-        assert_eq!(refused, LockedError::Refused);
+        assert_eq!(refused, MembershipError::Refused);
         b_handle
             .membership(grant(b))
             .await

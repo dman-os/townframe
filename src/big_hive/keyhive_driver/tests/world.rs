@@ -357,7 +357,7 @@ impl Mine {
     pub(crate) async fn membership(
         &self,
         change: crate::keyhive_driver::Membership,
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.membership(self.us, change).await
     }
 
@@ -365,7 +365,7 @@ impl Mine {
         &self,
         from: crate::keyhive_boundary::SessionId,
         events: &[StaticEvent<Ref>],
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.ingest(self.us, from, events).await
     }
 
@@ -381,7 +381,7 @@ impl Mine {
         doc: DocId,
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
-    ) -> Result<Founded, crate::keyhive_driver::LockedError> {
+    ) -> Result<Founded, crate::keyhive_driver::MembershipError> {
         self.handle
             .found_document(self.us, doc, reserved, founding, None)
             .await
@@ -390,7 +390,7 @@ impl Mine {
     pub(crate) async fn found_group(
         &self,
         founding: &Founding,
-    ) -> Result<keyhive_core::principal::group::id::GroupId, crate::keyhive_driver::LockedError>
+    ) -> Result<keyhive_core::principal::group::id::GroupId, crate::keyhive_driver::MembershipError>
     {
         self.handle.found_group(self.us, founding).await
     }
@@ -399,7 +399,7 @@ impl Mine {
         &self,
         from: crate::keyhive_boundary::SessionId,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), crate::keyhive_driver::LockedError> {
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
         self.handle.receive_contact_card(self.us, from, card).await
     }
 

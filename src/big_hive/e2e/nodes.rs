@@ -51,7 +51,7 @@ use crate::NewDoc;
 use crate::PeerRpc;
 use crate::ServingNode;
 use crate::hub::Draining;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -174,7 +174,7 @@ impl Acting {
     pub(super) async fn receive_keyhive_contact_card(
         &self,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive.receive_keyhive_contact_card(self.me, card).await
     }
 
@@ -222,7 +222,7 @@ impl Acting {
         doc: DocumentId,
         principal: Identifier,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .grant_doc_access(self.me, doc, principal, access)
             .await
@@ -232,14 +232,14 @@ impl Acting {
         &self,
         doc: DocumentId,
         principal: Identifier,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive.revoke_doc_access(self.me, doc, principal).await
     }
 
     pub(super) async fn create_group_with_parents(
         &self,
         parents: Vec<Identifier>,
-    ) -> Result<GroupId, LockedError> {
+    ) -> Result<GroupId, MembershipError> {
         self.hive.create_group_with_parents(self.me, parents).await
     }
 
@@ -248,7 +248,7 @@ impl Acting {
         member: Identifier,
         group: GroupId,
         access: Power,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .add_member_to_group(self.me, member, group, access)
             .await
@@ -258,7 +258,7 @@ impl Acting {
         &self,
         member: Identifier,
         group: GroupId,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.hive
             .remove_member_from_group(self.me, member, group)
             .await
