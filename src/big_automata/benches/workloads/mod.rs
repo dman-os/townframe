@@ -186,6 +186,7 @@ pub fn opened(targets: usize) -> (usize, ReplayServer) {
         session_id: uuid::Uuid::from_u128(1),
         generation: 0,
         additions: (0..targets).map(route).collect(),
+        incarnations: vec![],
         removals: vec![],
     };
     server
@@ -201,6 +202,7 @@ pub fn replay_replace_every_target((targets, mut server): (usize, ReplayServer))
         session_id: uuid::Uuid::from_u128(1),
         generation: 1,
         additions: (targets..2 * targets).map(route).collect(),
+        incarnations: vec![],
         removals: (0..targets).map(|row| route(row).0).collect(),
     };
     server

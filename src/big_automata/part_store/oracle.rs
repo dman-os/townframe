@@ -658,6 +658,14 @@ impl PartOracle {
                 .keys()
                 .map(|part| self.read_verdict(principal, part))
                 .collect(),
+            incarnations: routes
+                .parts
+                .keys()
+                .map(|part| match self.read_verdict(principal, part) {
+                    ReadVerdict::Permitted => self.incarnation(part).unwrap_or_default(),
+                    _ => Incarnation::default(),
+                })
+                .collect(),
             objects: routes
                 .objects
                 .keys()

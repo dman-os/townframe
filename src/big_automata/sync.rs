@@ -103,13 +103,16 @@
 //!     every step and assert the incremental facts agree.
 //! 14. **Disconnect clears everything.** The machine is per connection: dropping it cancels
 //!     every call in flight (ObjectJobs' `clear`), and nothing but persisted cursors survives.
-//! 15. **A refused part route decides again.** A round that answers `Refused` for a part's
-//!     route retires the part in the same step (law 8) and hands it back to the lifecycle
-//!     (`PartLifecycle` law 11), which asks the peer for its summary again: the part resumes
-//!     at its persisted cursor if the peer still names the generation and incarnation that
-//!     cursor was stored under, and restarts from 0 (law 10) if the part was dropped and made
-//!     again meanwhile. An object route's refusal is blocked and retried on the ladder, as it
-//!     has no summary to decide on.
+//! 15. **A reincarnated part route decides again.** A part route is added stating the
+//!     incarnation of the peer's part its cursor is under (`ReplayClient::want_in`), and a round
+//!     that answers `Reincarnated` for it (replay law 15: the part was dropped and made again, so
+//!     the cursor is a position among rows that are gone) retires the part in the same step (law
+//!     8) and hands it back to the lifecycle (`PartLifecycle` law 11), which asks the peer for its
+//!     summary again, names the new incarnation, and restarts the part from 0 (law 10). A
+//!     refusal (`Refused`) is not this: a part that is not served, or is unknown, keeps its route
+//!     blocked on the ladder as before, and the incarnation it is re-added under is the one it
+//!     had, so a part that returns made again is answered `Reincarnated` then. An object route
+//!     states no incarnation; a `Reincarnated` answer for one is taken as a refusal.
 //!
 //! # Testing
 //!

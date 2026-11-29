@@ -6,6 +6,7 @@
 
 use crate::interlude::*;
 
+use crate::part_store::Incarnation;
 use crate::part_store::ObjPayload;
 use crate::rev::Rev;
 
@@ -34,6 +35,13 @@ pub struct UpdateSession {
     pub session_id: SessionId,
     pub generation: Generation,
     pub additions: Vec<(TargetId, Route)>,
+    /// For a part addition, the [incarnation](Incarnation) of the part its cursor is a position
+    /// in: what the client's decision read from the peer's summary. The server keeps it with
+    /// the target and answers [`Verdict::Reincarnated`] to any round of the target that finds
+    /// the part on another one (replay law 15). A part addition with no entry here, and an
+    /// object addition, are never judged that way. An id naming no addition of the update is
+    /// ignored.
+    pub incarnations: Vec<(TargetId, Incarnation)>,
     /// Applied before `additions`. An id the session does not hold is a no-op.
     pub removals: Vec<TargetId>,
 }
@@ -101,6 +109,11 @@ pub enum Verdict {
     Events { resume: Rev, drained: bool },
     /// The client may not read the target now, or its route is unknown; the two answer alike.
     Refused,
+    /// The target is a part that is on another incarnation than the one the client added it
+    /// under: the part was dropped and made again, so the cursor of the round is a position
+    /// among rows that are gone. The round carries no row of the target, whatever its cursor,
+    /// and the client's cursor for it means nothing now (replay law 15).
+    Reincarnated,
 }
 
 /// Drop a session.

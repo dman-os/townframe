@@ -180,13 +180,20 @@ impl State {
     ) -> Res<()> {
         let AuthorizedPage {
             parts,
+            incarnations,
             objects,
             rows,
             payloads,
         } = page;
         parts.clear();
+        incarnations.clear();
         for part in routes.parts.keys() {
-            parts.push(ReadVerdict::from(judge.verdict_now(part)?));
+            let verdict = ReadVerdict::from(judge.verdict_now(part)?);
+            parts.push(verdict);
+            incarnations.push(match (verdict, self.parts.get(part)) {
+                (ReadVerdict::Permitted, Some(row)) => row.incarnation,
+                _ => Incarnation::default(),
+            });
         }
         // An object route is permitted by the object's own grant, or by a live part, and the
         // latter carries its rows in every granted part, a removal included: so every part it

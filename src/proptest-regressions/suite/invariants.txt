@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3353a672b9bbca9e9764d7d4fb1720ca87792b3090887904192b9e5ad3bd204b # shrinks to batches = [[GrantAccess([(z, z2, Read)])], [AddMembers([(z2, z)]), SetPayloads([(z2, Number(0))])]]

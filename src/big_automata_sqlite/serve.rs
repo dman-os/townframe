@@ -101,8 +101,18 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
     );
 
     page.parts.clear();
+    page.incarnations.clear();
     for part in routes.parts.keys() {
-        page.parts.push(judge.verdict(part).await?.into());
+        let verdict = ReadVerdict::from(judge.verdict(part).await?);
+        page.parts.push(verdict);
+        page.incarnations.push(match verdict {
+            ReadVerdict::Permitted => queries::part_row(x, part.blob())
+                .await?
+                .map_or_else(Incarnation::default, |row| {
+                    sql::incarnation_from_sql(&row.incarnation)
+                }),
+            _ => Incarnation::default(),
+        });
     }
     let mut arms = Vec::new();
     page.objects = object_routes(x, judge, routes, &mut arms).await?;

@@ -73,7 +73,8 @@ async fn commit(store: &Store, writes: &[PartWrite]) -> Res<()> {
 }
 
 /// Every page of a full replay, by unauthorized and authorized reads, is the oracle's.
-async fn assert_pages(store: &Store, oracle: &PartOracle, latest: Rev) -> Res<()> {
+async fn assert_pages(store: &Store, oracle: &mut PartOracle, latest: Rev) -> Res<()> {
+    oracle.learn_incarnations(store).await?;
     let limits = Limits {
         max_entries: NonZeroUsize::new(3).expect("nonzero"),
         max_bytes: None,
@@ -136,7 +137,8 @@ proptest! {
             for writes in batches {
                 commit(&store, &writes).await?;
                 oracle.commit(writes);
-                assert_pages(&store, &oracle, oracle.latest_rev()).await?;
+                let latest = oracle.latest_rev();
+                assert_pages(&store, &mut oracle, latest).await?;
             }
             Ok(())
         });
@@ -220,7 +222,7 @@ fn length_first_keys_page_in_key_order() -> Res<()> {
         let mut sorted = objs.clone();
         sorted.sort();
         assert_eq!(paged, sorted);
-        assert_pages(&store, &oracle, 1).await
+        assert_pages(&store, &mut oracle, 1).await
     })
 }
 

@@ -128,6 +128,7 @@ impl Held {
             session_id: session(),
             generation: 0,
             additions: vec![(1, route)],
+            incarnations: vec![],
             removals: default(),
         };
         let admits = block_on(held.responder.admission(&principal(0), &update)).unwrap();

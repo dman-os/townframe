@@ -116,7 +116,7 @@ impl Oracle {
                 continue;
             }
             match outcome {
-                TargetOutcome::Refused => self.dropped(route),
+                TargetOutcome::Refused | TargetOutcome::Reincarnated => self.dropped(route),
                 TargetOutcome::Advance { drained, .. } => {
                     if matches!(route, Route::Part { .. }) {
                         let to = if *drained { Lane::Live } else { Lane::Bulk };

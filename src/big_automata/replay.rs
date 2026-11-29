@@ -17,8 +17,8 @@
 //!   what makes them idempotent and ordered.
 //! * **Round**: one page request over some of the session's targets, each with the cursor the
 //!   client resumes it from.
-//! * **Verdict**: the per-target answer of a round, [`wire::Verdict::Events`] or
-//!   [`wire::Verdict::Refused`].
+//! * **Verdict**: the per-target answer of a round, [`wire::Verdict::Events`],
+//!   [`wire::Verdict::Refused`] or [`wire::Verdict::Reincarnated`] (law 15).
 //!
 //! # Verbs
 //!
@@ -110,6 +110,23 @@
 //!     sensitive); the server lingers the lesser of the hint and its own cap, never past the
 //!     round's deadline, and a round with no hint does not linger. Lingering is timing only,
 //!     like the hold: it changes when a round answers, never what it may carry.
+//!
+//! **Incarnations**
+//!
+//! 15. *A part target states its incarnation.* A part addition names, in
+//!     [`wire::UpdateSession::incarnations`], the [`Incarnation`](crate::part_store::Incarnation)
+//!     of the part its cursor is a position in (the client's decision read it from the peer's
+//!     summary); the server keeps it with the target. At each round, in the same snapshot as the
+//!     rows ([`AuthorizedPage::incarnations`](crate::part_store::AuthorizedPage)), a permitted part
+//!     target whose stated incarnation is not the part's current one is answered
+//!     [`wire::Verdict::Reincarnated`]: it carries no row whatever its cursor, because the
+//!     part was dropped and made again and the rows above the cursor are of another life, and the
+//!     round does not hold for rows while any target is reincarnated. The client takes the answer
+//!     as the end of the cursor and decides the part again (`PeerSync` law 15), which restarts it
+//!     from 0. A part target that stated none, and every object target, are never answered
+//!     this way, and a target that is not permitted is `Refused` as before. This is what lets a
+//!     drop and a recreation that no refusal falls between be seen at all. It is not modelled in
+//!     `spec/session.qnt`, which abstracts the log of a route to a counter.
 //!
 //! **Limits**
 //!

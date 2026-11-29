@@ -99,17 +99,17 @@
 //!     fails) and forces a reconnect, whose parts all decide again from fresh summaries. So
 //!     the decision's summary is the only place a changed generation can first show. A part
 //!     dropped and made again while connected shows at the decision too, by law 11.
-//! 11. **A refused route decides again.** When the peer refuses the route of a part that had
-//!     started (`refused`), the part is retired (`Retire`, as for a removal: the parent tears
-//!     down its walk, cursor slots and object wants) and queued to decide again, advertising the
-//!     cursor it has persisted, not a walk's unpersisted handover cursor. A refusal does not say
-//!     why (a denial, an unknown part and a part that is not served yet answer alike), so the
-//!     part keeps its cursor and its generation and incarnation, and the next decision, which the
-//!     peer answers with a summary or not at all (law 4's backoff), is what tells a returning
-//!     part from a part made again (law 10). Without this, a part dropped and made again while
-//!     the session lives would be read on from the session's own cursor, past the point where
-//!     the peer's decision compares incarnations. A part that had not started has no route to
-//!     refuse, and `refused` changes nothing.
+//! 11. **A reincarnated route decides again.** When the peer answers that the route of a part
+//!     that had started is under another incarnation than the one the route was added under
+//!     (`reincarnated`, `PeerSync` law 15), the part is retired (`Retire`, as for a removal: the
+//!     parent tears down its walk, cursor slots and object wants) and queued to decide again,
+//!     advertising the cursor it has persisted, not a walk's unpersisted handover cursor, with
+//!     the generation and incarnation it persisted. The next decision's summary names the part's
+//!     new incarnation, which law 10 turns into a restart from 0: this is the way a part dropped
+//!     and made again while a session lives, with no refusal between, reaches law 10. (A refused
+//!     route does not come here: it keeps its cursor on the ladder and is answered
+//!     `Reincarnated` once the part returns as another life.) A part that had not started has no
+//!     route, and `reincarnated` changes nothing.
 //!
 //! # Costs
 //!
@@ -454,10 +454,19 @@ impl PartLifecycle {
         });
     }
 
-    /// Law 11: the peer refused the route of `part`. A part that had started (`Walking` or
-    /// `Cursor`) is retired and decides again, advertising the cursor it has persisted; any other
-    /// part has no route and nothing changes.
-    pub(crate) fn refused(&mut self, part: &PartKey, out: &mut Vec<LifecycleCommand>) {
+    /// The incarnation of the peer's part that the held cursor is a position in: known once the
+    /// part has been decided.
+    pub(crate) fn incarnation(&self, part: &PartKey) -> Option<Incarnation> {
+        self.parts
+            .get(part)?
+            .life
+            .map(|(_, incarnation)| incarnation)
+    }
+
+    /// Law 11: the peer answered that the route of `part` is under another incarnation than the
+    /// part holds. A part that had started (`Walking` or `Cursor`) is retired and decides again,
+    /// advertising the cursor it has persisted; any other part has no route and nothing changes.
+    pub(crate) fn reincarnated(&mut self, part: &PartKey, out: &mut Vec<LifecycleCommand>) {
         let Some(p) = self.parts.get_mut(part) else {
             return;
         };

@@ -92,20 +92,20 @@
 //! 4. **Every part summary carries it** ([`PartSummary::incarnation`]). A client compares it
 //!    with the one its cursor was stored under, and a different one restarts the part
 //!    (`PartLifecycle` law 10).
-//! 5. **A client keeps what it has while the part is unknown.** A dropped part answers
+//! 5. **A read names the incarnation of each part it reads.** [`AuthorizedPage::incarnations`]
+//!    holds, from the snapshot of the rows, the incarnation of each permitted part route's part
+//!    ([`Incarnation::default`] for a route not permitted, or a part with no row). A replay target
+//!    that stated the incarnation its cursor is under is answered `Reincarnated` by the very read
+//!    whose rows it would have taken, so a drop and a recreation with no refusal between are seen
+//!    (replay law 15).
+//! 6. **A client keeps what it has while the part is unknown.** A dropped part answers
 //!    `UnknownPart` (to a route, `Refused` on the wire; to a summary, nothing), which says
 //!    nothing of whether the part will return, or as which life. The client therefore keeps the
-//!    cursor and the incarnation it stored, forgets nothing it holds, and decides again
-//!    (`PartLifecycle` law 11, with the backoff of an unanswered part); the decision that finally
-//!    gets a summary compares incarnations, and a part made again restarts from 0 there. Nothing
-//!    is forgotten on `UnknownPart` because a refusal does not tell a dropped part from one that
-//!    is not served yet or not granted (a revocation answers alike), and a part that returns as
-//!    it was must resume, not replay. The one case this does not close is a drop and a recreation
-//!    that no refusal falls between (a part made again in the next transaction of the drop, or
-//!    served again before any poll over it was told): the embedder keeps the part unserved, and
-//!    tells the polls over it (`policy_changed`), from the drop on until its clients can have
-//!    been refused. The group-part declarations do: a part is unserved from its undeclaration to
-//!    the moment its redeclaration is `Ready`, and both edges tell the polls.
+//!    cursor and the incarnation it stored and forgets nothing it holds. The part that returns is
+//!    compared by incarnation: by the decision that gets a summary, or by the round of its route,
+//!    which is answered `Reincarnated`; either restarts it from 0 (`PartLifecycle` law 10). A
+//!    refusal does not tell a dropped part from one not served yet or not granted, so nothing is
+//!    forgotten on it, and a part that returns as it was resumes, not replays.
 //!
 //! # Drop laws
 //!
@@ -438,6 +438,12 @@ pub enum ReadVerdict {
 pub struct AuthorizedPage {
     /// Each part route's verdict, in the routes' key order.
     pub parts: Vec<ReadVerdict>,
+    /// The incarnation each part route's part has in this snapshot, in the routes' key order:
+    /// [`Incarnation::default`] for a route that is not `Permitted`, and for a part the store
+    /// holds no row of. It is what lets a responder tell a target whose cursor is under another
+    /// life of the part from one that is current, atomically with the rows it reads (replay law
+    /// 15).
+    pub incarnations: Vec<Incarnation>,
     /// Each object route's verdict, in the routes' key order.
     pub objects: Vec<ReadVerdict>,
     pub rows: Page<LogKey, LogEntry>,

@@ -367,6 +367,7 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
                 session_id,
                 generation: 1,
                 additions: vec![(0, part_route(1))],
+                incarnations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -399,6 +400,7 @@ async fn the_principal_seam_decides_before_the_store_is_read() {
                 session_id: Uuid::from_u128(4),
                 generation: 0,
                 additions: Vec::new(),
+                incarnations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -469,6 +471,7 @@ async fn a_client_machine_pulls_a_part_over_iroh() {
                 session_id: Uuid::from_u128(6),
                 generation: 0,
                 additions: Vec::new(),
+                incarnations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -614,6 +617,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
             session_id,
             generation: 0,
             additions: vec![(0, part_route(1))],
+            incarnations: vec![],
             removals: Vec::new(),
         })
         .await

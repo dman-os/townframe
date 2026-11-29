@@ -52,8 +52,8 @@ pub(in crate::sync::lifecycle::tests) enum Op {
     Upgrade {
         pick: usize,
     },
-    /// The peer refused the route of the part (law 11).
-    Refused {
+    /// The peer answered that the part is another incarnation than the route's (law 11).
+    Reincarnated {
         part: u8,
     },
     Flush {
@@ -83,7 +83,7 @@ pub(in crate::sync::lifecycle::tests) fn op() -> impl Strategy<Value = Op> {
         8 => (call, reply).prop_map(|(call, reply)| Op::Answer { call, reply }),
         4 => (0..PARTS, 0u64..9).prop_map(|(part, cursor)| Op::Applied { part, cursor }),
         3 => any::<usize>().prop_map(|pick| Op::Upgrade { pick }),
-        2 => (0..PARTS).prop_map(|part| Op::Refused { part }),
+        2 => (0..PARTS).prop_map(|part| Op::Reincarnated { part }),
         6 => (0u8..4).prop_map(|secs| Op::Flush { secs }),
     ]
 }
@@ -221,8 +221,8 @@ impl Sim {
                     expected = self.oracle.upgrade(&part(p));
                 }
             }
-            Op::Refused { part: p } => {
-                self.lc.refused(&part(*p), &mut out);
+            Op::Reincarnated { part: p } => {
+                self.lc.reincarnated(&part(*p), &mut out);
                 expected = self.oracle.refused(&part(*p));
             }
             Op::Flush { secs } => {
@@ -321,7 +321,7 @@ impl Sim {
                         matches!(phase_of(p), Some(Phase::Walking | Phase::Cursor)),
                         "{op:?}: retired a part that never started"
                     );
-                    if matches!(op, Op::Refused { .. }) {
+                    if matches!(op, Op::Reincarnated { .. }) {
                         // a refusal retires the part's route and decides again (law 11)
                         assert_eq!(self.lc.phase(p), Some(Phase::Deciding));
                     } else {

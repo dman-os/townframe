@@ -122,7 +122,8 @@ where
         }
         let mut until = self.store.latest_rev().await?;
         self.read_round(principal, until).await?;
-        if self.read.rows.entries.is_empty() && !self.round.hold().is_zero() {
+        // A reincarnated target (law 15) is an answer the client waits on, like a row.
+        if self.is_empty_read() && !self.round.hold().is_zero() {
             // One deadline for the whole hold, fixed now: each park below waits to it, so a
             // wake that finds nothing does not restart the hold.
             let deadline = self.polls.now() + self.round.hold();
@@ -134,7 +135,7 @@ where
                 window: self.round.linger().min(self.linger_cap),
                 min_amount: self.round.limits().max_entries.get() as u64,
             };
-            while self.read.rows.entries.is_empty() {
+            while self.is_empty_read() {
                 // Parked from the rev this read ran to: a commit past it that raced the park
                 // wakes the poll at once (law 6 of the long-poll).
                 let waiting = self.polls.park(&self.interests, until, deadline, linger);
@@ -152,6 +153,12 @@ where
         }
         self.round.answer(&mut self.read, until, &mut self.page);
         Ok(Ok(&self.page))
+    }
+
+    /// Whether the last read has nothing to answer: no row, and no target that must be told its
+    /// part is another life (law 15).
+    fn is_empty_read(&self) -> bool {
+        self.read.rows.entries.is_empty() && !self.round.has_reincarnated(&self.read)
     }
 
     /// The round's authorized read up to `until`.
