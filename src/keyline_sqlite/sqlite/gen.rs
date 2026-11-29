@@ -83,11 +83,12 @@ pub struct CertificatesAfterRow {
     pub subject: Option<Vec<u8>>,
     pub audience: Option<Vec<u8>>,
     pub revoke: Option<Vec<u8>>,
+    pub revoked_subject: Option<Vec<u8>>,
 }
 impl crate::sqlite_rs_alias::FromRow for CertificatesAfterRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(6)?;
-        Ok(CertificatesAfterRow { seq: row.get::<i64>("seq")?, kind: row.get::<i64>("kind")?, digest: row.get::<Vec<u8>>("digest")?, subject: row.get::<Option<Vec<u8>>>("subject")?, audience: row.get::<Option<Vec<u8>>>("audience")?, revoke: row.get::<Option<Vec<u8>>>("revoke")? })
+        row.require_width(7)?;
+        Ok(CertificatesAfterRow { seq: row.get::<i64>("seq")?, kind: row.get::<i64>("kind")?, digest: row.get::<Vec<u8>>("digest")?, subject: row.get::<Option<Vec<u8>>>("subject")?, audience: row.get::<Option<Vec<u8>>>("audience")?, revoke: row.get::<Option<Vec<u8>>>("revoke")?, revoked_subject: row.get::<Option<Vec<u8>>>("revoked_subject")? })
     }
 }
 
