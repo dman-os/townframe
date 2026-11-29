@@ -68,6 +68,21 @@ impl BrowserEmbedder {
         }
     }
 
+    /// The node's iroh endpoint: keyed by the node's seed, so its id is the node's individual (what
+    /// `big_hive_iroh` requires of an endpoint), and relay-only, because a browser has no UDP:
+    /// peers reach it, and it reaches them, through `relay` over a WebSocket. Returns once the
+    /// home relay is connected, so a dialer that knows this id and the relay reaches it.
+    pub(crate) async fn endpoint(&self, relay: iroh::RelayUrl) -> iroh::Endpoint {
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::custom([relay]))
+            .secret_key(iroh::SecretKey::from_bytes(&self.seed))
+            .bind()
+            .await
+            .expect("binding the browser endpoint");
+        endpoint.online().await;
+        endpoint
+    }
+
     /// The browser's one individual, which the page acts as.
     pub(crate) fn me(&self) -> IndividualId {
         self.me
