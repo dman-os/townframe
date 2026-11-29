@@ -62,9 +62,9 @@ Closed (lane 84) by a checkpoint: a commit under the current epoch whose parents
 
 A reader or relay cannot write a checkpoint, so a new reader stays stuck until an editor that holds the heads is online (as in old big_repo). The rule is conservative (removals are ignored), so a checkpoint may be written that nobody needed; it is asked once per applied revision and epoch move.
 
-### P5. The frontier carries no epoch (GAP6)
+### P5. The frontier carries no epoch (GAP6) (fixed, lane 119)
 
-The frontier row should carry the keyhive epoch it was materialized at, so consumers can tell a stale read. Unbuilt.
+The frontier row carries the keyhive epoch it was materialized at (`kh_doc_epoch`), and an epoch move with unchanged heads publishes a new row, so a walker over the frontier sees an access change as old big_repo's `causal_epoch` showed it. Mechanism: `big_hive::document` ("The frontier's epoch"); ADR 063 section 4. big_cabinet's datum-set index still follows big_repo's `causal_epoch` and moves to `Frontier::epoch` with its walker port. Not modelled in the Quint spec (it has no epoch value).
 
 ### P6. Big sync versus keyhive membership
 

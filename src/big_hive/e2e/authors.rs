@@ -131,6 +131,7 @@ async fn moved_until<const N: usize>(
 ) {
     doc.send(Input::Notice(Notice {
         readable: Some(true),
+        epoch: Some(0),
         ..Notice::default()
     }));
     let waited = tokio::time::timeout(Duration::from_secs(30), async {
@@ -194,6 +195,7 @@ fn a_grant_below_edit_applies_nothing() {
             grant(&world, power).await;
             doc.send(Input::Notice(Notice {
                 readable: Some(true),
+                epoch: Some(0),
                 ..Notice::default()
             }));
             assert_eq!(shown(&doc, handle).await, [true, false, false]);
@@ -223,6 +225,7 @@ fn a_later_grant_applies_them_and_a_later_revocation_that_retains_them_does_not_
         revoke_retaining(&world, &[chain[2].hash()]).await;
         doc.send(Input::Notice(Notice {
             readable: Some(true),
+            epoch: Some(0),
             ..Notice::default()
         }));
         assert_eq!(shown(&doc, handle).await, [true, true, true]);

@@ -526,8 +526,16 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
                 write!(formatter, "SettleEncrypt({token}, {applied})")
             }
             Command::Notify { origin, heads } => write!(formatter, "Notify({origin:?}, {heads:?})"),
-            Command::PublishFrontier { call, heads, rev } => {
-                write!(formatter, "PublishFrontier({call}, {heads:?}, {rev:?})")
+            Command::PublishFrontier {
+                call,
+                heads,
+                rev,
+                epoch,
+            } => {
+                write!(
+                    formatter,
+                    "PublishFrontier({call}, {heads:?}, {rev:?}, {epoch})"
+                )
             }
             Command::Cancel { call } => write!(formatter, "Cancel({call})"),
             Command::NewActor { call } => write!(formatter, "NewActor({call})"),
@@ -690,6 +698,7 @@ async fn read<B: Backend, C: Cipher>(
     let crate::backend::Read {
         rev,
         frontier_rev,
+        frontier_epoch,
         sealed,
         withheld,
     } = backend.read(doc, seen).await;
@@ -708,7 +717,7 @@ async fn read<B: Backend, C: Cipher>(
             skipped: Vec::new(),
         },
         Ok(opened) => {
-            let mut found = translate::materialize(rev, frontier_rev, &ids, opened);
+            let mut found = translate::materialize(rev, frontier_rev, frontier_epoch, &ids, opened);
             found.materialized.withheld = withheld > 0;
             Done::Read {
                 call,
@@ -852,7 +861,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     self.machine.tree_changed(rev);
                 }
                 if let Some(readable) = notice.readable {
-                    self.machine.epoch_moved(readable);
+                    self.machine.epoch_moved(
+                        readable,
+                        notice
+                            .epoch
+                            .expect("a notice that moves readability names the epoch"),
+                    );
                 }
                 for _ in 0..notice.acquired {
                     self.machine.interest_acquired();
@@ -1037,7 +1051,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     };
                     issued.push(self.issue(call, Kind::Commit, Call::Commit { write }));
                 }
-                Command::PublishFrontier { call, heads, rev } => {
+                Command::PublishFrontier {
+                    call,
+                    heads,
+                    rev,
+                    epoch,
+                } => {
                     let write = Write {
                         doc: self.doc,
                         changes: None,
@@ -1046,6 +1065,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         frontier: Some(FrontierRow {
                             heads,
                             if_prior_rev: rev,
+                            epoch,
                         }),
                         if_epoch: None,
                     };

@@ -24,11 +24,13 @@ use crate::scope::ScopeCell;
 use crate::scope::ScopeWatch;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
+use big_automata::rev::RevSource;
 
 fn written(heads: &[u8], rev: u64) -> Option<Frontier> {
     Some(Frontier {
         heads: heads.iter().copied().map(head).collect(),
         rev,
+        epoch: 0,
     })
 }
 
@@ -361,5 +363,37 @@ fn narrowing_the_scope_retracts_the_heads_it_no_longer_admits() {
             .run(vec![Doc::new(1).commits(&[2]).frontier(&[3], 2)])
             .await;
         assert_eq!(again.docs[0].frontier, FrontierOutcome::Written);
+    });
+}
+
+/// A frontier row that differs only in its epoch is a different payload: the part store stamps it
+/// a new revision, which is how a consumer following the frontier learns of a key epoch move that
+/// changed no head (ADR 063 section 4).
+#[test]
+fn a_frontier_that_differs_only_in_its_epoch_is_a_new_revision_and_the_same_row_is_not() {
+    block_on(async {
+        let rig = Rig::on(fresh_db().await).await;
+        rig.run(vec![Doc::new(0).commits(&[0]).frontier(&[1], 0)])
+            .await;
+        let before = RevSource::latest_rev(&rig.parts).await.unwrap();
+
+        // the same row again: nothing changed, so nothing is stamped
+        rig.run(vec![Doc::new(0).frontier(&[1], 1)]).await;
+        assert_eq!(RevSource::latest_rev(&rig.parts).await.unwrap(), before);
+
+        // the same heads at the same tree revision, materialized at a later epoch
+        let moved = rig
+            .run(vec![Doc::new(0).frontier(&[1], 1).frontier_epoch(3)])
+            .await;
+        assert_eq!(moved.docs[0].frontier, FrontierOutcome::Written);
+        assert_eq!(
+            frontier_of(&rig, 0).await,
+            Some(Frontier {
+                heads: vec![head(1)],
+                rev: 1,
+                epoch: 3,
+            })
+        );
+        assert!(RevSource::latest_rev(&rig.parts).await.unwrap() > before);
     });
 }
