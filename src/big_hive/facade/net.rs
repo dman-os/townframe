@@ -681,6 +681,8 @@ pub(super) enum Event {
         part: PartKey,
         wanted: bool,
     },
+    /// Confirm `part` against `peer`'s head again ([`Drivers::verify`]).
+    Verify { peer: PeerId, part: PartKey },
 }
 
 impl<D: SqliteDb> Slot<D> {
@@ -832,10 +834,24 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
                 unreachable!("the Hub asks of a document, whose readiness is its own")
             }
         };
-        content
-            .facts()
-            .synced(&big_automata::PeerKey::new(peer.as_bytes()), &part)
-            == Some(true)
+        content.synced(&big_automata::PeerKey::new(peer.as_bytes()), &part)
+    }
+
+    fn verify(&self, subject: &Subject, peer: &PeerId, principal: &PeerId) {
+        let Some(content) = self.0.content(*principal) else {
+            return;
+        };
+        let part = match subject {
+            Subject::Part { part, .. } => PartKey::new(part),
+            Subject::Group { .. } => content.ours().clone(),
+            Subject::Doc(_) | Subject::Absent { .. } => {
+                unreachable!("the Hub verifies a part, not a document")
+            }
+        };
+        // marked before the node is told, so no read in between finds the old fact
+        content.verifying(&big_automata::PeerKey::new(peer.as_bytes()), &part);
+        self.0
+            .tell_node(*principal, Event::Verify { peer: *peer, part });
     }
 }
 
@@ -1529,6 +1545,11 @@ async fn node_pump<D: SqliteDb>(
                 Event::Subjects => node.peers.standing_subjects(&node.hub).await,
                 Event::Route { peer, part, wanted } => {
                     node.drivers.route(peer, part, wanted).await;
+                }
+                Event::Verify { peer, part } => {
+                    node.drivers.verify(peer, part).await;
+                    // the mark ended: a waiter on the group reads the fact again
+                    node.hub.peering(Peering::NetworkMoved);
                 }
                 Event::Reevaluate(docs) => node.peers.reevaluate(&docs).await,
                 Event::Notified(session) => node.peers.notified(&node.hub, session),

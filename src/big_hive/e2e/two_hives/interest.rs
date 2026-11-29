@@ -133,7 +133,22 @@ async fn interest_in_a_group_waits_for_standing_and_pulls_its_documents() {
         .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
         .await
         .expect("adds B");
+    // The first `Ready` is the proof: it may not come from a sync fact older than B's standing
+    // (B's own part was at A's head long before the grant), so the document the group governs
+    // is stored at B when it comes, with no further wait.
     ready(&mut interest).await;
+    assert!(
+        b.hive.doc_ids().contains(&doc),
+        "the group was ready and its document is not here"
+    );
+    let stored = b
+        .hive
+        .doc_head_state(&doc)
+        .await
+        .expect("the hive holds the document");
+    assert!(stored.tree_rev > 0, "its tree is stored: {stored:?}");
+    // (applying what is stored is the Document's own catch-up, which readiness of a group does
+    // not wait for)
     until("B reads what the group governs", async || {
         b.reads(0, doc, "k").await
     })
