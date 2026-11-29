@@ -62,6 +62,18 @@ pub struct Page {
     pub head: u64,
 }
 
+impl Page {
+    /// The position this page covers through, for a read of `limit`: the last entry's `seq` if
+    /// the page is full (there may be more past it), else the head it saw (nothing is left
+    /// between the last entry and the head). A walk's page is `(cursor, through]`.
+    pub fn through(&self, limit: usize) -> u64 {
+        match self.entries.last() {
+            Some(last) if self.entries.len() == limit => last.seq,
+            _ => self.head,
+        }
+    }
+}
+
 /// `seq` and `head` are stored as integers that are never negative.
 fn seq_from_sql(seq: i64) -> u64 {
     u64::try_from(seq).expect("a stored seq is not negative")
