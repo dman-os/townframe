@@ -824,39 +824,38 @@ where
         ))
     }
 
-    /// Prepare `items` as `encrypt` describes, on `inst`, and leave the settling to the caller:
-    /// the preparations to apply once the rows commit, what the machine is told, and what the
-    /// commit carries. The caller holds the shared lock (a preparation) or the exclusive one (a
-    /// founding that encrypts its first history in its own run).
-    async fn prepare(
+    /// Prepare each of `items` against the document's CGKA graph, each one against the plans of
+    /// the ones before it.
+    ///
+    /// Preparations are shared-lock calls, and so is the apply of another one: it may land
+    /// between two items of this batch, growing the document's CGKA graph under the plans the
+    /// batch has made so far. Keyhive then refuses the next item (`StaleWrite`: its `earlier`
+    /// plans were made from the smaller graph) and says to prepare again. Nothing of a
+    /// preparation is stored, so the batch is made again from its first item, on the graph
+    /// that has landed. It cannot go on past the applies that are in flight: each pass is
+    /// refused only by one that landed during it.
+    ///
+    /// Why a retry and not a lock (decided 2026-11-29, open to review): `StaleWrite` is
+    /// keyhive's optimistic-concurrency answer, "your plans were made on an older graph, make
+    /// them again", so re-preparing is the protocol's own path, not a recovery guess. The
+    /// alternative is taking the exclusive lock for every checkpoint or rotation apply, which
+    /// would serialize those applies against every batch being prepared on every document of
+    /// the instance, to close a window that is milliseconds wide. The retry costs one wasted
+    /// preparation per landed apply (CPU only: nothing is stored or sent before the batch
+    /// finishes) and is bounded by the applies in flight, since a pass is refused only by an
+    /// apply that landed during it. What would change the answer: a workload where applies
+    /// land continuously during long batches (a relay rotating keys under a writer storm), so
+    /// a batch keeps restarting; the bench's burst cases should count restarts to show it.
+    /// Pinned by `tests/keys.rs` (an apply landed after the first item) and the shrunk
+    /// proptest seed in `tests/generative.txt`.
+    async fn prepare_contents(
         &self,
         inst: &Inst<D, S, R>,
         doc: DocumentId,
         items: &[Plain],
-    ) -> Result<(Vec<PreparedContent<Ref>>, Vec<Vec<u8>>, Vec<EventId>, Held), Fail> {
+    ) -> Result<Vec<PreparedContent<Ref>>, Fail> {
         let keyhive = &inst.keyhive;
         let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
-        // Preparations are shared-lock calls, and so is the apply of another one: it may land
-        // between two items of this batch, growing the document's CGKA graph under the plans the
-        // batch has made so far. Keyhive then refuses the next item (`StaleWrite`: its `earlier`
-        // plans were made from the smaller graph) and says to prepare again. Nothing of a
-        // preparation is stored, so the batch is made again from its first item, on the graph
-        // that has landed. It cannot go on past the applies that are in flight: each pass is
-        // refused only by one that landed during it.
-        //
-        // Why a retry and not a lock (decided 2026-11-29, open to review): `StaleWrite` is
-        // keyhive's optimistic-concurrency answer, "your plans were made on an older graph, make
-        // them again", so re-preparing is the protocol's own path, not a recovery guess. The
-        // alternative is taking the exclusive lock for every checkpoint or rotation apply, which
-        // would serialize those applies against every batch being prepared on every document of
-        // the instance, to close a window that is milliseconds wide. The retry costs one wasted
-        // preparation per landed apply (CPU only: nothing is stored or sent before the batch
-        // finishes) and is bounded by the applies in flight, since a pass is refused only by an
-        // apply that landed during it. What would change the answer: a workload where applies
-        // land continuously during long batches (a relay rotating keys under a writer storm), so
-        // a batch keeps restarting; the bench's burst cases should count restarts to show it.
-        // Pinned by `tests/keys.rs` (an apply landed after the first item) and the shrunk
-        // proptest seed in `tests/generative.txt`.
         'batch: loop {
             contents.clear();
             for Plain {
@@ -907,6 +906,20 @@ where
             }
             break;
         }
+        Ok(contents)
+    }
+
+    /// Prepare `items` as `encrypt` describes, on `inst`, and leave the settling to the caller:
+    /// the preparations to apply once the rows commit, what the machine is told, and what the
+    /// commit carries. The caller holds the shared lock (a preparation) or the exclusive one (a
+    /// founding that encrypts its first history in its own run).
+    async fn prepare(
+        &self,
+        inst: &Inst<D, S, R>,
+        doc: DocumentId,
+        items: &[Plain],
+    ) -> Result<(Vec<PreparedContent<Ref>>, Vec<Vec<u8>>, Vec<EventId>, Held), Fail> {
+        let contents = self.prepare_contents(inst, doc, items).await?;
         let mut ciphertexts = Vec::with_capacity(contents.len());
         let mut pcs_update_hashes = Vec::with_capacity(contents.len());
         let mut fragments = Vec::with_capacity(contents.len());
