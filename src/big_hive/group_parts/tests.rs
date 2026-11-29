@@ -673,22 +673,35 @@ async fn a_large_change_rescans_the_part_and_it_is_ready_again_at_the_end() {
             complete: None,
         }],
         &[],
+        &BTreeMap::new(),
     )
     .await
     .unwrap();
     assert_eq!(state(db.clone()).await, (PartitionState::Rescanning, 0, 40));
     // a position short of it keeps it rescanning
-    work::write(&parts, Source::Keyline, Vec::new(), &[(principal, 39)])
-        .await
-        .unwrap();
+    work::write(
+        &parts,
+        Source::Keyline,
+        Vec::new(),
+        &[(principal, 39)],
+        &BTreeMap::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         state(db.clone()).await,
         (PartitionState::Rescanning, 39, 40)
     );
     // the position that reaches it makes it ready, in the same transaction
-    work::write(&parts, Source::Keyline, Vec::new(), &[(principal, 40)])
-        .await
-        .unwrap();
+    work::write(
+        &parts,
+        Source::Keyline,
+        Vec::new(),
+        &[(principal, 40)],
+        &BTreeMap::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(state(db.clone()).await, (PartitionState::Ready, 40, 40));
 }
 
@@ -748,4 +761,57 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
         "the pending membership went live as the executor's rule says"
     );
     world.stop().await.expect("the worker ends cleanly");
+}
+
+/// A worker that never saw a part retire holds positions of a declaration the table no longer
+/// has: the part was undeclared and declared again between two looks at the table, so the row
+/// is `Backfilling` at 0 again, with the part of another incarnation. The worker must start the
+/// new declaration from its stored positions, not keep walking from where the old one stood (which
+/// left the part `Backfilling` for ever, its positions ahead of what the table says). A look at the
+/// table is a pure input of the worker, so the sequence is played on the machine, not raced.
+#[test]
+fn a_declaration_made_again_between_two_looks_starts_from_its_stored_positions() {
+    let principal = principals()[0];
+    let row = |life: u8, state, keyline, trees| Declared {
+        principal,
+        state,
+        keyline,
+        trees,
+        keyline_head: 9,
+        trees_head: 9,
+        life: Some(vec![life; 16]),
+    };
+    let snapshot = |declared| Snapshot {
+        keyline: 9,
+        trees: 9,
+        declared,
+    };
+    let mut worker = Worker::new(tiny(), Arc::new(web_time::Instant::now));
+    worker.refreshed(snapshot(vec![row(1, PartitionState::Ready, 7, 5)]));
+    assert_eq!(worker.cohorts[0].position(&principal), Some(7));
+    assert_eq!(worker.cohorts[1].position(&principal), Some(5));
+    // a look at the same declaration moves nothing the table did not
+    worker.refreshed(snapshot(vec![row(1, PartitionState::Ready, 7, 5)]));
+    assert_eq!(worker.cohorts[0].position(&principal), Some(7));
+
+    // undeclared and declared again before the next look: another incarnation, positions 0
+    worker.refreshed(snapshot(vec![row(2, PartitionState::Backfilling, 0, 0)]));
+    assert_eq!(worker.cohorts[0].position(&principal), Some(0));
+    assert_eq!(worker.cohorts[1].position(&principal), Some(0));
+    assert_eq!(
+        worker
+            .carriers
+            .values()
+            .filter(|c| c.members.contains(&principal))
+            .count(),
+        2,
+        "one carrier per source walks the new declaration, and none the old"
+    );
+    assert!(
+        worker
+            .carriers
+            .values()
+            .all(|c| !c.members.contains(&principal) || c.walk.issued() == 0),
+        "no carrier of the part stands where the old declaration did"
+    );
 }
