@@ -49,6 +49,16 @@
 //! A write with no change is a frontier-only commit, which is how the frontier of remote content
 //! is published.
 //!
+//! # A document's first history ([`Genesis`])
+//!
+//! A document founded with content (or importing an existing Automerge document) stores its
+//! history as the commits and fragments the same writes would have made: [`Genesis::of`] replays
+//! the history change by change through the Document's own drafting (so a boundary change's
+//! fragment is built as it is after that change, as in every write), and [`Genesis::write`] is the
+//! [`Write`] that the founding's own transaction stores once the keyhive run has encrypted the
+//! batch. Every commit is signed by the individual that founds, with the history's own actors left
+//! inside the changes.
+//!
 //! # Reading back ([`materialize`])
 //!
 //! The Document machine hydrates from automerge changes and bundles. [`materialize`] turns a read
@@ -74,6 +84,7 @@ use std::collections::BTreeSet;
 
 use automerge::Automerge;
 use automerge::Change;
+use automerge::ChangeHash;
 use big_automata::ObjKey;
 use big_automata::rev::Rev;
 use future_form::FutureForm;
@@ -81,6 +92,7 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::blob::Blob;
 use sedimentree_core::blob::verified::VerifiedBlobMeta;
+use sedimentree_core::depth::Depth;
 use sedimentree_core::fragment::Fragment;
 use sedimentree_core::fragment::MAX_BOUNDARIES;
 use sedimentree_core::fragment::MAX_CHECKPOINTS;
@@ -96,6 +108,7 @@ use crate::cipher::Cipher;
 use crate::cipher::Kind;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
+use crate::cipher::Prepared;
 use crate::cipher::Ref;
 use crate::cipher::Refused;
 use crate::cipher::SealedId;
@@ -337,17 +350,14 @@ fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
     into.pending_drop.extend(pending_drop);
 }
 
-/// Encrypt the changes in `drafts` (the bytes the Document machine made, in causal order, each
-/// with the bundle of the fragment it heads, if it does) for `doc` as one batch: the machines'
-/// [`EncryptedBatch`] and what the commits need besides. [`Outcome::Denied`] if keyhive refuses
-/// (the writer may not write the document), [`Outcome::Failed`] if a change has more
-/// dependencies than a commit can name parents, or a fragment more boundary or checkpoints than
-/// the wire format holds.
-pub(crate) async fn encrypt<C: Cipher>(
-    cipher: &C,
-    doc: DocId,
-    drafts: Vec<Draft>,
-) -> Outcome<(EncryptedBatch, Box<Extras>)> {
+/// What each change of a batch is, besides its plaintext: its commit id, its parents and the
+/// shape of the fragment it heads.
+type Item = (CommitId, BTreeSet<CommitId>, Option<FragmentShape>);
+
+/// The batch the cipher takes for `drafts`, and what each commit needs of it. `None` if a change
+/// has more dependencies than a commit can name parents, or a fragment more boundary or
+/// checkpoints than the wire format holds.
+fn plain_batch(doc: DocId, drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)> {
     let mut plains = Vec::with_capacity(drafts.len());
     let mut items = Vec::with_capacity(drafts.len());
     for Draft {
@@ -372,7 +382,7 @@ pub(crate) async fn encrypt<C: Cipher>(
                 deps = parents.len(),
                 "a change has too many dependencies to parent a commit"
             );
-            return Outcome::Failed;
+            return None;
         }
         let (shape, fragment) = match bundle {
             None => (None, None),
@@ -394,7 +404,7 @@ pub(crate) async fn encrypt<C: Cipher>(
                         checkpoints = checkpoints.len(),
                         "a fragment is too large for the wire format"
                     );
-                    return Outcome::Failed;
+                    return None;
                 }
                 (
                     Some(FragmentShape {
@@ -413,41 +423,106 @@ pub(crate) async fn encrypt<C: Cipher>(
         });
         items.push((head, parents, shape));
     }
+    Some((plains, items))
+}
+
+/// What an encryption of `items` answered, as the machines' batch and what the commits need
+/// besides.
+fn extras(prepared: Prepared, items: Vec<Item>) -> (EncryptedBatch, Box<Extras>) {
+    assert_eq!(
+        prepared.pcs_update_hashes.len(),
+        items.len(),
+        "an encryption answers a PCS update hash per change"
+    );
+    assert_eq!(
+        prepared.fragments.len(),
+        items.len(),
+        "an encryption answers a fragment slot per change"
+    );
+    let items = items
+        .into_iter()
+        .zip(prepared.pcs_update_hashes)
+        .map(|((head, parents, fragment), pcs_update_hash)| ItemExtras {
+            head,
+            parents,
+            pcs_update_hash,
+            fragment,
+        })
+        .collect();
+    (
+        EncryptedBatch {
+            token: prepared.token,
+            ciphertexts: prepared.ciphertexts,
+            fragments: prepared.fragments,
+            epoch: prepared.epoch,
+        },
+        Box::new(Extras {
+            items,
+            rows: prepared.rows,
+        }),
+    )
+}
+
+/// Encrypt the changes in `drafts` (the bytes the Document machine made, in causal order, each
+/// with the bundle of the fragment it heads, if it does) for `doc` as one batch: the machines'
+/// [`EncryptedBatch`] and what the commits need besides. [`Outcome::Denied`] if keyhive refuses
+/// (the writer may not write the document), [`Outcome::Failed`] if a change has more
+/// dependencies than a commit can name parents, or a fragment more boundary or checkpoints than
+/// the wire format holds.
+pub(crate) async fn encrypt<C: Cipher>(
+    cipher: &C,
+    doc: DocId,
+    drafts: Vec<Draft>,
+) -> Outcome<(EncryptedBatch, Box<Extras>)> {
+    let Some((plains, items)) = plain_batch(doc, drafts) else {
+        return Outcome::Failed;
+    };
     match cipher.prepare_encrypt(doc, plains).await {
         Err(Refused) => Outcome::Denied,
-        Ok(prepared) => {
-            assert_eq!(
-                prepared.pcs_update_hashes.len(),
-                items.len(),
-                "an encryption answers a PCS update hash per change"
-            );
-            assert_eq!(
-                prepared.fragments.len(),
-                items.len(),
-                "an encryption answers a fragment slot per change"
-            );
-            let items = items
-                .into_iter()
-                .zip(prepared.pcs_update_hashes)
-                .map(|((head, parents, fragment), pcs_update_hash)| ItemExtras {
-                    head,
-                    parents,
-                    pcs_update_hash,
-                    fragment,
-                })
-                .collect();
-            Outcome::Done((
-                EncryptedBatch {
-                    token: prepared.token,
-                    ciphertexts: prepared.ciphertexts,
-                    fragments: prepared.fragments,
-                    epoch: prepared.epoch,
-                },
-                Box::new(Extras {
-                    items,
-                    rows: prepared.rows,
-                }),
-            ))
+        Ok(prepared) => Outcome::Done(extras(prepared, items)),
+    }
+}
+
+/// A document's first history, ready to be encrypted by the founding that makes the document:
+/// the plaintext batch and what its commits need besides, in causal order, and the heads the
+/// history leaves (the document's first frontier).
+///
+/// The founding hands it to the keyhive driver's locked run, which encrypts it as ONE batch under
+/// the epoch the document has at its founding, so every predecessor of every change is an
+/// earlier item of the same batch and its key is taken from there: nothing of any earlier
+/// document's keys is needed to import a history.
+pub struct Genesis {
+    pub(crate) plains: Vec<Plain>,
+    items: Vec<Item>,
+    pub(crate) heads: Vec<ChangeHash>,
+}
+
+impl Genesis {
+    /// The genesis of `history`, fragmented by `depth` as a Document fragments what it writes.
+    /// `None` if the history cannot be stored: a change has more dependencies than a commit can
+    /// name parents (a merge of more than [`MAX_PARENTS`] heads), or a fragment is too large for
+    /// the wire format.
+    pub fn of(history: &Automerge, depth: fn(CommitId) -> Depth) -> Option<Self> {
+        let (plains, items) = plain_batch(0, crate::document::drafts_of(history, depth))?;
+        Some(Self {
+            plains,
+            items,
+            heads: history.get_heads(),
+        })
+    }
+
+    /// The write that stores this genesis once it is `prepared`: one commit per change and the
+    /// fragments, with the first frontier. The tree has no revision yet, so the frontier is
+    /// written against revision 0, and the document has no earlier epoch to validate.
+    pub(crate) fn write(self, doc: DocId, prepared: Prepared) -> Write {
+        Write {
+            doc,
+            changes: Some(extras(prepared, self.items)),
+            frontier: Some(FrontierRow {
+                heads: self.heads,
+                if_prior_rev: 0,
+            }),
+            if_epoch: None,
         }
     }
 }

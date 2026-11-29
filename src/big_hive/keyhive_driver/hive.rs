@@ -93,6 +93,7 @@ use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
 use crate::scope::ScopeWatch;
+use crate::translate::Genesis;
 
 pub(super) mod ops;
 use ops::Applied;
@@ -250,6 +251,47 @@ pub trait Individuals<S>: Send + Sync + 'static {
 
     /// The key-encryption keys of `who`, the same every time for the same individual.
     fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Arc<dyn KekSource>, KeyUnavailable>>;
+}
+
+/// What the embedder gives a keyhive driver besides the database: where each individual's keys
+/// come from, the randomness its instances draw, and, to found documents that hold content, the
+/// writer of a founding's first history.
+pub struct Embedding<D: SqliteDb, S, R> {
+    pub individuals: Arc<dyn Individuals<S>>,
+    pub make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+    /// A hive without one founds empty documents only: asking it for content is a programming
+    /// error.
+    pub founder: Option<Arc<dyn Founder<D>>>,
+}
+
+/// What a [`Founder`] wrote, kept by the run until its transaction commits.
+pub type Written = Box<dyn std::any::Any + Send>;
+
+/// Where a founded document's first history is written: into the founding's own transaction, so
+/// that the document and its content commit together or not at all. The keyhive run has already
+/// encrypted the history under the document's founding epoch (it must, under the exclusive lock,
+/// because the document does not exist for anyone before the commit); the founder seals the
+/// ciphertexts into the sedimentree's signed commits and fragments, and writes them, the tree's
+/// heads and the document's first frontier with the stores' own writers
+/// ([`Executor::write_into`](crate::executor::Executor::write_into)). The facade's is the
+/// [`SqliteBackend`](crate::backend::SqliteBackend), whose translator and executor make the
+/// rows of every other write.
+pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
+    /// Write the commits, fragments, tree and frontier of `genesis`, encrypted as `prepared`,
+    /// for the founded view `doc`, into `tx`. The caller commits `tx`, then hands what this
+    /// returned to [`committed`](Self::committed). A failure is the store's, and the caller's
+    /// transaction is rolled back.
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut SqlitePartTx<D>,
+        doc: DocId,
+        genesis: Genesis,
+        prepared: crate::cipher::Prepared,
+    ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>>;
+
+    /// The transaction `written` was written in is durable, and the part store's commit drew
+    /// `parts_rev`: the stores' observers move (the tree's change feed, its caches).
+    fn committed(&self, written: Written, parts_rev: Option<big_automata::rev::Rev>);
 }
 
 /// How the part store names a document's tree object and a principal's group part. The key
@@ -423,6 +465,9 @@ struct Locked<D: SqliteDb> {
     tx: SqlitePartTx<D>,
     /// What the persisted set of that individual's waiting events becomes when the commit lands.
     pending: HashSet<Digest<StaticEvent<Ref>>>,
+    /// What the founder wrote of a founded document's first history, whose stores' observers
+    /// move once the commit lands.
+    written: Option<Written>,
 }
 
 /// One individual's keyhive instance, open: the instance, what it announced, and the handles to
@@ -500,6 +545,9 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     individuals: Arc<dyn Individuals<S>>,
     make_rng: Arc<dyn Fn() -> R + Send + Sync>,
     partitions: Partitions,
+    /// Where a founding's first history is written. A hive without one founds empty documents
+    /// only: asking it for content is a programming error.
+    founder: Option<Arc<dyn Founder<D>>>,
     /// Which group parts' frontier objects are members of the frontier scope ([`crate::scope`]).
     heads: ScopeWatch,
     /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
@@ -555,8 +603,11 @@ where
     pub(crate) fn open(
         db: D,
         parts: SqlitePartStore<D>,
-        individuals: Arc<dyn Individuals<S>>,
-        make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+        Embedding {
+            individuals,
+            make_rng,
+            founder,
+        }: Embedding<D, S, R>,
         partitions: Partitions,
         event_memory: usize,
         heads: ScopeWatch,
@@ -573,6 +624,7 @@ where
             individuals,
             make_rng,
             partitions,
+            founder,
             heads,
             state: Mutex::new(State {
                 instances: BTreeMap::new(),
@@ -755,6 +807,36 @@ where
         let _call = self.shared();
         self.note("encrypt");
         let inst = self.inst(who).await?;
+        let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
+        // Read here, still under the shared lock and before any row of this preparation is
+        // written: the epoch is what the store holds of the document's CGKA operations, which is
+        // what the memory this encryption used was built from (preparing changes none).
+        let epoch = self.epoch(&inst, doc).await?;
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .prepared
+            .insert(token, (who, Preparation { contents }));
+        Ok((
+            Prepared {
+                ciphertexts,
+                events,
+                epoch,
+            },
+            held,
+        ))
+    }
+
+    /// Prepare `items` as `encrypt` describes, on `inst`, and leave the settling to the caller:
+    /// the preparations to apply once the rows commit, what the machine is told, and what the
+    /// commit carries. The caller holds the shared lock (a preparation) or the exclusive one (a
+    /// founding that encrypts its first history in its own run).
+    async fn prepare(
+        &self,
+        inst: &Inst<D, S, R>,
+        doc: DocumentId,
+        items: &[Plain],
+    ) -> Result<(Vec<PreparedContent<Ref>>, Vec<Vec<u8>>, Vec<EventId>, Held), Fail> {
         let keyhive = &inst.keyhive;
         let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
         for Plain {
@@ -784,10 +866,6 @@ where
                 })?;
             contents.push(content);
         }
-        // Read here, still under the shared lock and before any row of this preparation is
-        // written: the epoch is what the store holds of the document's CGKA operations, which is
-        // what the memory this encryption used was built from.
-        let epoch = self.epoch(&inst, doc).await?;
         let mut ciphertexts = Vec::with_capacity(contents.len());
         let mut pcs_update_hashes = Vec::with_capacity(contents.len());
         let mut fragments = Vec::with_capacity(contents.len());
@@ -867,21 +945,77 @@ where
             .into_iter()
             .map(|op_doc| state.events.register(op_doc.into()))
             .collect();
-        state
-            .prepared
-            .insert(token, (who, Preparation { contents }));
         Ok((
-            Prepared {
-                ciphertexts,
-                events,
-                epoch,
-            },
+            contents,
+            ciphertexts,
+            events,
             Held {
                 rows,
                 pcs_update_hashes,
                 fragments,
             },
         ))
+    }
+
+    /// Encrypt the first history of the document a run just founded, and apply it at once. `None`
+    /// is a founding with none, and a founding that found its document made (`created` false) is
+    /// an earlier attempt's whole founding, content included, and takes none.
+    ///
+    /// The history is encrypted here, in the run that makes the document, because the document
+    /// exists for no one before its transaction commits, so there is no shared-lock encryption
+    /// to prepare it with. It is the batch the shared path prepares ([`prepare`](Self::prepare)):
+    /// every predecessor of a change is an earlier item of the batch, whose key is taken from
+    /// there, so nothing of any other document's keys is needed. It is applied before the
+    /// commit: if the transaction does not commit, the failure reopens the instance, which
+    /// forgets it. Answers what the founder seals (the ciphertexts and the rows they carry) and
+    /// the events the machine is told of. What keyhive reported of the founding is moved into
+    /// `reported` first, and what applying the encryption reports is dropped, as for any write:
+    /// the rows of the encryption carry it.
+    async fn encrypt_genesis(
+        &self,
+        inst: &Inst<D, S, R>,
+        genesis: Option<Genesis>,
+        founded: Option<Founded>,
+        reported: &mut Vec<Event<Ref>>,
+    ) -> Result<(Option<(Genesis, crate::cipher::Prepared)>, Vec<EventId>), Fail> {
+        let Some(genesis) = genesis else {
+            return Ok((None, Vec::new()));
+        };
+        let Some(Founded::Document { id: doc, created }) = founded else {
+            panic!("a first history comes with a document founding");
+        };
+        assert!(
+            self.founder.is_some(),
+            "a hive with no founder founds no content"
+        );
+        if !created {
+            return Ok((None, Vec::new()));
+        }
+        while let Some(event) = inst.capture.pop_earliest().await {
+            reported.push(event);
+        }
+        let (contents, ciphertexts, events, held) =
+            self.prepare(inst, doc, &genesis.plains).await?;
+        for content in contents {
+            inst.keyhive
+                .apply_prepared_encryption(content)
+                .await
+                .map_err(|error| match error {
+                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                    _ => Fail::Refused,
+                })?;
+        }
+        inst.capture.clear().await;
+        let prepared = crate::cipher::Prepared {
+            // a founding settles nothing and validates no epoch
+            token: 0,
+            epoch: 0,
+            ciphertexts,
+            pcs_update_hashes: held.pcs_update_hashes,
+            rows: held.rows,
+            fragments: held.fragments,
+        };
+        Ok((Some((genesis, prepared)), events))
     }
 
     /// Apply a preparation whose commit landed. Refused if the document's CGKA group changed
@@ -1330,15 +1464,15 @@ where
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
+        genesis: Option<Genesis>,
     ) -> Result<Ran, Fail> {
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
-        // Keyhive generates prekeys only inside a locked run (the refill below), and a run takes
-        // what it announced before it ends, so there is nothing left from before. A secret found
-        // here was announced outside one, or by a run that was cut off (the loop ending drops
-        // the call) on an instance that was kept: its prekey is not in the store, and starting
-        // over from it would publish a key whose secret is lost. That is a bug, not a state.
+        // Keyhive generates prekeys only inside a locked run, which takes what it announced before
+        // it ends: a secret found here was announced outside one (or by a run cut off on a kept
+        // instance), its prekey is not in the store, and publishing from it would lose the
+        // secret. That is a bug, not a state.
         assert!(
             capture.take_secrets().is_empty(),
             "a prekey secret was announced outside a locked run and never persisted"
@@ -1354,33 +1488,21 @@ where
             _ => None,
         };
 
-        // The documents whose readers this operation can change, decided before it runs: the
-        // "before" of the diff can only be read now. A delegation or revocation changes who
-        // reads a document only if its subject has standing over the document in the positive
-        // graph (which counts the document itself), and any new route to a document starts
-        // with a new delegation whose subject already has that standing, so the subjects of what
-        // the operation brings, and of the events waiting that it may release, are enough.
+        // The documents whose readers this operation can change, decided before it runs (the
+        // "before" of the diff can only be read now): a delegation or revocation changes who
+        // reads a document only if its subject has standing over it in the positive graph, and
+        // any new route to a document starts with a delegation whose subject already has that
+        // standing, so the subjects of what the operation brings (and releases) are enough.
         let subjects = self.operation_subjects(keyhive, &op).await?;
         let mut affected = self.affected(named, subjects).await?;
         let standing_before = self.standing(affected.iter().copied()).await?;
         let readers_before = Self::readers_of(&standing_before);
 
         // A revocation records, for every document the revoked member may stand over, the content
-        // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
-        // follow content, so the heads each Document applied, which the executor persisted with
-        // the frontier that published them, are handed to it here, in the same run, for every
-        // document the hive names.
+        // heads this replica last set for it (keyhive's `retain` watermark): see
+        // `set_content_heads`.
         if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
-            // the documents this individual has views of: another's are ones this instance may
-            // not have joined, which keyhive could not set heads for
-            self.set_content_heads(
-                &inst,
-                named
-                    .iter()
-                    .filter(|(doc, _)| mine.contains(doc))
-                    .map(|(_, keyhive_doc)| *keyhive_doc),
-            )
-            .await?;
+            self.set_content_heads(&inst, named, mine).await?;
         }
 
         let Applied {
@@ -1389,9 +1511,8 @@ where
             handed_digests,
             founded,
         } = ops::apply(keyhive, op).await?;
-        // A founded document is named to the hive here, in the operation that makes it, so what the
-        // run reports of it (that it is loaded, that its epoch and readers moved, the part rows of
-        // its readers) is not missed. The name is kept once the commit lands.
+        // A founded document is named here, in the operation that makes it, so what the run
+        // reports of it is not missed. The name is kept once the commit lands.
         let mut named = Cow::Borrowed(named);
         let mut naming = None;
         if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
@@ -1399,19 +1520,21 @@ where
             affected.insert(id);
             naming = Some((doc, id));
         }
+        let mut reported: Vec<Event<Ref>> = Vec::new();
+        // A document founded with a first history encrypts it here (see `encrypt_genesis`).
+        let (sealed, genesis_events) = self
+            .encrypt_genesis(&inst, genesis, founded, &mut reported)
+            .await?;
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
 
-        // What keyhive reported, and what was handed in and applied.
-        let mut reported: Vec<Event<Ref>> = Vec::new();
         while let Some(event) = capture.pop_earliest().await {
             reported.push(event);
         }
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
         let pending_events = keyhive.pending_events().await;
-
         let version_after = Keyline::<Sendable>::version(&self.routed_keyline)
             .await
             .map_err(fault)?;
@@ -1431,15 +1554,13 @@ where
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
-        let tx = self.shared.close();
-        let tx = self.parts.adopt(tx).await.map_err(fault)?;
+        let mut tx = self.parts.adopt(self.shared.close()).await.map_err(fault)?;
         let cgka_docs = ops::cgka_docs(reported.iter().chain(&handed));
         let (durable, epochs_before, epochs_after) = {
             let session = inst.store.session(tx.executor());
-            let epochs_before = self.epochs(&session, &cgka_docs).await?;
-            // The secrets keyhive made during this run, as it announced them: the cost follows what
-            // the run did, not how many keys the identity holds. (Leaf keys a rotation made on the
-            // encryption path travel in that preparation's rows.)
+            let epochs_before = ops::epochs::<D>(&session, &cgka_docs).await?;
+            // The secrets keyhive made during this run, as it announced them (a preparation's
+            // leaf keys travel in its own rows).
             let new_keys = capture.take_secrets();
             #[cfg(test)]
             self.key_pairs_put
@@ -1454,25 +1575,38 @@ where
                 )
                 .await?;
             Self::write_pending(&inst, &session, &pending_now, pending_events).await?;
-            let epochs_after = self.epochs(&session, &cgka_docs).await?;
+            let epochs_after = ops::epochs::<D>(&session, &cgka_docs).await?;
             (durable, epochs_before, epochs_after)
         };
-        let mut tx = tx;
         self.write_parts(&mut tx, &readers_before, &readers_after)
             .await?;
-        Self::write_name(&tx, who, naming, founded).await?;
+        ops::write_name(&tx, who, naming, founded).await?;
+        // The document's first history joins the transaction that makes the document, after the
+        // rows its readers' parts and its name make (which the frontier's parts and the tree's
+        // author check read in this transaction).
+        let written = match (sealed, found_doc, &self.founder) {
+            (Some((genesis, prepared)), Some(doc), Some(founder)) => Some(
+                founder
+                    .write(&mut tx, doc, genesis, prepared)
+                    .await
+                    .map_err(fault)?,
+            ),
+            _ => None,
+        };
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
         }
 
-        let events = self.register(&durable).await?;
+        let mut events = self.register(&durable).await?;
+        events.extend(genesis_events.into_iter().map(|event| (event, None)));
         let prekeys = keyhive.individual().prekeys().await.len();
         let mut state = self.state.lock().expect("never held across a panic");
         state.locked = Some(Locked {
             who,
             tx,
             pending: pending_now,
+            written,
         });
         let moved = ops::moved_docs(
             &named,
@@ -1489,48 +1623,6 @@ where
             founded,
             naming,
         })
-    }
-
-    /// The hive's name for the view of `who` of a document this run made, as a row of the run's
-    /// transaction, so a founding that does not commit leaves no name behind. (A founding that
-    /// found its document already made committed its row the first time, so it writes none.)
-    async fn write_name(
-        tx: &SqlitePartTx<D>,
-        who: IndividualId,
-        naming: Option<(DocId, DocumentId)>,
-        founded: Option<Founded>,
-    ) -> Result<(), Fail> {
-        let (Some((doc, keyhive_doc)), Some(Founded::Document { created: true, .. })) =
-            (naming, founded)
-        else {
-            return Ok(());
-        };
-        let id = i64::try_from(doc).expect("an id fits a rowid");
-        let row = crate::sqlite::queries::register_document(
-            tx.executor(),
-            id,
-            keyhive_doc.to_bytes().to_vec(),
-            keyhive_crypto::identifier::Identifier::from(who)
-                .to_bytes()
-                .to_vec(),
-        )
-        .await
-        .map_err(fault)?;
-        assert_eq!(row, id, "a founding's name is new");
-        Ok(())
-    }
-
-    /// The key epoch of each of `docs` as `session`'s transaction sees it.
-    async fn epochs(
-        &self,
-        session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
-        docs: &BTreeSet<DocumentId>,
-    ) -> Result<BTreeMap<DocumentId, u64>, Fail> {
-        let mut epochs = BTreeMap::new();
-        for doc in docs {
-            epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
-        }
-        Ok(epochs)
     }
 
     /// Write the prekey and CGKA operations among `events`, the ones keyhive reported and the ones
@@ -1860,12 +1952,21 @@ where
     /// writes with a frontier), so a revocation it signs records them. These are the heads of the
     /// *automerge* document the hive applied, which is the keyhive content reference: a
     /// change's hash is its commit id and the reference it was encrypted under. A document
-    /// that never published a frontier has none, and a revocation leaves it out.
+    /// that never published a frontier has none, and a revocation leaves it out. Keyhive does
+    /// not follow content, so the heads each Document applied, which the executor persisted with
+    /// the frontier that published them, are handed to it in the revoking run, for every document
+    /// the individual has a view of (`mine` of `named`): another's are ones this instance may not
+    /// have joined, which keyhive could not set heads for.
     async fn set_content_heads(
         &self,
         inst: &Inst<D, S, R>,
-        docs: impl Iterator<Item = DocumentId>,
+        named: &BTreeMap<DocId, DocumentId>,
+        mine: &BTreeSet<DocId>,
     ) -> Result<(), Fail> {
+        let docs = named
+            .iter()
+            .filter(|(doc, _)| mine.contains(doc))
+            .map(|(_, keyhive_doc)| *keyhive_doc);
         let reader = self.db.begin_read().await.map_err(fault)?;
         let mut published = Vec::new();
         for doc in docs {
@@ -2001,9 +2102,20 @@ where
             .locked
             .take()
             .expect("a commit follows a run");
-        let Locked { who, tx, pending } = locked;
-        tx.commit().await.map_err(fault)?;
+        let Locked {
+            who,
+            tx,
+            pending,
+            written,
+        } = locked;
+        let parts_rev = tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
+        if let Some(written) = written {
+            self.founder
+                .as_ref()
+                .expect("what a founder wrote is committed by it")
+                .committed(written, parts_rev);
+        }
         let inst = self
             .open_inst(who)
             .expect("the instance that ran stays open until its commit lands");

@@ -42,8 +42,10 @@ use crate::BigDocHandle;
 use crate::BigHive;
 use crate::Connection;
 use crate::Config;
+use crate::CreateError;
 use crate::DocLookup;
 use crate::Embedder as _;
+use crate::NewDoc;
 use crate::PeerRpc;
 use crate::ServingNode;
 use crate::hub::Draining;
@@ -181,15 +183,27 @@ impl Acting {
         self.hive.keyhive_events_for(self.me, agent).await
     }
 
-    pub(super) async fn create_doc(&self) -> Result<DocumentId, LockedError> {
-        self.hive.create_doc(self.me).await
+    pub(super) async fn create_doc(&self) -> Result<DocumentId, CreateError> {
+        self.hive.create_doc(self.me, NewDoc::default()).await
     }
 
     pub(super) async fn create_doc_with_parents(
         &self,
         parents: Vec<Identifier>,
-    ) -> Result<DocumentId, LockedError> {
-        self.hive.create_doc_with_parents(self.me, parents).await
+    ) -> Result<DocumentId, CreateError> {
+        self.hive
+            .create_doc(
+                self.me,
+                NewDoc {
+                    parents,
+                    ..NewDoc::default()
+                },
+            )
+            .await
+    }
+
+    pub(super) async fn create_doc_from(&self, new: NewDoc) -> Result<DocumentId, CreateError> {
+        self.hive.create_doc(self.me, new).await
     }
 
     pub(super) async fn get_doc(
