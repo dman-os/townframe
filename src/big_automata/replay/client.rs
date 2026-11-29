@@ -388,7 +388,10 @@ impl ReplayClient {
     /// never used again, so nothing the server still holds or receives for it can be taken for
     /// the new one.
     fn reset(&mut self) {
-        self.session_id = Uuid::new_v4();
+        // Derived from the id it replaces, whose first value the driver drew from its entropy:
+        // a hash chain never revisits an id, and the machine draws nothing itself.
+        let next = blake3::hash(self.session_id.as_bytes());
+        self.session_id = Uuid::from_bytes(next.as_bytes()[..16].try_into().expect("16 bytes"));
         self.generation = 0;
         self.in_flight = None;
         self.pending.clear();

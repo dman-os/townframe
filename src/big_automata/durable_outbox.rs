@@ -222,13 +222,14 @@ pub struct Advert {
 }
 
 impl Advert {
-    /// An advert with a fresh version.
-    pub fn new(provider: PeerKey, priority: Priority, identity: ByteKey) -> Self {
+    /// An advert at `version`, which the caller keeps fresh: never one a row of this identity
+    /// had before (law 2).
+    pub fn new(provider: PeerKey, priority: Priority, identity: ByteKey, version: Version) -> Self {
         Self {
             provider,
             priority,
             identity,
-            version: rand::random(),
+            version,
         }
     }
 }

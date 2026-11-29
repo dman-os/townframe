@@ -59,6 +59,7 @@ impl serde :: Deserialize < 'de > for big_automata::fingerprint::Fingerprint < T
 impl serde :: Deserialize < 'de > for big_automata::fingerprint::FingerprintSeed
 impl serde :: Serialize for big_automata::fingerprint::Fingerprint < T >
 impl serde :: Serialize for big_automata::fingerprint::FingerprintSeed
+impl std :: fmt :: Debug for big_automata::kit::Rng
 impl std :: fmt :: Display for big_automata::part_store::Generation
 impl std :: io :: Write for big_automata::bench::Tally
 pub big_automata::bench::async fn sync_once (objects : usize , rtt : Duration , config : impl FnOnce (& mut DriverConfig) , clock : Clock ,) -> SyncReport
@@ -162,7 +163,7 @@ pub impl big_automata::driver::memory::MemoryBackend::fn source (& self) -> Opti
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn fail (& self , failing : Failing)
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn get (& self , peer : & PeerKey , backend : & str , part : & PartKey) -> Option < PeerCursor >
 pub impl big_automata::driver::memory::MemoryPeerCursors::fn written (& self) -> Vec < (PartKey , PeerCursor) >
-pub impl big_automata::durable_outbox::Advert::fn new (provider : PeerKey , priority : Priority , identity : ByteKey) -> Self
+pub impl big_automata::durable_outbox::Advert::fn new (provider : PeerKey , priority : Priority , identity : ByteKey , version : Version) -> Self
 pub impl big_automata::durable_outbox::Want::fn decode (row : & [u8]) -> Self
 pub impl big_automata::durable_outbox::Want::fn encode (& self) -> Vec < u8 >
 pub impl big_automata::durable_outbox::Want::fn record (old : Option < & Want > , advert : Advert , now_ms : u64) -> Option < (Want , Recorded) >
@@ -184,6 +185,12 @@ pub impl big_automata::fingerprint::FingerprintSeed::const fn key0 (& self) -> u
 pub impl big_automata::fingerprint::FingerprintSeed::const fn key1 (& self) -> u64
 pub impl big_automata::fingerprint::FingerprintSeed::const fn new (key0 : u64 , key1 : u64) -> Self
 pub impl big_automata::fingerprint::FingerprintSeed::fn hasher (& self) -> SipHasher24
+pub impl big_automata::kit::Rng::fn bytes < const N : usize > (& self) -> [u8 ; N]
+pub impl big_automata::kit::Rng::fn fill (& self , buf : & mut [u8])
+pub impl big_automata::kit::Rng::fn new (fill : impl Fn (& mut [u8]) + Send + Sync + 'static) -> Self
+pub impl big_automata::kit::Rng::fn os () -> Self
+pub impl big_automata::kit::Rng::fn u128 (& self) -> u128
+pub impl big_automata::kit::Rng::fn u64 (& self) -> u64
 pub impl big_automata::kit::calls::Aborts < Id >::fn cancel (& self , id : & Id)
 pub impl big_automata::kit::calls::Aborts < Id >::fn finish (& mut self , id : & Id)
 pub impl big_automata::kit::calls::Aborts < Id >::fn is_empty (& self) -> bool
@@ -255,7 +262,7 @@ pub impl big_automata::okv::oracle::Oracle < K , V >::fn unregister (& mut self 
 pub impl big_automata::okv::oracle::Oracle < K , V >::fn window (& self , selector : & Selector < K > , after : Rev , until : Rev) -> Vec < Entry < K , V > >
 pub impl big_automata::okv::oracle::Oracle < K , V >::fn written_at (& self , key : & K , rev : Rev) -> Option < Entry < K , V > >
 pub impl big_automata::part_store::AuthorizedPage::fn payload_slot (& self , obj : & ObjKey) -> usize
-pub impl big_automata::part_store::Generation::fn mint () -> Self
+pub impl big_automata::part_store::Generation::fn mint (rng : & crate :: kit :: Rng) -> Self
 pub impl big_automata::part_store::LeafEntry::const fn wire_bytes (key_len : usize) -> usize
 pub impl big_automata::part_store::LeafPage::fn collect (entries : impl IntoIterator < Item = LeafEntry > , limit : usize , byte_budget : usize ,) -> Self
 pub impl big_automata::part_store::LeafPageFill::fn finish (self) -> LeafPage
@@ -430,6 +437,7 @@ pub struct big_automata::durable_outbox::driver::DriverConfig  { outbox: Config,
 pub struct big_automata::durable_outbox::driver::OutboxHandle  {  }
 pub struct big_automata::fingerprint::Fingerprint< T >  {  }
 pub struct big_automata::fingerprint::FingerprintSeed  {  }
+pub struct big_automata::kit::Rng  {  }
 pub struct big_automata::kit::calls::Aborts< Id >  {  }
 pub struct big_automata::kit::calls::Pool< F >  {  }
 pub struct big_automata::kit::calls::turn::OneTurn  {  }

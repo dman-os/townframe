@@ -113,7 +113,7 @@ impl Node {
 
     /// Start a driver pulling both parts from `from`; it connects when asked to.
     async fn pull_from(&mut self, from: &Node) {
-        let config = DriverConfig::new(Self::key_of(from), "memory");
+        let config = DriverConfig::new(Self::key_of(from), "memory", crate::kit::Rng::os());
         from.peer.follow(self.store());
         let (driver, driver_loop) = PeerDriver::start(
             config,

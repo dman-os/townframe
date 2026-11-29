@@ -18,13 +18,6 @@ impl ByteKey {
         }
     }
 
-    pub fn rand32() -> Self {
-        Self::Inline {
-            len: 32,
-            buf: rand::random::<[u8; 32]>(),
-        }
-    }
-
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         match &self {
@@ -155,10 +148,6 @@ macro_rules! alias_byte_key {
         impl $name {
             pub fn new(bytes: &[u8]) -> Self {
                 Self(ByteKey::new(bytes))
-            }
-
-            pub fn rand32() -> Self {
-                Self(ByteKey::rand32())
             }
         }
         impl std::fmt::Display for $name {

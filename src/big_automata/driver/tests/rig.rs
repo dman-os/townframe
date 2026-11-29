@@ -520,7 +520,7 @@ impl Rig {
         let backend = ScriptedBackend::new(local.clone(), scripted.store().clone());
         scripted.follow(&local);
         let cursors = MemoryPeerCursors::default();
-        let mut config = DriverConfig::new(principal(peer), "memory");
+        let mut config = DriverConfig::new(principal(peer), "memory", crate::kit::Rng::os());
         config.window = 8;
         config.fetch_cap = 2;
         config.min_backoff = Duration::from_secs(2);

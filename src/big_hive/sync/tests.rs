@@ -321,9 +321,13 @@ impl Hive {
             })
             .collect();
         Keyline::<Sendable>::insert(&keyline, own).await.unwrap();
-        let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
-            .await
-            .unwrap();
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            Arc::new(web_time::Instant::now),
+            big_automata::kit::Rng::os(),
+        )
+        .await
+        .unwrap();
         let signer = MemorySigner::from_bytes(&[seed; 32]);
         let peer_id = PeerId::from(signer.verifying_key());
         let (node, _handler, listener, manager) = SubductionBuilder::new()
@@ -409,7 +413,8 @@ impl Hive {
     /// Run a `PeerDriver` pulling the group part from `source` (whose subduction node this hive
     /// must be [`dial`](Self::dial)ed to), fetching what it replays.
     async fn follow(&mut self, source: &Self) {
-        let mut config = DriverConfig::new(source.key.clone(), "hive");
+        let mut config =
+            DriverConfig::new(source.key.clone(), "hive", big_automata::kit::Rng::os());
         config.min_backoff = Duration::from_millis(10);
         config.max_backoff = Duration::from_millis(50);
         let (driver, driver_loop) = PeerDriver::start(

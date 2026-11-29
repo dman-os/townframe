@@ -261,7 +261,7 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
         .call(
             RequestContext::root(),
             PartSummariesRequest {
-                parts: [(part(1), 0)].into(),
+                parts: [(part(1), 0)].into_iter().collect(),
             },
         )
         .await

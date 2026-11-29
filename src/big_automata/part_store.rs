@@ -287,8 +287,9 @@ pub struct ObjState {
 pub struct Generation(pub Uuid);
 
 impl Generation {
-    pub fn mint() -> Self {
-        Self(Uuid::new_v4())
+    /// A fresh generation drawn from `rng`, as a version 4 UUID.
+    pub fn mint(rng: &crate::kit::Rng) -> Self {
+        Self(uuid::Builder::from_random_bytes(rng.bytes()).into_uuid())
     }
 }
 

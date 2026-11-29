@@ -108,7 +108,7 @@ async fn run() {
             .expect("the memory store cannot fail");
     }
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(peer.clone(), "memory"),
+        DriverConfig::new(peer.clone(), "memory", big_automata::kit::Rng::os()),
         Arc::new(web_time::Instant::now),
         facts.clone(),
         backend,

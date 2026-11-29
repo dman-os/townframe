@@ -43,22 +43,56 @@ static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| 
     })
 });
 
+/// What an embedder's environment is: the clocks and the entropy. [`Env::real`] is the process's;
+/// [`sim`](super::sim) builds one over a simulated world's.
+pub(super) struct Env {
+    pub(super) clock: big_automata::kit::Clock,
+    pub(super) wall: crate::WallClock,
+    /// A fresh generator for each draw.
+    pub(super) rng: Box<dyn Fn() -> rand_chacha::ChaCha20Rng + Send + Sync>,
+    pub(super) observer: crate::Observer,
+}
+
+impl Env {
+    fn real() -> Self {
+        Self {
+            clock: Arc::new(web_time::Instant::now),
+            wall: crate::WallClock::system(),
+            rng: Box::new(|| {
+                use rand_chacha::rand_core::SeedableRng as _;
+                rand_chacha::ChaCha20Rng::from_rng(rand08::rngs::OsRng).expect("the OS has entropy")
+            }),
+            observer: crate::Observer::default(),
+        }
+    }
+}
+
 /// A node's storage and secrets: one database that outlives the hives opened on it, and the seeds
 /// of the individuals its tests make (which a real embedder keeps in a keyring).
 pub(super) struct TestEmbedder {
     db: Database,
     seeds: std::sync::Mutex<std::collections::BTreeMap<IndividualId, [u8; 32]>>,
+    env: Env,
 }
 
 impl TestEmbedder {
     pub(super) async fn new() -> Arc<Self> {
-        let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
+        Self::on(
+            SQLITE.ephemeral(&[]).expect("an ephemeral database"),
+            Env::real(),
+        )
+        .await
+    }
+
+    /// An embedder over `db` (empty: the hive's schemas are applied here) and `env`.
+    pub(super) async fn on(db: Database, env: Env) -> Arc<Self> {
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         Arc::new(Self {
             db,
             seeds: Default::default(),
+            env,
         })
     }
 
@@ -76,18 +110,26 @@ impl TestEmbedder {
 impl Embedder for TestEmbedder {
     type Db = Database;
     type Keks = Kek;
-    type Rng = rand08::rngs::OsRng;
+    type Rng = rand_chacha::ChaCha20Rng;
 
     fn db(&self) -> Database {
         self.db.clone()
     }
 
     fn clock(&self) -> big_automata::kit::Clock {
-        Arc::new(web_time::Instant::now)
+        Arc::clone(&self.env.clock)
+    }
+
+    fn wall(&self) -> crate::WallClock {
+        self.env.wall.clone()
+    }
+
+    fn observer(&self) -> crate::Observer {
+        self.env.observer.clone()
     }
 
     fn rng(&self) -> Self::Rng {
-        rand08::rngs::OsRng
+        (self.env.rng)()
     }
 
     fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
