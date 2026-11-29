@@ -825,14 +825,8 @@ where
         );
         // each changed tree's local arrival marker, in this transaction like the heads above (law
         // 8): additions join the plan's own, so the marker is a member before its payload lands
-        let arrivals = self
-            .trees
-            .arrival_rows(x, &batch)
-            .await
-            .map_err(at(Stage::Tree))?;
-        parts.add.extend(arrivals.add);
-        parts.remove.extend(arrivals.remove);
-        payloads.extend(arrivals.payloads);
+        self.add_arrivals(x, &batch, &mut parts, &mut payloads)
+            .await?;
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
             reports[refused].frontier = FrontierOutcome::OutOfScope;
         }
@@ -842,6 +836,26 @@ where
             certificates: staged_certificates,
             docs: reports,
         })
+    }
+
+    /// Each changed tree's local arrival marker (law 8), joined to the plan's own part rows: the
+    /// additions make the marker a member before its payload lands in the same transaction.
+    async fn add_arrivals(
+        &self,
+        x: &impl sqlite_rs::Executor,
+        batch: &crate::sedimentree::Batch,
+        parts: &mut PartRows,
+        payloads: &mut Vec<(ObjKey, ObjPayload)>,
+    ) -> Result<(), Fault> {
+        let arrivals = self
+            .trees
+            .arrival_rows(x, batch)
+            .await
+            .map_err(at(Stage::Tree))?;
+        parts.add.extend(arrivals.add);
+        parts.remove.extend(arrivals.remove);
+        payloads.extend(arrivals.payloads);
+        Ok(())
     }
 
     /// The part store's rows of a plan: its own membership first (additions before removals), so
