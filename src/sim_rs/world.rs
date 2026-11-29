@@ -193,8 +193,14 @@ mod tests {
             assert!(link.cross(Dir::Forward, || async { 1 }).await.is_err());
             link.heal();
             assert_eq!(link.cross(Dir::Forward, || async { 1 }).await, Ok(1));
-            assert!(a.send(b"x").is_err(), "the connection that saw the cut stays dead");
-            assert!(link.pipe().0.send(b"x").is_ok(), "a healed link carries a new connection");
+            assert!(
+                a.send(b"x").is_err(),
+                "the connection that saw the cut stays dead"
+            );
+            assert!(
+                link.pipe().0.send(b"x").is_ok(),
+                "a healed link carries a new connection"
+            );
         });
     }
 }
