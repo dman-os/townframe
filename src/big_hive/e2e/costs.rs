@@ -369,6 +369,38 @@ use super::two_hives::link;
 use crate::DocLookup;
 use crate::NewDoc;
 
+/// The phase timings are `tracing` lines: they print when `RUST_LOG_TEST` asks for them.
+fn tracing_if_asked() {
+    if std::env::var_os("RUST_LOG_TEST").is_some() {
+        utils_rs::testing::setup_tracing_once();
+    }
+}
+
+/// `BIG_HIVE_COSTS_CALLERS=1` samples who takes SQLite leases (every 16th lease's backtrace, slow):
+/// [`callers_reset`] before the operation, [`callers_dump`] after.
+fn callers_reset() {
+    if std::env::var_os("BIG_HIVE_COSTS_CALLERS").is_some() {
+        *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = None;
+    }
+}
+
+fn callers_dump(op: &str) {
+    if std::env::var_os("BIG_HIVE_COSTS_CALLERS").is_none() {
+        return;
+    }
+    let mut callers: Vec<(String, u64)> = sqlite_rs::INSTR_SQL_CALLERS
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    callers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    for (caller, count) in callers.iter().take(25) {
+        eprintln!("INSTR sql caller of {op} x16 {count}: {caller}");
+    }
+}
+
 fn sizes(variable: &str, default: &[usize]) -> Vec<usize> {
     std::env::var(variable).map_or_else(
         |_| default.to_vec(),
@@ -495,6 +527,7 @@ async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
 #[tokio::test]
 async fn census_a_write_and_a_burst_on_one_document() {
     const BURST: usize = 100;
+    tracing_if_asked();
     let site = Site::open(&[1]).await;
     let doc = site.create(0).await;
     for warm in 0..5 {
@@ -683,15 +716,17 @@ async fn arrivals(
     (times[times.len() / 2], *times.last().unwrap())
 }
 
-/// Two hives: one document of many changes, and many documents under one group, from founding to
-/// readable on the other hive after the link (which declares the parts both ways).
+/// Two hives, each scenario on a pair of its own so that one does not load the other: one document
+/// of many changes, and many documents under one group, from the link (which declares the parts
+/// both ways) to readable on the other hive.
 #[tokio::test]
 async fn census_time_to_ready_between_two_hives() {
-    let changes = sizes("BIG_HIVE_COSTS_CHANGES", &[100])[0];
-    let docs = sizes("BIG_HIVE_COSTS_PART_DOCS", &[20])[0];
-    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    tracing_if_asked();
+    COUNTING.store(true, Relaxed);
 
     // one document of N changes, granted to b directly
+    let changes = sizes("BIG_HIVE_COSTS_CHANGES", &[100])[0];
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
     let big = a
         .hive
         .create_doc(
@@ -705,8 +740,22 @@ async fn census_time_to_ready_between_two_hives() {
         .expect("founds");
     // the last change's key is the one that says every change arrived
     let last: &'static str = Box::leak(format!("k{}", changes - 1).into_boxed_str());
+    link(&a, 0, &b, 0).await;
+    let probe = Probe::start();
+    a.grant(0, big, b.id(0), Power::Read).await;
+    let (_, arrived) = arrivals(&b, 0, &[big], last).await;
+    let one = probe.stop();
+    one.instr(
+        &format!("grant and sync one document of {changes} changes"),
+        changes,
+    );
+    eprintln!("COST time to ready, one document of {changes} changes: {arrived:?}");
+    a.shutdown().await;
+    b.shutdown().await;
 
-    // many documents under one group, which b is a member of: one grant reaches them all
+    // many documents under one group, which b is then made a member of: one grant reaches them all
+    let docs = sizes("BIG_HIVE_COSTS_PART_DOCS", &[20])[0];
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
     let group = a
         .hive
         .create_group_with_parents(a.who[0], Vec::new())
@@ -731,31 +780,22 @@ async fn census_time_to_ready_between_two_hives() {
     }
     let founded = probe.stop();
     founded.instr(&format!("found {docs} documents under a group"), docs);
-
-    // the link takes the cards; the grants follow
     link(&a, 0, &b, 0).await;
-    a.grant(0, big, b.id(0), Power::Read).await;
+    callers_reset();
+    let probe = Probe::start();
     a.hive
         .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
         .await
         .expect("adds b");
-    COUNTING.store(true, Relaxed);
-    let probe = Probe::start();
-    let (p50, last_arrival) = arrivals(&b, 0, &[big], last).await;
-    let one = probe.stop();
-    one.instr(&format!("sync one document of {changes} changes"), changes);
-    eprintln!(
-        "COST time to ready, one document of {changes} changes: {last_arrival:?} (p50 {p50:?})"
-    );
-
-    let probe = Probe::start();
-    let (p50, last_arrival) = arrivals(&b, 0, &members, "k0").await;
+    let (half, all) = arrivals(&b, 0, &members, "k0").await;
     let many = probe.stop();
-    many.instr(&format!("sync {docs} documents of a part"), docs);
-    COUNTING.store(false, Relaxed);
-    eprintln!(
-        "COST time to ready, {docs} documents of a part: first half {p50:?}, all {last_arrival:?}"
+    many.instr(
+        &format!("add a member and sync {docs} documents of a part"),
+        docs,
     );
+    callers_dump("a part sync");
+    eprintln!("COST time to ready, {docs} documents of a part: half {half:?}, all {all:?}");
+    COUNTING.store(false, Relaxed);
     a.shutdown().await;
     b.shutdown().await;
 }
