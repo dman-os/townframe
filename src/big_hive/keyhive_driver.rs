@@ -399,6 +399,8 @@ mod wire;
 use hive::Fail;
 use hive::Held;
 use hive::Hive;
+#[cfg(test)]
+pub(crate) use hive::PREPARE_RESTARTS;
 use hive::Ran;
 
 pub use codec::EpochId;

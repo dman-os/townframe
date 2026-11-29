@@ -18,6 +18,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+/// How many times a batch of changes was prepared again after keyhive refused one as
+/// `StaleWrite`, process-wide. `prepare_contents` explains why a restart is the answer; the
+/// cost census reads this over burst cases to show how often it happens.
+#[cfg(test)]
+pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
@@ -803,12 +810,16 @@ where
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
+        let instr_start = std::time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
+        let instr_inst = instr_start.elapsed(); // INSTR
         let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
+        let instr_prepare = instr_start.elapsed() - instr_inst; // INSTR
         // Read here, still under the shared lock and before any row of this preparation is
         // written: the epoch is what the store holds of the document's CGKA operations, which is
         // what the memory this encryption used was built from (preparing changes none).
         let epoch = self.epoch(&inst, doc).await?;
+        tracing::info!(items = items.len(), ?instr_inst, ?instr_prepare, total = ?instr_start.elapsed(), "INSTR keyhive encrypt timing"); // INSTR
         self.state
             .lock()
             .expect("never held across a panic")
@@ -896,7 +907,11 @@ where
                     }
                     Err(EncryptContentError::EncryptError(
                         EncryptError::FailedToMakeAppSecret(CgkaError::StaleWrite),
-                    )) => continue 'batch,
+                    )) => {
+                        #[cfg(test)]
+                        PREPARE_RESTARTS.fetch_add(1, Ordering::Relaxed); // INSTR
+                        continue 'batch;
+                    }
                     Err(EncryptContentError::Hydrate(error)) => return Err(hydrate_fault(error)),
                     Err(error) => {
                         tracing::warn!(?error, "keyhive refused an encryption");
@@ -1084,6 +1099,7 @@ where
             .prepared
             .remove(&token)
             .expect("an apply is issued for a preparation that is held");
+        let instr_start = std::time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         // In the order they were prepared: each was prepared as if the ones before it were applied.
         for content in contents {
@@ -1096,6 +1112,7 @@ where
                     _ => Fail::Refused,
                 })?;
         }
+        tracing::info!(total = ?instr_start.elapsed(), "INSTR keyhive apply timing"); // INSTR
         Ok(())
     }
 
