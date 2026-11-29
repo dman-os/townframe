@@ -309,9 +309,28 @@ mod tests {
         sim_rs::run(7, a_lost_connection_is_made_again);
     }
 
+    /// Two runs of a seed, in one process, are one run: each seed's trace is compared with a
+    /// second run's, and every seed must have its own trace (a trace the seed does not move
+    /// would pass this trivially).
     #[test]
-    fn two_runs_of_a_seed_make_one_trace() {
-        let hash = sim_rs::assert_replays(7, a_grant_is_learned);
-        eprintln!("trace {hash}");
+    fn long_test_a_hundred_seeds_each_replay_the_grant() {
+        sweep(a_grant_is_learned);
+    }
+
+    /// The same over a link that is cut and made again.
+    #[test]
+    fn long_test_a_hundred_seeds_each_replay_a_lost_connection() {
+        sweep(a_lost_connection_is_made_again);
+    }
+
+    /// 100 seeds, two runs each. Its time is real time: the runs' virtual time is free (the
+    /// paused clock jumps), so it is SQLite and the machines' work that a run costs.
+    fn sweep<F: Future<Output = ()>>(scenario: impl Fn(World) -> F) {
+        let began = std::time::Instant::now();
+        let hashes: std::collections::HashSet<_> = (0..100)
+            .map(|seed| sim_rs::assert_replays(seed, &scenario))
+            .collect();
+        eprintln!("200 runs in {:?}", began.elapsed());
+        assert!(hashes.len() > 50, "seeds make different runs");
     }
 }
