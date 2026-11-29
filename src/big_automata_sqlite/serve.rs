@@ -36,9 +36,10 @@ use crate::read;
 use crate::sql;
 use crate::sqlite::queries;
 
-/// Each object route's verdict, and what it carries: permitted while the object is a live
-/// member of a part the policy grants, and then carrying its member rows (removals included) in
-/// every granted part it has a row in, each statement-sized group of them an arm.
+/// Each object route's verdict, and what it carries: permitted while the policy grants the
+/// object itself, or the object is a live member of a part the policy grants. The latter carries
+/// its member rows (removals included) in every granted part it has a row in, the former in
+/// every part it has a row in, each statement-sized group of them an arm.
 async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
     x: &X,
     judge: &mut Judge<'_, P, X>,
@@ -49,10 +50,13 @@ async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
     let member_parts = read::member_parts(x, &objs).await?;
     let mut verdicts = Vec::with_capacity(objs.len());
     for (obj, lo) in &routes.objects {
-        let mut permitted = false;
+        let owned = judge.object_verdict(obj).await?.is_granted();
+        let mut permitted = owned;
         let mut granted = Vec::new();
         for (part, live) in member_parts.get(obj).into_iter().flatten() {
-            if judge.grants(part).await? {
+            if owned {
+                granted.push(part.clone());
+            } else if judge.grants(part).await? {
                 permitted |= live;
                 granted.push(part.clone());
             }
@@ -182,16 +186,18 @@ pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
 }
 
 /// The objects' states as the principal may see them: the content, and the live parts the
-/// policy grants. `None` for an object that is a live member of none.
+/// policy grants. `None` for an object that is a live member of none, unless the policy grants
+/// the object itself, which is readable with no granted part.
 pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
     x: &X,
     judge: &mut Judge<'_, P, X>,
     objs: &[ObjKey],
 ) -> Res<Vec<Option<ObjState>>> {
     let mut states = read::obj_states(x, objs).await?;
-    for state in &mut states {
-        let Some(state) = state.as_mut().filter(|state| state.content.is_some()) else {
-            *state = None;
+    let mut readable_states = Vec::with_capacity(states.len());
+    for (obj, state) in objs.iter().zip(&mut states) {
+        let Some(mut state) = state.take().filter(|state| state.content.is_some()) else {
+            readable_states.push(None);
             continue;
         };
         let mut readable = BTreeSet::new();
@@ -201,11 +207,10 @@ pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
             }
         }
         state.parts = readable;
+        let owned = judge.object_verdict(obj).await?.is_granted();
+        readable_states.push((owned || !state.parts.is_empty()).then_some(state));
     }
-    Ok(states
-        .into_iter()
-        .map(|state| state.filter(|state| !state.parts.is_empty()))
-        .collect())
+    Ok(readable_states)
 }
 
 pub async fn bucket_list<P: AccessPolicy<X>, X: QueryExecutor>(

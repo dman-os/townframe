@@ -78,7 +78,9 @@ impl State {
         }
     }
 
-    /// The object's content and the live parts the policy grants, when there is one.
+    /// The object's content and the live parts the policy grants, when there is one: an object
+    /// the policy grants on its own is readable with no granted part, and names only granted
+    /// parts all the same.
     pub(super) fn readable_obj_state<P: for<'a> AccessPolicy<MemoryRead<'a>>>(
         &self,
         judge: &mut Judge<'_, P, MemoryRead<'_>>,
@@ -93,7 +95,8 @@ impl State {
                 parts.insert(part.clone());
             }
         }
-        Ok((!parts.is_empty()).then(|| ObjState {
+        let owned = judge.object_verdict_now(obj)?.is_granted();
+        Ok((owned || !parts.is_empty()).then(|| ObjState {
             content: Some((row.payload.clone(), row.digest)),
             parts,
         }))

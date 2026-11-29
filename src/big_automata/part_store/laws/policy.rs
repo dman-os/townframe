@@ -19,9 +19,19 @@ use crate::part_store::Verdict;
 #[derive(Clone, Default)]
 pub struct MapPolicy {
     verdicts: Arc<std::sync::Mutex<BTreeMap<(PartKey, PeerKey), Verdict>>>,
+    objects: Arc<std::sync::Mutex<BTreeMap<(ObjKey, PeerKey), Verdict>>>,
 }
 
 impl MapPolicy {
+    /// Change the verdict on an object itself ([`AccessPolicy::object_verdict`]); `Denied` for
+    /// any `(object, principal)` not set. Told to no poll either.
+    pub fn set_object(&self, obj: ObjKey, principal: PeerKey, verdict: Verdict) {
+        self.objects
+            .lock()
+            .expect("never held across a panic")
+            .insert((obj, principal), verdict);
+    }
+
     /// Change a verdict. It is not told to any poll: that is the store's
     /// [`policy_changed`](PartStoreServe::policy_changed), as an embedder's is.
     pub fn set(&self, part: PartKey, principal: PeerKey, verdict: Verdict) {
@@ -44,6 +54,22 @@ impl<Tx: ?Sized> AccessPolicy<Tx> for MapPolicy {
             .lock()
             .expect("never held across a panic")
             .get(&(part.clone(), principal.clone()))
+            .copied()
+            .unwrap_or(Verdict::Denied);
+        std::future::ready(Ok(verdict))
+    }
+
+    fn object_verdict(
+        &self,
+        _tx: &Tx,
+        obj: &ObjKey,
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Verdict>> + Send {
+        let verdict = self
+            .objects
+            .lock()
+            .expect("never held across a panic")
+            .get(&(obj.clone(), principal.clone()))
             .copied()
             .unwrap_or(Verdict::Denied);
         std::future::ready(Ok(verdict))
@@ -215,6 +241,98 @@ pub async fn a_policy_decides_every_serving_path<B: PolicyBackend>(backend: &B) 
     );
     let nobody = read(&store, &principal(2), &all_routes()).await?;
     assert!(nobody.rows.entries.is_empty() && nobody.payloads.is_empty());
+    Ok(())
+}
+
+/// An object the policy grants on its own is served through an object route whatever parts hold
+/// it: permitted with no granted part (object 2 lives only in a denied part), carrying its rows in
+/// every part it has one in (object 1 is in two), readable as content (naming granted parts only,
+/// so none here), and permitted with no row at all when no part holds it (object 3). A grant is
+/// the principal's own and the policy's to take back, and an object the policy does not grant
+/// stays on the parts that hold it.
+pub async fn an_object_grant_serves_its_route_outside_every_granted_part<B: PolicyBackend>(
+    backend: &B,
+) -> Res<()> {
+    let policy = MapPolicy::default();
+    let store = backend.open(policy.clone()).await?;
+    fill(backend, &store).await?;
+    // object 3 has content and is in no part
+    let mut tx = backend.begin(&store).await?;
+    store
+        .set_payloads(&mut tx, vec![(obj(3), payload(1))])
+        .await?;
+    backend.commit(tx).await?;
+    let me = principal(0);
+    let routes = LogRoutes {
+        parts: default(),
+        objects: (0..4).map(|index| (obj(index), 0)).collect(),
+    };
+    let objs = (0..4).map(obj).collect::<Vec<_>>();
+
+    let page = read(&store, &me, &routes).await?;
+    assert_eq!(page.objects, vec![ReadVerdict::Denied; 4]);
+    assert!(page.rows.entries.is_empty() && page.payloads.is_empty());
+
+    policy.set_object(obj(2), me.clone(), Verdict::Granted(AccessLevel::Read));
+    policy.set_object(obj(3), me.clone(), Verdict::Granted(AccessLevel::Read));
+    let page = read(&store, &me, &routes).await?;
+    assert_eq!(
+        page.objects,
+        vec![
+            ReadVerdict::Denied,
+            ReadVerdict::Denied,
+            ReadVerdict::Permitted,
+            ReadVerdict::Permitted
+        ]
+    );
+    assert_eq!(
+        row_parts(&page.rows),
+        [part(1)].into(),
+        "object 2's row is carried though part 1 is not granted; object 3 has none"
+    );
+    assert_eq!(
+        page.payloads
+            .iter()
+            .map(|(obj, _)| obj.clone())
+            .collect::<Vec<_>>(),
+        [obj(2)]
+    );
+    let states = store.readable_obj_states(&me, &objs).await?;
+    assert_eq!(
+        states
+            .iter()
+            .map(|state| state.as_ref().map(|state| state.parts.clone()))
+            .collect::<Vec<_>>(),
+        [None, None, Some(default()), Some(default())],
+        "granted objects are readable, and name the granted parts only"
+    );
+
+    // an object in two parts carries its rows in both
+    policy.set_object(obj(1), me.clone(), Verdict::Granted(AccessLevel::Read));
+    let page = read(&store, &me, &routes).await?;
+    assert_eq!(row_parts(&page.rows), [part(0), part(1)].into());
+
+    // the grant is the principal's own
+    let other = read(&store, &principal(1), &routes).await?;
+    assert_eq!(other.objects, vec![ReadVerdict::Denied; 4]);
+    assert!(other.rows.entries.is_empty() && other.payloads.is_empty());
+
+    // taken back, the object is left to its parts
+    for index in 1..4 {
+        policy.set_object(obj(index), me.clone(), Verdict::Denied);
+    }
+    policy.set(part(0), me.clone(), Verdict::Granted(AccessLevel::Read));
+    let page = read(&store, &me, &routes).await?;
+    assert_eq!(
+        page.objects,
+        vec![
+            ReadVerdict::Permitted,
+            ReadVerdict::Permitted,
+            ReadVerdict::Denied,
+            ReadVerdict::Denied
+        ]
+    );
+    assert_eq!(row_parts(&page.rows), [part(0)].into());
     Ok(())
 }
 
