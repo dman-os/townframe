@@ -17,18 +17,25 @@
 
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use future_form::Sendable;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use sim_rs::Link;
+use keyline::power::Power;
+use sim_rs::FaultPlan;
+use sim_rs::Hostility;
 use sim_rs::Pipe;
 use sim_rs::Recorder;
+use sim_rs::SimNet;
 use sim_rs::World;
 use sim_rs::link::Cut;
 use sim_rs::link::Latency;
+use sim_rs::net::Route;
+use sim_rs::net::RunningPlan;
 use sqlite_rs::Execution;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
@@ -57,8 +64,10 @@ use super::super::rounds::Pair;
 use super::Client;
 use super::Node;
 use super::introduce;
-use super::link_through;
+use super::try_link_through;
 use super::until;
+use crate::Connection;
+use crate::facade::NetError;
 use crate::Observe;
 use crate::Observer;
 use crate::PeerRpc;
@@ -118,7 +127,7 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
 
 /// A [`Pipe`] as the byte transport of a connection.
 #[derive(Clone, PartialEq)]
-pub(super) struct SimTransport(Pipe);
+pub(in crate::e2e) struct SimTransport(Pipe);
 
 impl Transport<Sendable> for SimTransport {
     type SendError = Cut;
@@ -140,20 +149,22 @@ impl Transport<Sendable> for SimTransport {
     }
 }
 
-/// The content RPC of one direction of a connection, carried over the same [`Link`] as its
-/// transport: a cut link fails a call the way a dead connection does.
-pub(super) struct SimRpc {
+/// The content RPC of one direction of a connection, carried over the same link as its
+/// transport: a cut link fails a call the way a dead connection does, a down direction stalls it
+/// and a duplicating link hands the far side a request twice.
+pub(in crate::e2e) struct SimRpc {
     inner: Client,
-    link: Link,
+    route: Route,
 }
 
 impl SimRpc {
-    /// A call across the link; a cut is the transport error of the call.
-    async fn cross<T>(
+    /// A call across the link; a cut is the transport error of the call. `call` makes the
+    /// request's future once per delivery.
+    async fn cross<T, F: Future<Output = BigSyncRpcResult<T>>>(
         &self,
-        call: impl Future<Output = BigSyncRpcResult<T>>,
+        call: impl Fn() -> F,
     ) -> BigSyncRpcResult<T> {
-        self.link
+        self.route
             .cross(call)
             .await
             .map_err(|cut| RpcError::TransportError(cut.to_string()))?
@@ -165,90 +176,217 @@ impl PeerRpc for SimRpc {
         &self,
         req: PartSummariesRequest,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<PartSummariesResponse, PartSummariesError>>> {
-        self.cross(self.inner.part_summaries(req)).boxed()
+        self.cross(move || self.inner.part_summaries(req.clone()))
+            .boxed()
     }
 
     fn update_replay_session(
         &self,
         req: UpdateSession,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<SessionUpdated, SessionError>>> {
-        self.cross(self.inner.update_replay_session(req)).boxed()
+        self.cross(move || self.inner.update_replay_session(req.clone()))
+            .boxed()
     }
 
     fn page_replay_session(
         &self,
         req: PageSession,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<SessionPage, SessionError>>> {
-        self.cross(self.inner.page_replay_session(req)).boxed()
+        self.cross(move || self.inner.page_replay_session(req.clone()))
+            .boxed()
     }
 
     fn close_replay_session(
         &self,
         req: CloseSession,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<(), SessionError>>> {
-        self.cross(self.inner.close_replay_session(req)).boxed()
+        self.cross(move || self.inner.close_replay_session(req.clone()))
+            .boxed()
     }
 
     fn get_changed_buckets(
         &self,
         req: GetChangedBucketsRequest,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<GetChangedBucketsResponse, BucketsError>>> {
-        self.cross(self.inner.get_changed_buckets(req)).boxed()
+        self.cross(move || self.inner.get_changed_buckets(req.clone()))
+            .boxed()
     }
 
     fn leaf_buckets(
         &self,
         req: LeafBucketsRequest,
     ) -> BoxFuture<'_, BigSyncRpcResult<Result<LeafBucketsResponse, BucketsError>>> {
-        self.cross(self.inner.leaf_buckets(req)).boxed()
+        self.cross(move || self.inner.leaf_buckets(req.clone()))
+            .boxed()
     }
 }
 
-impl Pair {
-    /// Two simulated nodes (`a` and `b`), each on its own embedder of `world`, that know each
-    /// other's introductions.
-    pub(super) async fn open_sim(world: &World) -> Self {
-        let config = Node::config();
-        let a = Node::open_on(embedder(world, "a").await, 1, config.clone()).await;
-        let b = Node::open_on(embedder(world, "b").await, 2, config).await;
-        introduce(&a, &b).await;
-        Self { a, b }
+/// Text no ciphertext contains by chance: what a document says that an observer of the wire
+/// must never see ([`Sim::observe`]).
+pub(in crate::e2e) const PLAINTEXT_MARKER: &str = "sim-plaintext-marker";
+
+/// The world a simulated scenario builds its hives in: the seeded network (one link per pair of
+/// nodes, shared by the byte stream and the content RPC between them), the fault plan that
+/// perturbs it, and the observers on the wire.
+pub(in crate::e2e) struct Sim {
+    pub(in crate::e2e) world: World,
+    net: SimNet,
+    hostility: Hostility,
+    plan: Option<RunningPlan>,
+    /// Nodes whose links are watched for plaintext: see [`observe`](Self::observe).
+    observers: std::collections::BTreeSet<Arc<str>>,
+    leaks: Arc<Mutex<Vec<String>>>,
+}
+
+impl Sim {
+    /// The latency of a nearby host: what a calm network costs.
+    fn calm() -> Latency {
+        Latency {
+            base: Duration::from_millis(2),
+            jitter: Duration::from_millis(3),
+        }
     }
 
-    /// `a` dials `b` over `link`: its byte stream and both directions of the content RPC.
-    pub(super) async fn connect_over(&self, link: &Link) {
-        let (ours, theirs) = link.pipe();
-        link_through(
-            &self.a,
-            &self.b,
+    /// A network as rough as the seed says ([`Hostility::of`]).
+    pub(in crate::e2e) fn new(world: World) -> Self {
+        let hostility = Hostility::of(&world.streams);
+        Self::with(world, hostility)
+    }
+
+    /// A network of a chosen hostility (a scenario that is not about faults picks
+    /// [`Hostility::Calm`]).
+    pub(in crate::e2e) fn with(world: World, hostility: Hostility) -> Self {
+        let net = SimNet::new(
+            world.streams.fork("net"),
+            world.trace.clone(),
+            hostility.profile(Self::calm().into()),
+        );
+        Self {
+            world,
+            net,
+            hostility,
+            plan: None,
+            observers: std::collections::BTreeSet::new(),
+            leaks: Arc::default(),
+        }
+    }
+
+    pub(in crate::e2e) fn hostility(&self) -> Hostility {
+        self.hostility
+    }
+
+    pub(in crate::e2e) fn net(&self) -> &SimNet {
+        &self.net
+    }
+
+    /// The faults of the run: drawn from the seed for every pair of `nodes`, over `horizon` of
+    /// virtual time, and applied from now on.
+    pub(in crate::e2e) fn start_faults(&mut self, nodes: &[Arc<str>], horizon: Duration) {
+        let plan = FaultPlan::draw(
+            &self.world.streams,
+            nodes,
+            horizon,
+            Duration::from_secs(5),
+            self.hostility,
+        );
+        self.plan = Some(self.net.run(plan));
+    }
+
+    /// Hive `index` of this world (named `n{index}`; its individual is seeded by the index).
+    pub(in crate::e2e) async fn node(&self, index: usize) -> Node {
+        Node::open_on(
+            embedder(&self.world, &Self::name(index)).await,
+            u8::try_from(index + 1).expect("a few nodes"),
+            Node::config(),
+        )
+        .await
+    }
+
+    pub(in crate::e2e) fn name(index: usize) -> Arc<str> {
+        format!("n{index}").into()
+    }
+
+    /// Watch every link of `node` for [`PLAINTEXT_MARKER`]: a relay is the party that must see
+    /// ciphertext only, so a marker on a frame it carries or receives is a leak ([`leaks`](Self::leaks)).
+    pub(in crate::e2e) fn observe(&mut self, node: Arc<str>) {
+        self.observers.insert(node);
+    }
+
+    /// What the observers saw that they must not have.
+    pub(in crate::e2e) fn leaks(&self) -> Vec<String> {
+        self.leaks.lock().expect("the leaks lock").clone()
+    }
+
+    /// `dialer` (called `from`) dials `acceptor` (called `to`) over their link: a byte stream and
+    /// both directions of the content RPC. Fails when the network fails the handshake.
+    pub(in crate::e2e) async fn connect(
+        &self,
+        (from, dialer): (&str, &Node),
+        (to, acceptor): (&str, &Node),
+    ) -> Result<(Pipe, Connection, Connection), NetError> {
+        let route = self.net.route(from, to);
+        if let Some(watched) = [from, to].into_iter().find(|name| self.observers.contains(*name)) {
+            let (leaks, watched) = (Arc::clone(&self.leaks), watched.to_owned());
+            route.link.set_tap(sim_rs::link::Tap(Arc::new(move |dir, frame| {
+                if frame
+                    .windows(PLAINTEXT_MARKER.len())
+                    .any(|window| window == PLAINTEXT_MARKER.as_bytes())
+                {
+                    leaks
+                        .lock()
+                        .expect("the leaks lock")
+                        .push(format!("a frame {dir:?} on a link of {watched} holds plaintext"));
+                }
+            })));
+        }
+        let (ours, theirs) = route.pipe();
+        let handle = ours.clone();
+        let (made, accepted) = try_link_through(
+            dialer,
+            acceptor,
             SimTransport(ours),
             SimTransport(theirs),
             |client| SimRpc {
                 inner: client,
-                link: link.clone(),
+                route: route.clone(),
+            },
+            |client| SimRpc {
+                inner: client,
+                route: route.rev(),
             },
         )
-        .await;
+        .await
+        .inspect_err(|_| handle.close())?;
+        Ok((handle, made, accepted))
     }
 }
 
-/// A link with the latency of a nearby host: the zero-fault network of the first scenario.
-pub(super) fn quiet_link(world: &World) -> Link {
-    Link::new(
-        world.streams.fork("link"),
-        Latency {
-            base: std::time::Duration::from_millis(2),
-            jitter: std::time::Duration::from_millis(3),
-        },
-    )
+impl Pair {
+    /// Two simulated nodes (`a` and `b`), each on its own embedder of `sim`'s world, that know
+    /// each other's introductions.
+    pub(super) async fn open_sim(sim: &Sim) -> Self {
+        let config = Node::config();
+        let a = Node::open_on(embedder(&sim.world, "a").await, 1, config.clone()).await;
+        let b = Node::open_on(embedder(&sim.world, "b").await, 2, config).await;
+        introduce(&a, &b).await;
+        Self { a, b }
+    }
+
+    /// `a` dials `b` over their link.
+    pub(super) async fn connect_over(&self, sim: &Sim) -> Pipe {
+        sim.connect(("a", &self.a), ("b", &self.b))
+            .await
+            .expect("the handshake crosses a link with no fault in it")
+            .0
+    }
 }
 
 /// `rounds`'s first scenario, on the simulated network: a grant on one hive is learned by its
 /// peer with no round asked for.
 async fn a_grant_is_learned(world: World) {
-    let pair = Pair::open_sim(&world).await;
-    let link = quiet_link(&world);
-    pair.connect_over(&link).await;
+    let sim = Sim::with(world, Hostility::Calm);
+    let pair = Pair::open_sim(&sim).await;
+    pair.connect_over(&sim).await;
     pair.a_grants_b_and_b_learns_it().await;
     pair.close().await;
 }
@@ -256,13 +394,14 @@ async fn a_grant_is_learned(world: World) {
 /// The same scenario with the link cut and healed once: both hives end the session, connect
 /// again, and keep learning.
 async fn a_lost_connection_is_made_again(world: World) {
-    let pair = Pair::open_sim(&world).await;
-    let link = quiet_link(&world);
-    pair.connect_over(&link).await;
+    let sim = Sim::with(world, Hostility::Calm);
+    let pair = Pair::open_sim(&sim).await;
+    pair.connect_over(&sim).await;
     pair.a_grants_b_and_b_learns_it().await;
     let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
     assert!(pair.a.node().has_session(b) && pair.b.node().has_session(a));
 
+    let link = sim.net().route("a", "b").link;
     link.cut();
     until("both hives end the session", async || {
         !pair.a.node().has_session(b) && !pair.b.node().has_session(a)
@@ -270,8 +409,39 @@ async fn a_lost_connection_is_made_again(world: World) {
     .await;
     link.heal();
 
-    pair.connect_over(&link).await;
+    pair.connect_over(&sim).await;
     pair.a_grants_b_and_b_learns_it().await;
+    pair.close().await;
+}
+
+/// The same scenario on a network of the seed's hostility with the seed's fault plan running:
+/// the hives connect again whenever the network took the connection, and the grant is learned
+/// once the network lets it be.
+async fn a_grant_is_learned_through_faults(world: World) {
+    let mut sim = Sim::new(world);
+    let pair = Pair::open_sim(&sim).await;
+    sim.start_faults(&["a".into(), "b".into()], Duration::from_secs(20));
+    let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
+    let doc = pair.a.create_doc().await.expect("a founds a document");
+    pair.a
+        .grant_doc_access(doc, b, Power::Read)
+        .await
+        .expect("a grants b");
+    let owed = pair.a.keyhive_events_for(b).await;
+    let mut connected: Option<Pipe> = None;
+    while !owed.is_subset(&pair.b.keyhive_events_for(b).await) {
+        let alive = connected.as_ref().is_some_and(|pipe| !pipe.is_dead())
+            && pair.a.node().has_session(b)
+            && pair.b.node().has_session(a);
+        if !alive {
+            connected = sim
+                .connect(("a", &pair.a), ("b", &pair.b))
+                .await
+                .ok()
+                .map(|made| made.0);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     pair.close().await;
 }
 
@@ -315,6 +485,18 @@ mod tests {
     #[test]
     fn long_test_a_hundred_seeds_each_replay_the_grant() {
         sweep(a_grant_is_learned);
+    }
+
+    #[test]
+    fn a_grant_is_learned_through_faults_on_the_simulated_network() {
+        sim_rs::run(7, a_grant_is_learned_through_faults);
+    }
+
+    /// Faults on: duplicates, spikes, cuts, asymmetric cuts and dropped connections, drawn from
+    /// each seed, and two runs of a seed are still one run.
+    #[test]
+    fn long_test_a_hundred_seeds_each_replay_the_grant_through_faults() {
+        sweep(a_grant_is_learned_through_faults);
     }
 
     /// The same over a link that is cut and made again.

@@ -15,6 +15,9 @@
 //!   every plane that crosses it, and an in-order byte [`Pipe`] on it. A system with a byte
 //!   transport and a typed RPC wraps the pipe in the one and consults the link in the other, so a
 //!   cut takes both down together.
+//! - [`net`]: the world's table of links (one per pair of nodes, so both planes of a pair share one
+//!   state), and a seeded [`FaultPlan`] of timed cuts, asymmetric cuts and dropped connections,
+//!   with spikes and duplicates as a per-seed [`Hostility`].
 //! - [`trace`]: what the system tells the [`Recorder`] at its stable boundaries, hashed, and
 //!   compared across two runs ([`Trace::first_divergence`]) with the divergent event and its
 //!   neighbours.
@@ -27,6 +30,7 @@
 
 pub mod clock;
 pub mod link;
+pub mod net;
 pub mod seed;
 pub mod trace;
 pub mod world;
@@ -34,6 +38,9 @@ pub mod world;
 pub use clock::VirtualClock;
 pub use link::Link;
 pub use link::Pipe;
+pub use net::FaultPlan;
+pub use net::Hostility;
+pub use net::SimNet;
 pub use seed::Streams;
 pub use trace::Recorder;
 pub use trace::Trace;

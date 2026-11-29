@@ -97,6 +97,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::link::Dir;
     use crate::link::Latency;
     use crate::link::Link;
 
@@ -189,10 +190,11 @@ mod tests {
             link.cut();
             assert!(waiting.await.expect("joined").is_err());
             assert!(a.send(b"x").is_err());
-            assert!(link.cross(async { 1 }).await.is_err());
+            assert!(link.cross(Dir::Forward, || async { 1 }).await.is_err());
             link.heal();
-            assert_eq!(link.cross(async { 1 }).await, Ok(1));
-            assert!(a.send(b"x").is_ok(), "a healed link carries frames again");
+            assert_eq!(link.cross(Dir::Forward, || async { 1 }).await, Ok(1));
+            assert!(a.send(b"x").is_err(), "the connection that saw the cut stays dead");
+            assert!(link.pipe().0.send(b"x").is_ok(), "a healed link carries a new connection");
         });
     }
 }
