@@ -43,6 +43,7 @@ members = [
   "./src/service_client_native_rs/",
   "./src/service_client_iroh_rs/",
   "./src/service_utils_rs/",
+  "./src/sim_rs/",
   "./src/sqlite_rs/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
@@ -125,6 +126,7 @@ getrandom03 = { package = "getrandom", version = "0.3" }
 # internal
 utils_rs = { path = "./src/utils_rs", default-features = false }
 native_utils_rs = { path = "./src/native_utils_rs" }
+sim_rs = { path = "./src/sim_rs" }
 sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
