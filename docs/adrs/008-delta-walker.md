@@ -1,6 +1,6 @@
 # ADR 008: Revisioned Stores, Delta Walkers, and Durable Projections
 
-**Status:** Proposed.
+**Status:** Proposed. **Amended by [ADR 071](071-the-walker-kit.md):** decisions 3, 4 and 7 and migration step 6 (the `DeltaWalker`, delivery and progress state) are superseded; the rest stands as reshaped by ADRs 061 to 065.
 
 ## Context
 
