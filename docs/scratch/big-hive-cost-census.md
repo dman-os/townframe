@@ -1,5 +1,10 @@
 # big_hive cost census (item C12)
 
+Status: measurement report (lane 124), not a decision; the design questions at the end are open.
+Owner: the automata lane (prod-readiness).
+Updated: 2026-11-29
+Scope: big_hive cost census: per individual, writes, group parts, re-grant, two-hive sync.
+
 Taken in release on the stack at `aa20ea35` plus the census commits, on a shared host (other lanes
 were building and running tests, so wall numbers are noisy upward; counts are exact). One test
 process at a time (`-j 1`). CPU is `/proc/self/stat`, 10 ms resolution, so read it over bursts.
