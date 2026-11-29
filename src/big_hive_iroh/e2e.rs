@@ -90,6 +90,10 @@ impl Embedder for Storage {
         Arc::new(web_time::Instant::now)
     }
 
+    fn wall(&self) -> big_hive::WallClock {
+        big_hive::WallClock::system()
+    }
+
     fn rng(&self) -> Self::Rng {
         rand08::rngs::OsRng
     }

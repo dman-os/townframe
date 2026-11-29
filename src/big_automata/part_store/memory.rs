@@ -158,7 +158,7 @@ impl MemoryPartStore {
 
     fn mint_from(mints: Option<&std::sync::atomic::AtomicU64>) -> Generation {
         match mints {
-            None => Generation::mint(),
+            None => Generation::mint(&crate::kit::Rng::os()),
             Some(mints) => Generation(Uuid::from_u128(u128::from(
                 mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             ))),

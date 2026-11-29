@@ -219,7 +219,7 @@ impl<S: Store> Responder<S> {
             .part_summaries(
                 &self.principal,
                 PartSummariesRequest {
-                    parts: Map::from([(part.clone(), SINCE)]),
+                    parts: Map::from_iter([(part.clone(), SINCE)]),
                 },
             )
             .await?

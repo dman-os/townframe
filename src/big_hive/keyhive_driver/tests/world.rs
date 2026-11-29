@@ -200,9 +200,13 @@ impl<D: SqliteDb> World<D> {
             .lock()
             .expect("never held across a panic")
             .insert(us, signer.clone());
-        let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
-            .await
-            .unwrap();
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            Arc::new(web_time::Instant::now),
+            big_automata::kit::Rng::os(),
+        )
+        .await
+        .unwrap();
         Self {
             hive: Self::instance(&db, &parts, &keys),
             db,
@@ -477,6 +481,7 @@ where
     let (handle, notices, run) = Handle::attach(
         config,
         idle,
+        crate::Observer::default(),
         Arc::new(web_time::Instant::now),
         Arc::clone(&world.hive),
     );

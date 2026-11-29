@@ -57,7 +57,7 @@ fn root_machine(
 fn root_page(range: std::ops::Range<u16>, more: bool) -> Map<BuckId, BucketObjLeafPage> {
     let next_after = more.then(|| harness::obj(range.end - 1));
     let after = range.start.checked_sub(1).map(harness::obj);
-    Map::from([(
+    Map::from_iter([(
         BuckId::ROOT,
         BucketObjLeafPage {
             after,
@@ -100,7 +100,7 @@ fn law_1_each_entry_becomes_its_delta() {
     };
     let mut out = vec![];
     machine.on_obj_page(
-        Map::from([(
+        Map::from_iter([(
             BuckId::ROOT,
             BucketObjLeafPage {
                 after: None,
@@ -215,7 +215,7 @@ fn law_4_done_waits_for_the_listing() {
         "the working set has room, so the next page is asked for"
     );
     machine.on_obj_page(
-        Map::from([(
+        Map::from_iter([(
             buck,
             BucketObjLeafPage {
                 after: None,
@@ -272,7 +272,7 @@ fn law_7_a_page_for_an_unknown_bucket_is_ignored() {
     let mut out = vec![];
     let stranger = BuckId::new(1, 3);
     machine.on_obj_page(
-        Map::from([(
+        Map::from_iter([(
             stranger,
             BucketObjLeafPage {
                 after: None,
@@ -754,7 +754,7 @@ fn law_5_memory_is_bounded_without_a_single_pull() {
             assert!(served < 100, "the walk reads ahead without end");
             let key = |at: u16| harness::obj(at + 100 * served);
             machine.on_obj_page(
-                Map::from([(
+                Map::from_iter([(
                     req.buck_id,
                     BucketObjLeafPage {
                         after: req.after,

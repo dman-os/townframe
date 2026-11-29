@@ -28,6 +28,7 @@ pub mod facade;
 pub mod hub;
 pub mod keyhive_boundary;
 pub mod keyhive_driver;
+pub mod observe;
 pub mod scope;
 pub mod sedimentree;
 pub mod sync;
@@ -44,6 +45,7 @@ mod sqlite {
 
 use sqlite_rs as sqlite_rs_alias;
 
+pub use ephemeral::WallClock;
 pub use facade::Backoff;
 pub use facade::BigDocHandle;
 pub use facade::BigHive;
@@ -68,6 +70,8 @@ pub use facade::SyncDocError;
 pub use facade::SyncDocReceipt;
 pub use facade::SyncKeyhiveError;
 pub use keyhive_driver::KeyUnavailable;
+pub use observe::Observe;
+pub use observe::Observer;
 pub use scope::GroupScope;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;

@@ -25,8 +25,8 @@ fn decide_one(summary: PartSummary, mode: Option<AllowedStrat>) -> PeerPartStrat
     let key = part(1);
     let modes = mode.map(|mode| (key.clone(), mode)).into_iter().collect();
     decide_peer_strat(
-        &Set::from([key.clone()]),
-        &Map::from([(key.clone(), summary)]),
+        &Set::from_iter([key.clone()]),
+        &Map::from_iter([(key.clone(), summary)]),
         &modes,
         AllowedStrat::CursorAndBucket,
     )
@@ -112,14 +112,14 @@ fn walk_carries_the_working_level_of_the_summary() {
 fn per_part_mode_overrides_the_default() {
     let key = part(1);
     let other = part(2);
-    let sums = Map::from([
+    let sums = Map::from_iter([
         (key.clone(), summary(5, 1_000)),
         (other.clone(), summary(5, 1_000)),
     ]);
     let decided = decide_peer_strat(
-        &Set::from([key.clone(), other.clone()]),
+        &Set::from_iter([key.clone(), other.clone()]),
         &sums,
-        &Map::from([(key.clone(), AllowedStrat::Cursor)]),
+        &Map::from_iter([(key.clone(), AllowedStrat::Cursor)]),
         AllowedStrat::CursorAndBucket,
     );
     assert!(matches!(decided[&key], PeerPartStrat::Cursor { .. }));
@@ -133,9 +133,9 @@ fn a_refused_part_of_a_batch_leaves_the_readable_part_decided() {
     let readable = part(1);
     let refused = part(2);
     let decided = decide_peer_strat(
-        &Set::from([readable.clone(), refused.clone()]),
-        &Map::from([(readable.clone(), summary(100, 1))]),
-        &Map::new(),
+        &Set::from_iter([readable.clone(), refused.clone()]),
+        &Map::from_iter([(readable.clone(), summary(100, 1))]),
+        &Map::default(),
         AllowedStrat::Cursor,
     );
     assert_eq!(
@@ -247,8 +247,8 @@ fn a_peer_without_buckets_stays_on_the_cursor() {
         },
     };
     let decided = decide_peer_strat(
-        &[part.clone()].into(),
-        &[(part.clone(), summary)].into(),
+        &Set::from_iter([part.clone()]),
+        &Map::from_iter([(part.clone(), summary)]),
         &default(),
         AllowedStrat::CursorAndBucket,
     );

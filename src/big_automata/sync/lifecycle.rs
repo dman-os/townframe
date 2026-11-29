@@ -452,7 +452,7 @@ impl PartLifecycle {
         }
         let call = self.next_call;
         self.next_call += 1;
-        let mut parts = Map::with_capacity(picked.len());
+        let mut parts = Map::with_capacity_and_hasher(picked.len(), default());
         let mut order = Vec::with_capacity(picked.len());
         for (seq, part) in picked {
             self.queued.remove(&(seq, part.clone()));

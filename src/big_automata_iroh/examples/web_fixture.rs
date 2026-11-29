@@ -118,7 +118,7 @@ async fn pull_part(
             .map_err(|err| format!("member_added: {err:?}"))?;
     }
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(peer.clone(), "memory"),
+        DriverConfig::new(peer.clone(), "memory", big_automata::kit::Rng::os()),
         Arc::new(std::time::Instant::now),
         facts.clone(),
         backend,
