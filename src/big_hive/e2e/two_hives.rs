@@ -101,7 +101,7 @@ impl Site {
 
     async fn create(&self, i: usize) -> DocumentId {
         self.hive
-            .create_doc(self.who[i])
+            .create_doc(self.who[i], crate::NewDoc::default())
             .await
             .expect("founds a document")
     }
