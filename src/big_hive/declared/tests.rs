@@ -269,6 +269,89 @@ async fn a_peer_refused_on_an_undeclared_part_reads_the_backlog_once_it_is_decla
     assert_eq!(served.payloads.len(), 1);
 }
 
+/// An object route is judged on the object: a peer standing at Relay or above over the document
+/// is served its tree object (its rows in the object lane, no declared part holds it), whatever
+/// is declared. A peer without standing, one whose route was revoked and an object that is no
+/// document's are refused, read nothing and keep their cursor, so a grant later reads the
+/// backlog from it.
+#[tokio::test]
+async fn an_object_route_is_served_to_standing_over_the_document_whatever_is_declared() {
+    let rig = Rig::open().await;
+    let (document, peer, stranger) = (id(50), id(51), id(52));
+    let obj = big_automata::ObjKey::new(&document.to_bytes());
+    let route = rig.delegate(document, peer, Power::Relay).await;
+    let mut tx = rig.parts.begin().await.unwrap();
+    rig.parts
+        .set_payloads(
+            &mut tx,
+            vec![(obj.clone(), serde_json::json!({"heads": []}))],
+        )
+        .await
+        .unwrap();
+    rig.parts
+        .add_members(
+            &mut tx,
+            &[(obj.clone(), crate::sedimentree::object_lane_part())],
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let read = |obj: big_automata::ObjKey, who: Identifier| {
+        let parts = &rig.parts;
+        async move {
+            let head = PartStoreServe::latest_rev(parts).await.unwrap();
+            let mut page = AuthorizedPage::default();
+            parts
+                .read_authorized(
+                    &PeerKey::new(&who.to_bytes()),
+                    &LogRoutes {
+                        parts: Default::default(),
+                        objects: [(obj, 0)].into(),
+                    },
+                    0,
+                    head,
+                    Limits {
+                        max_entries: std::num::NonZeroUsize::MAX,
+                        max_bytes: None,
+                    },
+                    &mut page,
+                )
+                .await
+                .unwrap();
+            page
+        }
+    };
+
+    let served = read(obj.clone(), peer).await;
+    assert_eq!(served.objects, [ReadVerdict::Permitted], "standing");
+    assert_eq!(served.rows.entries.len(), 1, "its row in the object lane");
+    assert_eq!(served.payloads.len(), 1);
+
+    let refused = read(obj.clone(), stranger).await;
+    assert_eq!(refused.objects, [ReadVerdict::Denied], "no standing");
+    assert!(refused.rows.entries.is_empty() && refused.payloads.is_empty());
+    rig.delegate(document, stranger, Power::Relay).await;
+    let granted = read(obj.clone(), stranger).await;
+    assert_eq!(granted.objects, [ReadVerdict::Permitted]);
+    assert_eq!(
+        granted.rows.entries.len(),
+        1,
+        "the backlog from the kept cursor"
+    );
+
+    rig.revoke(document, route).await;
+    let revoked = read(obj.clone(), peer).await;
+    assert_eq!(revoked.objects, [ReadVerdict::Denied], "revoked");
+    assert!(revoked.rows.entries.is_empty());
+
+    let not_a_document = big_automata::ObjKey::new(b"frontier/doc");
+    assert_eq!(
+        read(not_a_document, stranger).await.objects,
+        [ReadVerdict::Denied],
+        "an object that is no document's is nobody's to read"
+    );
+}
+
 /// Declaring and undeclaring tell the parked polls over the part, which re-judge: a poll parked
 /// on a part that is refused wakes when it is declared, and one on a served part wakes when it is
 /// undeclared.

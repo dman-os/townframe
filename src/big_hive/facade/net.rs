@@ -93,6 +93,7 @@ use std::time::Duration;
 use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::translate::Directory as _;
+use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::sessions::interest::Tier;
 use dupe::Dupe;
@@ -263,6 +264,10 @@ pub(super) enum Command {
     /// Subduction dropped its last connection with a peer (which it also does for a handler's
     /// failure, with the transport still up): every connection of the session is gone.
     PeerLost(Session),
+    /// A frame of a peer's brought keyhive events in (a round's reply, or the events of a round
+    /// the peer started): what a peer stands over, in our Keyline, may have moved, so the
+    /// subjects the node's individual wants are judged again ([`Waits`]).
+    Ingested,
     /// Make a handshaken connection a session ([`ServingNode::connect`], [`ServingNode::accept`]).
     Establish(Box<Establish>),
     /// Close one connection ([`ServingNode::close_connection`]); answered once its end is applied.
@@ -507,16 +512,30 @@ enum Round {
 /// between them, and each use is an insert, a remove or one `send_if_modified` with no await, so
 /// a `std` mutex. (The old runtime kept its keyhive sync waiters in the hub's own state,
 /// `big_repo/runtime2/native.rs:69`, because its rounds ran on the hub's loop.)
-#[derive(Clone, Default)]
-pub(super) struct Waits(Arc<Mutex<BTreeMap<[u8; 32], watch::Sender<Round>>>>);
+///
+/// It also tells the node's loop when a frame ingested keyhive events, which no round of ours
+/// may have asked for (a peer's round with us ingests them on the serving side): the standing of
+/// a peer over a subject we want may be in them ([`Command::Ingested`]).
+#[derive(Clone)]
+pub(super) struct Waits {
+    rounds: Arc<Mutex<BTreeMap<[u8; 32], watch::Sender<Round>>>>,
+    commands: async_channel::Sender<Command>,
+}
 
 impl Waits {
+    fn new(commands: async_channel::Sender<Command>) -> Self {
+        Self {
+            rounds: Arc::default(),
+            commands,
+        }
+    }
+
     /// Wait for the answer of the round about to start with `peer`. The Hub runs one round per
     /// peer at a time, and dropping the wait (a cancelled round) ends it.
     fn expect(&self, peer: PeerId) -> Pending<'_> {
         let (tx, rx) = watch::channel(Round::Waiting);
         let previous = self
-            .0
+            .rounds
             .lock()
             .expect("never held across a panic")
             .insert(*peer.as_bytes(), tx);
@@ -535,7 +554,7 @@ impl Waits {
     /// round waiting (the peer's own request) is not about one.
     fn settle(&self, session: Session, outcome: Round) {
         if let Some(wait) = self
-            .0
+            .rounds
             .lock()
             .expect("never held across a panic")
             .get(session.remote().as_bytes())
@@ -553,6 +572,12 @@ impl Waits {
 
 impl OutcomeObserver for Waits {
     fn on_outcome(&self, session: Session, outcome: MessageOutcome) {
+        if outcome.ingested {
+            // the pump holds the receiver until the node has stopped
+            self.commands
+                .try_send(Command::Ingested)
+                .expect("the notice pump outlives the node");
+        }
         if outcome.answered {
             self.settle(session, Round::Answered);
         }
@@ -582,7 +607,7 @@ impl Pending<'_> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         self.waits
-            .0
+            .rounds
             .lock()
             .expect("never held across a panic")
             .remove(&self.peer);
@@ -679,6 +704,14 @@ pub(super) enum Event {
     Route {
         peer: PeerId,
         part: PartKey,
+        wanted: bool,
+    },
+    /// Ask `peer` for the tree object `obj`, or stop asking: the Hub routed an interest in a
+    /// document (`subject`, either of its two names) to the session, or took the route away.
+    ObjectRoute {
+        peer: PeerId,
+        obj: ObjKey,
+        subject: Subject,
         wanted: bool,
     },
     /// Confirm `part` against `peer`'s head again ([`Drivers::verify`]).
@@ -782,6 +815,39 @@ impl<D: SqliteDb> Slot<D> {
 /// With no node running there is no session to dial.
 pub(super) struct Connections<D: SqliteDb>(pub(super) Arc<Slot<D>>);
 
+impl<D: SqliteDb> Connections<D> {
+    /// Tell the node serving as `principal` what the Hub's route of `subject` to `peer` asks of
+    /// it, or that it no longer does.
+    fn route(&self, subject: Subject, peer: PeerId, principal: PeerId, wanted: bool) {
+        let event = match subject {
+            Subject::Part { part, .. } => Event::Route {
+                peer,
+                part: PartKey::new(&part),
+                wanted,
+            },
+            Subject::Doc(doc) => {
+                let Some(content) = self.0.content(principal) else {
+                    return;
+                };
+                Event::ObjectRoute {
+                    peer,
+                    obj: content.object_of(doc),
+                    subject,
+                    wanted,
+                }
+            }
+            Subject::Absent { doc, .. } => Event::ObjectRoute {
+                peer,
+                obj: ObjKey::new(&doc),
+                subject,
+                wanted,
+            },
+            Subject::Group { .. } => return,
+        };
+        self.0.tell_node(principal, event);
+    }
+}
+
 impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
     async fn dial(&self, peer: PeerId, principal: PeerId) -> bool {
         let Some(node) = self.0.node(principal) else {
@@ -794,33 +860,15 @@ impl<D: SqliteDb> Network<PeerId, PeerId> for Connections<D> {
 
     fn close(&self, _: PeerId, _: PeerId) {}
 
-    /// A document's route is the part route a connection starts (see the content module docs),
-    /// and so is a group's: what a group governs reaches us in our own part. Only the part of
-    /// another principal is a route of its own.
+    /// A group's route is the part route a connection starts (see the content module docs): what
+    /// a group governs reaches us in our own part. The part of another principal is a route of
+    /// its own, and a document's is its tree object's route.
     fn add_route(&self, subject: Subject, peer: PeerId, principal: PeerId) {
-        if let Subject::Part { part, .. } = subject {
-            self.0.tell_node(
-                principal,
-                Event::Route {
-                    peer,
-                    part: PartKey::new(&part),
-                    wanted: true,
-                },
-            );
-        }
+        self.route(subject, peer, principal, true);
     }
 
     fn remove_route(&self, subject: Subject, peer: PeerId, principal: PeerId) {
-        if let Subject::Part { part, .. } = subject {
-            self.0.tell_node(
-                principal,
-                Event::Route {
-                    peer,
-                    part: PartKey::new(&part),
-                    wanted: false,
-                },
-            );
-        }
+        self.route(subject, peer, principal, false);
     }
 
     fn synced(&self, subject: &Subject, peer: &PeerId, principal: &PeerId) -> bool {
@@ -1010,8 +1058,8 @@ impl<D: SqliteDb> Peers<D> {
             KeyhivePeerId::from_bytes(*us.as_bytes()),
             access.contact_card().await,
         ));
-        let waits = Waits::default();
         let (commands, commands_rx) = async_channel::unbounded();
+        let waits = Waits::new(commands.clone());
         let lost = commands.clone();
         let ephemeral_policy = KeylineEphemeralPolicy::new(
             keyline_sqlite::SqliteKeyline::new(db.clone()),
@@ -1418,6 +1466,16 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the hive holds the document");
         self.directory.names(view).tree
     }
+
+    /// The tree objects `by`'s node asks `peer` for now, as routes of document interest. Empty
+    /// when the node is not running.
+    pub(crate) fn object_routes(&self, by: IndividualId, peer: Identifier) -> Vec<ObjKey> {
+        let principal = PeerId::new(Identifier::from(by).to_bytes());
+        self.slot
+            .content(principal)
+            .map(|content| content.object_routes_of(&PeerId::new(peer.to_bytes())))
+            .unwrap_or_default()
+    }
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -1568,6 +1626,14 @@ async fn node_pump<D: SqliteDb>(
                 Event::Route { peer, part, wanted } => {
                     node.drivers.route(peer, part, wanted).await;
                 }
+                Event::ObjectRoute {
+                    peer,
+                    obj,
+                    subject,
+                    wanted,
+                } => {
+                    node.drivers.object_route(peer, obj, subject, wanted).await;
+                }
                 Event::Verify { peer, part } => {
                     node.drivers.verify(peer, part).await;
                     // the mark ended: a waiter on the group reads the fact again
@@ -1581,6 +1647,7 @@ async fn node_pump<D: SqliteDb>(
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
                 Command::Lost(id) => node.ended(id).await,
                 Command::PeerLost(session) => node.lost(session).await,
+                Command::Ingested => node.peers.standing_subjects(&node.hub).await,
                 Command::Establish(establish) => {
                     let Establish { authenticated, rpc, end, done } = *establish;
                     let made = node.established(authenticated, rpc, end).await;
