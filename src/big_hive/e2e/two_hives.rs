@@ -45,16 +45,24 @@ pub(super) struct Site {
 
 impl Site {
     pub(super) async fn open(seeds: &[u8]) -> Self {
+        Self::open_with(seeds, Node::config()).await
+    }
+
+    pub(super) async fn open_with(seeds: &[u8], config: crate::Config) -> Self {
         let embedder = TestEmbedder::new().await;
         let who = seeds
             .iter()
             .map(|seed| embedder.individual(*seed))
             .collect();
-        Self::boot(embedder, who).await
+        Self::boot(embedder, who, config).await
     }
 
-    async fn boot(embedder: Arc<TestEmbedder>, who: Vec<IndividualId>) -> Self {
-        let hive = BigHive::open(Arc::clone(&embedder), Node::config()).await;
+    async fn boot(
+        embedder: Arc<TestEmbedder>,
+        who: Vec<IndividualId>,
+        config: crate::Config,
+    ) -> Self {
+        let hive = BigHive::open(Arc::clone(&embedder), config).await;
         let mut nodes = Vec::new();
         for individual in &who {
             hive.register_individual(*individual)
@@ -78,7 +86,7 @@ impl Site {
     async fn restart(self) -> Self {
         let (embedder, who) = (Arc::clone(&self.embedder), self.who.clone());
         self.shutdown().await;
-        Self::boot(embedder, who).await
+        Self::boot(embedder, who, Node::config()).await
     }
 
     pub(super) async fn shutdown(self) {
@@ -187,23 +195,53 @@ async fn dial<T>(a: &Site, i: usize, b: &Site, j: usize, ours: T, theirs: T)
 where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
-    a.take(i, b.nodes[j].contact_card()).await;
-    b.take(j, a.nodes[i].contact_card()).await;
     // each serves the part of the principal that pulls it: the same parts are declared on both
     a.hive.declare(&[b.id(j)]).await;
     b.hive.declare(&[a.id(i)]).await;
+    connect(a, i, b, j, ours, theirs).await;
+}
+
+/// [`dial`] with no part declared: what a peer is granted reaches it only by interest. The
+/// connection each side holds, `a`'s then `b`'s.
+async fn connect<T>(
+    a: &Site,
+    i: usize,
+    b: &Site,
+    j: usize,
+    ours: T,
+    theirs: T,
+) -> (crate::Connection, crate::Connection)
+where
+    T: Transport<Sendable> + Send + Sync + 'static,
+{
+    a.take(i, b.nodes[j].contact_card()).await;
+    b.take(j, a.nodes[i].contact_card()).await;
     let (dialed, accepted) = tokio::join!(
         a.nodes[i].connect(ours, Client::to(&b.nodes[j], a.id(i)), b.id(j)),
         b.nodes[j].accept(theirs, Client::to(&a.nodes[i], b.id(j))),
     );
-    assert_eq!(dialed.expect("dials").peer, b.id(j));
-    assert_eq!(accepted.expect("accepts").peer, a.id(i));
+    let (dialed, accepted) = (dialed.expect("dials"), accepted.expect("accepts"));
+    assert_eq!(dialed.peer, b.id(j));
+    assert_eq!(accepted.peer, a.id(i));
+    (dialed, accepted)
 }
 
 /// [`dial`] over a plain channel.
 pub(super) async fn link(a: &Site, i: usize, b: &Site, j: usize) {
     let (ours, theirs) = subduction_core::connection::test_utils::ChannelTransport::pair();
     dial(a, i, b, j, ours, theirs).await;
+}
+
+/// [`link`] with no part declared on either hive. The connection each side holds, `a`'s then
+/// `b`'s.
+pub(super) async fn link_undeclared(
+    a: &Site,
+    i: usize,
+    b: &Site,
+    j: usize,
+) -> (crate::Connection, crate::Connection) {
+    let (ours, theirs) = subduction_core::connection::test_utils::ChannelTransport::pair();
+    connect(a, i, b, j, ours, theirs).await
 }
 
 /// The two hives of the scene: `H1` with individuals `a1` and `b1`, `H2` with `a2` and `b2`.

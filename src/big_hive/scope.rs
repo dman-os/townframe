@@ -120,10 +120,11 @@ impl GroupScope {
         }
     }
 
-    /// Whether the group part `part` is in the scope.
+    /// Whether the group part `part` is in the scope. The object lane is no group's: it holds
+    /// every tree and is how a part-less one is routed, so no frontier follows a tree into it.
     pub fn admits_part(&self, part: &PartKey) -> bool {
         match self {
-            Self::All => true,
+            Self::All => *part != crate::sedimentree::object_lane_part(),
             Self::Parts(scope) => scope.contains(part),
         }
     }

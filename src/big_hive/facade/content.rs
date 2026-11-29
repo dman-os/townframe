@@ -34,10 +34,31 @@
 //!
 //! # Routes
 //!
-//! The Hub's per-document routes ([`Network::add_route`](crate::hub::driver::Network)) are
-//! subsumed by the part route a connection starts: the part carries every document the peer
-//! serves us, so there is nothing to add per document, and the object routes the machine has
-//! for it are not served (see `sync`). They are accepted and do nothing.
+//! A route of the Hub ([`Network::add_route`](crate::hub::driver::Network)) is one of two
+//! things on a peer's driver:
+//!
+//! - a **part route** for an interest in a [`Subject::Part`](crate::hub::Subject), besides the
+//!   one every connection starts. A group's route is the part of our own principal, which every
+//!   connection has already.
+//! - an **object route** for a document ([`Subject::Doc`](crate::hub::Subject) or
+//!   [`Absent`](crate::hub::Subject)): the document's tree object, `o:<keyhive id>`, which the
+//!   peer's replay answers whether or not a declared part of the peer holds it (the peer's
+//!   policy grants the object to whoever stands at Relay or above over the document, see
+//!   `GroupPartPolicy::object_verdict`, and carries it on the object lane). A change of the
+//!   object is an event of the route, whose payload is the tree's sedimentree heads, and the
+//!   driver records it as a fetch of the tree like a replayed part member: the heads-equality
+//!   shortcut, our Keyline's short-circuit and the refusal kinds apply unchanged
+//!   (`sync::backend`). This is what old `big_node`'s `wanted.docs` did, `set_peer`'s `objects`.
+//!   A peer that does not serve the object (no standing, or the document is not held there) refuses
+//!   the route, which keeps its cursor and is asked again on the driver's ladder, so the route
+//!   is also the wait for a document nobody has yet.
+//!
+//! Two Hub subjects can name one object (a document that is `Absent` and then held is a
+//! different subject), so a peer's object routes are kept **per subject**, and the driver is asked
+//! for the object while any subject holds it. Routes are kept apart from the connections, so a
+//! peer that reconnects is asked for them again. (The Hub drops the routes of a session it loses
+//! without removing them, and adds them again when it opens: a subject released while its session
+//! was down leaves its route here, which is also how `extra` parts are kept.)
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -78,9 +99,11 @@ use sqlite_rs::SqliteDb;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
 
+use super::directory::DocDirectory;
 use super::directory::NodeDocs;
 use super::net::Node;
 use crate::hub::RoundEnd;
+use crate::hub::Subject;
 use crate::hub::driver::HubHandle;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Handle;
@@ -91,6 +114,7 @@ use crate::sync::HiveSync;
 use crate::sync::Reconcile;
 use crate::sync::SubductionPull;
 use crate::sync::SyncDocFailure;
+use crate::translate::Directory;
 use crate::translate::DocNames;
 
 /// How fast the content path retries, which a test wants small and a deployment wants backed
@@ -283,6 +307,9 @@ struct PeerLinks {
     driver: Option<(SessionId, PeerDriver<Rpc>)>,
 }
 
+/// The objects wanted from each peer, with the Hub subjects that route each.
+type ObjectRoutes = BTreeMap<[u8; 32], BTreeMap<ObjKey, BTreeSet<Subject>>>;
+
 /// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
     sync: SyncOf<D>,
@@ -293,6 +320,13 @@ pub(super) struct Content<D: SqliteDb> {
     rng: big_automata::kit::Rng,
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
+    /// Names the objects of the documents the Hub routes.
+    directory: DocDirectory<D>,
+    /// The objects wanted from each peer (a route of a document interest), each with the Hub
+    /// subjects that route it, kept apart from the connections like [`Drivers`]' `extra` so that
+    /// a peer that reconnects is asked for them again. Written by the node's loop, which owns the
+    /// drivers; shared to be read (a test's), so a `std` mutex held for an update or a read.
+    object_routes: Mutex<ObjectRoutes>,
     backoff: Backoff,
     /// What every driver of the node says of each (peer, part): synced to the peer's head or not.
     facts: Facts,
@@ -338,6 +372,7 @@ impl<D: SqliteDb> Content<D> {
             let bytes: [u8; 32] = peer.as_bytes().try_into().ok()?;
             Some(Session::new(PeerId::new(bytes), us))
         });
+        let directory = docs.directory.clone();
         // (The replay cursors need no scope per node: they are keyed by the part, and a node's
         // part is its principal's.)
         let sync = HiveSync::new(
@@ -357,6 +392,8 @@ impl<D: SqliteDb> Content<D> {
             clock,
             rng,
             ours,
+            directory,
+            object_routes: Mutex::default(),
             backoff,
             facts: Facts::new(),
             verifying: Mutex::default(),
@@ -391,6 +428,23 @@ impl<D: SqliteDb> Content<D> {
     /// Our own principal's part, which every peer is asked for.
     pub(super) fn ours(&self) -> &PartKey {
         &self.ours
+    }
+
+    /// The objects wanted from `peer` now.
+    pub(super) fn object_routes_of(&self, peer: &PeerId) -> Vec<ObjKey> {
+        self.object_routes
+            .lock()
+            .expect("never held across a panic")
+            .get(peer.as_bytes())
+            .into_iter()
+            .flat_map(|objects| objects.keys().cloned())
+            .collect()
+    }
+
+    /// The tree object of the document the Hub's view `doc` is of: the object whose payload is the
+    /// tree's heads, keyed by the tree's id as every peer names it.
+    pub(super) fn object_of(&self, doc: crate::coordinator::DocId) -> ObjKey {
+        ObjKey::new(self.directory.names(doc).tree.as_bytes())
     }
 
     /// Pull the tree of `names` from `provider` on a caller's behalf, registering the document
@@ -479,6 +533,63 @@ impl<D: SqliteDb> Drivers<D> {
             .await;
     }
 
+    /// Ask `peer` for the tree object `obj` on behalf of `subject`, or stop asking. The driver is
+    /// told when the first subject holds the object or the last lets go, now if the peer has one
+    /// and to each driver the peer gets after. A subject's add is idempotent, as the Hub repeats
+    /// the routes of a session that was lost when it opens again.
+    pub(super) async fn object_route(
+        &mut self,
+        peer: PeerId,
+        obj: ObjKey,
+        subject: Subject,
+        wanted: bool,
+    ) {
+        let changed = {
+            let mut routes = self
+                .content
+                .object_routes
+                .lock()
+                .expect("never held across a panic");
+            let objects = routes.entry(*peer.as_bytes()).or_default();
+            let subjects = objects.entry(obj.clone()).or_default();
+            let changed = if wanted {
+                let first = subjects.is_empty();
+                subjects.insert(subject) && first
+            } else {
+                subjects.remove(&subject) && subjects.is_empty()
+            };
+            if subjects.is_empty() {
+                objects.remove(&obj);
+            }
+            if objects.is_empty() {
+                routes.remove(peer.as_bytes());
+            }
+            changed
+        };
+        if !changed {
+            return;
+        }
+        let Some((_, driver)) = self
+            .peers
+            .get(peer.as_bytes())
+            .and_then(|links| links.driver.as_ref())
+        else {
+            return;
+        };
+        let (added_objects, removed_objects) = if wanted {
+            (vec![obj], Vec::new())
+        } else {
+            (Vec::new(), vec![obj])
+        };
+        driver
+            .update_routes(RouteUpdate {
+                added_objects,
+                removed_objects,
+                ..RouteUpdate::default()
+            })
+            .await;
+    }
+
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
     /// cursors are one row per part, and two drivers would race on it.
     async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
@@ -505,9 +616,11 @@ impl<D: SqliteDb> Drivers<D> {
                 .flatten()
                 .cloned(),
         );
+        let added_objects = content.object_routes_of(&peer);
         driver
             .update_routes(RouteUpdate {
                 added_parts,
+                added_objects,
                 ..RouteUpdate::default()
             })
             .await;

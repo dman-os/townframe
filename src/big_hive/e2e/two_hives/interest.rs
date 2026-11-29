@@ -220,3 +220,108 @@ async fn dropping_interest_stops_the_demand() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// The tree object a document's interest routes: its keyhive id.
+fn object_of(doc: keyhive_core::principal::document::id::DocumentId) -> big_automata::ObjKey {
+    big_automata::ObjKey::new(&keyhive_crypto::identifier::Identifier::from(doc).to_bytes())
+}
+
+/// A grants B a document that is in **no declared part** (no hive declares anything): only B's
+/// interest in it brings it, as an object route to A. The route is B's to A while the interest
+/// lasts and not before A stands over the document, the document arrives and is ready, what A
+/// writes after follows through the route, and a document that is granted and wanted by nobody
+/// does not arrive. Dropping the interest takes the route away once the grace has passed.
+#[tokio::test]
+async fn a_document_in_no_declared_part_arrives_by_its_interest_and_the_route_goes_with_it() {
+    let mut config = crate::e2e::nodes::Node::config();
+    config.hub.hub.interest_grace = Duration::from_millis(5);
+    let a = Site::open(&[1]).await;
+    let b = Site::open_with(&[2], config).await;
+    // (no hive declares anything)
+    super::link_undeclared(&a, 0, &b, 0).await;
+
+    // granted to B before anything is wanted, and never wanted
+    let unwanted = a.create(0).await;
+    a.write(0, unwanted, "k").await;
+    a.grant(0, unwanted, b.id(0), Power::Read).await;
+
+    let doc = a.create(0).await;
+    a.write(0, doc, "k").await;
+    let mut interest = b
+        .hive
+        .interest(b.who[0], Subject::Document(doc))
+        .await
+        .expect("not draining");
+    assert_eq!(interest.availability().await, Availability::Missing);
+    assert!(
+        b.hive.object_routes(b.who[0], a.id(0)).is_empty(),
+        "A has no standing over the document in B's Keyline: nothing is asked of it"
+    );
+
+    a.grant(0, doc, b.id(0), Power::Read).await;
+    until("B asks A for the document's object", async || {
+        b.hive.object_routes(b.who[0], a.id(0)) == [object_of(doc)]
+    })
+    .await;
+    ready(&mut interest).await;
+    assert!(b.reads(0, doc, "k").await, "a ready document reads");
+    assert!(
+        !b.hive.doc_ids().contains(&unwanted),
+        "a document nobody wants and no part carries was not pulled"
+    );
+
+    // the route stays on the object: what A writes next reaches B with no part to carry it
+    a.write(0, doc, "k2").await;
+    until("B reads what A wrote after", async || {
+        b.reads(0, doc, "k2").await
+    })
+    .await;
+
+    drop(interest);
+    until("the route goes with the interest", async || {
+        b.hive.object_routes(b.who[0], a.id(0)).is_empty()
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The route comes back when the connection does: B's interest outlives its connection to A, and
+/// what A writes while it is down arrives, with no part to carry it, once B is connected again.
+#[tokio::test]
+async fn the_route_of_a_document_interest_survives_a_reconnect() {
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    let (_, theirs) = super::link_undeclared(&a, 0, &b, 0).await;
+    let doc = a.create(0).await;
+    a.write(0, doc, "k").await;
+    a.grant(0, doc, b.id(0), Power::Read).await;
+    let mut interest = b
+        .hive
+        .interest(b.who[0], Subject::Document(doc))
+        .await
+        .expect("not draining");
+    ready(&mut interest).await;
+
+    // B's own end is the one it closes; A's, hanging on a closed channel, ends with it
+    b.nodes[0].close_connection(&theirs).await;
+    a.write(0, doc, "k2").await;
+    let (_, theirs) = super::link_undeclared(&a, 0, &b, 0).await;
+    until("the route is asked of A again", async || {
+        b.hive.object_routes(b.who[0], a.id(0)) == [object_of(doc)]
+    })
+    .await;
+    until("what A wrote while B was away reaches it", async || {
+        b.reads(0, doc, "k2").await
+    })
+    .await;
+    a.write(0, doc, "k3").await;
+    until("and what A writes after follows", async || {
+        b.reads(0, doc, "k3").await
+    })
+    .await;
+
+    drop((interest, theirs));
+    a.shutdown().await;
+    b.shutdown().await;
+}

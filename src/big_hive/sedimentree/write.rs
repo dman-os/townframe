@@ -168,6 +168,17 @@ pub fn arrivals_part() -> PartKey {
     PartKey::new(b"local-scope/trees")
 }
 
+/// The part every live tree's own object is a member of, so that an object route has rows to
+/// carry for a document that is in no declared part: the part store stamps a change of an
+/// object's payload on the object's member rows, and a part-less object has none. Like
+/// [`arrivals_part`] nobody is granted it, so no peer replays or summarises it; what a peer may
+/// read of an object through it is the object's own verdict (`GroupPartPolicy::object_verdict`:
+/// the peer's standing over the document), under which the object's rows in every part ride its
+/// object route.
+pub fn object_lane_part() -> PartKey {
+    PartKey::new(b"local-scope/objects")
+}
+
 /// The marker of `tree` in [`arrivals_part`].
 pub fn arrival_obj(tree: &SedimentreeId) -> ObjKey {
     ObjKey::new(&[b"arrival/".as_slice(), tree.as_bytes()].concat())
@@ -905,11 +916,14 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             let live = queries::tree_state(tx, staged.tree_id.as_bytes().to_vec())
                 .await?
                 .is_some_and(|state| state.live);
+            let tree_obj = ObjKey::new(staged.tree_id.as_bytes());
             if live {
                 rows.add.push((marker.clone(), arrivals_part()));
+                rows.add.push((tree_obj, object_lane_part()));
                 rows.payloads.push((marker, serde_json::json!({})));
             } else {
                 rows.remove.push((marker, arrivals_part()));
+                rows.remove.push((tree_obj, object_lane_part()));
             }
         }
         Ok(rows)

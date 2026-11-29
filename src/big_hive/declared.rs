@@ -14,7 +14,18 @@
 //!
 //! Frontier-scope parts (and the access feed's) are keyed by no declared principal, so they are
 //! never granted: they stay local.
+//!
+//! **An object route is judged on the object, not its parts**
+//! ([`object_verdict`](AccessPolicy::object_verdict)): a peer may read the tree object of a
+//! document when its effective standing over the document is at least the serving floor, whether
+//! or not any declared part holds it. This is what lets a document outside every declared part
+//! reach a peer that takes interest in it (the object route of a document interest, `facade`'s
+//! content path). The rows an object route carries are those of the object in the object lane
+//! ([`object_lane_part`](crate::sedimentree::object_lane_part)), which nobody is granted as a
+//! part. The floor is the one that the subduction pull applies to the fetch that follows, so a
+//! stale listing leaks the object's sedimentree heads at most, as part replay does.
 
+use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::part_store::AccessLevel;
@@ -94,6 +105,22 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
             return Ok(Verdict::Denied);
         };
         let power = keyline_sqlite::effective_power(tx, subject, audience).await?;
+        Ok(if serves(power) {
+            Verdict::Granted(AccessLevel::Read)
+        } else {
+            Verdict::Denied
+        })
+    }
+
+    async fn object_verdict(&self, tx: &X, obj: &ObjKey, principal: &PeerKey) -> Res<Verdict> {
+        // An object whose key is no document's id (a frontier, an arrival marker) is no
+        // document's, and a key that is no identifier holds no standing over anything.
+        let (Some(document), Some(audience)) =
+            (identifier(obj.as_bytes()), identifier(principal.as_bytes()))
+        else {
+            return Ok(Verdict::Denied);
+        };
+        let power = keyline_sqlite::effective_power(tx, document, audience).await?;
         Ok(if serves(power) {
             Verdict::Granted(AccessLevel::Read)
         } else {

@@ -102,6 +102,7 @@ pub use write::Mutation;
 pub use write::Save;
 pub use write::arrival_obj;
 pub use write::arrivals_part;
+pub use write::object_lane_part;
 
 /// How many minimized trees the cache keeps. A tree is small by construction (it is minimal),
 /// and every entry is validated against the database before it is served.
