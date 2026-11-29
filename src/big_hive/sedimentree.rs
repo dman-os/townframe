@@ -96,9 +96,12 @@ pub use storage::Skeleton;
 pub use storage::Unseen;
 pub use tree::Generation;
 pub use write::Applied;
+pub use write::Arrivals;
 pub use write::Batch;
 pub use write::Mutation;
 pub use write::Save;
+pub use write::arrival_obj;
+pub use write::arrivals_part;
 
 /// How many minimized trees the cache keeps. A tree is small by construction (it is minimal),
 /// and every entry is validated against the database before it is served.

@@ -62,6 +62,7 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 use crate::sedimentree::suite::seal_commit;
 
+mod arrivals;
 mod atomic;
 mod differential;
 mod epoch;

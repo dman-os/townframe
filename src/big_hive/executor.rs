@@ -113,6 +113,12 @@
 //!    being read in the transaction, which holds the writer. A publication in flight when the
 //!    scope narrows therefore cannot land after [`Executor::align_heads`] retracted what the
 //!    document had published.
+//! 8. **A tree is never without its arrival marker.** A tree that lives is a member of the local
+//!    arrivals part ([`arrivals_part`](crate::sedimentree::arrivals_part)) through its marker
+//!    object, written in the same transaction as the tree, here and in
+//!    [`SedimentreeStore::apply`](crate::sedimentree::SedimentreeStore::apply) (a remote ingest);
+//!    a retired tree's marker leaves with it. So a crash leaves no tree without its marker and no
+//!    marker without its tree. Nobody is granted the part.
 //!
 //! # Platforms
 //!
@@ -680,7 +686,7 @@ where
             docs,
             certificates,
             keyhive,
-            parts,
+            mut parts,
         } = plan;
         let x = tx.executor();
         let store = (self.stores)(individual);
@@ -817,6 +823,16 @@ where
                 .await
                 .map_err(at(Stage::Tree))?,
         );
+        // each changed tree's local arrival marker, in this transaction like the heads above (law
+        // 8): additions join the plan's own, so the marker is a member before its payload lands
+        let arrivals = self
+            .trees
+            .arrival_rows(x, &batch)
+            .await
+            .map_err(at(Stage::Tree))?;
+        parts.add.extend(arrivals.add);
+        parts.remove.extend(arrivals.remove);
+        payloads.extend(arrivals.payloads);
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
             reports[refused].frontier = FrontierOutcome::OutOfScope;
         }
