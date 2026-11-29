@@ -1,0 +1,20 @@
+version = 1
+role = "tooling"
+dependency_reason = "Test support for deterministic simulation: seed streams, a paused single-thread runtime, a virtual clock and wall clock, a simulated link, and the trace recorder that proves two runs of a seed are one run. Generic over the system simulated, so it names no product crate; a consumer lists it under dev-dependencies only."
+allowed_dependencies = []
+allow_external_api_types = true
+
+[builds.native]
+features = []
+required_features = []
+default_features = true
+
+[builds.wasm32-wasip3]
+features = []
+required_features = []
+default_features = true
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true

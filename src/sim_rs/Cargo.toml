@@ -1,0 +1,20 @@
+[package]
+name = "sim_rs"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+# Test support for deterministic simulation: a crate depends on this under `[dev-dependencies]`
+# only, never in a production graph.
+[dependencies]
+async-channel.workspace = true
+blake3.workspace = true
+rand_chacha = "0.3"
+# The paused clock (`test-util`) and the seeded `select!` (`rng_seed`, under `tokio_unstable`,
+# which the workspace's rustflags set) are what make a single-thread runtime replayable.
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros", "test-util"] }
