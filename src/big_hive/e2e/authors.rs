@@ -601,3 +601,28 @@ fn an_uncited_regrant_is_judged_by_both_revocations_and_fails_closed() {
     }));
     assert_eq!(shown, CUT);
 }
+
+/// A delegation to another audience that cites the revocation heals nobody the revocation
+/// reached: citations carry no semantics, so anyone may cite anything, and only a re-issue to the
+/// audience of the revoked delegation supersedes it. The revocation still cuts the author.
+#[test]
+fn a_delegation_to_another_audience_citing_a_revocation_does_not_exempt_it() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        let first = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
+        let bystander =
+            delegation(document(), id(AUTHOR + 1), document(), Power::Edit).reissue(first.digest());
+        insert(&world, first).await;
+        Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(bystander)])
+            .await
+            .expect("the bystander's delegation is ingested");
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, CUT);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
