@@ -45,6 +45,7 @@ use std::collections::BTreeSet;
 use crate::AllowedStrat;
 use crate::kit::Instant;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::PartSummary;
 use crate::part_store::bucket_summary::BucketSummary;
 use crate::replay::client::ReplayClient;
@@ -187,12 +188,14 @@ pub(crate) enum PeerCommand {
         cursor: PeerCursor,
     },
     /// The part starts over from cursor 0 (`PartLifecycle` law 10): the peer is on
-    /// `peer_generation`, with its log ending at `peer_latest`, and no longer the one `held`
-    /// was stored under, or has fewer rows than `held` consumed. For the embedder to log.
+    /// `peer_generation` with the part on `peer_incarnation`, its log ending at `peer_latest`,
+    /// and no longer the generation and incarnation `held` was stored under, or has fewer rows
+    /// than `held` consumed. For the embedder to log.
     Restarted {
         part: PartKey,
         held: PeerCursor,
         peer_generation: Generation,
+        peer_incarnation: Incarnation,
         peer_latest: Rev,
     },
     Synced {
@@ -529,11 +532,13 @@ impl PeerSync {
                     part,
                     held,
                     peer_generation,
+                    peer_incarnation,
                     peer_latest,
                 } => self.outbox.push(PeerCommand::Restarted {
                     part,
                     held,
                     peer_generation,
+                    peer_incarnation,
                     peer_latest,
                 }),
                 LifecycleCommand::StartWalk { part, strat, since } => {
@@ -838,13 +843,17 @@ impl PeerSync {
                         *cursor = (*cursor).max(*resume);
                     }
                 }
-                (route, TargetOutcome::Refused) => {
-                    if let Route::Part { part_key } = route {
-                        self.drained.remove(part_key);
-                        self.touched.insert(part_key.clone());
-                    }
-                    refused = true;
+                // Law 15 (via `PartLifecycle` law 11): the peer refused a part's route, which may
+                // be a part dropped and made again, so the part decides again from the summary
+                // instead of reading on from the session's own cursor.
+                (Route::Part { part_key }, TargetOutcome::Refused) => {
+                    self.drained.remove(part_key);
+                    self.touched.insert(part_key.clone());
+                    let mut cmds = vec![];
+                    self.lifecycle.refused(part_key, &mut cmds);
+                    self.lifecycle_commands(cmds);
                 }
+                (Route::Object { .. }, TargetOutcome::Refused) => refused = true,
                 // an answer to a round the target has moved on from (replay law 11)
                 (_, TargetOutcome::Advance { .. }) => {}
             }

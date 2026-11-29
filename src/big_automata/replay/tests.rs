@@ -181,10 +181,7 @@ impl Sim {
     /// an object live in such a part.
     fn readable(&self, route: &Route) -> bool {
         match route {
-            Route::Part { part_key } => self
-                .oracle
-                .grants()
-                .contains_key(&(part_key.clone(), principal(0))),
+            Route::Part { part_key } => self.oracle.may_read(&principal(0), part_key),
             Route::Object { obj_key } => self
                 .oracle
                 .readable_obj_state(&principal(0), obj_key)

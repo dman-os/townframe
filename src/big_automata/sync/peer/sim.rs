@@ -76,6 +76,7 @@ use super::*;
 
 use crate::fingerprint::FingerprintSeed;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::laws;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
@@ -191,6 +192,7 @@ struct Restart {
     part: PartKey,
     held: PeerCursor,
     peer_generation: Generation,
+    peer_incarnation: Incarnation,
     peer_latest: Rev,
 }
 
@@ -324,12 +326,16 @@ impl Sim {
                     part,
                     held,
                     peer_generation,
+                    peer_incarnation,
                     peer_latest,
                 } => {
                     assert!(
-                        held.generation != peer_generation || peer_latest < held.rev,
+                        held.generation != peer_generation
+                            || held.incarnation != peer_incarnation
+                            || peer_latest < held.rev,
                         "{part} restarted though {held:?} is a position in the peer's log \
-                         (generation {peer_generation}, latest {peer_latest})"
+                         (generation {peer_generation}, incarnation {peer_incarnation}, latest \
+                         {peer_latest})"
                     );
                     assert_eq!(
                         peer_generation,
@@ -341,6 +347,7 @@ impl Sim {
                         part,
                         held,
                         peer_generation,
+                        peer_incarnation,
                         peer_latest,
                     });
                 }

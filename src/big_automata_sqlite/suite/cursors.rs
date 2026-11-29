@@ -3,6 +3,7 @@
 use big_automata::driver::PeerCursors;
 use big_automata::driver::table_laws::peer_cursor_table_laws;
 use big_automata::part_store::Generation;
+use big_automata::part_store::Incarnation;
 use big_automata::sync::PeerCursor;
 use futures::executor::block_on;
 
@@ -19,7 +20,8 @@ fn the_table_obeys_the_peer_cursor_table_laws() -> Res<()> {
 }
 
 /// Cursors are on disk: a reopened file reads what was written, generation included, and the
-/// last write still wins after the reopen, a lower rev and another generation alike.
+/// last write still wins after the reopen, a lower rev and another generation alike. (The table
+/// laws cover another incarnation.)
 #[test]
 fn cursors_survive_reopening() -> Res<()> {
     block_on(async {
@@ -30,7 +32,12 @@ fn cursors_survive_reopening() -> Res<()> {
             let rng = big_automata::kit::Rng::os();
             (Generation::mint(&rng), Generation::mint(&rng))
         };
-        let at = |generation, rev| PeerCursor { generation, rev };
+        let life = Incarnation::mint(&big_automata::kit::Rng::os());
+        let at = |generation, rev| PeerCursor {
+            generation,
+            incarnation: life,
+            rev,
+        };
         let cursors = SqlitePeerCursors::new(RUNTIME.database(&path, MIGRATIONS, MIGRATION_TABLE));
         cursors
             .write(&peer, "main", &[(part.clone(), at(old, 7))])
@@ -73,6 +80,7 @@ fn cursors_share_a_database_with_the_part_store() -> Res<()> {
         let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {
             generation: Generation::mint(&big_automata::kit::Rng::os()),
+            incarnation: Incarnation::mint(&big_automata::kit::Rng::os()),
             rev: 5,
         };
         cursors

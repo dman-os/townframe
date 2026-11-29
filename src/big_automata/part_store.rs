@@ -71,6 +71,42 @@
 //!    answer on ([`PartSummary::generation`]); a client compares it with the one its cursor was
 //!    stored under (`PartLifecycle` law 10).
 //!
+//! # Incarnation laws
+//!
+//! A part has an [`Incarnation`], the identity of one life of the part: minted when the part
+//! comes into existence, ended when it is dropped ([`PartStoreWrite::drop_part`]). The store's
+//! [`Generation`] says which log a rev is a position in; the incarnation says which life of the
+//! part the rows of that log belong to. Revs are store-wide, so a part that was dropped and
+//! declared again has new rows at revs above every cursor a client holds, and nothing in a
+//! cursor alone tells that the removals it never saw (a drop leaves no tombstone) happened.
+//!
+//! 1. **A part has an incarnation from the moment it exists**, minted then: by
+//!    [`ensure_parts`](PartStoreWrite::ensure_parts), by a first membership (live or pending) or
+//!    by a grant of the stock policy. No two lives of a part share one, and it is never
+//!    [`Incarnation::default`].
+//! 2. **It is stable for the life.** Writes, rollbacks, reads, mints of the store's generation
+//!    and restarts of the store do not change it, and nor does removing every member: a part
+//!    with no members is still the same part.
+//! 3. **A drop ends it and a recreation mints a new one.** Between the end of a drop and the
+//!    next `ensure_parts`, the part has no summary at all (it is unknown to the stock policy).
+//! 4. **Every part summary carries it** ([`PartSummary::incarnation`]). A client compares it
+//!    with the one its cursor was stored under, and a different one restarts the part
+//!    (`PartLifecycle` law 10).
+//! 5. **A client keeps what it has while the part is unknown.** A dropped part answers
+//!    `UnknownPart` (to a route, `Refused` on the wire; to a summary, nothing), which says
+//!    nothing of whether the part will return, or as which life. The client therefore keeps the
+//!    cursor and the incarnation it stored, forgets nothing it holds, and decides again
+//!    (`PartLifecycle` law 11, with the backoff of an unanswered part); the decision that finally
+//!    gets a summary compares incarnations, and a part made again restarts from 0 there. Nothing
+//!    is forgotten on `UnknownPart` because a refusal does not tell a dropped part from one that
+//!    is not served yet or not granted (a revocation answers alike), and a part that returns as
+//!    it was must resume, not replay. The one case this does not close is a drop and a recreation
+//!    that no refusal falls between (a part made again in the next transaction of the drop, or
+//!    served again before any poll over it was told): the embedder keeps the part unserved, and
+//!    tells the polls over it (`policy_changed`), from the drop on until its clients can have
+//!    been refused. The group-part declarations do: a part is unserved from its undeclaration to
+//!    the moment its redeclaration is `Ready`, and both edges tell the polls.
+//!
 //! Three traits, one per audience: [`PartStoreWrite`] for the embedder that owns the data,
 //! [`PartStoreRead`] for the sync client, [`PartStoreServe`] for the responder (which assembles
 //! pages, sessions and budgets on top; none of that is here).
@@ -299,6 +335,30 @@ impl std::fmt::Display for Generation {
     }
 }
 
+/// The identity of one life of a part: minted when the part comes into existence and ended by
+/// [`PartStoreWrite::drop_part`]. A cursor is a position in the log of one [`Generation`], and
+/// the rows of a part in that log belong to one incarnation of it; a client holding a cursor of
+/// another incarnation has consumed rows of a part that no longer exists, and never saw the
+/// removals the drop made (a drop leaves no tombstones).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Incarnation(pub Uuid);
+
+impl Incarnation {
+    /// A fresh incarnation drawn from `rng`, as a version 4 UUID.
+    pub fn mint(rng: &crate::kit::Rng) -> Self {
+        Self(uuid::Builder::from_random_bytes(rng.bytes()).into_uuid())
+    }
+}
+
+impl std::fmt::Display for Incarnation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
 /// A part as a principal sees it from a cursor: what a peer decides its sync strategy on. It is
 /// also the wire answer of the summary call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +367,10 @@ pub struct PartSummary {
     /// counts are positions in. A client compares it with the generation of the cursor it
     /// holds.
     pub generation: Generation,
+    /// The life of the part that the rows and counts below belong to. A client compares it with
+    /// the incarnation of the cursor it holds: another life means the part was dropped and
+    /// declared again, and the cursor is a position among rows that are gone.
+    pub incarnation: Incarnation,
     /// The rev of the part's latest member row. The cursor strat resumes from it, and a bucket
     /// walk hands over to the cursor strat at it: the walk reads state no older than this
     /// summary, so replaying from here may repeat rows but never skips one. A change of policy

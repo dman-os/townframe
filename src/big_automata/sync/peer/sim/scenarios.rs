@@ -850,6 +850,7 @@ impl Sim {
             sim.local.persisted[&part(0)],
             PeerCursor {
                 generation: sim.remote.generation(),
+                incarnation: sim.remote.incarnation(&part(0)),
                 rev: 2
             }
         );
@@ -893,6 +894,7 @@ fn a_peer_that_lost_its_data_is_synced_again_from_zero() {
             part: part(0),
             held: old,
             peer_generation: sim.remote.generation(),
+            peer_incarnation: sim.remote.incarnation(&part(0)),
             peer_latest: 2,
         }]
     );
@@ -954,6 +956,7 @@ fn a_restore_without_a_mint_restarts_when_the_head_is_below_the_cursor() {
             part: part(0),
             held: old,
             peer_generation: old.generation,
+            peer_incarnation: old.incarnation,
             peer_latest: 1,
         }]
     );
@@ -1012,6 +1015,7 @@ fn a_crash_right_after_an_unminted_restores_restart_does_not_resume_from_the_sta
         sim.local.persisted[&part(0)],
         PeerCursor {
             generation: old.generation,
+            incarnation: old.incarnation,
             rev: 0
         },
         "the stale cursor is replaced at the decision"

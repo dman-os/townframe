@@ -262,8 +262,10 @@ impl<B: Backend> Harness<B> {
         Ok(())
     }
 
-    /// Compare the store's whole observable state over the universe with the oracle.
-    pub async fn check(&self) -> Res<()> {
+    /// Compare the store's whole observable state over the universe with the oracle, after
+    /// teaching the oracle the incarnations the store answers with.
+    pub async fn check(&mut self) -> Res<()> {
+        self.oracle.learn_incarnations(&self.store).await?;
         let store = &self.store;
         let oracle = &self.oracle;
         let objs = &self.objs;
@@ -1243,6 +1245,10 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
         .await?;
     harness.commit(vec![grant(&[(0, 2)])]).await?;
     let generation = harness.oracle.generation();
+    let incarnation = harness
+        .oracle
+        .incarnation(&part(0))
+        .expect("the harness saw the part's incarnation");
     let summaries = |principal_index| {
         let store = harness.store.clone();
         async move {
@@ -1255,6 +1261,7 @@ pub async fn dirty_count_counts_log_rows<B: Backend>(backend: &B) -> Res<()> {
     let summary = |member_changes| {
         Some(crate::part_store::PartSummary {
             generation,
+            incarnation,
             latest_cursor: 2,
             member_count: 1,
             deepest_bucket_level: BuckId::MAX_LEVEL,

@@ -28,9 +28,9 @@
 //! 1. **Incremental routes.** The embedder changes routes only by `update(added_parts,
 //!    removed_parts, added_objects, removed_objects)`; nothing diffs sets. Adding a wanted
 //!    route or removing an unwanted one is a no-op. A part is added with the cursor persisted
-//!    for it and the peer generation that cursor is a position in (the driver reads both;
-//!    `None` for a part never seen). A decision that finds another generation restarts the
-//!    part from 0 (`PartLifecycle` law 10) and reports it as `PeerCommand::Restarted`.
+//!    for it and the peer generation and incarnation that cursor is a position in (the
+//!    driver reads all; `None` for a part never seen). A decision that finds another generation
+//!    or incarnation restarts the part from 0 (`PartLifecycle` law 10) and reports it as `PeerCommand::Restarted`.
 //! 2. **One call-id space.** Every outward call (summary, session update, round, bucket list,
 //!    bucket leaf, record, fetch) gets a fresh id from one counter, and its outcome comes back
 //!    under that id. An outcome for an id not in flight (stale, duplicated, or from before a
@@ -103,6 +103,13 @@
 //!     every step and assert the incremental facts agree.
 //! 14. **Disconnect clears everything.** The machine is per connection: dropping it cancels
 //!     every call in flight (ObjectJobs' `clear`), and nothing but persisted cursors survives.
+//! 15. **A refused part route decides again.** A round that answers `Refused` for a part's
+//!     route retires the part in the same step (law 8) and hands it back to the lifecycle
+//!     (`PartLifecycle` law 11), which asks the peer for its summary again: the part resumes
+//!     at its persisted cursor if the peer still names the generation and incarnation that
+//!     cursor was stored under, and restarts from 0 (law 10) if the part was dropped and made
+//!     again meanwhile. An object route's refusal is blocked and retried on the ladder, as it
+//!     has no summary to decide on.
 //!
 //! # Testing
 //!
@@ -115,14 +122,18 @@
 //! Lane latency and throughput as in [`crate::replay::lanes`].
 
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::rev::Rev;
 
 /// How far a client has consumed a peer's part, and in which of the peer's [generations](Generation)
-/// that position is. A rev means nothing under another generation, so the two are
+/// and which [incarnation](Incarnation) of the part that position is. A rev means nothing under
+/// another generation (a different log) or another incarnation (the part was dropped and declared
+/// again, so the rows below the rev are not the ones that were consumed), so the three are
 /// persisted and compared together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerCursor {
     pub generation: Generation,
+    pub incarnation: Incarnation,
     pub rev: Rev,
 }
 

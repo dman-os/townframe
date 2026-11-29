@@ -6,6 +6,7 @@ pub const MIGRATION_TABLE: &str = "_big_automata_sqlite_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
+    Migration { version: 2, name: "002_part_incarnation.sql", sql: include_str!("migrations/002_part_incarnation.sql") },
 ];
 
 pub const ACCESS_LEVEL_SQL: &str = include_str!("queries/access_level.sql");
@@ -191,16 +192,28 @@ pub async fn okv_unregister_consumer(db: &impl crate::sqlite_rs_alias::Executor,
     db.execute(OKV_UNREGISTER_CONSUMER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(consumer)]).await
 }
 
-pub const PART_LATEST_CURSOR_SQL: &str = include_str!("queries/part_latest_cursor.sql");
-pub async fn part_latest_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
-    let set = db.query(PART_LATEST_CURSOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
-    set.optional()
-}
-
 pub const PART_MEMBER_CHANGES_SQL: &str = include_str!("queries/part_member_changes.sql");
 pub async fn part_member_changes(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, since: i64) -> SqlResult<i64> {
     let set = db.query(PART_MEMBER_CHANGES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(since)]).await?;
     set.one()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartRowRow {
+    pub latest_cursor: i64,
+    pub incarnation: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for PartRowRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(PartRowRow { latest_cursor: row.get::<i64>("latest_cursor")?, incarnation: row.get::<Vec<u8>>("incarnation")? })
+    }
+}
+
+pub const PART_ROW_SQL: &str = include_str!("queries/part_row.sql");
+pub async fn part_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<PartRowRow>> {
+    let set = db.query(PART_ROW_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.optional()
 }
 
 pub const PARTLESS_OBJECTS_SQL: &str = include_str!("queries/partless_objects.sql");

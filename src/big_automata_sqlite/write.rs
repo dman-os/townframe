@@ -6,6 +6,8 @@
 //! the log rows it stamped; the transaction collects them, and the store's long-poll hub is told
 //! them after the commit.
 
+use big_automata::kit::Rng;
+use big_automata::part_store::Incarnation;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PayloadDigest;
@@ -111,19 +113,32 @@ impl Flush {
         )
         .await?;
         crate::buckets::apply(x, rev, self.transitions).await?;
-        // A part's cursor is the rev of its latest member row.
+        // A part's cursor is the rev of its latest member row. Every stamped row's part exists:
+        // a membership ensured it, and its incarnation is not minted here.
+        let touched = touched_parts.len();
         let parts = touched_parts
             .into_iter()
             .map(|part| (part.blob(), sql::rev_to_sql(rev)))
-            .collect();
-        sql::execute_values(
-            x,
-            "INSERT INTO big_automata_parts (part_key, latest_cursor) ",
-            parts,
-            2,
-            " ON CONFLICT (part_key) DO UPDATE SET latest_cursor = excluded.latest_cursor",
-        )
-        .await?;
+            .collect::<Vec<_>>();
+        let mut moved = 0;
+        for chunk in sql::chunk_rows(parts, 2, 0) {
+            let mut update = Sql::new("WITH touched (part_key, latest_cursor) AS (");
+            sql::push_values(&mut update, chunk);
+            update.push(
+                ") UPDATE big_automata_parts
+                     SET latest_cursor = (
+                         SELECT touched.latest_cursor
+                           FROM touched
+                          WHERE touched.part_key = big_automata_parts.part_key
+                     )
+                   WHERE part_key IN (SELECT part_key FROM touched)",
+            );
+            moved += update.execute(x).await?.rows_affected;
+        }
+        assert_eq!(
+            moved, touched as u64,
+            "a stamped member row names a part the store holds"
+        );
         let counts = self
             .counts
             .into_iter()
@@ -282,13 +297,24 @@ async fn load_pending_pairs(
     Ok(found)
 }
 
-pub async fn ensure_parts(x: &impl Executor, parts: &[PartKey]) -> Res<()> {
-    let rows = parts.iter().map(|part| (part.blob(), 0_i64)).collect();
+/// Make the parts exist: each new one gets an incarnation minted from `rng`, and a part the
+/// store holds keeps the one it has (the minted one is dropped with the ignored row).
+pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Res<()> {
+    let rows = parts
+        .iter()
+        .map(|part| {
+            (
+                part.blob(),
+                0_i64,
+                sql::incarnation_to_sql(Incarnation::mint(rng)),
+            )
+        })
+        .collect();
     sql::execute_values(
         x,
-        "INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor) ",
+        "INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, incarnation) ",
         rows,
-        2,
+        3,
         "",
     )
     .await
@@ -383,12 +409,14 @@ pub async fn set_payloads(
 
 pub async fn add_members(
     x: &impl Executor,
+    rng: &Rng,
     rev: Rev,
     members: &[(ObjKey, PartKey)],
 ) -> Res<Vec<LogKey>> {
     // Adding creates the part, live or pending.
     ensure_parts(
         x,
+        rng,
         &members
             .iter()
             .map(|(_, part)| part.clone())

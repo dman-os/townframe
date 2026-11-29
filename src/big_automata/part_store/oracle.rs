@@ -12,6 +12,7 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::LeafEntry;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -56,6 +57,12 @@ pub struct PartOracle {
     generation: Generation,
     rev: Rev,
     parts: BTreeSet<PartKey>,
+    /// The incarnation of each part the oracle has seen the store answer for, learned by
+    /// [`Self::observe_incarnation`]: like the generation, the oracle cannot predict a random id,
+    /// only follow it.
+    incarnations: BTreeMap<PartKey, Incarnation>,
+    /// Every incarnation a drop ended: a part recreated never takes one of them back.
+    ended: BTreeSet<Incarnation>,
     payloads: BTreeMap<ObjKey, ObjPayload>,
     /// Memberships asked for and not removed, live or pending.
     intended: BTreeSet<(ObjKey, PartKey)>,
@@ -83,6 +90,73 @@ impl PartOracle {
 
     pub fn latest_rev(&self) -> Rev {
         self.rev
+    }
+
+    /// Whether the oracle holds the part: a membership or a grant made it, and no drop has
+    /// ended it since.
+    pub fn knows_part(&self, part: &PartKey) -> bool {
+        self.parts.contains(part)
+    }
+
+    /// Whether the policy grants `principal` the part now: a summary is answered only then.
+    pub fn may_read(&self, principal: &PeerKey, part: &PartKey) -> bool {
+        self.permits(principal, part)
+    }
+
+    /// The store answered that `part` is on `incarnation`: it must be the one it was on, or a
+    /// new one that no earlier life of any part had (incarnation laws 1 to 3).
+    pub fn observe_incarnation(&mut self, part: &PartKey, incarnation: Incarnation) {
+        assert_ne!(
+            incarnation,
+            Incarnation::default(),
+            "{part} has no incarnation"
+        );
+        match self.incarnations.get(part) {
+            Some(known) => assert_eq!(
+                *known, incarnation,
+                "{part} changed its incarnation within one life"
+            ),
+            None => {
+                assert!(
+                    !self.ended.contains(&incarnation),
+                    "{part} took an incarnation a drop ended"
+                );
+                assert!(
+                    !self.incarnations.values().any(|held| *held == incarnation),
+                    "{part} shares its incarnation with another part"
+                );
+                self.incarnations.insert(part.clone(), incarnation);
+            }
+        }
+    }
+
+    /// Teach the oracle the incarnation of every part it holds that some principal may read (the
+    /// store reveals it only in a summary), which checks incarnation laws 1 to 3 as it goes: one
+    /// life keeps its incarnation, and a new life never repeats an ended one. A mirror calls it
+    /// after each commit it mirrors, before it compares summaries.
+    pub async fn learn_incarnations<S: crate::part_store::PartStoreServe>(
+        &mut self,
+        store: &S,
+    ) -> Res<()> {
+        for part in self.parts.clone() {
+            let Some((_, principal)) = self.access.keys().find(|(held, _)| *held == part) else {
+                continue;
+            };
+            let principal = principal.clone();
+            let [summary] = store
+                .part_summaries(&principal, &[(part.clone(), 0)])
+                .await?
+                .try_into()
+                .expect("one summary per part asked");
+            let summary = summary.expect("the oracle grants the part, so the store answers for it");
+            self.observe_incarnation(&part, summary.incarnation);
+        }
+        Ok(())
+    }
+
+    /// The part's incarnation, if the store has been seen answering for it in this life.
+    pub fn incarnation(&self, part: &PartKey) -> Option<Incarnation> {
+        self.incarnations.get(part).copied()
     }
 
     /// The live rows the asked-for state implies, with the membership values the log holds
@@ -473,8 +547,9 @@ impl PartOracle {
         part: &PartKey,
         since: Rev,
     ) -> Option<PartSummary> {
-        self.permits(principal, part).then(|| PartSummary {
+        self.may_read(principal, part).then(|| PartSummary {
             generation: self.generation,
+            incarnation: self.incarnation(part).unwrap_or_default(),
             latest_cursor: self
                 .member_rows(part)
                 .map(|(_, rev, _)| rev)
