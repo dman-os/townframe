@@ -13,7 +13,6 @@ use super::world::DOC;
 use super::world::World;
 use super::world::driven;
 use super::world::found;
-use super::world::partitions;
 use super::world::peer;
 use super::world::quick;
 use super::world::started;
@@ -29,7 +28,6 @@ use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Ref;
-use big_automata::part_store::PartStoreRead;
 use keyhive_core::content::heads::ContentHeads;
 use sqlite_rs::SqliteDb;
 
@@ -81,20 +79,6 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
         let held = members(&world, id).await;
         assert_eq!(held.get(&world.identifier()), Some(&Power::Admin));
         assert_eq!(held.get(&third.id().into()), Some(&Power::Read));
-        // its readers' parts follow, in the same transaction
-        let state = world
-            .parts
-            .obj_states(&[(partitions().object)(id)])
-            .await
-            .unwrap()
-            .remove(0)
-            .expect("the founding wrote the document's part membership");
-        assert!(
-            state
-                .parts
-                .contains(&(partitions().part)(third.id().into()))
-        );
-
         // a retry (a crashed caller asking again) finds the document and changes nothing
         let before = epoch(&world, id).await;
         let again = handle

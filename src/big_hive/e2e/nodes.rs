@@ -396,6 +396,9 @@ pub(super) async fn introduce(a: &Node, b: &Node) {
     // declared it: the higher layer declares the same parts on both nodes.
     a.declare(&[b.local_peer_id()]).await;
     b.declare(&[a.local_peer_id()]).await;
+    // a declared part is served once the worker has derived it (it is `Ready`)
+    a.group_parts_ready().await;
+    b.group_parts_ready().await;
 }
 
 /// `a` dials `b` over an in-process channel pair: the handshake is the real one, each side

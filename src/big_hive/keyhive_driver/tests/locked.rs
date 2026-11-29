@@ -1,7 +1,6 @@
 //! The locked path: membership and ingest commit in one transaction or not at all, and a failure
 //! that is the store's ends the driver.
 
-use big_automata::part_store::PartStoreRead;
 use future_form::Sendable;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::contract::Keyline;
@@ -14,7 +13,6 @@ use super::world::Scene;
 use super::world::World;
 use super::world::driven;
 use super::world::introduction;
-use super::world::partitions;
 use super::world::peer;
 use super::world::quick;
 use crate::executor::suite::dump;
@@ -92,55 +90,6 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
     assert!(
         epoch_after > epoch_before,
         "the CGKA operation of the add was written in the same transaction"
-    );
-    // The group-part membership of the document's tree object followed, in that transaction.
-    let object = (partitions().object)(doc);
-    let state = world
-        .parts
-        .obj_states(&[object])
-        .await
-        .unwrap()
-        .remove(0)
-        .expect("the object has part membership");
-    assert!(
-        state
-            .parts
-            .contains(&(partitions().part)(third.id().into()))
-    );
-    assert!(
-        state
-            .parts
-            .contains(&(partitions().part)(world.identifier()))
-    );
-}
-
-/// A grant that arrives before the hive knows the document (its tree is not here, so nothing has
-/// named it to the driver) still gives the grantee its group-part membership, so that the part
-/// store serves the document the moment its tree shows up. The membership is mirrored for every
-/// subject an operation concerns, named or not (`Hive::affected`); only the epoch notice needs the
-/// name.
-#[tokio::test]
-async fn a_grant_that_lands_before_the_document_is_named_still_writes_its_group_part_rows() {
-    let world = World::on(fresh_db().await).await;
-    let Scene { doc, events, .. } = world.founded().await;
-    let object = (partitions().object)(doc);
-    driven(&world, quick(), async |handle, _| {
-        // the founder's events make us an admin of a document nobody has named to the driver
-        handle.ingest(SOURCE, &events).await.unwrap();
-    })
-    .await;
-    let state = world
-        .parts
-        .obj_states(&[object])
-        .await
-        .unwrap()
-        .remove(0)
-        .expect("the grant wrote the document object's part membership, though it was never named");
-    assert!(
-        state
-            .parts
-            .contains(&(partitions().part)(world.identifier())),
-        "we are a reader of the document, so the object is in our part"
     );
 }
 
