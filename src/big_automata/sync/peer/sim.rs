@@ -76,7 +76,6 @@ use super::*;
 
 use crate::fingerprint::FingerprintSeed;
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::part_store::laws;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
@@ -192,7 +191,6 @@ struct Restart {
     part: PartKey,
     held: PeerCursor,
     peer_generation: Generation,
-    peer_incarnation: Incarnation,
     peer_latest: Rev,
 }
 
@@ -326,20 +324,18 @@ impl Sim {
                     part,
                     held,
                     peer_generation,
-                    peer_incarnation,
                     peer_latest,
                 } => {
                     assert!(
-                        held.generation != peer_generation
-                            || held.incarnation != peer_incarnation
-                            || peer_latest < held.rev,
-                        "{part} restarted though {held:?} is a position in the peer's log \
-                         (generation {peer_generation}, incarnation {peer_incarnation}, latest \
-                         {peer_latest})"
+                        held.generation != peer_generation || peer_latest < held.rev,
+                        "{part} restarted though {held:?} is a position in the peer's part \
+                         (generation {peer_generation}, latest {peer_latest})"
                     );
-                    assert_eq!(
-                        peer_generation,
-                        self.remote.generation(),
+                    // the peer may have revoked the part since it summarized it
+                    assert!(
+                        self.remote
+                            .current_generation(&part)
+                            .is_none_or(|current| current == peer_generation),
                         "{part} restarted on a generation that is not the peer's"
                     );
                     self.rewound.insert(part.clone());
@@ -347,7 +343,6 @@ impl Sim {
                         part,
                         held,
                         peer_generation,
-                        peer_incarnation,
                         peer_latest,
                     });
                 }

@@ -7,7 +7,6 @@ use big_automata::kit::Rng;
 use big_automata::long_poll::LongPollHub;
 use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
-use big_automata::part_store::Generation;
 use big_automata::part_store::Judge;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LogEntry;
@@ -55,7 +54,7 @@ pub struct SqlitePartStore<D: SqliteDb, P = SqliteAccessRows> {
     /// The long-poll hub, told after each stamping commit is visible, with what the commit
     /// stamped, and after a change of policy.
     polls: LongPollHub<LogInterest>,
-    /// Where [`mint_generation`](PartStoreWrite::mint_generation) draws.
+    /// Where the generations of new parts, and of every part at a re-mint, are drawn.
     rng: Rng,
     /// Asked inside every serving read's snapshot.
     policy: P,
@@ -81,7 +80,7 @@ pub struct SqlitePartTx<D: SqliteDb> {
     pub(crate) tx: D::Write,
     /// The rev every row this transaction stamps gets: the log's rev at `begin`, plus one.
     rev: Rev,
-    /// Where the incarnations of the parts this transaction makes come from.
+    /// Where the generations of the parts this transaction makes come from.
     rng: Rng,
     /// The log rows this transaction has stamped, which the hub is told of at commit. A
     /// transaction can stamp one key twice (an add then a remove): the log keeps one row.
@@ -98,7 +97,7 @@ impl<D: SqliteDb, P: Clone> SqlitePartStore<D, P> {
     /// Attach to `db`, applying its migrations if it has not run them. `db` must have been
     /// registered with [`MIGRATIONS`](crate::MIGRATIONS) under
     /// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE). The long-poll hub reads `clock`, the
-    /// embedder's injected time, and a minted generation draws on its injected `rng`. Serving
+    /// embedder's injected time, and a generation draws on its injected `rng`. Serving
     /// reads ask `policy`.
     pub async fn open(db: D, clock: Clock, rng: Rng, policy: P) -> Res<Self> {
         let reader = db.begin_read().await?;
@@ -216,7 +215,7 @@ impl<D: SqliteDb> SqlitePartTx<D> {
         self.told.push(change);
     }
 
-    /// Where the incarnations of the parts this transaction makes are drawn.
+    /// Where the generations of the parts this transaction makes are drawn.
     pub(crate) fn rng(&self) -> &Rng {
         &self.rng
     }
@@ -294,14 +293,13 @@ impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreWrite for SqlitePartStore<D, 
     }
 
     /// Its own write transaction, taken and committed here: the store's one writer, so it waits
-    /// for an open [`SqlitePartTx`] and must not be called while holding one. It sets the meta
+    /// for an open [`SqlitePartTx`] and must not be called while holding one. It sets every part
     /// row's generation and nothing else, so no rev is consumed and the watch stays put.
-    async fn mint_generation(&self) -> Res<Generation> {
-        let minted = Generation::mint(&self.rng);
+    async fn remint_generations(&self) -> Res<()> {
         let tx = self.db.begin_write().await?;
-        queries::set_meta_generation(&tx, sql::generation_to_sql(minted)).await?;
+        write::remint_generations(&tx, &self.rng).await?;
         D::commit(tx).await?;
-        Ok(minted)
+        Ok(())
     }
 }
 
@@ -383,10 +381,6 @@ where
 
     fn long_poll(&self) -> LongPollHub<LogInterest> {
         self.polls.clone()
-    }
-
-    async fn generation(&self) -> Res<Generation> {
-        Ok(snapshot!(self, reader => read::generation(&reader).await?))
     }
 
     async fn read_authorized(

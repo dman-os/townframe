@@ -155,14 +155,14 @@ impl Fixture {
     /// Admit and apply an update of `principal(0)`'s on `session()`, as a server would.
     fn update(
         &mut self,
-        generation: u64,
+        seq: u64,
         additions: &[(TargetId, Route)],
     ) -> Result<SessionUpdated, SessionError> {
         let update = UpdateSession {
             session_id: session(),
-            generation,
+            seq,
             additions: additions.to_vec(),
-            incarnations: vec![],
+            generations: vec![],
             removals: default(),
         };
         let admits = block_on(self.responder.admission(&principal(0), &update)).unwrap();
@@ -173,7 +173,7 @@ impl Fixture {
         assert_eq!(
             self.update(0, targets),
             Ok(SessionUpdated {
-                generation: 0,
+                seq: 0,
                 refused: default(),
             })
         );
@@ -215,12 +215,12 @@ impl Fixture {
     }
 }
 
-/// Law 15: a part target added under an incarnation is answered `Reincarnated` once the part is
+/// Law 15: a part target added under a generation is answered `GenerationChanged` once the part is
 /// dropped and made again, with no refusal between: it carries no row, whatever its cursor and
 /// however much the new life holds, and the round does not hold for rows. A target that stated
 /// none, and one whose life is the current one, are answered as ever.
 #[test]
-fn a_target_under_a_dropped_part_s_old_incarnation_is_answered_reincarnated() {
+fn a_target_under_a_dropped_part_s_old_generation_is_answered_generation_changed() {
     let mut fixture = Fixture::new();
     let first = fixture.commit(vec![
         grant(&[(1, 0), (2, 0)]),
@@ -235,14 +235,14 @@ fn a_target_under_a_dropped_part_s_old_incarnation_is_answered_reincarnated() {
         ))
         .unwrap()[0]
             .expect("readable")
-            .incarnation
+            .generation
     };
     let old = life(&fixture, 1);
     let update = UpdateSession {
         session_id: session(),
-        generation: 0,
+        seq: 0,
         additions: vec![(1, part_route(1)), (2, part_route(2))],
-        incarnations: vec![(1, old), (2, life(&fixture, 2))],
+        generations: vec![(1, old), (2, life(&fixture, 2))],
         removals: default(),
     };
     let admits = block_on(fixture.responder.admission(&principal(0), &update)).unwrap();
@@ -270,7 +270,7 @@ fn a_target_under_a_dropped_part_s_old_incarnation_is_answered_reincarnated() {
     );
     assert_eq!(
         page.verdicts,
-        [(1, Verdict::Reincarnated), (2, events(second, true))],
+        [(1, Verdict::GenerationChanged), (2, events(second, true))],
         "told at once, though the round held"
     );
 }
@@ -414,7 +414,7 @@ fn dropping_a_held_round_leaves_nothing_behind() {
     let held_before = fixture
         .server
         .session(&principal(0), &session())
-        .map(|session| (session.generation, session.targets.clone()));
+        .map(|session| (session.seq, session.targets.clone()));
     {
         let mut held = pin!(fixture.page_future(&[(1, head)], 5_000));
         assert!(block_on(async { futures::poll!(held.as_mut()) }).is_pending());
@@ -427,7 +427,7 @@ fn dropping_a_held_round_leaves_nothing_behind() {
         fixture
             .server
             .session(&principal(0), &session())
-            .map(|session| (session.generation, session.targets.clone())),
+            .map(|session| (session.seq, session.targets.clone())),
         held_before
     );
 
@@ -526,7 +526,7 @@ fn admission_follows_the_store() {
     assert_eq!(
         fixture.update(0, &additions),
         Ok(SessionUpdated {
-            generation: 0,
+            seq: 0,
             refused: vec![2, 3, 5, 6],
         })
     );
@@ -535,7 +535,7 @@ fn admission_follows_the_store() {
     assert_eq!(
         fixture.update(1, &[(7, part_route(2)), (8, obj_route(2))]),
         Ok(SessionUpdated {
-            generation: 1,
+            seq: 1,
             refused: default(),
         })
     );

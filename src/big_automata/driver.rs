@@ -167,14 +167,14 @@ pub trait SyncBackend {
     fn fetch(&self, job: ObjJob) -> impl Future<Output = Res<()>>;
 }
 
-/// The cursor each (peer, backend, part) has been consumed to, with the peer's generation it
-/// is a position in. A small table the driver owns, not the part store: its keys carry the
+/// The cursor each (peer, backend, part) has been consumed to, with the generation of the peer's
+/// part it is a position in. A small table the driver owns, not the part store: its keys carry the
 /// backend.
 ///
 /// An implementation applies the entries of a write in order and **the last write wins**: it
 /// does not compare revs. The driver issues a part's writes in order (law 5) and the machine
-/// only lowers a cursor by restarting the part (`PartLifecycle` law 10), when the peer's
-/// generation changed or a restore went unminted and its log ends below the cursor: that
+/// only lowers a cursor by restarting the part (`PartLifecycle` law 10), when the part's
+/// generation changed or a restore went unreminted and its log ends below the cursor: that
 /// part's next write is a lower rev, maybe in the stored generation, and must replace the
 /// stored one. It may coalesce entries of one write for the same part. A failure is not
 /// retried: it crashes the driver. [`table_laws`] states this as checks any implementation

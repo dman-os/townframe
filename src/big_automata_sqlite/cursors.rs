@@ -37,7 +37,6 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
                 "SELECT part_key
                       , cursor
                       , generation
-                      , incarnation
                    FROM big_automata_peer_cursors
                   WHERE peer = ",
             );
@@ -47,17 +46,15 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
                 .bind(backend);
             query.push(" AND part_key IN ");
             query.bind_list(chunk.iter().map(|part| part.blob()));
-            for (part, cursor, generation, incarnation) in
-                query
-                    .query(&reader)
-                    .await?
-                    .all::<(Vec<u8>, i64, Vec<u8>, Vec<u8>)>()?
+            for (part, cursor, generation) in query
+                .query(&reader)
+                .await?
+                .all::<(Vec<u8>, i64, Vec<u8>)>()?
             {
                 found.insert(
                     PartKey::from_blob(&part),
                     PeerCursor {
                         generation: sql::generation_from_sql(&generation),
-                        incarnation: sql::incarnation_from_sql(&incarnation),
                         rev: sql::rev_from_sql(cursor),
                     },
                 );
@@ -67,7 +64,7 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
         Ok(parts.iter().map(|part| found.get(part).copied()).collect())
     }
 
-    /// Last write wins: the upsert replaces the row whatever its rev, generation or incarnation. A statement
+    /// Last write wins: the upsert replaces the row whatever its rev or generation. A statement
     /// applies its `VALUES` rows in order, and a long batch is several statements in order in
     /// one transaction, so the last entry for a part is the one stored and the write is atomic.
     async fn write(
@@ -89,7 +86,6 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
                     part.blob(),
                     sql::rev_to_sql(cursor.rev),
                     sql::generation_to_sql(cursor.generation),
-                    sql::incarnation_to_sql(cursor.incarnation),
                 )
             })
             .collect();
@@ -101,14 +97,12 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
                  , part_key
                  , cursor
                  , generation
-                 , incarnation
              ) ",
             rows,
-            6,
+            5,
             " ON CONFLICT (peer, backend, part_key) DO UPDATE SET
                   cursor = excluded.cursor
-                , generation = excluded.generation
-                , incarnation = excluded.incarnation",
+                , generation = excluded.generation",
         )
         .await?;
         D::commit(tx).await?;

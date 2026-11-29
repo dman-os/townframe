@@ -71,7 +71,7 @@ pub(super) fn ops_over(any_obj: Objs) -> impl Strategy<Value = Vec<PartOp>> {
     let op = prop_oneof![
         4 => writes_over(any_obj.clone()).prop_map(PartOp::Commit),
         1 => writes_over(any_obj.clone()).prop_map(PartOp::Rollback),
-        1 => Just(PartOp::MintGeneration),
+        1 => Just(PartOp::RemintGenerations),
         2 => (selector_over(any_obj.clone()), any::<u8>(), any::<u8>(), any_limits()).prop_map(
             |(selector, after, until, limits)| PartOp::Read { selector, after, until, limits }
         ),

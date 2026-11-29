@@ -13,12 +13,12 @@
 //!   any time (TTL, restart); the client then opens a new one.
 //! * **Target**: a [`wire::Route`] (a part, or a single object) held in a session under a
 //!   client-chosen [`wire::TargetId`]. Ids are never reused within a session.
-//! * **Generation**: the number an update carries. Updates are deltas, so the generation is
+//! * **UpdateSeq**: the number an update carries. Updates are deltas, so the seq is
 //!   what makes them idempotent and ordered.
 //! * **Round**: one page request over some of the session's targets, each with the cursor the
 //!   client resumes it from.
 //! * **Verdict**: the per-target answer of a round, [`wire::Verdict::Events`],
-//!   [`wire::Verdict::Refused`] or [`wire::Verdict::Reincarnated`] (law 15).
+//!   [`wire::Verdict::Refused`] or [`wire::Verdict::GenerationChanged`] (law 15).
 //!
 //! # Verbs
 //!
@@ -30,12 +30,12 @@
 //!
 //! **Sessions and updates**
 //!
-//! 1. *Opening.* An update for a session the server does not hold applies only at generation
+//! 1. *Opening.* An update for a session the server does not hold applies only at seq
 //!    0, and opens the session with the update's additions as its whole target set. Any other
-//!    generation is answered with [`wire::SessionError::UnknownSession`].
-//! 2. *Idempotence.* The server applies an update only if its generation is greater than the
-//!    one it holds. Otherwise it applies nothing and answers with the generation it holds and
-//!    the refusals that generation produced, so a client retrying an update whose answer was
+//!    seq is answered with [`wire::SessionError::UnknownSession`].
+//! 2. *Idempotence.* The server applies an update only if its seq is greater than the
+//!    one it holds. Otherwise it applies nothing and answers with the seq it holds and
+//!    the refusals that seq produced, so a client retrying an update whose answer was
 //!    lost reads the same outcome it would have read the first time.
 //! 3. *Delta order.* Removals apply before additions, so one update can drop a target and
 //!    re-add the same route under a fresh id. Removing an id the session does not hold is a
@@ -47,11 +47,11 @@
 //!    re-adds it later under a fresh id; only the client ever drops a route.
 //! 5. *Forgetting.* [`wire::CloseSession`], a TTL sweep and a server restart all have the same
 //!    effect: the session is gone, and the next update or round naming it is answered with
-//!    `UnknownSession`. The client recovers by opening a new session (fresh id, generation 0)
+//!    `UnknownSession`. The client recovers by opening a new session (fresh id, seq 0)
 //!    with its whole wanted set. Nothing about a forgotten session can corrupt the new one,
 //!    because the ids differ.
 //!
-//!    *Revival.* A delayed copy of a session's opening update (generation 0) that arrives after
+//!    *Revival.* A delayed copy of a session's opening update (seq 0) that arrives after
 //!    the server forgot the session opens it again under the same id, and nothing tells the
 //!    client. The revived session holds the opening's targets, not the client's current set:
 //!    - a target the client added since is missing: the next round naming it is answered
@@ -111,17 +111,17 @@
 //!     round's deadline, and a round with no hint does not linger. Lingering is timing only,
 //!     like the hold: it changes when a round answers, never what it may carry.
 //!
-//! **Incarnations**
+//! **Generations**
 //!
-//! 15. *A part target states its incarnation.* A part addition names, in
-//!     [`wire::UpdateSession::incarnations`], the [`Incarnation`](crate::part_store::Incarnation)
+//! 15. *A part target states its generation.* A part addition names, in
+//!     [`wire::UpdateSession::generations`], the [`Generation`](crate::part_store::Generation)
 //!     of the part its cursor is a position in (the client's decision read it from the peer's
 //!     summary); the server keeps it with the target. At each round, in the same snapshot as the
-//!     rows ([`AuthorizedPage::incarnations`](crate::part_store::AuthorizedPage)), a permitted part
-//!     target whose stated incarnation is not the part's current one is answered
-//!     [`wire::Verdict::Reincarnated`]: it carries no row whatever its cursor, because the
+//!     rows ([`AuthorizedPage::generations`](crate::part_store::AuthorizedPage)), a permitted part
+//!     target whose stated generation is not the part's current one is answered
+//!     [`wire::Verdict::GenerationChanged`]: it carries no row whatever its cursor, because the
 //!     part was dropped and made again and the rows above the cursor are of another life, and the
-//!     round does not hold for rows while any target is reincarnated. The client takes the answer
+//!     round does not hold for rows while any target is answered so. The client takes the answer
 //!     as the end of the cursor and decides the part again (`PeerSync` law 15), which restarts it
 //!     from 0. A part target that stated none, and every object target, are never answered
 //!     this way, and a target that is not permitted is `Refused` as before. This is what lets a

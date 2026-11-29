@@ -167,7 +167,7 @@ impl Sim {
     fn held(&self, session_id: SessionId) -> Option<Held> {
         let session = self.server.session(&principal(0), &session_id)?;
         Some((
-            session.generation,
+            session.seq,
             session
                 .targets
                 .iter()
@@ -329,7 +329,7 @@ impl Sim {
             .update(&principal(0), &request, self.now, admits);
         let after = self.held(request.session_id);
         if let Some(before) = &before
-            && request.generation <= before.0
+            && request.seq <= before.0
         {
             assert_eq!(
                 after.as_ref(),

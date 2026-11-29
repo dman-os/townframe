@@ -275,17 +275,17 @@ async fn a_peer_refused_on_an_undeclared_part_reads_the_backlog_once_it_is_decla
     assert_eq!(served.payloads.len(), 1);
 }
 
-/// A declared part exists in the part store from the declaration, with an incarnation, and one
+/// A declared part exists in the part store from the declaration, with a generation, and one
 /// declared again while it is still retiring is dropped by the declaration: the member the old
 /// life held is gone with no tombstone for a reader to be told of, and the part is a new
-/// incarnation (the drop by the worker, once the retirement runs, is what `group_parts` tests).
+/// generation (the drop by the worker, once the retirement runs, is what `group_parts` tests).
 #[tokio::test]
-async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_incarnation() {
+async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_generation() {
     let rig = Rig::open().await;
     let (principal, peer) = (id(60), id(61));
     let part = group_part(principal);
     rig.delegate(principal, peer, Power::Relay).await;
-    let incarnation = |rig: &Rig| {
+    let generation = |rig: &Rig| {
         let parts = rig.parts.clone();
         let (part, peer) = (part.clone(), PeerKey::new(&peer.to_bytes()));
         async move {
@@ -295,30 +295,26 @@ async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_incarnation(
                 .unwrap()
                 .try_into()
                 .unwrap();
-            summary.expect("the part is served").incarnation
+            summary.expect("the part is served").generation
         }
     };
 
     rig.declare(principal).await;
-    let first = incarnation(&rig).await;
+    let first = generation(&rig).await;
     assert_ne!(
         first,
-        big_automata::part_store::Incarnation::default(),
+        big_automata::part_store::Generation::default(),
         "declaring makes the part exist, with no member yet"
     );
     rig.publish(&part).await;
-    assert_eq!(
-        incarnation(&rig).await,
-        first,
-        "a member does not change it"
-    );
+    assert_eq!(generation(&rig).await, first, "a member does not change it");
     assert_eq!(rig.read(&part, peer, 0).await.rows.entries.len(), 1);
 
     write(&rig.parts, &[principal], None).await;
     assert_eq!(rig.verdict(&part, peer).await, Verdict::UnknownPart);
     // declared again before the worker dropped anything
     rig.declare(principal).await;
-    assert_ne!(incarnation(&rig).await, first, "a new life");
+    assert_ne!(generation(&rig).await, first, "a new life");
     let served = rig.read(&part, peer, 0).await;
     assert_eq!(served.parts, [ReadVerdict::Permitted]);
     assert!(

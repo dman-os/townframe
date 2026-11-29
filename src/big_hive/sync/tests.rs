@@ -593,8 +593,8 @@ impl Hive {
             .map(|cursor| cursor.rev)
     }
 
-    /// The whole cursor stored for `source`'s group part: the generation and incarnation it is a
-    /// position in, with the rev.
+    /// The whole cursor stored for `source`'s group part: the generation it is a position in,
+    /// with the rev.
     async fn stored(&self, source: &Self) -> Option<PeerCursor> {
         SqlitePeerCursors::new(self.db.clone())
             .read(&source.key, "hive", &[group()])
@@ -649,12 +649,12 @@ async fn two_hives(dir: &tempfile::TempDir) -> (Hive, Hive) {
 
 /// A part that A undeclares and declares again is a new life, which B, that was synced with the old
 /// one, restarts: B's route is refused while the part is undeclared, B decides again, finds
-/// another incarnation under the cursor it stored, starts the part from 0 and stores the cursor of
+/// another generation under the cursor it stored, starts the part from 0 and stores the cursor of
 /// the new life, under which it pulls what the new life holds. The document the new life no
 /// longer holds is no business of the pull: B's membership is B's own, and a removal of it
 /// is its own source's to make.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_new_incarnation() {
+async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_new_generation() {
     let dir = tempfile::tempdir().unwrap();
     let (a, mut b) = two_hives(&dir).await;
     b.member_added(1).await;
@@ -673,7 +673,7 @@ async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_n
     })
     .await;
     let old = b.stored(&a).await.expect("synced with the old life");
-    assert_eq!(old.incarnation, a.summary(&b.key).await.incarnation);
+    assert_eq!(old.generation, a.summary(&b.key).await.generation);
 
     // A undeclares: B's route is refused, and B asks again, with nobody to answer
     crate::declared::write(&a.parts, &[group_id()], None).await;
@@ -693,7 +693,7 @@ async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_n
     b.member_added(3).await;
     let new = a.summary(&b.key).await;
     assert_ne!(
-        new.incarnation, old.incarnation,
+        new.generation, old.generation,
         "a part declared again is a new life"
     );
     b.until(async || b.heads(3).await == a.heads(3).await).await;
@@ -701,7 +701,6 @@ async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_n
         b.stored(&a).await
             == Some(PeerCursor {
                 generation: new.generation,
-                incarnation: new.incarnation,
                 rev: new.latest_cursor,
             })
     })

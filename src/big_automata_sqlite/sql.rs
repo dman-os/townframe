@@ -3,7 +3,6 @@
 
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::Generation;
-use big_automata::part_store::Incarnation;
 use big_automata::rev::Rev;
 use sqlite_rs::BindTuple;
 use sqlite_rs::Executor;
@@ -82,22 +81,13 @@ pub fn rev_from_sql(rev: i64) -> Rev {
 }
 
 /// A generation is stored as the 16 bytes of its UUID: fixed width and compact, with no case or
-/// hyphenation to normalize, and what `randomblob(16)` in the migration produces.
+/// hyphenation to normalize, and what `randomblob(16)` in a migration produces.
 pub fn generation_to_sql(generation: Generation) -> Vec<u8> {
     generation.0.as_bytes().to_vec()
 }
 
 pub fn generation_from_sql(generation: &[u8]) -> Generation {
     Generation(Uuid::from_slice(generation).expect("a stored generation is 16 bytes"))
-}
-
-/// An incarnation is stored as the 16 bytes of its UUID, like a generation.
-pub fn incarnation_to_sql(incarnation: Incarnation) -> Vec<u8> {
-    incarnation.0.as_bytes().to_vec()
-}
-
-pub fn incarnation_from_sql(incarnation: &[u8]) -> Incarnation {
-    Incarnation(Uuid::from_slice(incarnation).expect("a stored incarnation is 16 bytes"))
 }
 
 pub fn level_to_sql(level: AccessLevel) -> i64 {

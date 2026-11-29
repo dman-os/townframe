@@ -28,9 +28,9 @@
 //! 1. **Incremental routes.** The embedder changes routes only by `update(added_parts,
 //!    removed_parts, added_objects, removed_objects)`; nothing diffs sets. Adding a wanted
 //!    route or removing an unwanted one is a no-op. A part is added with the cursor persisted
-//!    for it and the peer generation and incarnation that cursor is a position in (the
-//!    driver reads all; `None` for a part never seen). A decision that finds another generation
-//!    or incarnation restarts the part from 0 (`PartLifecycle` law 10) and reports it as `PeerCommand::Restarted`.
+//!    for it and the generation of the peer's part that cursor is a position in (the driver
+//!    reads both; `None` for a part never seen). A decision that finds another generation
+//!    restarts the part from 0 (`PartLifecycle` law 10) and reports it as `PeerCommand::Restarted`.
 //! 2. **One call-id space.** Every outward call (summary, session update, round, bucket list,
 //!    bucket leaf, record, fetch) gets a fresh id from one counter, and its outcome comes back
 //!    under that id. An outcome for an id not in flight (stale, duplicated, or from before a
@@ -103,16 +103,16 @@
 //!     every step and assert the incremental facts agree.
 //! 14. **Disconnect clears everything.** The machine is per connection: dropping it cancels
 //!     every call in flight (ObjectJobs' `clear`), and nothing but persisted cursors survives.
-//! 15. **A reincarnated part route decides again.** A part route is added stating the
-//!     incarnation of the peer's part its cursor is under (`ReplayClient::want_in`), and a round
-//!     that answers `Reincarnated` for it (replay law 15: the part was dropped and made again, so
+//! 15. **A part route whose generation changed decides again.** A part route is added stating the
+//!     generation of the peer's part its cursor is under (`ReplayClient::want_in`), and a round
+//!     that answers `GenerationChanged` for it (replay law 15: the part was dropped and made again, so
 //!     the cursor is a position among rows that are gone) retires the part in the same step (law
 //!     8) and hands it back to the lifecycle (`PartLifecycle` law 11), which asks the peer for its
-//!     summary again, names the new incarnation, and restarts the part from 0 (law 10). A
+//!     summary again, names the new generation, and restarts the part from 0 (law 10). A
 //!     refusal (`Refused`) is not this: a part that is not served, or is unknown, keeps its route
-//!     blocked on the ladder as before, and the incarnation it is re-added under is the one it
-//!     had, so a part that returns made again is answered `Reincarnated` then. An object route
-//!     states no incarnation; a `Reincarnated` answer for one is taken as a refusal.
+//!     blocked on the ladder as before, and the generation it is re-added under is the one it
+//!     had, so a part that returns made again is answered `GenerationChanged` then. An object route
+//!     states no generation; a `GenerationChanged` answer for one is taken as a refusal.
 //!
 //! # Testing
 //!
@@ -125,18 +125,15 @@
 //! Lane latency and throughput as in [`crate::replay::lanes`].
 
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::rev::Rev;
 
-/// How far a client has consumed a peer's part, and in which of the peer's [generations](Generation)
-/// and which [incarnation](Incarnation) of the part that position is. A rev means nothing under
-/// another generation (a different log) or another incarnation (the part was dropped and declared
-/// again, so the rows below the rev are not the ones that were consumed), so the three are
-/// persisted and compared together.
+/// How far a client has consumed a peer's part, and in which [generation](Generation) of the part
+/// that position is. A rev means nothing under another generation (the part was dropped and
+/// declared again, or its store was lost or restored, so the rows below the rev are not the ones
+/// that were consumed), so the two are persisted and compared together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerCursor {
     pub generation: Generation,
-    pub incarnation: Incarnation,
     pub rev: Rev,
 }
 

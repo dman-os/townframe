@@ -47,12 +47,9 @@ pub(super) struct Rig {
 impl Rig {
     pub fn new() -> Self {
         let store = CountingStore::default();
-        let generation = futures::FutureExt::now_or_never(store.inner.generation())
-            .expect("the memory store answers at once")
-            .unwrap();
         Self {
             store,
-            oracle: PartOracle::with_generation(generation),
+            oracle: PartOracle::default(),
         }
     }
 
@@ -68,7 +65,7 @@ impl Rig {
         let rev = tx.commit();
         assert_eq!(self.oracle.commit(writes), rev);
         self.oracle
-            .learn_incarnations(&self.store.inner)
+            .learn_generations(&self.store.inner)
             .await
             .unwrap();
         rev
@@ -117,9 +114,6 @@ impl PartStoreServe for CountingStore {
     }
     fn long_poll(&self) -> crate::long_poll::LongPollHub<crate::part_store::LogInterest> {
         self.count(self.inner.long_poll())
-    }
-    fn generation(&self) -> impl Future<Output = Res<crate::part_store::Generation>> + Send {
-        self.count(self.inner.generation())
     }
     fn read_authorized(
         &self,

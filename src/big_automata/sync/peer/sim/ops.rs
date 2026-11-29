@@ -63,15 +63,15 @@ pub(super) enum Op {
     Poison(u8),
     /// The peer's summaries claim every part is far behind, so the machine walks.
     Bias(bool),
-    /// The peer loses its data and comes back with a new, empty store (a new generation). The
+    /// The peer loses its data and comes back with a new, empty store (its parts get new generations). The
     /// peer restarted, so the client reconnects.
     DataLoss,
     /// An admin takes a backup of the peer's files.
     Snapshot,
     /// The peer's files are replaced by the backup's (a no-op without one), and the operator
-    /// mints a new generation. The peer restarted, so the client reconnects.
+    /// re-mints every part's generation. The peer restarted, so the client reconnects.
     RestoreMinted,
-    /// As `RestoreMinted`, but the operator forgot to mint: the files keep the generation they
+    /// As `RestoreMinted`, but the operator forgot to mint: the files keep the generations they
     /// had. Only issued while the log going back is observable by every cursor in that
     /// generation (the backup's head is below each of them), and drains before any later
     /// write: the part restarts when its decision sees a head below its cursor, and a client
@@ -320,11 +320,11 @@ impl Sim {
                 }
             }
             Op::RestoreUnminted => {
-                // Every cursor in the backup's generation must be above its head: that is the
-                // restore this protection can see.
+                // Every cursor in the backup's generation of its part must be above its head: that
+                // is the restore this protection can see.
                 let observable = self.remote.saved_head().is_some_and(|head| {
-                    self.local.persisted.values().all(|cursor| {
-                        Some(cursor.generation) != self.remote.saved_generation()
+                    self.local.persisted.iter().all(|(part, cursor)| {
+                        Some(cursor.generation) != self.remote.saved_generation(part)
                             || cursor.rev > head
                     })
                 });

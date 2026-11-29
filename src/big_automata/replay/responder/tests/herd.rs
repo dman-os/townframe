@@ -41,9 +41,6 @@ impl PartStoreServe for Counted {
     fn long_poll(&self) -> LongPollHub<LogInterest> {
         self.inner.long_poll()
     }
-    fn generation(&self) -> impl Future<Output = Res<crate::part_store::Generation>> + Send {
-        self.inner.generation()
-    }
     fn read_authorized(
         &self,
         principal: &PeerKey,
@@ -126,9 +123,9 @@ impl Held {
         };
         let update = UpdateSession {
             session_id: session(),
-            generation: 0,
+            seq: 0,
             additions: vec![(1, route)],
-            incarnations: vec![],
+            generations: vec![],
             removals: default(),
         };
         let admits = block_on(held.responder.admission(&principal(0), &update)).unwrap();

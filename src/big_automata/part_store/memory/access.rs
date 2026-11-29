@@ -13,7 +13,7 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Incarnation;
+use crate::part_store::Generation;
 use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
@@ -153,11 +153,10 @@ impl State {
             })
             .count() as u64;
         PartSummary {
-            generation: self.generation,
-            incarnation: self
+            generation: self
                 .parts
                 .get(part)
-                .map_or_else(Incarnation::default, |row| row.incarnation),
+                .map_or_else(Generation::default, |row| row.generation),
             latest_cursor: self.parts.get(part).map_or(0, |row| row.latest_cursor),
             member_count: self.member_count(part),
             deepest_bucket_level: BuckId::MAX_LEVEL,
@@ -180,19 +179,19 @@ impl State {
     ) -> Res<()> {
         let AuthorizedPage {
             parts,
-            incarnations,
+            generations,
             objects,
             rows,
             payloads,
         } = page;
         parts.clear();
-        incarnations.clear();
+        generations.clear();
         for part in routes.parts.keys() {
             let verdict = ReadVerdict::from(judge.verdict_now(part)?);
             parts.push(verdict);
-            incarnations.push(match (verdict, self.parts.get(part)) {
-                (ReadVerdict::Permitted, Some(row)) => row.incarnation,
-                _ => Incarnation::default(),
+            generations.push(match (verdict, self.parts.get(part)) {
+                (ReadVerdict::Permitted, Some(row)) => row.generation,
+                _ => Generation::default(),
             });
         }
         // An object route is permitted by the object's own grant, or by a live part, and the

@@ -6,7 +6,7 @@
 
 use crate::interlude::*;
 
-use crate::part_store::Incarnation;
+use crate::part_store::Generation;
 use crate::part_store::ObjPayload;
 use crate::rev::Rev;
 
@@ -17,8 +17,8 @@ pub type SessionId = Uuid;
 /// A target within one session, named by the client and never reused in that session.
 pub type TargetId = u32;
 
-/// The ordering of a session's updates. Generation 0 opens a session.
-pub type Generation = u64;
+/// The ordering of a session's updates. UpdateSeq 0 opens a session.
+pub type UpdateSeq = u64;
 
 /// What a target follows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -29,19 +29,19 @@ pub enum Route {
     Object { obj_key: ObjKey },
 }
 
-/// Open a session (generation 0, unknown id) or change its target set.
+/// Open a session (seq 0, unknown id) or change its target set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSession {
     pub session_id: SessionId,
-    pub generation: Generation,
+    pub seq: UpdateSeq,
     pub additions: Vec<(TargetId, Route)>,
-    /// For a part addition, the [incarnation](Incarnation) of the part its cursor is a position
+    /// For a part addition, the [generation](Generation) of the part its cursor is a position
     /// in: what the client's decision read from the peer's summary. The server keeps it with
-    /// the target and answers [`Verdict::Reincarnated`] to any round of the target that finds
+    /// the target and answers [`Verdict::GenerationChanged`] to any round of the target that finds
     /// the part on another one (replay law 15). A part addition with no entry here, and an
     /// object addition, are never judged that way. An id naming no addition of the update is
     /// ignored.
-    pub incarnations: Vec<(TargetId, Incarnation)>,
+    pub generations: Vec<(TargetId, Generation)>,
     /// Applied before `additions`. An id the session does not hold is a no-op.
     pub removals: Vec<TargetId>,
 }
@@ -49,11 +49,11 @@ pub struct UpdateSession {
 /// The answer to an [`UpdateSession`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUpdated {
-    /// The generation the server holds after the update. Equal to the request's generation
-    /// when it applied; the newer generation it already held when it did not.
-    pub generation: Generation,
-    /// The additions of `generation` that the server did not take. Every other addition of
-    /// that generation is held.
+    /// The seq the server holds after the update. Equal to the request's seq
+    /// when it applied; the newer seq it already held when it did not.
+    pub seq: UpdateSeq,
+    /// The additions of `seq` that the server did not take. Every other addition of
+    /// that seq is held.
     pub refused: Vec<TargetId>,
 }
 
@@ -109,11 +109,11 @@ pub enum Verdict {
     Events { resume: Rev, drained: bool },
     /// The client may not read the target now, or its route is unknown; the two answer alike.
     Refused,
-    /// The target is a part that is on another incarnation than the one the client added it
+    /// The target is a part that is on another generation than the one the client added it
     /// under: the part was dropped and made again, so the cursor of the round is a position
     /// among rows that are gone. The round carries no row of the target, whatever its cursor,
     /// and the client's cursor for it means nothing now (replay law 15).
-    Reincarnated,
+    GenerationChanged,
 }
 
 /// Drop a session.
