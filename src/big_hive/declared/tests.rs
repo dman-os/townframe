@@ -191,6 +191,12 @@ async fn verdicts_follow_the_declaration_and_the_effective_standing() {
         "a frontier part is local: nobody is granted it, whoever holds the principal's"
     );
     assert_eq!(
+        rig.verdict(&crate::executor::frontier_all_part(), peer)
+            .await,
+        Verdict::UnknownPart,
+        "nor the hive-wide frontier part"
+    );
+    assert_eq!(
         rig.verdict(&PartKey::new(b"not an identifier"), peer).await,
         Verdict::UnknownPart
     );

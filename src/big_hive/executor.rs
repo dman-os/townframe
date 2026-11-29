@@ -179,13 +179,25 @@ pub(crate) mod suite;
 /// has one namespace of parts, so the scope is made by key: a frontier object is a member of
 /// `frontier_part(g)` for each group part `g` its document's object is in, and **nobody is ever
 /// granted access to a frontier-scope part**, so no peer can be served one (a replay is of a
-/// part the peer has access to). Local consumers list frontiers by group part through
+/// part the peer has access to). Local consumers list frontiers by group part (or all of them,
+/// [`frontier_all_part`]) through
 /// [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store).
 pub fn frontier_part(group: &PartKey) -> PartKey {
     PartKey::new(&[FRONTIER_SCOPE, group.as_bytes()].concat())
 }
 
 const FRONTIER_SCOPE: &[u8] = b"frontier-scope/";
+
+/// The one local part every frontier the heads scope admits is a member of, whatever parts its
+/// document is in: how a consumer that wants all frontiers (blobs, the cabinet's index) follows
+/// them, and the only part that lists the frontier of a document in no group part (one that
+/// arrived by interest alone is a member of the object lane, which no frontier follows a tree
+/// into, and one no grant has put in a part is a member of nothing). Never granted, like
+/// [`frontier_part`]. The key cannot be a [`frontier_part`]: those are `frontier-scope/` and a
+/// group part's bytes, this one is not under that prefix.
+pub fn frontier_all_part() -> PartKey {
+    PartKey::new(b"frontier-all")
+}
 
 /// A document's frontier row: `heads` (the automerge heads of the materialized document) published
 /// as the payload of `obj`, which is made a member of the frontier-scope part
@@ -550,11 +562,14 @@ where
             let Some(held) = held else { continue };
             let parts = of.map(|state| state.parts).unwrap_or_default();
             let in_scope = self.heads.admits(&parts);
-            let desired: BTreeSet<PartKey> = parts
+            let mut desired: BTreeSet<PartKey> = parts
                 .iter()
                 .filter(|part| self.heads.admits_part(part))
                 .map(frontier_part)
                 .collect();
+            if in_scope {
+                desired.insert(frontier_all_part());
+            }
             add.extend(
                 desired
                     .difference(&held.parts)
@@ -916,6 +931,7 @@ where
                     .filter(|part| self.heads.admits_part(part))
                     .map(|part| (obj.clone(), frontier_part(part))),
             );
+            members.push((obj.clone(), frontier_all_part()));
             payloads.push((obj, payload));
         }
         if !payloads.is_empty() {

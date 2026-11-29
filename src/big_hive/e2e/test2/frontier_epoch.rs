@@ -171,11 +171,20 @@ async fn a_grant_with_unchanged_heads_gives_a_walker_a_frontier_of_the_new_epoch
         })
     })
     .await;
-    // (and stays there: nothing more is owed for the first grant)
-    let settled = follower.seen.len();
-    follower.follow(&owner).await;
-    assert_eq!(follower.seen.len(), settled);
-    let first = follower.seen.last().cloned().unwrap();
+    // (and stays there: nothing more is owed for the first grant. A member row of the frontier
+    // may be stamped again, which a walk reads as the same payload.)
+    // The grant's own epoch move may still be publishing its row: settle on the row that holds
+    // through a pause.
+    let mut first = follower.seen.last().cloned().unwrap();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        follower.follow(&owner).await;
+        let last = follower.seen.last().cloned().unwrap();
+        if last == first {
+            break;
+        }
+        first = last;
+    }
     let before = owner.doc_head_state(&doc).await.unwrap();
 
     // a second grant moves the key epoch again and writes nothing to the tree
