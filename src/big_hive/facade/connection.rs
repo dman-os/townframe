@@ -46,9 +46,6 @@ pub enum Ended {
     /// Subduction dropped the session (a handler failed, say) with the transport still up. The
     /// hive then closes the transport, so a session never lingers as a zombie link.
     SessionDropped,
-    /// A newer connection of the same peer took over: this one was ended, and its transport
-    /// closed, so the peer is reached over the newer one alone.
-    Replaced,
     /// [`ServingNode::close_connection`](super::ServingNode::close_connection) closed it.
     Closed,
     /// The node stopped.

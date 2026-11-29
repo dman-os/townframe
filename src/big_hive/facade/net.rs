@@ -1386,10 +1386,15 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// frame of it, then register it with the node and the keyhive handler, and tell the Hub the
     /// peer is connected and that its keyhive is wanted.
     ///
-    /// A peer that connects again before the old connection's end is reported **replaces** it: the
-    /// new connection is the peer's current one and each old one ends with [`Ended::Replaced`],
-    /// its transport closed (see [`Sessions::open`], [`Drivers::attach`],
-    /// [`Hub::peer_connected`](crate::hub::Hub::peer_connected)).
+    /// A peer that connects again before the old connection's end is reported **replaces** it as the
+    /// peer's current connection, and the old one **stands** until its own end: no connection is
+    /// ended by another's arrival (see [`Sessions::open`], [`Drivers::attach`],
+    /// [`Hub::peer_connected`](crate::hub::Hub::peer_connected)). Two nodes that dial each other at
+    /// once each see the two connections finish in an order of their own, so ending "the older" at
+    /// the arrival of a newer would have each side close the connection the other kept and leave the
+    /// pair with no session; coexisting connections cannot. The Hub keeps the newest that remains as
+    /// current when one ends, and an embedder that wants one transport per peer closes the extra
+    /// itself ([`ServingNode::close_connection`]).
     /// This is the case that used to panic ("a peer has one session at a time"). `end` is the
     /// connection's [`Link`] end, which the session names here.
     async fn established(
@@ -1402,8 +1407,6 @@ impl<D: SqliteDb> Lifecycle<D> {
         let peer = authenticated.peer_id();
         let session = authenticated.session();
         let ours = session.local();
-        // the peer's connections this one takes over from, ended below once it stands
-        let replaced = peers.sessions.all_of(peer.as_bytes());
         let id = peers.sessions.open(
             &peers.keyhive,
             &KeyhivePeerId::from_bytes(*peer.as_bytes()),
@@ -1433,11 +1436,6 @@ impl<D: SqliteDb> Lifecycle<D> {
             .await;
         peers.standing_subjects(&self.hub).await;
         self.hub.keyhive_changed(peer, peers.us);
-        // the peer is reached over the new connection from here, so the old ones end (the Hub
-        // takes the peer down only at its last)
-        for old in replaced {
-            self.hang_up(old, Ended::Replaced).await;
-        }
         Ok(Connection {
             peer: Identifier::from_bytes(*peer.as_bytes())
                 .expect("a handshake verified the peer's key"),
