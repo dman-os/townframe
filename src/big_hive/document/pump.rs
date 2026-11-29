@@ -13,6 +13,7 @@ impl<O> Document<O> {
         self.read_clock(now);
         self.pump();
         self.start_cover();
+        self.start_audit();
         self.tick_idle(now);
         out.append(&mut self.pending);
         #[cfg(test)]
@@ -40,6 +41,8 @@ impl<O> Document<O> {
             && self.awaiting_actor.is_none()
             && self.covering.is_none()
             && !self.cover_due()
+            && self.auditing.is_none()
+            && !self.audit_pending()
             && self.pending.is_empty()
             && !matches!(self.frontier, Frontier::Publishing { .. })
             && !matches!(self.phase, Phase::Hydrating { .. })
@@ -345,6 +348,22 @@ impl<O> Document<O> {
             && matches!(live.remote, Remote::UpToDate)
             && matches!(self.writes, Writes::Idle)
             && self.covered != Some(live.applied_rev)
+    }
+
+    /// Whether a keyhive move is still to be audited: asked once per move, of a live document
+    /// (a document that is not live applied nothing, and what it hydrates next is judged afresh).
+    fn audit_pending(&self) -> bool {
+        self.audit_due && matches!(self.phase, Phase::Live(_))
+    }
+
+    fn start_audit(&mut self) {
+        if self.auditing.is_some() || !self.audit_pending() {
+            return;
+        }
+        self.audit_due = false;
+        let call = self.fresh_call();
+        self.auditing = Some(call);
+        self.pending.push(Command::Audit { call });
     }
 
     fn start_cover(&mut self) {

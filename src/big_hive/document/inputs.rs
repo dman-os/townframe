@@ -172,6 +172,8 @@ impl<O> Document<O> {
             self.cancel_reading();
             return;
         }
+        // a revocation may have arrived with the move: ask whether what is applied still stands
+        self.audit_due = true;
         self.retry = Retry::default();
         // A read in flight began under the keys from before this move, and may answer
         // `blocked` for content whose key has just arrived. Nothing would wake the document
@@ -210,13 +212,27 @@ impl<O> Document<O> {
         self.publishes = publishes;
     }
 
-    /// The driver's audit after a keyhive move found that a change the live document applied is
-    /// no longer admissible (a revocation arrived whose watermark does not reach it). The
-    /// document is rebuilt from storage, which leaves the change out. A document that is not
-    /// live holds nothing applied: whatever it hydrates next is judged afresh.
-    pub fn retracted(&mut self) {
-        if let Phase::Live(live) = &mut self.phase {
-            live.rebuild = true;
+    /// A [`Command::Audit`] ended. `Done(true)`: a change the live document applied is no longer
+    /// admissible (a revocation arrived whose watermark does not reach it), so the document is
+    /// rebuilt from storage, which leaves the change out. A document that is not live holds
+    /// nothing applied: whatever it hydrates next is judged afresh. `Done(false)` changes
+    /// nothing; a cancelled audit never reached the backend and is asked again.
+    pub fn audited(&mut self, call: CallId, outcome: Outcome<bool>) {
+        if self.auditing != Some(call) {
+            return;
+        }
+        self.auditing = None;
+        match outcome {
+            Outcome::Done(false) => {}
+            Outcome::Done(true) => {
+                if let Phase::Live(live) = &mut self.phase {
+                    live.rebuild = true;
+                }
+            }
+            Outcome::Cancelled => self.audit_due = true,
+            Outcome::Failed => unreachable!("an audit reads and judges, it does not fail"),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
+            Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
 

@@ -139,6 +139,10 @@ enum Ask {
     /// The checkpoint question: the simulated world has no keyhive, so no checkpoint is ever
     /// due, and the answer is only that the question ended.
     Cover,
+    /// The audit question: the simulated world has no keyline, so a failure the script draws
+    /// stands for "a revocation ruled a change out" and answers `true` (the machine rebuilds),
+    /// and a success answers `false`.
+    Audit,
 }
 
 struct Flight {
@@ -274,6 +278,7 @@ impl Ask {
             Ask::Publish { .. } => "publish",
             Ask::Actor => "actor",
             Ask::Cover => "cover",
+            Ask::Audit => "audit",
         }
     }
 }
@@ -453,6 +458,7 @@ impl Sim {
                 self.check_cover(doc);
                 self.fly(doc, call, Ask::Cover);
             }
+            Command::Audit { call } => self.fly(doc, call, Ask::Audit),
             Command::Cancel { call } => {
                 let flight = self
                     .flights
@@ -900,6 +906,8 @@ impl Sim {
             // (the machine never cancels a checkpoint question)
             Ask::Cover if refused => machine.doc.covered(call, refusal(cancelled)),
             Ask::Cover => machine.doc.covered(call, Outcome::Done(())),
+            Ask::Audit if cancelled => machine.doc.audited(call, Outcome::Cancelled),
+            Ask::Audit => machine.doc.audited(call, Outcome::Done(fail)),
             Ask::Actor => {
                 // a fresh actor, which no earlier machine of the document used
                 self.next_actor += 1;
