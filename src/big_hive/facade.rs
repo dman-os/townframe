@@ -581,6 +581,24 @@ impl From<LockedError> for CreateError {
     }
 }
 
+/// What the hive knows an identifier as ([`BigHive::known_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// An individual whose card some individual of the hive received.
+    Agent,
+    Group,
+    Document,
+}
+
+/// Whose membership [`BigHive::members_of`] lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The audiences the resource's own live delegations name.
+    Direct,
+    /// Everyone with a live route to the resource, through groups.
+    Flattened,
+}
+
 /// What [`BigHive::get_doc`] found.
 ///
 /// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
@@ -1212,6 +1230,64 @@ impl<D: SqliteDb> BigHive<D> {
                     .filter(|(who, _)| registered.contains(who))
                     .collect()
             })
+            .collect()
+    }
+
+    /// What the hive knows `id` as, if anything: a document it holds, an agent whose card some
+    /// individual received (every individual knows a received card, because the prekeys it
+    /// carries are public, so no one is named), or a group. The old `keyhive_agent_for_peer` and
+    /// `get_group_by_id` answered the same question per kind; cabinet used them to refuse a
+    /// forged or unknown principal.
+    ///
+    /// A document the hive was granted over but holds no content of yet is, to the Keyline, a
+    /// subject like a group, and reads as [`Known::Group`] until its first content is registered.
+    /// A hive with no individual knows no agent.
+    pub async fn known_as(&self, id: Identifier) -> Option<Known> {
+        if self.directory.holds(DocumentId::from(id)) {
+            return Some(Known::Document);
+        }
+        let asker = self.individuals().into_iter().next();
+        if let Some(asker) = asker {
+            let crate::keyhive_boundary::Served::IsKnownIndividual(known) = self
+                .keyhive
+                .serve(
+                    asker,
+                    crate::keyhive_boundary::ServeRequest::IsKnownIndividual(id.to_bytes()),
+                )
+                .await
+                .expect("keyhive serves")
+            else {
+                panic!("IsKnownIndividual answers IsKnownIndividual");
+            };
+            if known {
+                return Some(Known::Agent);
+            }
+        }
+        self.keyline
+            .is_subject(id)
+            .await
+            .expect("Keyline answers whether it holds a subject")
+            .then_some(Known::Group)
+    }
+
+    /// The members of each of `resources` and the power each holds, in the order given, from one
+    /// snapshot of the Keyline. [`Reach::Flattened`] lists everyone with a live route to the
+    /// resource, through groups (the read `individuals_with_access` makes); [`Reach::Direct`]
+    /// lists only the audiences the resource's own live delegations name, at the power each
+    /// conveys, so a group is listed and the members of it are not.
+    pub async fn members_of(
+        &self,
+        resources: &[Identifier],
+        reach: Reach,
+    ) -> Vec<Vec<(Identifier, Power)>> {
+        let members = match reach {
+            Reach::Flattened => self.keyline.members_of(resources).await,
+            Reach::Direct => self.keyline.direct_members_of(resources).await,
+        }
+        .expect("Keyline answers its members");
+        members
+            .into_iter()
+            .map(|members| members.into_iter().collect())
             .collect()
     }
 

@@ -194,6 +194,24 @@ pub async fn delegation_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, dig
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DelegationsOfRow {
+    pub digest: Vec<u8>,
+    pub audience: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for DelegationsOfRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(DelegationsOfRow { digest: row.get::<Vec<u8>>("digest")?, audience: row.get::<Vec<u8>>("audience")? })
+    }
+}
+
+pub const DELEGATIONS_OF_SQL: &str = include_str!("queries/delegations_of.sql");
+pub async fn delegations_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, subject: Vec<u8>) -> SqlResult<Vec<DelegationsOfRow>> {
+    let set = db.query(DELEGATIONS_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(subject)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DelegationsToRow {
     pub digest: Vec<u8>,
     pub issuer: Vec<u8>,
@@ -292,6 +310,12 @@ pub async fn is_disputed(db: &impl crate::sqlite_rs_alias::QueryExecutor, subjec
 pub const IS_EXCLUDED_SQL: &str = include_str!("queries/is_excluded.sql");
 pub async fn is_excluded(db: &impl crate::sqlite_rs_alias::QueryExecutor, ctx: i64, node: Vec<u8>) -> SqlResult<bool> {
     let set = db.query(IS_EXCLUDED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(ctx), crate::sqlite_rs_alias::IntoValue::into_value(node)]).await?;
+    set.one()
+}
+
+pub const IS_SUBJECT_SQL: &str = include_str!("queries/is_subject.sql");
+pub async fn is_subject(db: &impl crate::sqlite_rs_alias::QueryExecutor, subject: Vec<u8>) -> SqlResult<bool> {
+    let set = db.query(IS_SUBJECT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(subject)]).await?;
     set.one()
 }
 

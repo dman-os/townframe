@@ -285,6 +285,46 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(members)
     }
 
+    /// Whether the set holds a delegation about `subject`, live or not: it is a subject, as
+    /// [`Keyline::subjects`] lists it, without listing every subject to ask.
+    pub async fn is_subject(&self, subject: Identifier) -> Result<bool, Error> {
+        let snapshot = self.snapshot().await?;
+        let found = queries::is_subject(&snapshot.tx, subject.to_bytes().to_vec()).await?;
+        snapshot.finish().await?;
+        Ok(found)
+    }
+
+    /// The audiences of the live delegations about each of `subjects`, with the power each
+    /// delegation conveys (the highest, where an audience holds several), in the order given, in
+    /// one snapshot. Unlike [`members_of`](Self::members_of) this does not follow groups: a
+    /// member that reaches a subject only through a group it belongs to is not listed, and a
+    /// group delegated to is listed as itself. A delegation the Keyline does not find live (its
+    /// issuer lost standing, or a revocation covers it) conveys nothing and is left out.
+    pub async fn direct_members_of(
+        &self,
+        subjects: &[Identifier],
+    ) -> Result<Vec<BTreeMap<Identifier, Power>>, Error> {
+        let snapshot = self.snapshot().await?;
+        let mut direct = Vec::with_capacity(subjects.len());
+        for subject in subjects {
+            let mut of = BTreeMap::<Identifier, Power>::new();
+            for row in queries::delegations_of(&snapshot.tx, subject.to_bytes().to_vec()).await? {
+                let digest = rows::digest_from_sql(&row.digest);
+                let Reply::Power(Some(power)) =
+                    read::ask(&snapshot.tx, &Question::ConveyedPower(digest)).await?
+                else {
+                    continue;
+                };
+                of.entry(rows::identifier_from_sql(&row.audience))
+                    .and_modify(|held| *held = (*held).max(power))
+                    .or_insert(power);
+            }
+            direct.push(of);
+        }
+        snapshot.finish().await?;
+        Ok(direct)
+    }
+
     /// Every subject `audience` has positive standing over, through any chain of delegations
     /// (groups of groups included), without a revocation lowering it: the reverse of the
     /// `members` question, from the reach index. It is a superset of whom `audience` can read

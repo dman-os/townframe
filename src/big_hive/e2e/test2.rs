@@ -11,6 +11,7 @@ mod cgka;
 mod conn_lifecycle;
 mod convergence;
 mod encryption;
+mod facade_lookups;
 mod founding;
 mod fragmentation;
 mod keyhive_rpc;
