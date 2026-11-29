@@ -72,6 +72,11 @@
 //!     waiter was woken for. (Commits are visible to reads before they are told, so every rev
 //!     the machine knows is readable.)
 //!
+//! 15. **A poke wakes at once.** [`poked`](LongPoll::poked) is a change that is no commit (a
+//!     policy's): every waiter watching one of its interests is `Ready` at once, whatever its
+//!     linger, at the machine's head, which law 11 does not promise is past its `after_rev`.
+//!     Waiters that watch none of them are not touched, and a waiter ends once.
+//!
 //! The driver adds:
 //!
 //! 12. **Parked on return.** [`LongPollHub::park`] has indexed the waiter when it returns, so a

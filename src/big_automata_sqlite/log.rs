@@ -1,7 +1,7 @@
 //! Reading the log: a page of rows in `(rev, key)` order.
 //!
-//! A read is a set of *arms*, each an index range query (the whole member log, the whole access
-//! log, a part's rows, an object's rows). Every arm is bounded by the page's size, so a page
+//! A read is a set of *arms*, each an index range query (the whole member log, a part's rows,
+//! an object's rows). Every arm is bounded by the page's size, so a page
 //! costs the page and not the backlog behind it, and the arms' rows are merged in Rust.
 //!
 //! A page never splits a revision, and each arm is asked for `max_entries + 1` rows:
@@ -26,6 +26,7 @@ use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::Rev;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::Sql;
 
 use crate::interlude::*;
 use crate::keys::BlobKey;
@@ -35,7 +36,6 @@ use crate::sqlite::queries;
 /// One index range of the log, carrying the rows whose rev is past `lo`.
 pub enum Arm<'a> {
     AllMembers,
-    AllAccess,
     /// A part route: the part's member rows.
     Part {
         part: &'a PartKey,
@@ -46,19 +46,21 @@ pub enum Arm<'a> {
         obj: &'a ObjKey,
         lo: Rev,
     },
-    /// An object route of a principal: the object's member rows in the parts it may read.
-    ReadableObject {
+    /// An object route of a principal: the object's member rows in `parts`, the ones of its
+    /// parts the policy granted it (a statement's worth of them: a route over more is several
+    /// arms).
+    ObjectIn {
         obj: &'a ObjKey,
         lo: Rev,
-        principal: &'a PeerKey,
+        parts: Vec<PartKey>,
     },
 }
 
 impl Arm<'_> {
     fn lo(&self) -> Rev {
         match self {
-            Arm::AllMembers | Arm::AllAccess => 0,
-            Arm::Part { lo, .. } | Arm::Object { lo, .. } | Arm::ReadableObject { lo, .. } => *lo,
+            Arm::AllMembers => 0,
+            Arm::Part { lo, .. } | Arm::Object { lo, .. } | Arm::ObjectIn { lo, .. } => *lo,
         }
     }
 }
@@ -99,20 +101,6 @@ async fn fetch(
                 value: member_value(row.live, row.added_at),
             })
             .collect(),
-        Arm::AllAccess => queries::all_access_rows(x, lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| LogEntryRow {
-                key: LogKey::Access {
-                    part: PartKey::from_blob(&row.part_key),
-                    principal: PeerKey::from_blob(&row.principal),
-                },
-                rev: sql::rev_from_sql(row.rev),
-                value: row
-                    .level
-                    .map(|level| LogEntry::Access(sql::level_from_sql(level))),
-            })
-            .collect(),
         Arm::Part { part, .. } => queries::route_part_rows(x, part.blob(), lo, hi, limit)
             .await?
             .into_iter()
@@ -130,11 +118,30 @@ async fn fetch(
             .into_iter()
             .map(|row| object_entry(obj, row.part_key, row.rev, row.live, row.added_at))
             .collect(),
-        Arm::ReadableObject { obj, principal, .. } => {
-            queries::route_readable_object_rows(x, principal.blob(), obj.blob(), lo, hi, limit)
+        Arm::ObjectIn { obj, parts, .. } => {
+            let mut query = Sql::new(
+                "SELECT part_key
+                      , rev
+                      , live
+                      , added_at
+                   FROM big_automata_members
+                  WHERE obj_key = ",
+            );
+            query.bind(obj.blob());
+            query.push(" AND rev > ");
+            query.bind(lo);
+            query.push(" AND rev <= ");
+            query.bind(hi);
+            query.push(" AND part_key IN ");
+            query.bind_list(parts.iter().map(|part| part.blob()));
+            query.push(" ORDER BY rev, part_key LIMIT ");
+            query.bind(limit);
+            query
+                .query(x)
                 .await?
+                .all::<(Vec<u8>, i64, i64, i64)>()?
                 .into_iter()
-                .map(|row| object_entry(obj, row.part_key, row.rev, row.live, row.added_at))
+                .map(|(part, rev, live, added_at)| object_entry(obj, part, rev, live, added_at))
                 .collect()
         }
     })
@@ -235,7 +242,7 @@ pub async fn read_selected(
     page: &mut Page<LogKey, LogEntry>,
 ) -> Res<()> {
     let arms = match selector {
-        LogSelector::All => vec![Arm::AllMembers, Arm::AllAccess],
+        LogSelector::All => vec![Arm::AllMembers],
         LogSelector::Routes(routes) => routes
             .parts
             .iter()

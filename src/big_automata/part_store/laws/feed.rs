@@ -29,7 +29,7 @@ impl Probes {
         let interests = (0..PARTS)
             .map(|index| LogInterest::Part(part(index)))
             .chain(objs.iter().cloned().map(LogInterest::Object))
-            .chain([LogInterest::Access])
+            .chain([LogInterest::Policy])
             .collect::<Vec<_>>();
         let deadline = hub.now() + Duration::from_secs(2 * 3600);
         let probes = interests

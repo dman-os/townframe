@@ -152,6 +152,16 @@ impl<K: Ord + Clone> LongPollHub<K> {
         });
     }
 
+    /// A change that is no commit (a policy's) concerns `interests`: wake every waiter watching
+    /// one of them, at once, to read again. Call it after the change is visible to reads.
+    pub fn poked(&self, interests: impl IntoIterator<Item = K>) {
+        let now = self.now();
+        self.with(|inner| {
+            let Inner { machine, out, .. } = inner;
+            machine.poked(now, interests, out);
+        });
+    }
+
     /// Park a poll that has read through `after_rev`, to be ended by a relevant commit or by
     /// `deadline`. It is parked when this returns: a commit after this call reaches it.
     pub fn park(

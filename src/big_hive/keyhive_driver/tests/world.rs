@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use big_automata::ObjKey;
 use big_automata::PartKey;
+use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
@@ -204,6 +205,7 @@ impl<D: SqliteDb> World<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
+            SqliteAccessRows,
         )
         .await
         .unwrap();

@@ -600,9 +600,7 @@ impl Sim {
             return;
         }
         for entry in expected.rows.entries.iter().filter(|e| e.value.is_some()) {
-            let LogKey::Member { obj, .. } = &entry.key else {
-                unreachable!("an authorized read carries no access row")
-            };
+            let LogKey::Member { obj, .. } = &entry.key;
             let payload = &expected.payloads[expected.payload_slot(obj)].1;
             assert_eq!(
                 self.received.get(&(route.clone(), obj.clone(), entry.rev)),

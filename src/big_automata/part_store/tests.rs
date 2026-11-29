@@ -38,8 +38,8 @@ impl Backend for Memory {
 }
 
 #[test]
-fn replay_reconstructs_membership_and_access() -> Res<()> {
-    block_on(laws::replay_reconstructs_membership_and_access(&Memory))
+fn replay_reconstructs_membership() -> Res<()> {
+    block_on(laws::replay_reconstructs_membership(&Memory))
 }
 
 #[test]
@@ -264,11 +264,9 @@ fn bucket_leaves_page_without_loss() -> Res<()> {
         &members[..3],
     ))?;
     let (part, peer) = (laws::part(0), laws::principal(0));
-    block_on(PartStoreWrite::grant_access(
-        &store,
-        &mut tx,
-        &[(part.clone(), peer.clone(), AccessLevel::Read)],
-    ))?;
+    store
+        .policy()
+        .grant(&mut tx, &[(part.clone(), peer.clone(), AccessLevel::Read)]);
     tx.commit();
 
     let leaves = |after: Option<ObjKey>, limit| {
@@ -297,4 +295,51 @@ fn bucket_leaves_page_without_loss() -> Res<()> {
     }
     assert_eq!(paged, all);
     Ok(())
+}
+
+#[derive(Clone)]
+struct MemoryPolicy;
+
+#[async_trait]
+impl laws::PolicyBackend for MemoryPolicy {
+    type Store = MemoryPartStore<laws::MapPolicy>;
+
+    async fn open(&self, policy: laws::MapPolicy) -> Res<Self::Store> {
+        Ok(MemoryPartStore::with_policy(policy))
+    }
+
+    async fn begin(&self, store: &Self::Store) -> Res<MemoryPartTx> {
+        Ok(store.begin())
+    }
+
+    async fn commit(&self, tx: MemoryPartTx) -> Res<()> {
+        tx.commit();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_policy_decides_every_serving_path() -> Res<()> {
+    block_on(laws::a_policy_decides_every_serving_path(&MemoryPolicy))
+}
+
+#[test]
+fn a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted() -> Res<()> {
+    block_on(
+        laws::a_refused_route_keeps_its_cursor_and_reads_the_backlog_once_granted(&MemoryPolicy),
+    )
+}
+
+#[test]
+fn policy_changed_wakes_a_parked_session_that_rejudges() -> Res<()> {
+    block_on(laws::policy_changed_wakes_a_parked_session_that_rejudges(
+        &MemoryPolicy,
+    ))
+}
+
+#[test]
+fn grants_stamp_no_row_and_wake_polls_when_they_commit() -> Res<()> {
+    block_on(laws::grants_stamp_no_row_and_wake_polls_when_they_commit(
+        &Memory,
+    ))
 }

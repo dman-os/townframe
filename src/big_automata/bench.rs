@@ -269,9 +269,8 @@ async fn serving_store(objects: usize) -> MemoryPartStore {
     let store = MemoryPartStore::default();
     let mut tx = store.begin();
     store
-        .grant_access(&mut tx, &[(part(), me(), AccessLevel::Read)])
-        .await
-        .expect("grant");
+        .policy()
+        .grant(&mut tx, &[(part(), me(), AccessLevel::Read)]);
     tx.commit();
     for start in (0..objects).step_by(WRITE_BATCH) {
         let chunk = start..(start + WRITE_BATCH).min(objects);
