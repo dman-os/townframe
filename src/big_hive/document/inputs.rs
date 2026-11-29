@@ -410,7 +410,9 @@ impl<O> Document<O> {
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
                 apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
-                if unservable(&live.doc, &found.blocked) {
+                // A write holds the live document (it may be a plan's, waiting on other documents,
+                // or a change that made nothing): it is not thrown away from under it.
+                if matches!(self.writes, Writes::Idle) && unservable(&live.doc, &found.blocked) {
                     // the same rule as a hydration's: a document that has read nothing parks
                     let park = found.rev >= self.known_rev;
                     live.remote = Remote::Behind;
