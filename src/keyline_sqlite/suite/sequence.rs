@@ -181,7 +181,10 @@ fn a_reader_sees_a_prefix_of_the_sequence() {
             .unwrap();
         assert_eq!(page.head, 3);
         assert_eq!(
-            page.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+            page.entries
+                .iter()
+                .map(|entry| entry.seq)
+                .collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
         let fresh = Store::certificates_after_in(&db, 3, 1000).await.unwrap();
@@ -272,7 +275,12 @@ fn the_migration_numbers_existing_rows_in_identity_order() {
         };
         // delegations first (kind 0), each kind by digest
         assert_eq!(
-            (seq(0, 3).await, seq(0, 7).await, seq(1, 1).await, seq(1, 9).await),
+            (
+                seq(0, 3).await,
+                seq(0, 7).await,
+                seq(1, 1).await,
+                seq(1, 9).await
+            ),
             (1, 2, 3, 4)
         );
         assert_eq!(head(&db).await, 4);

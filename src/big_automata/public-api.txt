@@ -47,6 +47,7 @@ impl RevSource for big_automata::rev::RevFilterMap < S , F >
 impl RevSource for big_automata::rev::RevMap < S , F >
 impl RevSource for big_automata::rev::laws::Racing < S >
 impl RevSourceExt for big_automata::rev::S
+impl Source for big_automata::kit::walk::contract::StrictFake
 impl StreamBackend for big_automata::okv::laws::OkvStreams < B >
 impl StreamBackend for big_automata::part_store::laws::LogStreams < B >
 impl SyncBackend for big_automata::driver::memory::MemoryBackend
@@ -66,6 +67,7 @@ pub big_automata::bench::async fn sync_once (objects : usize , rtt : Duration , 
 pub big_automata::bench::fn record_line (name : & str , metric : & str , unit : & str , value : f64 , params : & [(& str , String)] ,) -> String
 pub big_automata::driver::backend_laws::async fn sync_backend_laws < R : BackendRig > (rig : & R) -> Res < () >
 pub big_automata::driver::table_laws::async fn peer_cursor_table_laws < K : PeerCursors > (table : & K) -> Res < () >
+pub big_automata::kit::walk::contract::fn check (source : & mut impl Source , appends : & [usize] , limits : & [NonZeroUsize])
 pub big_automata::okv::fn row_bytes < K : AsRef < [u8] > , V : AsRef < [u8] > > (key : & K , value : Option < & V >) -> usize
 pub big_automata::okv::laws::async fn collapse < B : Backend > (backend : & B) -> Res < () >
 pub big_automata::okv::laws::async fn consumer_cursors < B : Backend > (backend : & B) -> Res < () >
@@ -126,6 +128,8 @@ pub enum big_automata::AllowedStrat { Cursor, # [default] CursorAndBucket }
 pub enum big_automata::driver::memory::Failing { Reads, Writes }
 pub enum big_automata::durable_outbox::Recorded { # [doc = " No row: a new want."] Created, # [doc = " A row at another identity: a new version replaced it."] Superseded, # [doc = " The same identity with other providers or priority."] Updated, # [doc = " Nothing changed, so nothing was written."] Unchanged }
 pub enum big_automata::kit::calls::Event< I , O , X > { # [doc = " A call finished."] Done (O), # [doc = " An input arrived, or `None` when every sender is gone: the loop's cue to end."] Input (Option < I >), # [doc = " The driver's own arm finished."] Extra (X), # [doc = " The machine's `next_due` has passed."] Timer }
+pub enum big_automata::kit::walk::Command< K > { # [doc = " Read at most `limit` items past `after`, and answer [`Walk::page`] or"] # [doc = " [`Walk::read_failed`]."] Read { call : CallId , after : Pos , limit : NonZeroUsize , }, # [doc = " Compute the job of `key` from current state: the hints in `(from, through]`. Answer"] # [doc = " [`Walk::job_done`] or [`Walk::job_failed`]. The effect is *held* by the driver, not"] # [doc = " written, until a [`WriteBatch`] names the job."] Run { call : CallId , key : K , from : Pos , through : Pos , } }
+pub enum big_automata::kit::walk::Start { # [doc = " Past this position: what the consumer stored last, or 0 for a new key."] At (Pos), # [doc = " At the source's head, whatever it is when the first [`Walk::head`] arrives: a consumer"] # [doc = " that wants no history."] Head }
 pub enum big_automata::okv::Mutation< K , V > { Put { key : K , value : V }, Delete { key : K } }
 pub enum big_automata::part_store::AccessLevel { Pull, Read, Write, Admin }
 pub enum big_automata::part_store::LogInterest { # [doc = " A part's rows: its member rows, and its access rows (they move verdicts of the part's"] # [doc = " route)."] Part (PartKey), # [doc = " An object's member rows in every part."] Object (ObjKey), # [doc = " Any access row of any part. A grant or a revocation moves the verdict of every object"] # [doc = " route that lives in the part, and the store does not index which, so object routes watch"] # [doc = " all of them. Access changes are rare."] Access }
@@ -236,6 +240,26 @@ pub impl big_automata::kit::scheduler::keyed::KeyedScheduler < Key , Seed >::fn 
 pub impl big_automata::kit::scheduler::keyed::KeyedScheduler < Key , Seed >::fn stopping_task (& self , key : & Key) -> Option < TaskId >
 pub impl big_automata::kit::scheduler::keyed::KeyedScheduler < Key , Seed >::fn tick (& mut self , now : Instant)
 pub impl big_automata::kit::scheduler::keyed::KeyedScheduler < Key , Seed >::fn wake (& mut self , now : Instant , key : & Key) -> Option < TaskId >
+pub impl big_automata::kit::walk::Walk < K >::fn batch_failed (& mut self , batch : WriteBatch < K >)
+pub impl big_automata::kit::walk::Walk < K >::fn caught_up (& self) -> bool
+pub impl big_automata::kit::walk::Walk < K >::fn durable (& self) -> Pos
+pub impl big_automata::kit::walk::Walk < K >::fn flush (& mut self , now : Instant , out : & mut Vec < Command < K > >)
+pub impl big_automata::kit::walk::Walk < K >::fn head (& mut self , head : Pos)
+pub impl big_automata::kit::walk::Walk < K >::fn issued (& self) -> Pos
+pub impl big_automata::kit::walk::Walk < K >::fn job_done (& mut self , call : CallId , done : Done)
+pub impl big_automata::kit::walk::Walk < K >::fn job_failed (& mut self , call : CallId , now : Instant)
+pub impl big_automata::kit::walk::Walk < K >::fn new (start : Start , config : Config) -> Self
+pub impl big_automata::kit::walk::Walk < K >::fn next_batch (& mut self) -> Option < WriteBatch < K > >
+pub impl big_automata::kit::walk::Walk < K >::fn next_due (& self) -> Option < Instant >
+pub impl big_automata::kit::walk::Walk < K >::fn page (& mut self , call : CallId , page : Page < K >)
+pub impl big_automata::kit::walk::Walk < K >::fn read_failed (& mut self , call : CallId , now : Instant)
+pub impl big_automata::kit::walk::Walk < K >::fn settled (& mut self , batch : WriteBatch < K >)
+pub impl big_automata::kit::walk::Walk < K >::fn skip (& mut self , to : Pos)
+pub impl big_automata::kit::walk::contract::StrictFake::fn head (& self) -> Pos
+pub impl big_automata::kit::walk::contract::StrictFake::fn items (& self) -> & [Pos]
+pub impl big_automata::kit::walk::contract::StrictFake::fn new (seed : u64) -> Self
+pub impl big_automata::kit::walk::contract::StrictFake::fn push (& mut self) -> Pos
+pub impl big_automata::kit::walk::contract::StrictFake::fn waste (& mut self)
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn add_job (& mut self , key : Key , cursor : Cursor , sids : impl IntoIterator < Item = StreamId > ,) -> Set < StreamId >
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn is_settled (& self , sid : & StreamId) -> bool
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn owes (& self , key : & Key , cursor : & Cursor) -> bool
@@ -244,6 +268,7 @@ pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Curso
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn retire_stream (& mut self , sid : & StreamId)
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn settle_on_cursor (& mut self , key : & Key , cursor : & Cursor ,) -> Vec < (StreamId , Option < Cursor >) >
 pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn watermark (& self , sid : & StreamId) -> Option < Cursor >
+pub impl big_automata::kit::watermark::WatermarkMachine < Key , StreamId , Cursor >::fn would_reach (& self , sid : & StreamId , settling : & [(Key , Cursor)]) -> Option < Cursor >
 pub impl big_automata::okv::Mutation < K , V >::fn into_row (self) -> (K , Option < V >)
 pub impl big_automata::okv::Selector < K >::fn matches (& self , key : & K) -> bool
 pub impl big_automata::okv::memory::MemoryDb::fn begin (& self) -> MemoryTx
@@ -399,6 +424,8 @@ pub mod big_automata::kit::calls
 pub mod big_automata::kit::calls::turn
 pub mod big_automata::kit::scheduler
 pub mod big_automata::kit::scheduler::keyed
+pub mod big_automata::kit::walk
+pub mod big_automata::kit::walk::contract
 pub mod big_automata::kit::watermark
 pub mod big_automata::long_poll
 pub mod big_automata::okv
@@ -444,6 +471,15 @@ pub struct big_automata::kit::calls::turn::OneTurn  {  }
 pub struct big_automata::kit::scheduler::SchedulerCounts  { live: usize, delayed: usize, spawn_queue: usize, stop_queue: usize }
 pub struct big_automata::kit::scheduler::Stopped  { retry: Retry, running: bool }
 pub struct big_automata::kit::scheduler::keyed::KeyedScheduler< Key , Seed >  {  }
+pub struct big_automata::kit::walk::Batch  { max_jobs: usize, max_rows: usize }
+pub struct big_automata::kit::walk::Config  { limit: NonZeroUsize, window: usize, max_jobs: usize, batch: Batch, min_backoff: Duration, max_backoff: Duration }
+pub struct big_automata::kit::walk::Done  { rows: usize, more: bool }
+pub struct big_automata::kit::walk::Page< K >  { through: Pos, jobs: Vec < K > }
+pub struct big_automata::kit::walk::Walk< K : Ord + Clone >  {  }
+pub struct big_automata::kit::walk::WriteBatch< K >  { jobs: Vec < Written < K > >, rows: usize, reaches: Option < Pos > }
+pub struct big_automata::kit::walk::Written< K >  { key: K, through: Pos, more: bool }
+pub struct big_automata::kit::walk::contract::Observed  { items: Vec < Pos >, through: Pos, head: Pos }
+pub struct big_automata::kit::walk::contract::StrictFake  {  }
 pub struct big_automata::okv::Pruned  { floor: Rev, tombstones: usize }
 pub struct big_automata::okv::laws::OkvStreams< B >  { 0: B }
 pub struct big_automata::okv::memory::Conflict  { base: Rev, current: Rev }
@@ -495,6 +531,7 @@ pub trait big_automata::driver::PeerCursors { fn read (& self , peer : & PeerKey
 pub trait big_automata::driver::SyncBackend { fn record (& self , job : ObjJob) -> impl Future < Output = Res < Settle > >; fn fetch (& self , job : ObjJob) -> impl Future < Output = Res < () > > }
 pub trait big_automata::driver::backend_laws::BackendRig { type Backend; type Stamp; const DOWNLOADS: bool; fn fresh (& self) -> Self :: Backend; fn peer_holds (& self , backend : & Self :: Backend , obj : & ObjKey , payload : Option < & ObjPayload > ,) -> impl Future < Output = Res < () > >; fn member_added (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn member_removed (& self , backend : & Self :: Backend , obj : & ObjKey , part : & PartKey ,) -> impl Future < Output = Res < () > >; fn observe (& self , backend : & Self :: Backend , obj : & ObjKey ,) -> impl Future < Output = Res < Option < ObjState > > >; fn stamp (& self , backend : & Self :: Backend) -> impl Future < Output = Res < Self :: Stamp > >; fn fail_next_write (& self , backend : & Self :: Backend); fn payload (value : u8) -> ObjPayload; fn concurrent_payloads (& self) -> (ObjPayload , ObjPayload) }
 pub trait big_automata::durable_outbox::driver::OutboxBackend { fn fetch (& self , job : & Job) -> impl Future < Output = Res < Fetched > >; fn land (& self , obj : & ObjKey , version : Version) -> impl Future < Output = Res < bool > >; fn refuse (& self , obj : & ObjKey , version : Version , provider : & PeerKey ,) -> impl Future < Output = Res < bool > > }
+pub trait big_automata::kit::walk::contract::Source { fn append (& mut self , count : usize) -> Vec < Pos >; fn head (& mut self) -> Pos; fn read (& mut self , after : Pos , limit : NonZeroUsize) -> Observed }
 pub trait big_automata::okv::OkvStore { type Tx; fn apply (& self , tx : & mut Self :: Tx , mutations : Vec < Mutation < Self :: Key , Self :: Value > > ,) -> impl Future < Output = Res < Rev > > + Send; fn get (& self , tx : & mut Self :: Tx , key : & Self :: Key ,) -> impl Future < Output = Res < Option < Self :: Value > > > + Send; fn register_consumer (& self , consumer : & str) -> impl Future < Output = Res < Rev > > + Send; fn report_cursor (& self , consumer : & str , cursor : Rev) -> impl Future < Output = Res < () > > + Send; fn unregister_consumer (& self , consumer : & str) -> impl Future < Output = Res < () > > + Send; fn consumers (& self) -> impl Future < Output = Res < BTreeMap < String , Rev > > > + Send; fn prune (& self) -> impl Future < Output = Res < Pruned > > + Send }
 pub trait big_automata::okv::laws::Backend { type Db; type Store; async fn open (& self) -> Res < Self :: Db >; async fn table (& self , db : & Self :: Db) -> Res < Self :: Store >; async fn begin (& self , db : & Self :: Db) -> Res < Tx < Self > >; async fn commit (& self , tx : Tx < Self >) -> Res < () >; async fn rollback (& self , tx : Tx < Self >) -> Res < () > }
 pub trait big_automata::part_store::PartStoreRead { fn obj_states (& self , objs : & [ObjKey] ,) -> impl Future < Output = Res < Vec < Option < ObjState > > > > + Send; fn bucket_summaries (& self , part : & PartKey , ids : & [BuckId] ,) -> impl Future < Output = Res < Vec < BucketSummary > > > + Send; fn member_count (& self , part : & PartKey) -> impl Future < Output = Res < u64 > > + Send; fn partless_objects (& self , limit : usize , after : Option < & ObjKey > ,) -> impl Future < Output = Res < Vec < ObjKey > > > + Send }
@@ -510,6 +547,8 @@ pub type big_automata::durable_outbox::Version = u64
 pub type big_automata::kit::Clock = std :: sync :: Arc < dyn Fn () -> Instant + Send + Sync >
 pub type big_automata::kit::Instant = web_time :: Instant
 pub type big_automata::kit::scheduler::TaskId = u64
+pub type big_automata::kit::walk::CallId = TaskId
+pub type big_automata::kit::walk::Pos = u64
 pub type big_automata::okv::laws::Bytes = Vec < u8 >
 pub type big_automata::part_store::ObjPayload = serde_json :: Value
 pub type big_automata::replay::wire::Generation = u64
@@ -548,6 +587,7 @@ pub use big_automata::ids :: ByteKey
 pub use big_automata::ids :: ObjKey
 pub use big_automata::ids :: PartKey
 pub use big_automata::ids :: PeerKey
+pub use big_automata::kit::walk::cohorts :: Cohorts
 pub use big_automata::long_poll::driver :: LongPollHub
 pub use big_automata::long_poll::driver :: Outcome
 pub use big_automata::long_poll::driver :: RuntimeTimer
