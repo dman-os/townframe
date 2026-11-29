@@ -67,6 +67,10 @@ impl Rig {
         }
         let rev = tx.commit();
         assert_eq!(self.oracle.commit(writes), rev);
+        self.oracle
+            .learn_incarnations(&self.store.inner)
+            .await
+            .unwrap();
         rev
     }
 

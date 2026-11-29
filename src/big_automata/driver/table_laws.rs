@@ -2,9 +2,9 @@
 //! with a fresh, empty table (the memory table here, the SQLite one in its crate).
 //!
 //! 1. A part never written reads `None`, and reads answer in the order asked.
-//! 2. A write is read back whole: the generation with the rev.
+//! 2. A write is read back whole: the generation and the part's incarnation with the rev.
 //! 3. **The last write wins**, whether its rev is higher, equal or lower, and whether its
-//!    generation is the stored one or another. The table does not compare revs: the driver
+//!    generation and incarnation are the stored ones or others. The table does not compare revs: the driver
 //!    issues a part's writes in order and the machine never lowers a cursor, except by
 //!    restarting a part (`PartLifecycle` law 10), whose first persisted cursor is below the one
 //!    stored, in the same generation when a restore went unminted. A table that kept the
@@ -19,6 +19,7 @@
 use super::PeerCursors;
 use crate::interlude::*;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::sync::PeerCursor;
 
 /// Run every law above against `table`, which must be empty.
@@ -30,7 +31,15 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         let rng = crate::kit::Rng::os();
         (Generation::mint(&rng), Generation::mint(&rng))
     };
-    let at = |generation, rev| PeerCursor { generation, rev };
+    let (life, other_life) = {
+        let rng = crate::kit::Rng::os();
+        (Incarnation::mint(&rng), Incarnation::mint(&rng))
+    };
+    let at = |generation, rev| PeerCursor {
+        generation,
+        incarnation: life,
+        rev,
+    };
     let read = |peer: &PeerKey, backend: &str| {
         let parts = parts.clone();
         let peer = peer.clone();
@@ -53,6 +62,21 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         (at(new, 2), "another generation"),
         (at(new, 1), "a lower rev of that generation"),
         (at(old, 8), "a lower rev, back in the first generation"),
+        (
+            PeerCursor {
+                incarnation: other_life,
+                ..at(old, 4)
+            },
+            "another incarnation of the part, at a lower rev",
+        ),
+        (
+            PeerCursor {
+                incarnation: other_life,
+                ..at(old, 9)
+            },
+            "another incarnation of the part, at a higher rev",
+        ),
+        (at(old, 8), "a lower rev, back in the first incarnation"),
     ] {
         table
             .write(&peer, "b", &[(parts[1].clone(), written)])

@@ -14,6 +14,7 @@ use crate::interlude::*;
 
 use crate::fingerprint::FingerprintSeed;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::LeafPage;
 use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreServe;
@@ -147,6 +148,15 @@ impl Remote {
         block_on(self.store.generation()).unwrap()
     }
 
+    /// The incarnation the peer's store gives `part`, which our principal must be granted.
+    pub(super) fn incarnation(&self, part: &PartKey) -> Incarnation {
+        block_on(self.store.part_summaries(&me(), &[(part.clone(), 0)]))
+            .unwrap()
+            .remove(0)
+            .expect("the part is granted to us")
+            .incarnation
+    }
+
     /// The peer's server restarts around `store`: its sessions are gone and its responder
     /// serves the new files.
     fn serve(&mut self, store: MemoryPartStore) {
@@ -248,7 +258,7 @@ impl Remote {
 
     /// Whether the peer's policy grants our principal `part` now.
     pub(super) fn grants(&self, part: &PartKey) -> bool {
-        self.oracle.grants().contains_key(&(part.clone(), me()))
+        self.oracle.may_read(&me(), part)
     }
 
     pub(super) fn head(&self) -> Rev {
@@ -320,9 +330,7 @@ impl Remote {
     /// Whether we may read `route` now: a part we hold a grant on, or an object live in one.
     pub(super) fn readable(&self, route: &Route) -> bool {
         match route {
-            Route::Part { part_key } => {
-                self.oracle.grants().contains_key(&(part_key.clone(), me()))
-            }
+            Route::Part { part_key } => self.oracle.may_read(&me(), part_key),
             Route::Object { obj_key } => self.oracle.readable_obj_state(&me(), obj_key).is_some(),
         }
     }

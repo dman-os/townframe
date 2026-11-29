@@ -210,6 +210,7 @@ fn batch_sized(detail: &str) -> bool {
         || detail.contains("json_each")
         || detail.contains("VALUES CLAUSE")
         || detail == "SCAN delta"
+        || detail == "SCAN touched"
 }
 
 #[test]

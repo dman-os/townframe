@@ -111,7 +111,7 @@ fn law_13_a_reset_session_unsyncs_until_the_parts_drain_again() {
 }
 
 #[test]
-fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
+fn law_15_a_refused_part_route_is_unsynced_and_the_part_decides_again() {
     let mut rig = Rig::new();
     let (call, _, page) = rig.synced_at(1, 5);
     let verdicts = page
@@ -128,10 +128,15 @@ fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
     assert_eq!(cmds.edges(), [(part(1), false)]);
     let (removal, update) = cmds.sessions().remove(0);
     assert_eq!(update.removals.len(), 1, "the server may still hold the id");
+    // the part asks the peer who it is now, advertising the cursor it holds (nothing was
+    // applied, so none)
+    let (_, asked) = cmds.summaries().remove(0);
+    assert_eq!(asked, Map::from_iter([(part(1), 0)]));
     rig.sync.update_replied(removal, updated(&update));
-    assert!(rig.flush().sessions().is_empty(), "backing off");
-    rig.wait(1);
-    let (readd, update) = rig.flush().sessions().remove(0);
+    // the peer still names the life the cursor was stored under: the route comes back, and the
+    // part reads on from the cursor
+    let decided = rig.decide(&cmds, &[(1, cursor_summary(5))]);
+    let (readd, update) = decided.sessions().remove(0);
     assert_eq!(update.additions[0].1, part_route(1));
     rig.sync.update_replied(readd, updated(&update));
     let (call, _, page) = rig.flush().only_round();

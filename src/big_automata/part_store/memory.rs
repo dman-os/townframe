@@ -23,6 +23,7 @@ use crate::okv::memory::OkvTable;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::Judge;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -70,6 +71,9 @@ strike! {
     struct State {
         /// The store's [`Generation`]; every summary carries it.
         generation: Generation,
+        /// Where incarnations come from, as the store's generations do (see
+        /// [`MemoryPartStore`]'s `mints`).
+        mints: Option<Arc<std::sync::atomic::AtomicU64>>,
         /// `Member` rows, stamped with the global cursor.
         log: OkvTable<LogKey, LogEntry>,
         objs: BTreeMap<ObjKey,
@@ -80,8 +84,10 @@ strike! {
             digest: PayloadDigest,
         }>,
         parts: BTreeMap<PartKey,
-            #[derive(Default, Clone)]
+            #[derive(Clone)]
             struct PartRow {
+                /// The life of the part: minted when its row is created, gone with the row.
+                incarnation: Incarnation,
                 /// The rev of the part's latest member row; 0 for none (see
                 /// `PartSummary::latest_cursor`).
                 latest_cursor: Rev,
@@ -197,6 +203,7 @@ impl<P> MemoryPartStore<P> {
         let (wakeups, _) = watch::channel(0);
         let state = State {
             generation: Self::mint_from(mints.as_deref()),
+            mints: mints.clone(),
             ..default()
         };
         Self {
@@ -323,7 +330,7 @@ impl State {
         match batch {
             Staged::EnsureParts(parts) => {
                 for part in parts {
-                    self.parts.entry(part).or_default();
+                    self.ensure_part(&part);
                 }
                 false
             }
@@ -337,15 +344,34 @@ impl State {
         }
     }
 
+    /// The part's row, created with a new incarnation if the part was not known.
+    fn ensure_part(&mut self, part: &PartKey) {
+        if !self.parts.contains_key(part) {
+            let incarnation = match &self.mints {
+                None => Incarnation::mint(&crate::kit::Rng::os()),
+                Some(mints) => Incarnation(Uuid::from_u128(u128::from(
+                    mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+                ))),
+            };
+            self.parts.insert(
+                part.clone(),
+                PartRow {
+                    incarnation,
+                    latest_cursor: 0,
+                },
+            );
+        }
+    }
+
     /// Write one log row at `rev`. A member row moves its part's cursor, and creates the part
     /// row if the part was not known.
     fn stamp(&mut self, rev: Rev, key: LogKey, value: Option<LogEntry>) {
         let LogKey::Member { part, .. } = &key;
-        let row = match self.parts.get_mut(part) {
-            Some(row) => row,
-            None => self.parts.entry(part.clone()).or_default(),
-        };
-        row.latest_cursor = rev;
+        self.ensure_part(part);
+        self.parts
+            .get_mut(part)
+            .expect(ERROR_IMPOSSIBLE)
+            .latest_cursor = rev;
         self.stamped.push(key.clone());
         self.log.write(rev, key, value);
     }

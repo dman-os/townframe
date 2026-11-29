@@ -81,6 +81,8 @@ pub struct SqlitePartTx<D: SqliteDb> {
     pub(crate) tx: D::Write,
     /// The rev every row this transaction stamps gets: the log's rev at `begin`, plus one.
     rev: Rev,
+    /// Where the incarnations of the parts this transaction makes come from.
+    rng: Rng,
     /// The log rows this transaction has stamped, which the hub is told of at commit. A
     /// transaction can stamp one key twice (an add then a remove): the log keeps one row.
     stamped: BTreeSet<LogKey>,
@@ -132,6 +134,7 @@ impl<D: SqliteDb, P: Clone> SqlitePartStore<D, P> {
             wakeups: Arc::clone(&self.wakeups),
             polls: self.polls.clone(),
             tx,
+            rng: self.rng.clone(),
             rev,
             stamped: BTreeSet::new(),
             told: Vec::new(),
@@ -172,6 +175,7 @@ impl<D: SqliteDb> SqlitePartTx<D> {
             wakeups,
             polls,
             tx,
+            rng: _,
             rev,
             stamped,
             told,
@@ -212,6 +216,11 @@ impl<D: SqliteDb> SqlitePartTx<D> {
         self.told.push(change);
     }
 
+    /// Where the incarnations of the parts this transaction makes are drawn.
+    pub(crate) fn rng(&self) -> &Rng {
+        &self.rng
+    }
+
     /// The write transaction itself, so the other stores of the database can write through it
     /// (their `_in` entry points take a transaction the caller owns) and everything commits
     /// with this transaction's [`commit`](Self::commit) or goes with its rollback.
@@ -229,7 +238,7 @@ impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreWrite for SqlitePartStore<D, 
     type Tx = SqlitePartTx<D>;
 
     async fn ensure_parts(&self, tx: &mut SqlitePartTx<D>, parts: &[PartKey]) -> Res<()> {
-        write::ensure_parts(&tx.tx, parts).await
+        write::ensure_parts(&tx.tx, &tx.rng, parts).await
     }
 
     async fn set_payloads(
@@ -257,7 +266,7 @@ impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreWrite for SqlitePartStore<D, 
         members: &[(ObjKey, PartKey)],
     ) -> Res<()> {
         tx.stamped
-            .extend(write::add_members(&tx.tx, tx.rev, members).await?);
+            .extend(write::add_members(&tx.tx, &tx.rng, tx.rev, members).await?);
         Ok(())
     }
 

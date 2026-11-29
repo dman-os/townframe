@@ -5,6 +5,7 @@
 use crate::AllowedStrat;
 use crate::interlude::*;
 use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::PartSummary;
 use crate::rev::Rev;
 use crate::sync::bucket::BucketMachine;
@@ -13,16 +14,21 @@ use crate::sync::bucket::calc_working_level;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerPartStrat {
     /// Replay the peer's log up to `latest`, the summary's `latest_cursor`, from the cursor
-    /// the part lifecycle holds. The peer's `generation` rides along for the lifecycle to
-    /// compare with the one its cursor was stored under; this decision does not know the
-    /// cursor, so it cannot say where the replay starts.
-    Cursor { generation: Generation, latest: Rev },
+    /// the part lifecycle holds. The peer's `generation` and the part's `incarnation` ride along
+    /// for the lifecycle to compare with the ones its cursor was stored under; this decision does
+    /// not know the cursor, so it cannot say where the replay starts.
+    Cursor {
+        generation: Generation,
+        incarnation: Incarnation,
+        latest: Rev,
+    },
     /// Walk the buckets down to `working_level`, then hand over to cursor replay at `latest`,
     /// the summary's `latest_cursor`: the walk reads state no older than the summary, so
     /// replaying from there may repeat rows but never skips one. The walk lists changes since
     /// the cursor the part lifecycle holds (`StartWalk::since`), 0 after a restart.
     BucketWalk {
         generation: Generation,
+        incarnation: Incarnation,
         working_level: BuckLevel,
         remote_depth: BuckLevel,
         remote_len: u64,
@@ -53,6 +59,7 @@ pub fn decide_peer_strat(
             };
             let cursor = PeerPartStrat::Cursor {
                 generation: summary.generation,
+                incarnation: summary.incarnation,
                 latest: summary.latest_cursor,
             };
             let mode = modes.get(part_key).copied().unwrap_or(default_mode);
@@ -70,6 +77,7 @@ pub fn decide_peer_strat(
             } else {
                 PeerPartStrat::BucketWalk {
                     generation: summary.generation,
+                    incarnation: summary.incarnation,
                     working_level: calc_working_level(
                         summary.member_count,
                         summary.deepest_bucket_level,

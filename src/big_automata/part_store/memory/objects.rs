@@ -189,7 +189,7 @@ impl State {
     pub(super) fn add_members(&mut self, rev: Rev, members: &[(ObjKey, PartKey)]) -> bool {
         let mut stamped = false;
         for (obj, part) in members {
-            self.parts.entry(part.clone()).or_default();
+            self.ensure_part(part);
             match self.member_kind(obj, part) {
                 BucketMemberKind::Live(_) => {}
                 BucketMemberKind::Absent | BucketMemberKind::Dead => match self.objs.get(obj) {

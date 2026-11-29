@@ -63,6 +63,7 @@ impl serde :: Serialize for big_automata::fingerprint::Fingerprint < T >
 impl serde :: Serialize for big_automata::fingerprint::FingerprintSeed
 impl std :: fmt :: Debug for big_automata::kit::Rng
 impl std :: fmt :: Display for big_automata::part_store::Generation
+impl std :: fmt :: Display for big_automata::part_store::Incarnation
 impl std :: io :: Write for big_automata::bench::Tally
 pub big_automata::bench::async fn sync_once (objects : usize , rtt : Duration , config : impl FnOnce (& mut DriverConfig) , clock : Clock ,) -> SyncReport
 pub big_automata::bench::fn record_line (name : & str , metric : & str , unit : & str , value : f64 , params : & [(& str , String)] ,) -> String
@@ -291,6 +292,7 @@ pub impl big_automata::okv::oracle::Oracle < K , V >::fn window (& self , select
 pub impl big_automata::okv::oracle::Oracle < K , V >::fn written_at (& self , key : & K , rev : Rev) -> Option < Entry < K , V > >
 pub impl big_automata::part_store::AuthorizedPage::fn payload_slot (& self , obj : & ObjKey) -> usize
 pub impl big_automata::part_store::Generation::fn mint (rng : & crate :: kit :: Rng) -> Self
+pub impl big_automata::part_store::Incarnation::fn mint (rng : & crate :: kit :: Rng) -> Self
 pub impl big_automata::part_store::LeafEntry::const fn wire_bytes (key_len : usize) -> usize
 pub impl big_automata::part_store::LeafPage::fn collect (entries : impl IntoIterator < Item = LeafEntry > , limit : usize , byte_budget : usize ,) -> Self
 pub impl big_automata::part_store::LeafPageFill::fn finish (self) -> LeafPage
@@ -305,7 +307,7 @@ pub impl big_automata::part_store::bucket_summary::BucketSummaryState::const fn 
 pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn apply_transition (& mut self , buck_id : BuckId , obj_id : ObjKey , cursor : Rev , old : BucketMemberKind , new : BucketMemberKind ,)
 pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn raw (& self) -> BucketSummaryRaw
 pub impl big_automata::part_store::bucket_summary::BucketSummaryState::fn summary (& self , id : BuckId) -> BucketSummary
-pub impl big_automata::part_store::laws::Harness < B >::async fn check (& self) -> Res < () >
+pub impl big_automata::part_store::laws::Harness < B >::async fn check (& mut self) -> Res < () >
 pub impl big_automata::part_store::laws::Harness < B >::async fn commit (& mut self , writes : Vec < PartWrite >) -> Res < Option < Rev > >
 pub impl big_automata::part_store::laws::Harness < B >::async fn mint_generation (& mut self) -> Res < Generation >
 pub impl big_automata::part_store::laws::Harness < B >::async fn open (backend : & B) -> Res < Self >
@@ -324,6 +326,7 @@ pub impl big_automata::part_store::memory::MemoryPartTx::fn commit (self) -> Opt
 pub impl big_automata::part_store::memory::MemoryPartTx::fn policy_changed (& mut self , change : PolicyChange)
 pub impl big_automata::part_store::memory::MemoryPartTx::fn stage_policy (& mut self , apply : impl FnOnce () -> Option < PolicyChange > + Send + 'static)
 pub impl big_automata::part_store::memory::MemoryRead < '_ >::fn knows_part (& self , part : & PartKey) -> bool
+pub impl big_automata::part_store::oracle::PartOracle::async fn learn_incarnations < S : crate :: part_store :: PartStoreServe > (& mut self , store : & S ,) -> Res < () >
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_leaves (& self , principal : & PeerKey , part : & PartKey , bucks : & [(BuckId , Option < ObjKey >)] , since : Rev , limit : usize , byte_budget : usize ,) -> Option < Vec < LeafPage > >
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_list (& self , principal : & PeerKey , part : & PartKey , from : BuckId , to_level : BuckLevel , since : Rev , limit : usize ,) -> Option < Vec < BucketSummary > >
 pub impl big_automata::part_store::oracle::PartOracle::fn bucket_summary (& self , part : & PartKey , id : BuckId) -> BucketSummary
@@ -331,11 +334,15 @@ pub impl big_automata::part_store::oracle::PartOracle::fn buckets (& self , part
 pub impl big_automata::part_store::oracle::PartOracle::fn commit (& mut self , writes : Vec < PartWrite >) -> Option < Rev >
 pub impl big_automata::part_store::oracle::PartOracle::fn generation (& self) -> Generation
 pub impl big_automata::part_store::oracle::PartOracle::fn grants (& self) -> & BTreeMap < (PartKey , PeerKey) , AccessLevel >
+pub impl big_automata::part_store::oracle::PartOracle::fn incarnation (& self , part : & PartKey) -> Option < Incarnation >
+pub impl big_automata::part_store::oracle::PartOracle::fn knows_part (& self , part : & PartKey) -> bool
 pub impl big_automata::part_store::oracle::PartOracle::fn latest_rev (& self) -> Rev
 pub impl big_automata::part_store::oracle::PartOracle::fn live_members (& self) -> BTreeSet < (ObjKey , PartKey) >
+pub impl big_automata::part_store::oracle::PartOracle::fn may_read (& self , principal : & PeerKey , part : & PartKey) -> bool
 pub impl big_automata::part_store::oracle::PartOracle::fn member_count (& self , part : & PartKey) -> u64
 pub impl big_automata::part_store::oracle::PartOracle::fn members_of (& self , part : & PartKey , buck : BuckId , after : Option < & ObjKey > , limit : usize ,) -> Vec < LeafEntry >
 pub impl big_automata::part_store::oracle::PartOracle::fn obj_state (& self , obj : & ObjKey) -> Option < ObjState >
+pub impl big_automata::part_store::oracle::PartOracle::fn observe_incarnation (& mut self , part : & PartKey , incarnation : Incarnation)
 pub impl big_automata::part_store::oracle::PartOracle::fn part_summary (& self , principal : & PeerKey , part : & PartKey , since : Rev ,) -> Option < PartSummary >
 pub impl big_automata::part_store::oracle::PartOracle::fn partless_objects (& self , limit : usize , after : Option < & ObjKey >) -> Vec < ObjKey >
 pub impl big_automata::part_store::oracle::PartOracle::fn read (& self , selector : & LogSelector , after : Rev , until : Rev , limits : Limits ,) -> Page < LogKey , LogEntry >
@@ -506,12 +513,13 @@ pub struct big_automata::okv::memory::MemoryOkv< K , V >  {  }
 pub struct big_automata::okv::memory::MemoryTx  {  }
 pub struct big_automata::part_store::AuthorizedPage  { parts: Vec < ReadVerdict >, objects: Vec < ReadVerdict >, rows: Page < LogKey , LogEntry >, payloads: Vec < (ObjKey , ObjPayload) > }
 pub struct big_automata::part_store::Generation  { 0: Uuid }
+pub struct big_automata::part_store::Incarnation  { 0: Uuid }
 pub struct big_automata::part_store::LeafEntry  { obj: ObjKey, live: Option < PayloadDigest > }
 pub struct big_automata::part_store::LeafPage  { entries: Vec < LeafEntry >, more: bool }
 pub struct big_automata::part_store::LeafPageFill  {  }
 pub struct big_automata::part_store::ObjState  { content: Option < (ObjPayload , PayloadDigest) >, parts: BTreeSet < PartKey > }
 pub struct big_automata::part_store::PartDirtyCount  { member_changes: u64 }
-pub struct big_automata::part_store::PartSummary  { generation: Generation, latest_cursor: Rev, member_count: u64, deepest_bucket_level: BuckLevel, dirty: PartDirtyCount }
+pub struct big_automata::part_store::PartSummary  { generation: Generation, incarnation: Incarnation, latest_cursor: Rev, member_count: u64, deepest_bucket_level: BuckLevel, dirty: PartDirtyCount }
 pub struct big_automata::part_store::PayloadDigest  { 0: [u8 ; 32] }
 pub struct big_automata::part_store::bucket_summary::BucketFingerprint  {  }
 pub struct big_automata::part_store::bucket_summary::BucketSummary  { id: BuckId, len: u32, live_count: u32, fp: (BucketFingerprint , BucketFingerprint), changed_at: Rev }
@@ -542,7 +550,7 @@ pub struct big_automata::rev::laws::WakeCount  {  }
 pub struct big_automata::sessions::interest::Interest< K , S >  {  }
 pub struct big_automata::sessions::session::Config  { grace: Duration, per_peer: usize, total: usize, backoff: Duration, max_backoff: Duration }
 pub struct big_automata::sessions::session::Sessions< P , L >  {  }
-pub struct big_automata::sync::PeerCursor  { generation: Generation, rev: Rev }
+pub struct big_automata::sync::PeerCursor  { generation: Generation, incarnation: Incarnation, rev: Rev }
 pub struct big_automata::sync::rpc::bucket::GetChangedBucketsRequest  { part_key: PartKey, offset: BuckId, to_level: BuckLevel, since: Rev, limit_hint: u32 }
 pub struct big_automata::sync::rpc::in_process::InProcessClient< S , T >  {  }
 pub struct big_automata::sync::rpc::in_process::InProcessServer< S , T >  {  }

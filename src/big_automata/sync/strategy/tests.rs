@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::part_store::Generation;
+use crate::part_store::Incarnation;
 use crate::part_store::PartDirtyCount;
 use proptest::prelude::*;
 
@@ -10,6 +12,7 @@ fn part(seed: u8) -> PartKey {
 fn summary(latest_cursor: Rev, dirty_total: u64) -> PartSummary {
     PartSummary {
         generation: Generation::default(),
+        incarnation: Incarnation::default(),
         latest_cursor,
         member_count: 1,
         deepest_bucket_level: BuckId::MAX_LEVEL,
@@ -41,6 +44,7 @@ fn large_cursor_gap_with_small_dirty_count_stays_on_cursor() {
         decide_one(summary(100_000, 1), None),
         PeerPartStrat::Cursor {
             generation: Generation::default(),
+            incarnation: Incarnation::default(),
             latest: 100_000
         }
     );
@@ -57,6 +61,7 @@ fn small_cursor_gap_with_large_dirty_count_walks_buckets() {
         decide_one(sum, None),
         PeerPartStrat::BucketWalk {
             generation: Generation::default(),
+            incarnation: Incarnation::default(),
             working_level: 0,
             remote_depth: BuckId::MAX_LEVEL,
             remote_len: 1,
@@ -140,6 +145,7 @@ fn a_refused_part_of_a_batch_leaves_the_readable_part_decided() {
         decided[&readable],
         PeerPartStrat::Cursor {
             generation: Generation::default(),
+            incarnation: Incarnation::default(),
             latest: 100
         }
     );
@@ -149,15 +155,24 @@ fn a_refused_part_of_a_batch_leaves_the_readable_part_decided() {
 fn any_summary() -> impl Strategy<Value = PartSummary> {
     (
         0..3u128,
+        0..3u128,
         any::<Rev>(),
         any::<u64>(),
         any::<u8>(),
         any::<u64>(),
     )
         .prop_map(
-            |(generation, latest_cursor, member_count, deepest_bucket_level, member_changes)| {
+            |(
+                generation,
+                incarnation,
+                latest_cursor,
+                member_count,
+                deepest_bucket_level,
+                member_changes,
+            )| {
                 PartSummary {
                     generation: Generation(Uuid::from_u128(generation)),
+                    incarnation: Incarnation(Uuid::from_u128(incarnation)),
                     latest_cursor,
                     member_count,
                     deepest_bucket_level,
@@ -203,12 +218,18 @@ proptest! {
             };
             match strat {
                 PeerPartStrat::Unknown => prop_assert!(false, "answered part decided Unknown"),
-                PeerPartStrat::Cursor { generation, latest } => {
+                PeerPartStrat::Cursor {
+                    generation,
+                    incarnation,
+                    latest,
+                } => {
                     prop_assert_eq!(generation, sum.generation);
+                    prop_assert_eq!(incarnation, sum.incarnation);
                     prop_assert_eq!(latest, sum.latest_cursor);
                 }
-                PeerPartStrat::BucketWalk { generation, latest, .. } => {
+                PeerPartStrat::BucketWalk { generation, incarnation, latest, .. } => {
                     prop_assert_eq!(generation, sum.generation);
+                    prop_assert_eq!(incarnation, sum.incarnation);
                     // (1) CursorOnly never walks
                     prop_assert!(!forced);
                     // (3) the handover point is the summary's latest cursor
@@ -225,6 +246,7 @@ fn a_peer_without_buckets_stays_on_the_cursor() {
     let part = PartKey::new(&[1]);
     let summary = PartSummary {
         generation: Generation::default(),
+        incarnation: Incarnation::default(),
         latest_cursor: 9,
         member_count: 100_000,
         deepest_bucket_level: 0,

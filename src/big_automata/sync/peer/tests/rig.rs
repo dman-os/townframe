@@ -54,6 +54,7 @@ pub(super) fn obj_route(n: u8) -> Route {
 pub(super) fn cursor_summary(latest: Rev) -> PartSummary {
     PartSummary {
         generation: Generation::default(),
+        incarnation: Incarnation::default(),
         latest_cursor: latest,
         member_count: 3,
         deepest_bucket_level: 1,
@@ -66,6 +67,7 @@ pub(super) fn cursor_summary(latest: Rev) -> PartSummary {
 pub(super) fn walk_summary(latest: Rev) -> PartSummary {
     PartSummary {
         generation: Generation::default(),
+        incarnation: Incarnation::default(),
         latest_cursor: latest,
         member_count: 3,
         deepest_bucket_level: 1,
@@ -256,6 +258,7 @@ impl Rig {
     pub(super) fn add_part(&mut self, n: u8, cursor: Rev) -> Cmds {
         let held = (cursor > 0).then_some(PeerCursor {
             generation: Generation::default(),
+            incarnation: Incarnation::default(),
             rev: cursor,
         });
         self.sync.update(&[(part(n), held)], &[], &[], &[]);

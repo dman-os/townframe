@@ -56,7 +56,7 @@ impl SqliteAccessRows {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        write::ensure_parts(tx.executor(), &parts).await?;
+        write::ensure_parts(tx.executor(), tx.rng(), &parts).await?;
         let principals = writes
             .keys()
             .map(|(_, principal)| principal.clone())

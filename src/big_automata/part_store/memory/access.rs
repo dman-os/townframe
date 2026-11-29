@@ -13,6 +13,7 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
+use crate::part_store::Incarnation;
 use crate::part_store::Judge;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
@@ -153,6 +154,10 @@ impl State {
             .count() as u64;
         PartSummary {
             generation: self.generation,
+            incarnation: self
+                .parts
+                .get(part)
+                .map_or_else(Incarnation::default, |row| row.incarnation),
             latest_cursor: self.parts.get(part).map_or(0, |row| row.latest_cursor),
             member_count: self.member_count(part),
             deepest_bucket_level: BuckId::MAX_LEVEL,

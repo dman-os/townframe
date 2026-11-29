@@ -304,7 +304,9 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
             .is_some_and(|cursor| cursor.generation == new_generation)
     })
     .await;
-    let PeerCursor { generation, rev } = second
+    let PeerCursor {
+        generation, rev, ..
+    } = second
         .cursors
         .get(&second.peer_key(), "memory", &part(1))
         .expect("stored");
