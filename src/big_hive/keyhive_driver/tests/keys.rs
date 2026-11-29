@@ -651,3 +651,46 @@ async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydra
     })
     .await;
 }
+
+/// Another preparation's apply lands between two items of a batch, as it does when a checkpoint's
+/// commit settles while a burst is being prepared. The apply rotates the document's key, so the
+/// plans the batch has made so far were made from a CGKA graph that has since grown: keyhive
+/// refuses the next item as `StaleWrite`, and the batch is prepared again on the graph that
+/// landed instead of being refused (which the author saw as `Denied`).
+///
+/// The generative test found this as a flake because the apply has to land inside a batch of a
+/// few items, a window of a few milliseconds that only a commit settling at that moment hits, and
+/// its generator made such a window only once in several hundred cases. The hook makes it every
+/// run.
+#[tokio::test]
+async fn a_batch_prepared_while_another_preparation_applies_is_prepared_again_not_refused() {
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        let hive = &world.hive;
+        let mut author = Author::new();
+        // the checkpoint: prepared, not applied yet, and (the first write) it rotates
+        let (_, _) = hive
+            .encrypt(world.us, 1, scene.doc, &[author.change("checkpoint")])
+            .await
+            .expect("the checkpoint is prepared");
+        let burst: Vec<Plain> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|key| Author::new().change(key))
+            .collect();
+        hive.land_during_prepare.lock().unwrap().push(1);
+        let (prepared, _) = hive
+            .encrypt(world.us, 2, scene.doc, &burst)
+            .await
+            .expect("the burst is prepared again on the graph the checkpoint left");
+        assert_eq!(prepared.ciphertexts.len(), burst.len());
+        assert!(
+            hive.land_during_prepare.lock().unwrap().is_empty(),
+            "the checkpoint landed during the burst"
+        );
+        // the batch applies: it was prepared on the graph that has the checkpoint's rotation
+        hive.apply(2).await.expect("the burst applies");
+    })
+    .await;
+}

@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use crate::HivePartStore;
+use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
 use big_automata::PartKey;
@@ -48,6 +49,7 @@ use keyhive_core::listener::membership::MembershipListener;
 use keyhive_core::listener::prekey::PrekeyListener;
 use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
+use keyhive_core::principal::document::EncryptError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
@@ -573,6 +575,11 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// catches it.
     #[cfg(test)]
     pub(crate) drop_rotation_secret: AtomicBool,
+    /// Preparations to apply as soon as the batch being prepared has made its first item: the
+    /// interleaving of another preparation's apply into a batch, which is a race in the loop, made
+    /// to happen on every run.
+    #[cfg(test)]
+    pub(crate) land_during_prepare: Mutex<Vec<u64>>,
 }
 
 /// Counts a shared keyhive call while it runs.
@@ -639,6 +646,8 @@ where
             refuse_runs: AtomicBool::new(false),
             #[cfg(test)]
             drop_rotation_secret: AtomicBool::new(false),
+            #[cfg(test)]
+            land_during_prepare: Mutex::new(Vec::new()),
         }
     }
 
@@ -827,32 +836,62 @@ where
     ) -> Result<(Vec<PreparedContent<Ref>>, Vec<Vec<u8>>, Vec<EventId>, Held), Fail> {
         let keyhive = &inst.keyhive;
         let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
-        for Plain {
-            head,
-            parents,
-            bytes,
-            ..
-        } in items
-        {
-            let (head, parents) = (
-                *head.as_bytes(),
-                parents
-                    .iter()
-                    .map(|parent| *parent.as_bytes())
-                    .collect::<Vec<Ref>>(),
-            );
-            let earlier: Vec<&PreparedContent<Ref>> = contents.iter().collect();
-            let content = keyhive
-                .prepare_encrypt_content(doc, &head, &parents, bytes, &earlier)
-                .await
-                .map_err(|error| match error {
-                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                    error => {
-                        tracing::warn!(?error, "keyhive refused an encryption");
-                        Fail::Refused
+        // Preparations are shared-lock calls, and so is the apply of another one: it may land
+        // between two items of this batch, growing the document's CGKA graph under the plans the
+        // batch has made so far. Keyhive then refuses the next item (`StaleWrite`: its `earlier`
+        // plans were made from the smaller graph) and says to prepare again. Nothing of a
+        // preparation is stored, so the batch is made again from its first item, on the graph
+        // that has landed. It cannot go on past the applies that are in flight: each pass is
+        // refused only by one that landed during it.
+        'batch: loop {
+            contents.clear();
+            for Plain {
+                head,
+                parents,
+                bytes,
+                ..
+            } in items
+            {
+                let (head, parents) = (
+                    *head.as_bytes(),
+                    parents
+                        .iter()
+                        .map(|parent| *parent.as_bytes())
+                        .collect::<Vec<Ref>>(),
+                );
+                let earlier: Vec<&PreparedContent<Ref>> = contents.iter().collect();
+                match keyhive
+                    .prepare_encrypt_content(doc, &head, &parents, bytes, &earlier)
+                    .await
+                {
+                    Ok(content) => {
+                        contents.push(content);
+                        #[cfg(test)]
+                        if contents.len() == 1 {
+                            let landing = std::mem::take(
+                                &mut *self
+                                    .land_during_prepare
+                                    .lock()
+                                    .expect("never held across a panic"),
+                            );
+                            for token in landing {
+                                self.apply(token)
+                                    .await
+                                    .expect("the preparation that lands applies");
+                            }
+                        }
                     }
-                })?;
-            contents.push(content);
+                    Err(EncryptContentError::EncryptError(
+                        EncryptError::FailedToMakeAppSecret(CgkaError::StaleWrite),
+                    )) => continue 'batch,
+                    Err(EncryptContentError::Hydrate(error)) => return Err(hydrate_fault(error)),
+                    Err(error) => {
+                        tracing::warn!(?error, "keyhive refused an encryption");
+                        return Err(Fail::Refused);
+                    }
+                }
+            }
+            break;
         }
         let mut ciphertexts = Vec::with_capacity(contents.len());
         let mut pcs_update_hashes = Vec::with_capacity(contents.len());
