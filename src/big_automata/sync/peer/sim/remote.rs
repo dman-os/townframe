@@ -305,6 +305,29 @@ impl Remote {
         rev
     }
 
+    /// Drop `part` for good: no rev, no tombstone, no row of it left. The members it had stay
+    /// with a pull-only client as ghosts, as after a loss of data, and the view in force at the
+    /// head no longer lists them.
+    pub(super) fn drop_part(&mut self, part: &PartKey) {
+        for (obj, member_part) in self.oracle.live_members() {
+            if member_part == *part {
+                self.ghosts
+                    .entry(part.clone())
+                    .or_default()
+                    .insert(obj.clone());
+                self.row_rev.remove(&(obj, part.clone()));
+            }
+        }
+        let head = self.head();
+        assert_eq!(self.commit(vec![PartWrite::DropPart(part.clone())]), None);
+        let (_, view) = self
+            .views
+            .range_mut(..=head)
+            .next_back()
+            .expect("the view at rev 0 always exists");
+        view.members.insert(part.clone(), default());
+    }
+
     /// The view as of `rev`: the snapshot of the last commit at or below it.
     pub(super) fn view_at(&self, rev: Rev) -> &View {
         self.views

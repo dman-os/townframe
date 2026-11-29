@@ -1035,3 +1035,49 @@ fn a_crash_right_after_an_unminted_restores_restart_does_not_resume_from_the_sta
         "{members:?}"
     );
 }
+
+/// The peer drops a part and makes it again while the client is connected and synced: the
+/// refusal of the dropped part's route sends the client back to the decision, which compares
+/// incarnations, so the part restarts from 0 and takes the new life's rows, though they all
+/// sit above the cursor it held. A client that read on from its session's cursor would have
+/// taken them as a continuation of the old life (and the sim's own checks, which compare the
+/// client's members with the peer's at every `Synced`, would catch the member only the old
+/// life had).
+#[test]
+fn a_part_dropped_and_made_again_restarts_from_zero() {
+    let mut sim = Sim::synced_with_two_members();
+    let old = sim.local.persisted[&part(0)];
+    sim.remote.drop_part(&part(0));
+    // the client learns that the route is refused, and asks again
+    for _ in 0..3 {
+        sim.cycle();
+    }
+    assert!(sim.restarts.is_empty(), "an unknown part restarts nothing");
+    // the part is made again, without object 1 and with object 2
+    sim.remote.commit(vec![laws::grant(&[(0, 0)])]);
+    sim.member(0, 0);
+    sim.member(2, 0);
+    sim.quiesce();
+    let new = sim.remote.incarnation(&part(0));
+    assert_ne!(new, old.incarnation, "a part made again is a new life");
+    assert_eq!(
+        sim.restarts,
+        [Restart {
+            part: part(0),
+            held: old,
+            peer_generation: old.generation,
+            peer_incarnation: new,
+            peer_latest: sim.remote.head(),
+        }]
+    );
+    let members = sim.local_members(0);
+    assert!(
+        members.contains(&obj(0)) && members.contains(&obj(2)),
+        "the new life's members: {members:?}"
+    );
+    assert_eq!(
+        sim.local.persisted[&part(0)].incarnation,
+        new,
+        "the cursor persisted after the restart carries the new incarnation"
+    );
+}

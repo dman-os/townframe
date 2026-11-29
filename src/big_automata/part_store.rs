@@ -107,6 +107,26 @@
 //!    been refused. The group-part declarations do: a part is unserved from its undeclaration to
 //!    the moment its redeclaration is `Ready`, and both edges tell the polls.
 //!
+//! # Drop laws
+//!
+//! [`PartStoreWrite::drop_part`] hard-deletes a part: every row the store keeps for it, with no
+//! tombstone and no rev.
+//!
+//! 1. **A dropped part is gone.** Its member rows (live and removed), its pending memberships and
+//!    its bucket summaries are deleted; its objects stay (a payload is dropped separately), and an
+//!    object left with no live membership is [part-less](PartStoreRead::partless_objects). Other
+//!    parts are untouched. Grants are the policy's, not the part's, and a drop deletes none:
+//!    the stock rows are kept by the embedder's own `revoke`, in the same transaction, or they
+//!    apply to the next life of the part.
+//! 2. **A drop stamps nothing and tells no poll**: no rev is consumed, the watch stays put, and
+//!    a parked poll over the part learns that it is unknown at its next re-judge, as for any
+//!    change from served to not served. An embedder that wants it sooner tells
+//!    [`policy_changed`](PartStoreServe::policy_changed) over the part.
+//! 3. **It is one transaction's batch**, invisible before commit and gone with a rollback. It is
+//!    a set-based delete over the part's rows with the writer held, so its cost is the part's
+//!    size: an embedder keeps the part unserved while it is dropping it, as the group-part
+//!    declarations do while retiring.
+//!
 //! Three traits, one per audience: [`PartStoreWrite`] for the embedder that owns the data,
 //! [`PartStoreRead`] for the sync client, [`PartStoreServe`] for the responder (which assembles
 //! pages, sessions and budgets on top; none of that is here).
@@ -609,6 +629,10 @@ pub trait PartStoreWrite {
         tx: &mut Self::Tx,
         objs: &[ObjKey],
     ) -> impl Future<Output = Res<()>> + Send;
+    /// Hard-delete `part`: every row the store keeps for it, with no tombstone and no rev (see
+    /// the drop laws in the module docs), ending its [incarnation](Incarnation). Dropping a part
+    /// the store does not know changes nothing.
+    fn drop_part(&self, tx: &mut Self::Tx, part: &PartKey) -> impl Future<Output = Res<()>> + Send;
     /// Mint a new [generation](Generation) for the store and return it. An admin operation, not
     /// part of a transaction: it takes effect at once and durably, and changes no log row, so
     /// it stamps nothing. Run it after restoring the store from a backup, whose files carry the
