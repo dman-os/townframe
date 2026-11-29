@@ -25,7 +25,7 @@
 
 mod authors;
 mod content;
-mod costs;
+pub(crate) mod costs;
 mod ephemeral;
 mod fragments;
 pub(crate) mod hub_driver;
