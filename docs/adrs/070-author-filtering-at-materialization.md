@@ -98,7 +98,7 @@ What stays open (`big-hive-known-problems.md` P2):
 - **A role revocation names every document it can affect**, and the revoker must hold current heads for each (1,000 documents, 1,000 entries).
 - **Backdating versus a late honest operation** cannot be told apart by keyhive; the watermark rejects both.
 - **A watermark head a fragment has absorbed** resolves to the fragment's boundary, and a revoked author's *fragment* applies only if its head precedes the watermark, so the verdict depends on how a replica fragmented the tree in those cases.
-- **A re-granted author that is revoked again** is judged by the intersection of both revocations unless the re-issue cites the first: keyline has no order to tell the episodes apart, so it fails closed.
+- **A re-granted author that is revoked again** is judged by the intersection of the revocations that reach it unless a delegation to it cites each earlier one: keyline has no order to tell the episodes apart, so it fails closed. keyhive's own grant path cites every revocation that reached the grantee it holds (one delegation per revocation, since a delegation has one `citation` slot), whoever granted and at whatever power; only a re-grant issued by a foreign client that does not cite stays fail-closed.
 - Questions for the maintainers: who owns filtering by author (automerge masking or us); whether a revoked member re-seating its own key in the CGKA (a fork gap in keyhive's threat model) is being fixed.
 
 ### 6. Open, not decided: fail-closed on an unnamed document (added 2026-11-28)

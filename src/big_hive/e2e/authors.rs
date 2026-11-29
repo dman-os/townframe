@@ -578,9 +578,9 @@ async fn shown_after_a_second_revocation(
 
 /// A re-grant that cites the first revocation separates the episodes: the first revocation no
 /// longer reaches the author, and the second, whose watermark covers what was written under the
-/// second grant, is the only one that judges it. (Through keyhive's own grant path the citation
-/// is made by `Keyhive::unrevoked`; `content::a_writer_revoked_regranted_and_revoked_again_...`
-/// pins that over two real hives.)
+/// second grant, is the only one that judges it. (Through keyhive's own grant path the citations
+/// are made by `Keyhive::add_member`, one delegation per revocation reaching the grantee;
+/// the `content::a_regrant_...` laws pin that over two real hives.)
 #[test]
 fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
     let shown = local(shown_after_a_second_revocation(|regrant, first| {
@@ -589,8 +589,9 @@ fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_
     assert_eq!(shown, [true; 4]);
 }
 
-/// The remaining hole: a re-grant that does not cite the revocation (a foreign one, issued by
-/// someone that does not read the revocation, here a delegation at another power) leaves both
+/// What stays fail-closed: a re-grant that does not cite the revocation (a foreign one, issued by
+/// a client that does not cite, here modelled as a delegation at another power; keyhive's own
+/// grant path cites at any power) leaves both
 /// revocations reaching the author, which keyline cannot order, so the second episode is judged
 /// by the intersection of the two watermarks and withheld.
 #[test]
