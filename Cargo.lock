@@ -1451,7 +1451,7 @@ dependencies = [
 [[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -9309,7 +9309,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -9318,7 +9318,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -9361,7 +9361,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -9411,7 +9411,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -9458,7 +9458,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -9475,7 +9475,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=21f15e282cf38c4421cd4f3f004953b3ea33258b#21f15e282cf38c4421cd4f3f004953b3ea33258b"
+source = "git+https://github.com/dman-os/keyhive?rev=6f36c8ade3c77636f67b2ba472707c64fcbb792e#6f36c8ade3c77636f67b2ba472707c64fcbb792e"
 dependencies = [
  "async-lock",
  "future_form",
