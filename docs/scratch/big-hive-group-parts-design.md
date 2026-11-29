@@ -3,6 +3,11 @@
 Status: design, not built. Written against `c85854bf`. It relies on `positive_reach_of` and the
 access feed (`stack/automata-103-access-feed`) and on `facade/interest.rs`
 (`stack/automata-99-facade-design`).
+Owner: the automata lane (prod-readiness).
+Updated: 2026-11-29
+Scope: big_hive's declared group parts: membership, backfill and rescan, serving, and the relay
+costs. Decisions taken with the operator are marked as such; the rest is proposal. Access moved
+to the pluggable policy in ADR 071, and the upkeep is the walker kit's group-part worker.
 
 ## The shape
 
