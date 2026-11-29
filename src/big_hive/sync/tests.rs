@@ -508,6 +508,8 @@ impl Hive {
             tx.executor(),
             group_id().to_bytes().to_vec(),
             PartitionState::Ready.to_sql(),
+            0,
+            0,
         )
         .await
         .unwrap();

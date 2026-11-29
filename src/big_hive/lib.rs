@@ -25,6 +25,7 @@ pub mod declared;
 pub mod document;
 pub mod ephemeral;
 pub mod executor;
+pub mod group_parts;
 pub mod facade;
 pub mod hub;
 pub mod keyhive_boundary;
