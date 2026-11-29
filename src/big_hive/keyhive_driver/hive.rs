@@ -843,6 +843,20 @@ where
         // preparation is stored, so the batch is made again from its first item, on the graph
         // that has landed. It cannot go on past the applies that are in flight: each pass is
         // refused only by one that landed during it.
+        //
+        // Why a retry and not a lock (decided 2026-11-29, open to review): `StaleWrite` is
+        // keyhive's optimistic-concurrency answer, "your plans were made on an older graph, make
+        // them again", so re-preparing is the protocol's own path, not a recovery guess. The
+        // alternative is taking the exclusive lock for every checkpoint or rotation apply, which
+        // would serialize those applies against every batch being prepared on every document of
+        // the instance, to close a window that is milliseconds wide. The retry costs one wasted
+        // preparation per landed apply (CPU only: nothing is stored or sent before the batch
+        // finishes) and is bounded by the applies in flight, since a pass is refused only by an
+        // apply that landed during it. What would change the answer: a workload where applies
+        // land continuously during long batches (a relay rotating keys under a writer storm), so
+        // a batch keeps restarting; the bench's burst cases should count restarts to show it.
+        // Pinned by `tests/keys.rs` (an apply landed after the first item) and the shrunk
+        // proptest seed in `tests/generative.txt`.
         'batch: loop {
             contents.clear();
             for Plain {
