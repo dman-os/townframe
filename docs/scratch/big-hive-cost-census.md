@@ -148,7 +148,7 @@ the verdict is flat at 0.65 ms (4 read leases). **G.**
 - **The 500-document part is the bad one (W, report):** 24 s is 48 ms per document against 3.6 ms
   per document at 5 documents, so it is superlinear, and costs 283 read leases, 1.35 k worker jobs and
   7 write leases per document. Lease callers (`BIG_HIVE_COSTS_CALLERS=1`, share of the sampled
-  leases): the subduction pull's `PeerBackend` (about 2 k of 12 k samples), keyhive reading prekey
+  sampled leases, x16): the subduction pull's `PeerBackend` (2.0 k sampled leases at x16, the largest caller), keyhive reading prekey
   ops and heads on each call (the `Keyhive` methods, 0.9 k + 0.6 k + 0.3 k + 0.6 k via `load_prekey_ops`),
   `KeylinePolicy::power`/`require` per operation (0.7 k), and the sedimentree store's
   `contains_sedimentree_id`, `MinimizedTreeStore::get`, `load_loose_commit_metas` and
