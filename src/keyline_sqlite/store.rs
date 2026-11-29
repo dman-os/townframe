@@ -302,6 +302,19 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
             .collect())
     }
 
+    /// [`positive_reach_of`](Self::positive_reach_of) through `tx`, a transaction the caller
+    /// owns, for a caller that reads it beside rows of other stores in one snapshot.
+    pub async fn positive_reach_in(
+        tx: &impl QueryExecutor,
+        audience: Identifier,
+    ) -> Result<BTreeSet<Identifier>, Error> {
+        Ok(queries::reach_subjects(tx, audience.to_bytes().to_vec())
+            .await?
+            .iter()
+            .map(|subject| rows::identifier_from_sql(subject))
+            .collect())
+    }
+
     /// Answer `question` through `tx`: the answer is a read, and sees what `tx` sees.
     async fn ask_in(&self, tx: &impl Executor, question: Question) -> Result<Reply, Error> {
         read::ask(tx, &question).await

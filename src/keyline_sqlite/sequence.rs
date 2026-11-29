@@ -37,9 +37,13 @@ pub enum Touched {
         subject: Identifier,
         audience: Identifier,
     },
-    /// The delegation `revoked` (a [`CertificateId::Delegation`]) was withdrawn. Its subject and
-    /// audience are in the set under that identity.
-    Revocation { revoked: CertificateId },
+    /// The delegation `revoked` (a [`CertificateId::Delegation`]) was withdrawn. `subject` is the
+    /// delegation's, `None` if the set does not hold it (a revocation may arrive first), which
+    /// then has nothing to take away.
+    Revocation {
+        revoked: CertificateId,
+        subject: Option<Identifier>,
+    },
 }
 
 /// One certificate of a page.
@@ -116,6 +120,7 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
                     },
                     (None, None, Some(revoked)) => Touched::Revocation {
                         revoked: CertificateId::Delegation(rows::digest_from_sql(&revoked)),
+                        subject: row.revoked_subject.as_deref().map(rows::identifier_from_sql),
                     },
                     other => unreachable!("a stored certificate of an impossible shape: {other:?}"),
                 };
