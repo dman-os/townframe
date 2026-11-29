@@ -51,7 +51,9 @@ use subduction_core::peer::id::PeerId;
 use utils_rs::prelude::eyre;
 
 use super::BigHive;
+use super::Disconnected;
 use crate::document::ContentRef;
+use crate::hub::Draining;
 use crate::hub::RoundEnd;
 use crate::hub::RoundFailure;
 use crate::hub::Settled;
@@ -83,9 +85,10 @@ pub enum SyncDocError {
     Policy { local_state: String },
     /// The transport failed or the call timed out.
     #[error("the pull failed: {0}")]
-    TransportError(eyre::Report),
-    /// The acting individual has no connection to the peer: it runs no node, or the peer is not
-    /// connected to it.
+    Transport(eyre::Report),
+    /// The acting individual has no connection to the peer: it runs no node, the peer was never
+    /// connected to it, or the connection was lost while the call waited. A peer's refusal is
+    /// none of this: it is [`Unauthorized`](Self::Unauthorized) or [`NotFound`](Self::NotFound).
     #[error("not connected to the peer")]
     Disconnected,
     /// The hive is draining.
@@ -96,18 +99,41 @@ pub enum SyncDocError {
 /// Why a keyhive sync with a peer did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncKeyhiveError {
-    /// The acting individual is not connected to the peer.
+    /// The acting individual is not connected to the peer, or the connection was lost while the
+    /// round waited.
     #[error("not connected to the peer")]
-    NotConnected,
-    /// The connection was lost while the round waited.
-    #[error("the connection to the peer was lost")]
-    Lost,
-    /// The round ran and did not complete.
+    Disconnected,
+    /// The round ran and did not complete: what stopped it is a typed answer (we hold no card of
+    /// the peer, the peer's reply failed), which a disconnect is not.
     #[error("the keyhive round failed: {0:?}")]
     Failed(RoundFailure),
     /// The hive is draining.
     #[error("the hive is draining")]
     Draining,
+}
+
+impl From<Disconnected> for SyncDocError {
+    fn from(Disconnected: Disconnected) -> Self {
+        Self::Disconnected
+    }
+}
+
+impl From<Draining> for SyncDocError {
+    fn from(Draining: Draining) -> Self {
+        Self::Draining
+    }
+}
+
+impl From<Disconnected> for SyncKeyhiveError {
+    fn from(Disconnected: Disconnected) -> Self {
+        Self::Disconnected
+    }
+}
+
+impl From<Draining> for SyncKeyhiveError {
+    fn from(Draining: Draining) -> Self {
+        Self::Draining
+    }
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -128,10 +154,7 @@ impl<D: SqliteDb> BigHive<D> {
         // (the content path is held for the pull only: the wait after it is long, and the node's
         // stop expects to hold the only one)
         {
-            let content = self
-                .slot
-                .content(principal)
-                .ok_or(SyncDocError::Disconnected)?;
+            let content = self.slot.content(principal).ok_or(Disconnected)?;
             content
                 .sync_doc(PeerId::new(peer.to_bytes()), &names)
                 .await
@@ -142,21 +165,20 @@ impl<D: SqliteDb> BigHive<D> {
                         SyncDocError::Policy { local_state }
                     }
                     SyncDocFailure::NotConnected => SyncDocError::Disconnected,
-                    SyncDocFailure::Failed(error) => SyncDocError::TransportError(error),
+                    SyncDocFailure::Failed(error) => SyncDocError::Transport(error),
                 })?;
         }
         let id = self
             .directory
             .lookup(doc, by)
             .expect("a pull that stored content registered the view");
-        match self.hub.settled(id).await {
-            Ok(Settled::Applied) => Ok(SyncDocReceipt::Applied),
-            Ok(Settled::Stored) => Ok(SyncDocReceipt::Stored),
-            Ok(Settled::Pending(blocked)) => Ok(SyncDocReceipt::Pending {
+        Ok(match self.hub.settled(id).await? {
+            Settled::Applied => SyncDocReceipt::Applied,
+            Settled::Stored => SyncDocReceipt::Stored,
+            Settled::Pending(blocked) => SyncDocReceipt::Pending {
                 blocked: blocked.to_vec(),
-            }),
-            Err(crate::hub::Draining) => Err(SyncDocError::Draining),
-        }
+            },
+        })
     }
 
     /// Run a keyhive round with `peer` as `by` that began after this call, and wait until its
@@ -175,10 +197,10 @@ impl<D: SqliteDb> BigHive<D> {
             .await
         {
             RoundEnd::Reconciled => {}
-            RoundEnd::NotConnected => return Err(SyncKeyhiveError::NotConnected),
-            RoundEnd::PeerLost => return Err(SyncKeyhiveError::Lost),
+            // never connected, or lost while the call waited: the caller reconnects either way
+            RoundEnd::NotConnected | RoundEnd::PeerLost => return Err(Disconnected.into()),
             RoundEnd::Failed(why) => return Err(SyncKeyhiveError::Failed(why)),
-            RoundEnd::Draining => return Err(SyncKeyhiveError::Draining),
+            RoundEnd::Draining => return Err(Draining.into()),
         }
         self.keyhive.notices_handed_on().await;
         Ok(())

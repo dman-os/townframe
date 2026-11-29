@@ -168,7 +168,7 @@ use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Sessions;
 use crate::keyhive_driver::WeakHandle;
 use crate::sedimentree::SedimentreeStore;
@@ -1504,7 +1504,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         by: IndividualId,
         card: &ContactCard,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.keyhive
             .receive_contact_card(self.acting(by), OUT_OF_BAND, card)
             .await

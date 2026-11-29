@@ -21,8 +21,8 @@ use crate::executor::suite::flaky::Flaky;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_boundary::Step;
 use crate::keyhive_driver::Exit;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Ref;
 use keyhive_core::content::heads::ContentHeads;
 
@@ -136,7 +136,7 @@ async fn a_refused_membership_change_leaves_nothing_and_the_instance_reopens() {
     })
     .await
     .0;
-    assert_eq!(refused.0, Err(LockedError::Refused));
+    assert_eq!(refused.0, Err(MembershipError::Refused));
     assert!(refused.1, "a refused run left no row in any table");
     assert!(!refused.2, "its certificate went with the transaction");
     assert!(after.contains_key(&third.id().into()) && after.contains_key(&fourth.id().into()));
@@ -178,7 +178,8 @@ async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing(
         (result, dump(&db.inner).await == before)
     })
     .await;
-    assert_eq!(result.0, Err(LockedError::Trapped));
+    // the call that waited is told the driver is gone; the fault itself is the loop's exit
+    assert_eq!(result.0, Err(MembershipError::Draining));
     assert!(result.1, "the failed transaction left nothing");
     let Exit::Trapped { during, cause } = exit else {
         panic!("a store failure ends the driver: {exit:?}");

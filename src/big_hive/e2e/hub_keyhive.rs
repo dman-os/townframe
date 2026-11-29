@@ -31,7 +31,7 @@ use crate::Seed;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 use crate::document::Rejected;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::tests::world::peer;
 
 const SEED: [u8; 32] = [9; 32];
@@ -173,7 +173,7 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
     assert_eq!(
         hive.grant_doc_access(unknown, third.id().into(), Power::Read)
             .await,
-        Err(LockedError::Refused)
+        Err(MembershipError::Refused)
     );
     hive.shutdown().await;
 }
