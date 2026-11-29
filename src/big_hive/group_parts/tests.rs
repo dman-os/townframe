@@ -25,8 +25,8 @@ use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::keys::BlobKey as _;
-use futures::channel::oneshot;
 use future_form::Sendable;
+use futures::channel::oneshot;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
@@ -48,6 +48,8 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::declared::GroupPartPolicy;
 use crate::executor::suite::file_db;
+use crate::facade::directory::frontier_key;
+use crate::facade::directory::object_key;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::sedimentree::Mutation;
@@ -108,9 +110,14 @@ impl<D: SqliteDb> World<D> {
     /// (a test that breaks the worker's writes gives it a handle of its own).
     async fn over(db: D, worker: D, scope: GroupScope) -> Self {
         let open = |db: D| async move {
-            SqlitePartStore::open(db, Arc::new(web_time::Instant::now), Rng::os(), GroupPartPolicy)
-                .await
-                .unwrap()
+            SqlitePartStore::open(
+                db,
+                Arc::new(web_time::Instant::now),
+                Rng::os(),
+                GroupPartPolicy,
+            )
+            .await
+            .unwrap()
         };
         let parts = open(db.clone()).await;
         let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
@@ -145,7 +152,8 @@ impl<D: SqliteDb> World<D> {
             .await
             .unwrap();
         // the keyhive driver's own commits tell the polls of a change of policy
-        self.parts.policy_changed(big_automata::part_store::PolicyChange::Any);
+        self.parts
+            .policy_changed(big_automata::part_store::PolicyChange::Any);
     }
 
     async fn revoke(&mut self, nth: usize) {
@@ -155,13 +163,18 @@ impl<D: SqliteDb> World<D> {
         Keyline::<Sendable>::insert(&self.keyline, vec![signed(revocation(issuer, digest))])
             .await
             .unwrap();
-        self.parts.policy_changed(big_automata::part_store::PolicyChange::Any);
+        self.parts
+            .policy_changed(big_automata::part_store::PolicyChange::Any);
     }
 
     /// A tree of `document` arrives (or is retired).
     async fn tree(&self, document: Identifier, held: bool) {
         let tree = SedimentreeId::new(document.to_bytes());
-        let mutation = if held { Mutation::Register } else { Mutation::Retire };
+        let mutation = if held {
+            Mutation::Register
+        } else {
+            Mutation::Retire
+        };
         self.trees.apply(tree, mutation).await.unwrap();
     }
 
@@ -193,7 +206,10 @@ impl<D: SqliteDb> World<D> {
         match waited {
             Ok(None) => {}
             Ok(Some(ended)) => {
-                assert!(ended.is_err(), "the worker ended on its own without a fault");
+                assert!(
+                    ended.is_err(),
+                    "the worker ended on its own without a fault"
+                );
                 self.join = None;
                 self.crashed = true;
             }
@@ -268,6 +284,38 @@ impl<D: SqliteDb> World<D> {
             .unwrap();
         D::end_read(x).await.unwrap();
         rows.iter().map(|row| ObjKey::from_blob(row)).collect()
+    }
+
+    /// The part's incarnation, if the store holds the part.
+    async fn incarnation(&self, part: &PartKey) -> Option<Vec<u8>> {
+        let x = self.db.begin_read().await.unwrap();
+        let row = x
+            .query(
+                "SELECT incarnation FROM big_automata_parts WHERE part_key = ?",
+                (part.blob(),),
+            )
+            .await
+            .unwrap()
+            .optional::<Vec<u8>>()
+            .unwrap();
+        D::end_read(x).await.unwrap();
+        row
+    }
+
+    /// How many log rows (members live or removed) the part has.
+    async fn rows(&self, part: &PartKey) -> usize {
+        let x = self.db.begin_read().await.unwrap();
+        let rows = x
+            .query(
+                "SELECT count(*) FROM big_automata_members WHERE part_key = ?",
+                (part.blob(),),
+            )
+            .await
+            .unwrap()
+            .one::<i64>()
+            .unwrap();
+        D::end_read(x).await.unwrap();
+        usize::try_from(rows).unwrap()
     }
 
     /// What the part should list, recomputed from nothing but the tables: the documents with a
@@ -373,8 +421,11 @@ async fn scenario<D: SqliteDb>(world: &mut World<D>) {
 #[tokio::test]
 async fn membership_is_what_a_naive_recompute_says() {
     let dir = tempfile::tempdir().unwrap();
-    let mut world =
-        World::open(file_db(&dir.path().join("hive.sqlite")).await, GroupScope::All).await;
+    let mut world = World::open(
+        file_db(&dir.path().join("hive.sqlite")).await,
+        GroupScope::All,
+    )
+    .await;
     scenario(&mut world).await;
     assert!(!world.crashed);
     world.check().await;
@@ -389,7 +440,11 @@ async fn membership_is_what_a_naive_recompute_says() {
 #[derive(Debug, Clone)]
 enum Op {
     /// A document or a group hands a group or a principal standing over itself.
-    Delegate { subject: usize, to: usize, power: u8 },
+    Delegate {
+        subject: usize,
+        to: usize,
+        power: u8,
+    },
     /// The `n`th delegation made is revoked by its issuer.
     Revoke(usize),
     /// A tree of a document arrives, or is retired.
@@ -423,8 +478,15 @@ async fn run_ops<D: SqliteDb>(world: &mut World<D>, ops: &[Op]) {
     let receivers: Vec<Identifier> = groups().into_iter().chain(principals()).collect();
     for op in ops {
         match op {
-            Op::Delegate { subject, to, power: rank } => {
-                let (subject, to) = (signers[subject % signers.len()], receivers[to % receivers.len()]);
+            Op::Delegate {
+                subject,
+                to,
+                power: rank,
+            } => {
+                let (subject, to) = (
+                    signers[subject % signers.len()],
+                    receivers[to % receivers.len()],
+                );
                 if subject != to {
                     world.delegate(subject, to, power(*rank)).await;
                 }
@@ -494,7 +556,10 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
         world.stop().await.expect("the worker ends cleanly");
         worker.control.writes()
     };
-    assert!(writes >= 6, "the worker writes in several transactions: {writes}");
+    assert!(
+        writes >= 6,
+        "the worker writes in several transactions: {writes}"
+    );
     for at in 0..writes {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
@@ -514,13 +579,17 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
     }
 }
 
-/// Undeclaring takes the part's members in chunks, tombstones left, and then its declaration; the
-/// part is unserved from the first moment, and declaring it again starts from nothing.
+/// Undeclaring drops the part: the part is unserved from the first moment, then every row of it
+/// goes with its declaration (no tombstone, none of the frontier family's pending memberships), and
+/// declaring it again is a new life whose members are derived from nothing.
 #[tokio::test]
-async fn undeclaring_removes_the_members_in_chunks_and_then_the_declaration() {
+async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_incarnation() {
     let dir = tempfile::tempdir().unwrap();
-    let mut world =
-        World::open(file_db(&dir.path().join("hive.sqlite")).await, GroupScope::All).await;
+    let mut world = World::open(
+        file_db(&dir.path().join("hive.sqlite")).await,
+        GroupScope::All,
+    )
+    .await;
     let (docs, principal) = (docs(), principals()[0]);
     for doc in &docs {
         world.delegate(*doc, principal, Power::Read).await;
@@ -529,39 +598,35 @@ async fn undeclaring_removes_the_members_in_chunks_and_then_the_declaration() {
     world.declare(&[principal]).await;
     world.quiesce().await;
     let part = group_part(principal);
-    assert_eq!(world.members(&part).await.len(), docs.len(), "five documents, chunks of two");
+    assert_eq!(world.members(&part).await.len(), docs.len());
+    let first = world
+        .incarnation(&part)
+        .await
+        .expect("a declared part exists");
+    assert!(!world.pending(&frontier_part(&part)).await.is_empty());
 
     world.undeclare(&[principal]).await;
     world.quiesce().await;
     assert!(world.declared().await.is_empty(), "the declaration is gone");
     assert!(world.members(&part).await.is_empty());
-    // tombstones: the removals are in the log, for a reader behind them
-    let until = RevSource::latest_rev(&world.parts).await.unwrap();
-    let mut page = Page::default();
-    world
-        .parts
-        .read(
-            &LogSelector::Routes(LogRoutes {
-                parts: [(part.clone(), 0)].into(),
-                objects: Default::default(),
-            }),
-            0,
-            until,
-            Limits {
-                max_entries: std::num::NonZeroUsize::new(64).unwrap(),
-                max_bytes: None,
-            },
-            &mut page,
-        )
-        .await
-        .unwrap();
-    assert_eq!(page.entries.len(), docs.len());
-    assert!(page.entries.iter().all(|entry| entry.value.is_none()), "tombstones are left");
+    assert_eq!(world.incarnation(&part).await, None, "its life is over");
+    // no row of the part is left, tombstones included
+    assert_eq!(world.rows(&part).await, 0, "the part keeps no log row");
+    assert!(
+        world.pending(&frontier_part(&part)).await.is_empty(),
+        "the frontier family is dropped with it"
+    );
 
     world.declare(&[principal]).await;
     world.quiesce().await;
     world.check().await;
-    assert_eq!(world.members(&part).await.len(), docs.len(), "it is derived again");
+    assert_eq!(
+        world.members(&part).await.len(),
+        docs.len(),
+        "it is derived again"
+    );
+    let second = world.incarnation(&part).await.expect("declared again");
+    assert_ne!(second, first, "a part declared again is a new incarnation");
     world.stop().await.expect("the worker ends cleanly");
 }
 
@@ -589,7 +654,11 @@ async fn a_large_change_rescans_the_part_and_it_is_ready_again_at_the_end() {
             .unwrap()
             .unwrap();
         Database::end_read(x).await.unwrap();
-        (PartitionState::from_sql(row.state), row.keyline_through, row.keyline_head)
+        (
+            PartitionState::from_sql(row.state),
+            row.keyline_through,
+            row.keyline_head,
+        )
     };
     // the job's first chunk finds a large range: the part is rescanning until position 40
     work::write(
@@ -612,7 +681,10 @@ async fn a_large_change_rescans_the_part_and_it_is_ready_again_at_the_end() {
     work::write(&parts, Source::Keyline, Vec::new(), &[(principal, 39)])
         .await
         .unwrap();
-    assert_eq!(state(db.clone()).await, (PartitionState::Rescanning, 39, 40));
+    assert_eq!(
+        state(db.clone()).await,
+        (PartitionState::Rescanning, 39, 40)
+    );
     // the position that reaches it makes it ready, in the same transaction
     work::write(&parts, Source::Keyline, Vec::new(), &[(principal, 40)])
         .await
@@ -656,7 +728,10 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
     let mut tx = world.parts.begin().await.unwrap();
     world
         .parts
-        .set_payloads(&mut tx, vec![(frontier_key(document), serde_json::json!({"heads": []}))])
+        .set_payloads(
+            &mut tx,
+            vec![(frontier_key(document), serde_json::json!({"heads": []}))],
+        )
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -668,6 +743,9 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
         .remove(0)
         .expect("the frontier has its payload")
         .parts;
-    assert_eq!(live, admitted, "the pending membership went live as the executor's rule says");
+    assert_eq!(
+        live, admitted,
+        "the pending membership went live as the executor's rule says"
+    );
     world.stop().await.expect("the worker ends cleanly");
 }
