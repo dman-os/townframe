@@ -227,7 +227,7 @@ impl Site {
     async fn create(&self) -> DocumentId {
         self.core
             .hive
-            .create_doc(self.core.who)
+            .create_doc(self.core.who, big_hive::NewDoc::default())
             .await
             .expect("founds a document")
     }
@@ -244,7 +244,7 @@ impl Site {
         let DocLookup::Ready(handle) = self
             .core
             .hive
-            .get_doc(self.core.who, &doc)
+            .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
             .await
             .expect("the hive is not draining")
         else {
@@ -267,7 +267,7 @@ impl Site {
             let DocLookup::Ready(handle) = self
                 .core
                 .hive
-                .get_doc(self.core.who, &doc)
+                .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
                 .await
                 .expect("the hive is not draining")
             else {
