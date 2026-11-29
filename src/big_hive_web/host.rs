@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead;
-use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use big_hive::BigHive;
 use sqlite_rs::Executor;
@@ -88,7 +87,7 @@ async fn run() {
         a.clone(),
         Arc::new(web_time::Instant::now),
         big_automata::kit::Rng::os(),
-        SqliteAccessRows,
+        big_hive::GroupPartPolicy,
     )
     .await
     .expect("the part store opens");

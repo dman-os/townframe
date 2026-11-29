@@ -103,7 +103,6 @@ use big_automata::PartKey;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::rev::Rev;
-use big_automata_sqlite::SqliteAccessRows as AccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt;
@@ -140,6 +139,9 @@ use crate::coordinator;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
+use crate::declared::GroupPartPolicy;
+use crate::declared::HivePartStore;
+use crate::declared::PartitionState;
 use crate::document::Rejected;
 use crate::document::Work;
 use crate::document::driver::DocumentHandle;
@@ -668,7 +670,6 @@ const PARTITIONS: Partitions = Partitions {
     part: |who| PartKey::new(&who.to_bytes()),
     access: crate::access_feed::access_key,
     access_part: crate::access_feed::access_part,
-    peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
 };
 
 type Backend<D> =
@@ -692,7 +693,7 @@ pub struct BigHive<D: SqliteDb> {
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
     db: D,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     clock: Clock,
     wall: crate::ephemeral::WallClock,
     rng: Rng,
@@ -771,9 +772,10 @@ impl<D: SqliteDb> BigHive<D> {
             .into_iter()
             .collect();
 
-        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone(), AccessRows)
-            .await
-            .expect("the part store opens");
+        let parts =
+            SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone(), GroupPartPolicy)
+                .await
+                .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
         let heads = ScopeCell::new(config.heads_scope.clone());
@@ -985,7 +987,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// the consumer knows which group parts a document comes from. The parts are local: nobody is
     /// ever granted them, so no peer is served or replays a frontier (executor law 6). Read it, do
     /// not write it.
-    pub fn frontier_part_store(&self) -> SqlitePartStore<D> {
+    pub fn frontier_part_store(&self) -> HivePartStore<D> {
         self.parts.clone()
     }
 
@@ -1002,8 +1004,27 @@ impl<D: SqliteDb> BigHive<D> {
     /// [`AccessDelta::from_payload`](crate::access_feed::AccessDelta::from_payload); see the
     /// [`access_feed`](crate::access_feed) module. The part is local: nobody is ever granted it, so
     /// no peer is served the feed. Read it, do not write it.
-    pub fn access_part_store(&self) -> SqlitePartStore<D> {
+    pub fn access_part_store(&self) -> HivePartStore<D> {
         self.parts.clone()
+    }
+
+    /// Declare these principals as partitions: each one's part, the one keyed by its 32 bytes,
+    /// is served to the peers the Keyline gives standing over the principal
+    /// ([`GroupPartPolicy`]), and to no one else. Idempotent, one transaction. A failure of the
+    /// database is a panic.
+    ///
+    /// A part is served only once it is `Ready`. Nothing derives membership yet, so a declaration
+    /// is `Ready` at once; the worker that backfills a part will declare it `Backfilling` and
+    /// tell the parked polls when it turns `Ready` the way this does.
+    pub async fn declare(&self, principals: &[Identifier]) {
+        crate::declared::write(&self.parts, principals, Some(PartitionState::Ready)).await;
+    }
+
+    /// Undeclare these principals: their parts are no longer served (a peer's route to one is
+    /// refused, and keeps its cursor). What becomes of the part's membership rows is the
+    /// worker's concern. Idempotent, one transaction.
+    pub async fn undeclare(&self, principals: &[Identifier]) {
+        crate::declared::write(&self.parts, principals, None).await;
     }
 
     /// The one part of the access feed, in [`access_part_store`](Self::access_part_store).

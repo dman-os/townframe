@@ -585,7 +585,7 @@ impl Handle {
         config: Config,
         clock: Clock,
         db: D,
-        parts: big_automata_sqlite::SqlitePartStore<D>,
+        parts: crate::HivePartStore<D>,
         embedding: Embedding<D, S, R>,
         partitions: Partitions,
     ) -> (

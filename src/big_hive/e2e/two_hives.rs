@@ -189,6 +189,9 @@ where
 {
     a.take(i, b.nodes[j].contact_card()).await;
     b.take(j, a.nodes[i].contact_card()).await;
+    // each serves the part of the principal that pulls it: the same parts are declared on both
+    a.hive.declare(&[b.id(j)]).await;
+    b.hive.declare(&[a.id(i)]).await;
     let (dialed, accepted) = tokio::join!(
         a.nodes[i].connect(ours, Client::to(&b.nodes[j], a.id(i)), b.id(j)),
         b.nodes[j].accept(theirs, Client::to(&a.nodes[i], b.id(j))),

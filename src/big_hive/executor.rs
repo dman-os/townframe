@@ -122,6 +122,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
 
+use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
@@ -129,7 +130,6 @@ use big_automata::PartKey;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
@@ -437,7 +437,7 @@ pub struct Executor<D: SqliteDb, M, T, W> {
     trees: SedimentreeStore<D, M>,
     keyline: SqliteKeyline<W, D>,
     stores: Stores<T, D>,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     /// Which group parts' documents publish heads. [`GroupScope::All`] until the hive gives it
     /// its own ([`Executor::scoped`]).
     heads: ScopeWatch,
@@ -462,7 +462,7 @@ where
         trees: SedimentreeStore<D, M>,
         keyline: SqliteKeyline<W, D>,
         stores: Stores<T, D>,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
     ) -> Self {
         Self {
             trees,

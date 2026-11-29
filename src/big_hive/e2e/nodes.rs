@@ -17,6 +17,7 @@ use sqlite_rs::Database;
 use subduction_core::connection::test_utils::ChannelTransport;
 use subduction_core::transport::Transport;
 
+use crate::HivePartStore;
 use big_automata::PeerKey;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::replay::wire::CloseSession;
@@ -37,7 +38,6 @@ use big_automata::sync::rpc::in_process::InProcessServer;
 use big_automata::sync::rpc::summary::PartSummariesError;
 use big_automata::sync::rpc::summary::PartSummariesRequest;
 use big_automata::sync::rpc::summary::PartSummariesResponse;
-use big_automata_sqlite::SqlitePartStore;
 
 use super::hub_keyhive::TestEmbedder;
 use crate::BigDocHandle;
@@ -60,7 +60,7 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(InProcessClient<SqlitePartStore<Database>, RuntimeTimer>);
+pub(super) struct Client(InProcessClient<HivePartStore<Database>, RuntimeTimer>);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
@@ -392,6 +392,10 @@ pub(super) async fn introduce(a: &Node, b: &Node) {
     b.receive_keyhive_contact_card(&a.local_keyhive_contact_card().await)
         .await
         .expect("b takes a's card");
+    // A node pulls the part of its own principal from a peer, which serves it only if it
+    // declared it: the higher layer declares the same parts on both nodes.
+    a.declare(&[b.local_peer_id()]).await;
+    b.declare(&[a.local_peer_id()]).await;
 }
 
 /// `a` dials `b` over an in-process channel pair: the handshake is the real one, each side

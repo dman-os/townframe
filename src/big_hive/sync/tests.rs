@@ -28,14 +28,12 @@ use big_automata::driver::RouteUpdate;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata::long_poll::RuntimeTimer;
-use big_automata::part_store::AccessLevel;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::sync::rpc::in_process::InProcessClient;
 use big_automata::sync::rpc::in_process::InProcessServer;
-use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
@@ -88,13 +86,17 @@ use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
 use crate::executor::suite::file_db;
 use crate::executor::suite::frontier_obj;
-use crate::executor::suite::group;
+use big_automata::PartKey;
+
+use crate::HivePartStore;
+use crate::declared::PartitionState;
 use crate::executor::suite::head;
 use crate::executor::suite::tree;
 use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
 use crate::sedimentree::suite::seal_commit;
+use crate::sqlite::queries;
 use crate::translate::Directory;
 use crate::translate::DocNames;
 
@@ -250,10 +252,10 @@ impl Pull for Probe {
 
 /// A hive's serving half, which a peer's driver calls in process: the real responders over the
 /// hive's part store.
-type Serving = InProcessServer<SqlitePartStore<Database>, RuntimeTimer>;
+type Serving = InProcessServer<HivePartStore<Database>, RuntimeTimer>;
 
 /// A driver's connection to a hive's serving half.
-type Wire = InProcessClient<SqlitePartStore<Database>, RuntimeTimer>;
+type Wire = InProcessClient<HivePartStore<Database>, RuntimeTimer>;
 
 type SessionOf = fn(&PeerKey) -> Option<Session>;
 type HiveBackend = HiveSync<Probe, Docs, Rounds>;
@@ -267,7 +269,7 @@ struct Hive {
     db: Database,
     keyline: HiveKeyline,
     trees: Store,
-    parts: SqlitePartStore<Database>,
+    parts: HivePartStore<Database>,
     node: Arc<Node>,
     sync: HiveBackend,
     probe: Probe,
@@ -302,6 +304,17 @@ fn doc_issuer(doc: u8) -> Identifier {
     id(doc.wrapping_add(100))
 }
 
+/// The principal whose part the hives publish their trees in: a declared partition, over which a
+/// reader holds standing.
+fn group_id() -> Identifier {
+    id(200)
+}
+
+/// The part of [`group_id`].
+fn group() -> PartKey {
+    PartKey::new(&group_id().to_bytes())
+}
+
 impl Hive {
     /// Open (or reopen) the hive whose file is `path`, as subduction peer `seed`.
     async fn open(path: PathBuf, seed: u8) -> Self {
@@ -326,7 +339,7 @@ impl Hive {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            SqliteAccessRows,
+            crate::GroupPartPolicy,
         )
         .await
         .unwrap();
@@ -479,13 +492,25 @@ impl Hive {
     /// sedimentree store writes with a tree (its heads). A payload that is no tree's is what a
     /// misbehaving peer would serve.
     async fn publish_payload(&self, doc: u8, payload: ObjPayload, reader: &PeerKey) {
+        // The group is a declared partition, and `reader` holds standing over it in this hive's
+        // Keyline: what `GroupPartPolicy` judges a peer's read of the part by. The Keyline writes
+        // in a transaction of its own, so before this one holds the writer.
+        let reader_id = Identifier::from_bytes(reader.as_bytes().try_into().unwrap()).unwrap();
+        Keyline::<Sendable>::insert(
+            &self.keyline,
+            vec![signed(delegation(group_id(), reader_id, group_id(), POWER))],
+        )
+        .await
+        .unwrap();
         let mut tx = self.parts.begin().await.unwrap();
         self.parts.ensure_parts(&mut tx, &[group()]).await.unwrap();
-        self.parts
-            .policy()
-            .grant(&mut tx, &[(group(), reader.clone(), AccessLevel::Read)])
-            .await
-            .unwrap();
+        queries::declare_principal(
+            tx.executor(),
+            group_id().to_bytes().to_vec(),
+            PartitionState::Ready.to_sql(),
+        )
+        .await
+        .unwrap();
         self.parts
             .set_payloads(&mut tx, vec![(doc_obj(doc), payload)])
             .await

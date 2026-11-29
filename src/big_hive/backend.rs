@@ -76,10 +76,10 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
 
+use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
@@ -354,7 +354,7 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     db: D,
     executor: Executor<D, M, Ref, W>,
     trees: SedimentreeStore<D, M>,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     translator: Translator<K, S, N>,
     trap: Trap,
     /// The Keyline of the same database, asked who may write a document and what its
@@ -376,7 +376,7 @@ impl<D: SqliteDb, M, W, S, N, K: FutureForm> SqliteBackend<D, M, W, S, N, K> {
         db: D,
         executor: Executor<D, M, Ref, W>,
         trees: SedimentreeStore<D, M>,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         translator: Translator<K, S, N>,
         trap: Trap,
     ) -> Self {

@@ -24,6 +24,7 @@ default_features = true
 "src/big_hive/sqlite/migrations/002_hub_feed_cursor.sql" = "446dc1d0330aaca854a0e65758b221fa64ebdaa5fa348dfd2d72cc47268b465f"
 "src/big_hive/sqlite/migrations/003_hive_document.sql" = "5c37d8b7a38f498baf5c63a8738c89fe7704193f10739e738fb6602ed343dac9"
 "src/big_hive/sqlite/migrations/004_fragment_covers.sql" = "062902b1e7e5e920b94434e8856fe4e8ad699f667b03e26d8d8b4ab593ed55f6"
+"src/big_hive/sqlite/migrations/005_declared.sql" = "c4f771558c01c2844d818727a18a32c345b19b241e81aab812f8baec9253258f"
 
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"
