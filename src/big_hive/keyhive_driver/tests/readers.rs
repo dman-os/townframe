@@ -136,6 +136,8 @@ async fn run(steps: Vec<Step>) {
         handle.ingest(SOURCE, &intros).await.unwrap();
         sync(&handle).await;
 
+        let mut cursor = 0;
+        let mut feed: BTreeMap<DocumentId, BTreeMap<Identifier, Power>> = BTreeMap::new();
         for (at, step) in steps.iter().enumerate() {
             let who = whos[step.who];
             let resource = resources[step.resource];
@@ -182,6 +184,22 @@ async fn run(steps: Vec<Step>) {
                     written.get(&doc).cloned().unwrap_or_default(),
                     readers,
                     "step {at} {step:?}: the rows written for a document disagree with its readers"
+                );
+            }
+
+            // and the access feed, walked from a consumer's cursor, ends at who stands over each
+            // document with what power
+            let (deltas, next) = super::access_feed::walk(&world, cursor).await;
+            cursor = next;
+            for delta in deltas {
+                feed.insert(DocumentId::from(delta.subject), delta.agents);
+            }
+            let standing = world.hive.standing(named.values().copied()).await.unwrap();
+            for (doc, agents) in standing {
+                assert_eq!(
+                    feed.get(&doc).cloned().unwrap_or_default(),
+                    agents,
+                    "step {at} {step:?}: the access feed disagrees with who stands over a document"
                 );
             }
         }

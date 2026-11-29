@@ -21,9 +21,13 @@
 //! # What an entry is
 //!
 //! A subject is a keyhive membered identity: a document, or a group that governs documents.
-//! Keyline does not tell the two apart (they share one identifier space) and neither does the
-//! feed. An entry is the object [`access_key`]`(subject)` whose payload is the [`AccessDelta`]:
-//! the subject, and its *whole resulting* access set, `agents`, as `principal -> `[`Power`]. It is
+//! Keyline does not tell the two apart (they share one identifier space), so the driver resolves
+//! the [`SubjectKind`] when it writes the entry: a subject the store holds CGKA operations for
+//! (a key epoch of at least 1) is a document, and one it holds none for is a group. A document
+//! whose operations arrive in a later admission than its delegations is first written as a group
+//! and rewritten as a document, in the admission that brings its first operation. An entry is the
+//! object [`access_key`]`(subject)` whose payload is the [`AccessDelta`]: the subject, its kind,
+//! and its *whole resulting* access set, `agents`, as `principal -> `[`Power`]. It is
 //! a snapshot, not a diff, as the old stream's delta was, and for the same reason: a consumer
 //! that was offline across several changes must not have to replay them in order to be right.
 //! What changed and for whom is the difference between the snapshot and what the consumer last
@@ -41,8 +45,11 @@
 //! Every locked operation of the keyhive driver: a membership change, an ingest of a peer's
 //! events (including the waiting events it releases), a founding. For each it works out the
 //! subjects it can have changed (the ones the group-part rows already work out, see the driver's
-//! `affected`), reads each one's access set before and after, and writes an entry for each whose
-//! set is different. An operation that changes nothing writes nothing, and re-admitting an event
+//! `affected`): the subjects the operation concerns, and every document or group any of them has
+//! standing over, however far up the chain of memberships and whether or not the hive has
+//! registered it (adding a principal to a group that governs a document the operation never
+//! names writes that document's entry and its group-part rows). It reads each one's access set
+//! before and after, and writes an entry for each whose set is different. An operation that changes nothing writes nothing, and re-admitting an event
 //! writes nothing (an unchanged payload stamps no revision, see the part store's laws), so the
 //! feed carries real changes only and a consumer need not de-duplicate.
 //!
@@ -103,6 +110,7 @@
 //!   subject (or recomputes every peer, as it already does for a group).
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use big_automata::ObjKey;
 use big_automata::PartKey;
@@ -118,6 +126,7 @@ use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
 use crate::keyhive_driver::Partitions;
+use crate::keyhive_driver::Ref;
 use keyline::power::Power;
 
 const ACCESS_SCOPE: &[u8] = b"access-scope";
@@ -154,11 +163,20 @@ pub fn access_selector() -> LogSelector {
     })
 }
 
+/// What a subject is: a document, or a group that governs documents. See the
+/// [module docs](self) for how the driver resolves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectKind {
+    Document,
+    Group,
+}
+
 /// One entry of the feed: the access set of one subject, in full, as of the admission that wrote
 /// it. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessDelta {
     pub subject: Identifier,
+    pub kind: SubjectKind,
     /// Every principal the hive serves the subject to, with its power. Empty once the last is
     /// revoked.
     pub agents: BTreeMap<Identifier, Power>,
@@ -177,7 +195,15 @@ impl AccessDelta {
             .iter()
             .map(|(principal, power)| (format!("{principal:x}"), power_name(*power).into()))
             .collect();
-        serde_json::json!({ "subject": format!("{:x}", self.subject), "agents": agents })
+        let kind = match self.kind {
+            SubjectKind::Document => "document",
+            SubjectKind::Group => "group",
+        };
+        serde_json::json!({
+            "subject": format!("{:x}", self.subject),
+            "kind": kind,
+            "agents": agents,
+        })
     }
 
     /// Decode an entry's payload. The feed is written only by the driver, so a payload that does
@@ -193,6 +219,11 @@ impl AccessDelta {
         };
         Self {
             subject: identifier(payload["subject"].as_str().expect("a subject")),
+            kind: match payload["kind"].as_str().expect("a kind") {
+                "document" => SubjectKind::Document,
+                "group" => SubjectKind::Group,
+                other => panic!("a kind the feed wrote: {other}"),
+            },
             agents: payload["agents"]
                 .as_object()
                 .expect("an agents object")
@@ -208,34 +239,88 @@ impl AccessDelta {
     }
 }
 
-/// Write the entries for the subjects whose access set differs between `before` and `after`, in
-/// the open transaction `tx`: each one's full resulting set as its object's payload, the object a
-/// member of the feed's one part. The caller is the keyhive driver's locked operation, so this
-/// is the transaction that holds the certificates and the group-part rows. A subject whose set
-/// is unchanged writes nothing, and an operation that moved no certificate passes `after ==
-/// before` and writes nothing.
-pub(crate) async fn write<D: SqliteDb>(
-    parts: &SqlitePartStore<D>,
-    tx: &mut SqlitePartTx<D>,
-    partitions: &Partitions,
-    before: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
-    after: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
-) -> Res<()> {
-    let mut payloads = Vec::new();
-    for (subject, agents) in after {
+/// Which of the subjects an operation changed, and of the documents it brought CGKA operations
+/// for (`cgka_docs`), are documents: the ones the store holds a key epoch for in `session`'s
+/// transaction. The documents `cgka_docs` names have one by construction. See the
+/// [module docs](self) for why an epoch is what makes a subject a document.
+pub(crate) async fn documents<D: SqliteDb>(
+    session: &keyhive_sqlite::Session<'_, Ref, D::Write>,
+    [before, after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
+    cgka_docs: &BTreeSet<DocumentId>,
+) -> Res<BTreeSet<DocumentId>> {
+    let mut documents = cgka_docs.clone();
+    for subject in changed(before, after).map(|(subject, _)| subject) {
+        if !documents.contains(&subject) && session.doc_epoch(subject).await? > 0 {
+            documents.insert(subject);
+        }
+    }
+    Ok(documents)
+}
+
+/// The subjects whose access set differs between `before` and `after`, with the set after.
+/// A subject `before` does not hold and `after` holds empty is unchanged. An operation that moved
+/// no certificate passes `after == before` and changes nothing.
+fn changed<'a>(
+    before: &'a BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+    after: &'a BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+) -> impl Iterator<Item = (DocumentId, &'a BTreeMap<Identifier, Power>)> {
+    after.iter().filter_map(|(subject, agents)| {
         let unchanged = match before.get(subject) {
             Some(was) => was == agents,
             None => agents.is_empty(),
         };
-        if unchanged {
-            continue;
+        (!unchanged).then_some((*subject, agents))
+    })
+}
+
+/// Write the entries for the subjects whose access set differs between `before` and `after`, in
+/// the open transaction `tx`: each one's full resulting set as its object's payload, the object a
+/// member of the feed's one part. The caller is the keyhive driver's locked operation, so this
+/// is the transaction that holds the certificates and the group-part rows. `documents` are the
+/// subjects known to be documents ([`documents`]); a subject it holds whose entry says group
+/// (its first CGKA operation arrived after its delegations) is rewritten as a document with the
+/// set the entry already holds.
+pub(crate) async fn write<D: SqliteDb>(
+    parts: &SqlitePartStore<D>,
+    tx: &mut SqlitePartTx<D>,
+    partitions: &Partitions,
+    [before, after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
+    documents: &BTreeSet<DocumentId>,
+) -> Res<()> {
+    let kind_of = |subject: &DocumentId| {
+        if documents.contains(subject) {
+            SubjectKind::Document
+        } else {
+            SubjectKind::Group
         }
-        let subject = Identifier::from(*subject);
+    };
+    let mut written = BTreeSet::new();
+    let mut payloads = Vec::new();
+    for (subject, agents) in changed(before, after) {
+        written.insert(subject);
         let delta = AccessDelta {
-            subject,
+            subject: Identifier::from(subject),
+            kind: kind_of(&subject),
             agents: agents.clone(),
         };
-        payloads.push(((partitions.access)(subject), delta.to_payload()));
+        payloads.push(((partitions.access)(delta.subject), delta.to_payload()));
+    }
+    // a document whose entry was written before the store held its operations
+    let flips: Vec<(DocumentId, ObjKey)> = documents
+        .difference(&written)
+        .map(|doc| (*doc, (partitions.access)(Identifier::from(*doc))))
+        .collect();
+    let keys: Vec<ObjKey> = flips.iter().map(|(_, key)| key.clone()).collect();
+    let stored = parts.obj_states_in(tx, &keys).await?;
+    for ((doc, key), state) in flips.into_iter().zip(stored) {
+        let Some((payload, _)) = state.and_then(|state| state.content) else {
+            continue;
+        };
+        let mut delta = AccessDelta::from_payload(&payload);
+        if delta.kind != SubjectKind::Document {
+            delta.kind = kind_of(&doc);
+            payloads.push((key, delta.to_payload()));
+        }
     }
     if payloads.is_empty() {
         return Ok(());
