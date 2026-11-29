@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use big_automata::ObjKey;
 use big_automata::PartKey;
-use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
+
+use crate::GroupPartPolicy;
+use crate::HivePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -69,7 +71,6 @@ pub(crate) fn partitions() -> Partitions {
         part: |who| PartKey::new(&who.to_bytes()),
         access: crate::access_feed::access_key,
         access_part: crate::access_feed::access_part,
-        peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }
 }
 
@@ -160,7 +161,7 @@ pub(crate) struct World<D: SqliteDb> {
     /// The first individual, the one whose key the node signs with.
     pub us: IndividualId,
     pub keys: Arc<Keys>,
-    pub parts: SqlitePartStore<D>,
+    pub parts: HivePartStore<D>,
     pub hive: Arc<Hive<D, MemorySigner, OsRng>>,
 }
 
@@ -205,7 +206,7 @@ impl<D: SqliteDb> World<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            SqliteAccessRows,
+            GroupPartPolicy,
         )
         .await
         .unwrap();
@@ -241,7 +242,7 @@ impl<D: SqliteDb> World<D> {
 
     fn instance(
         db: &D,
-        parts: &SqlitePartStore<D>,
+        parts: &HivePartStore<D>,
         keys: &Arc<Keys>,
     ) -> Arc<Hive<D, MemorySigner, OsRng>> {
         Arc::new(Hive::open(

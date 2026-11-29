@@ -21,6 +21,7 @@ pub mod access_feed;
 pub mod backend;
 pub mod cipher;
 pub mod coordinator;
+pub mod declared;
 pub mod document;
 pub mod ephemeral;
 pub mod executor;
@@ -45,6 +46,9 @@ mod sqlite {
 
 use sqlite_rs as sqlite_rs_alias;
 
+pub use declared::GroupPartPolicy;
+pub use declared::HivePartStore;
+pub use declared::PartitionState;
 pub use ephemeral::WallClock;
 pub use facade::Backoff;
 pub use facade::BigDocHandle;

@@ -219,7 +219,7 @@ pub struct IrohHive<D: SqliteDb> {
     endpoint: Endpoint,
     serving: Arc<ServingNode<D>>,
     accepted: Option<Accepted>,
-    replay: Replay<big_automata_sqlite::SqlitePartStore<D>>,
+    replay: Replay<big_hive::HivePartStore<D>>,
     /// The part-store service's host, which outlives the router that serves its bindings.
     rpc_stop: StopToken,
 }

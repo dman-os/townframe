@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::HivePartStore;
 use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::PeerKey;
@@ -69,7 +70,6 @@ use big_automata::sync::rpc::bucket::LeafBucketsResponse;
 use big_automata::sync::rpc::summary::PartSummariesError;
 use big_automata::sync::rpc::summary::PartSummariesRequest;
 use big_automata::sync::rpc::summary::PartSummariesResponse;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use futures::future::BoxFuture;
 use n0_future::task::JoinSet;
@@ -287,7 +287,7 @@ struct PeerLinks {
 pub(super) struct Content<D: SqliteDb> {
     sync: SyncOf<D>,
     db: D,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     clock: Clock,
     /// Each driver's entropy.
     rng: big_automata::kit::Rng,
@@ -322,7 +322,7 @@ impl<D: SqliteDb> Content<D> {
     #[expect(clippy::too_many_arguments, reason = "the pieces of one content path")]
     pub(super) fn start(
         db: D,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         clock: Clock,
         rng: big_automata::kit::Rng,
         docs: NodeDocs<D>,

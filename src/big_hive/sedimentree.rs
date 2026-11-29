@@ -80,8 +80,8 @@ pub(crate) mod suite;
 
 use std::sync::Arc;
 
+use crate::HivePartStore;
 use big_automata::rev::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::codec::error::DecodeError;
@@ -169,7 +169,7 @@ struct Shared<D: SqliteDb, M> {
     unauthored: bool,
     /// The part store the tree's heads are published to, if this store publishes (see
     /// [`SedimentreeStore::publishing`]).
-    parts: Option<SqlitePartStore<D>>,
+    parts: Option<HivePartStore<D>>,
     cache: tree::Cache,
     /// The highest `rev` this process has committed, for wakeups. Not a source of truth: a
     /// reader always asks the database what changed.
@@ -210,7 +210,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     /// (`facade::directory::object_key`). A store that does not publish (the stores of tests that
     /// are not about replication) writes no payload.
     #[must_use]
-    pub fn publishing(mut self, parts: SqlitePartStore<D>) -> Self {
+    pub fn publishing(mut self, parts: HivePartStore<D>) -> Self {
         Arc::get_mut(&mut self.shared)
             .expect("a store is made publishing before it is cloned")
             .parts = Some(parts);

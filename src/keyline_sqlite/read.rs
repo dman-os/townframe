@@ -150,3 +150,18 @@ pub async fn ask(q: &impl QueryExecutor, question: &Question) -> Result<Reply, E
         }
     }
 }
+
+/// `audience`'s effective power over `subject` as the snapshot `q` reads it: the standing
+/// **now**, revocations and disputes counted. For a caller that judges inside a read transaction
+/// of its own (a policy asked in the snapshot of the page it guards), where a
+/// [`SqliteKeyline`](crate::SqliteKeyline) would open another.
+pub async fn effective_power(
+    q: &impl QueryExecutor,
+    subject: Identifier,
+    audience: Identifier,
+) -> Result<Option<Power>, Error> {
+    match ask(q, &Question::EffectivePower(subject, audience)).await? {
+        Reply::Power(power) => Ok(power),
+        other => unreachable!("effective_power answered with {other:?}"),
+    }
+}

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata_sqlite::SqlitePartStore;
+use crate::HivePartStore;
 use keyhive_codec::traits::Encode;
 use keyhive_content::application_secret::ApplicationSecret;
 use keyhive_core::content::heads::ContentHeads;
@@ -65,7 +65,7 @@ pub(super) fn executor(world: &World<Database>) -> Exec {
                 keyhive_sqlite::SqliteKeyhiveStore::new(db.clone(), us, kek())
             })
         },
-        SqlitePartStore::clone(&world.parts),
+        HivePartStore::clone(&world.parts),
     )
 }
 

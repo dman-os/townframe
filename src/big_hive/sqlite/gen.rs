@@ -9,6 +9,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 2, name: "002_hub_feed_cursor.sql", sql: include_str!("migrations/002_hub_feed_cursor.sql") },
     Migration { version: 3, name: "003_hive_document.sql", sql: include_str!("migrations/003_hive_document.sql") },
     Migration { version: 4, name: "004_fragment_covers.sql", sql: include_str!("migrations/004_fragment_covers.sql") },
+    Migration { version: 5, name: "005_declared.sql", sql: include_str!("migrations/005_declared.sql") },
 ];
 
 pub const CHANGES_BEYOND_SQL: &str = include_str!("queries/changes_beyond.sql");
@@ -88,6 +89,17 @@ pub const COMMIT_ROWS_SQL: &str = include_str!("queries/commit_rows.sql");
 pub async fn commit_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<CommitRowsRow>> {
     let set = db.query(COMMIT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
     set.all()
+}
+
+pub const DECLARE_PRINCIPAL_SQL: &str = include_str!("queries/declare_principal.sql");
+pub async fn declare_principal(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>, state: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARE_PRINCIPAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(state)]).await
+}
+
+pub const DECLARED_STATE_SQL: &str = include_str!("queries/declared_state.sql");
+pub async fn declared_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>) -> SqlResult<Option<i64>> {
+    let set = db.query(DECLARED_STATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await?;
+    set.optional()
 }
 
 pub const DELETE_COMMIT_SQL: &str = include_str!("queries/delete_commit.sql");
@@ -297,4 +309,9 @@ pub const TREE_STATE_SQL: &str = include_str!("queries/tree_state.sql");
 pub async fn tree_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Option<TreeStateRow>> {
     let set = db.query(TREE_STATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
     set.optional()
+}
+
+pub const UNDECLARE_PRINCIPAL_SQL: &str = include_str!("queries/undeclare_principal.sql");
+pub async fn undeclare_principal(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(UNDECLARE_PRINCIPAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
 }

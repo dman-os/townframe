@@ -18,14 +18,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use crate::HivePartStore;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
 use big_automata::PartKey;
-use big_automata::PeerKey;
-use big_automata::part_store::AccessLevel;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
@@ -310,8 +308,6 @@ pub struct Partitions {
     pub access: fn(Identifier) -> ObjKey,
     /// The access feed's one part: no peer is ever granted it.
     pub access_part: fn() -> PartKey,
-    /// The part-store principal of a keyhive principal, which the access to its part is granted to.
-    pub peer: fn(Identifier) -> PeerKey,
 }
 
 /// What keyhive announces to its listener: the events [`Deque`] queues, and the secret half of
@@ -550,7 +546,7 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// through its transaction.
     routed_keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     db: D,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     shared: SharedTx<D::Write>,
     /// Where each individual's signing key and key-encryption keys come from.
     individuals: Arc<dyn Individuals<S>>,
@@ -613,7 +609,7 @@ where
     /// ([`inst`](Self::inst)).
     pub(crate) fn open(
         db: D,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         Embedding {
             individuals,
             make_rng,
@@ -1733,9 +1729,9 @@ where
     /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
     /// part store serves a principal exactly the documents the sedimentree policy would.
     ///
-    /// A principal's access to its own part is written with its first membership and removed
-    /// with its last, so what the part store lets it read follows what keyhive lets it read, in
-    /// one transaction. A membership that lands waits for nothing and releases nothing: a
+    /// Who may read a part is no row of this transaction's: the part store asks
+    /// [`GroupPartPolicy`](crate::GroupPartPolicy), which judges the Keyline as it stands in the
+    /// snapshot of the read. A membership that lands waits for nothing and releases nothing: a
     /// notification of the object was fetched when it arrived.
     async fn write_parts(
         &self,
@@ -1793,9 +1789,6 @@ where
         };
 
         let mut rows = PartRows::default();
-        // the net change of each principal's part, in members, to know when it gains its first
-        // member or loses its last
-        let mut net: BTreeMap<Identifier, i64> = BTreeMap::new();
         for (doc, readers) in after {
             let was = before.get(doc).cloned().unwrap_or_default();
             #[cfg(test)]
@@ -1820,8 +1813,6 @@ where
                     rows.add
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }
-                // the principal's part counts the tree object; the frontier is in the local scope
-                *net.entry(*gained).or_default() += 1;
             }
             for lost in was.difference(readers) {
                 let part = (self.partitions.part)(*lost);
@@ -1830,20 +1821,6 @@ where
                     rows.remove
                         .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
                 }
-                *net.entry(*lost).or_default() -= 1;
-            }
-        }
-        let mut grants = Vec::new();
-        let mut revokes = Vec::new();
-        for (who, change) in net {
-            let part = (self.partitions.part)(who);
-            let held = i64::try_from(self.parts.member_count_in(tx, &part).await.map_err(fault)?)
-                .expect("a member count fits");
-            let peer = (self.partitions.peer)(who);
-            if held + change > 0 {
-                grants.push((part, peer, AccessLevel::Read));
-            } else if held > 0 && held + change <= 0 {
-                revokes.push((part, peer));
             }
         }
         if !rows.add.is_empty() {
@@ -1855,23 +1832,8 @@ where
                 .await
                 .map_err(fault)?;
         }
-        // The stored grants are the policy the part store asks for now: a Keyline-backed one
-        // replaces these two writes. They wake the polls of the principals they change once the
-        // transaction commits.
-        if !grants.is_empty() {
-            self.parts
-                .policy()
-                .grant(tx, &grants)
-                .await
-                .map_err(fault)?;
-        }
-        if !revokes.is_empty() {
-            self.parts
-                .policy()
-                .revoke(tx, &revokes)
-                .await
-                .map_err(fault)?;
-        }
+        // Who may read these parts is not written here: the part store asks `GroupPartPolicy`,
+        // which judges the Keyline this transaction has just moved.
         Ok(())
     }
 

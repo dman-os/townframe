@@ -1,0 +1,313 @@
+//! `GroupPartPolicy`: the verdicts a peer's read of a part gets from the declarations and the
+//! Keyline, in the snapshot of the page, and what a refusal leaves a reader (its cursor).
+
+use big_automata::PartKey;
+use big_automata::PeerKey;
+use big_automata::kit::Rng;
+use big_automata::part_store::AccessPolicy;
+use big_automata::part_store::AuthorizedPage;
+use big_automata::part_store::LogRoutes;
+use big_automata::part_store::PartStoreServe;
+use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::ReadVerdict;
+use big_automata::part_store::Verdict;
+use big_automata::rev::Limits;
+use big_automata_sqlite::SqlitePartStore;
+use future_form::Sendable;
+use keyhive_crypto::digest::Digest;
+use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline::delegation::Delegation;
+use keyline::power::Power;
+use keyline::test_utils::delegation;
+use keyline::test_utils::id;
+use keyline::test_utils::revocation;
+use keyline::test_utils::signed;
+use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::Database;
+use sqlite_rs::SqliteDb;
+
+use super::*;
+use crate::executor::suite::file_db;
+use crate::scope::group_part;
+
+/// A database with every schema of the hive, a Keyline over it and the part store the policy
+/// guards.
+struct Rig {
+    _dir: tempfile::TempDir,
+    db: Database,
+    keyline: SqliteKeyline<(), Database>,
+    parts: HivePartStore<Database>,
+}
+
+impl Rig {
+    async fn open() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(&dir.path().join("hive.sqlite")).await;
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            std::sync::Arc::new(web_time::Instant::now),
+            Rng::os(),
+            GroupPartPolicy,
+        )
+        .await
+        .unwrap();
+        Self {
+            _dir: dir,
+            keyline: SqliteKeyline::new(db.clone()),
+            db,
+            parts,
+        }
+    }
+
+    /// `subject` delegates `power` over itself to `to`: the only issuer a bare key has.
+    async fn delegate(
+        &self,
+        subject: Identifier,
+        to: Identifier,
+        power: Power,
+    ) -> Digest<Delegation> {
+        let certificate = delegation(subject, to, subject, power);
+        let digest = certificate.digest();
+        Keyline::<Sendable>::insert(&self.keyline, vec![signed(certificate)])
+            .await
+            .unwrap();
+        digest
+    }
+
+    async fn revoke(&self, subject: Identifier, delegation: Digest<Delegation>) {
+        Keyline::<Sendable>::insert(&self.keyline, vec![signed(revocation(subject, delegation))])
+            .await
+            .unwrap();
+    }
+
+    async fn declare(&self, principal: Identifier) {
+        write(&self.parts, &[principal], Some(PartitionState::Ready)).await;
+    }
+
+    async fn declare_as(&self, principal: Identifier, state: PartitionState) {
+        write(&self.parts, &[principal], Some(state)).await;
+    }
+
+    /// The policy's verdict, in a snapshot of its own.
+    async fn verdict(&self, part: &PartKey, who: Identifier) -> Verdict {
+        let snapshot = self.db.begin_read().await.unwrap();
+        let verdict = GroupPartPolicy
+            .verdict(&snapshot, part, &PeerKey::new(&who.to_bytes()))
+            .await
+            .unwrap();
+        Database::end_read(snapshot).await.unwrap();
+        verdict
+    }
+
+    /// A member of `part`, so a read of it has a row to return.
+    async fn publish(&self, part: &PartKey) {
+        let mut tx = self.parts.begin().await.unwrap();
+        let obj = big_automata::ObjKey::new(b"doc");
+        self.parts
+            .set_payloads(&mut tx, vec![(obj.clone(), serde_json::json!(1))])
+            .await
+            .unwrap();
+        self.parts
+            .add_members(&mut tx, &[(obj, part.clone())])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn read(&self, part: &PartKey, who: Identifier, after: u64) -> AuthorizedPage {
+        let head = PartStoreServe::latest_rev(&self.parts).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        self.parts
+            .read_authorized(
+                &PeerKey::new(&who.to_bytes()),
+                &LogRoutes {
+                    parts: [(part.clone(), after)].into(),
+                    objects: Default::default(),
+                },
+                after,
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        page
+    }
+}
+
+const READ: Verdict = Verdict::Granted(big_automata::part_store::AccessLevel::Read);
+
+/// The verdict follows the declaration and the Keyline's effective standing: not declared and
+/// declared-but-not-ready are `UnknownPart` whatever the standing, a frontier part is never
+/// served, standing is `Granted`, none is `Denied`, and a revoked route stops being standing
+/// though raw reach still holds it.
+#[tokio::test]
+async fn verdicts_follow_the_declaration_and_the_effective_standing() {
+    let rig = Rig::open().await;
+    let (principal, peer, stranger) = (id(10), id(11), id(12));
+    let part = group_part(principal);
+    let route = rig.delegate(principal, peer, Power::Relay).await;
+
+    assert_eq!(
+        rig.verdict(&part, peer).await,
+        Verdict::UnknownPart,
+        "not declared"
+    );
+    for state in [PartitionState::Backfilling, PartitionState::Rescanning] {
+        // a declaration keeps the state it was first written in
+        rig.declare_as(principal, state).await;
+        assert_eq!(
+            rig.verdict(&part, peer).await,
+            Verdict::UnknownPart,
+            "{state:?} is not served"
+        );
+        write(&rig.parts, &[principal], None).await;
+    }
+
+    rig.declare(principal).await;
+    assert_eq!(
+        rig.verdict(&part, peer).await,
+        READ,
+        "standing, declared, ready"
+    );
+    assert_eq!(
+        rig.verdict(&part, stranger).await,
+        Verdict::Denied,
+        "no standing"
+    );
+    assert_eq!(
+        rig.verdict(&part, principal).await,
+        READ,
+        "a principal holds its own part"
+    );
+    assert_eq!(
+        rig.verdict(&crate::executor::frontier_part(&part), peer)
+            .await,
+        Verdict::UnknownPart,
+        "a frontier part is local: nobody is granted it, whoever holds the principal's"
+    );
+    assert_eq!(
+        rig.verdict(&PartKey::new(b"not an identifier"), peer).await,
+        Verdict::UnknownPart
+    );
+
+    rig.revoke(principal, route).await;
+    assert!(
+        rig.keyline
+            .positive_power_in(&rig.db.begin_read().await.unwrap(), principal, peer)
+            .await
+            .unwrap()
+            .is_some(),
+        "raw reach still holds the revoked route, so only effective standing denies"
+    );
+    assert_eq!(rig.verdict(&part, peer).await, Verdict::Denied, "revoked");
+
+    write(&rig.parts, &[principal], None).await;
+    assert_eq!(
+        rig.verdict(&part, principal).await,
+        Verdict::UnknownPart,
+        "undeclared"
+    );
+}
+
+/// A principal that is disputed (a revocation is in its closure) is judged by its live set: the
+/// peer whose route was revoked is denied, and the one with a second route is not.
+#[tokio::test]
+async fn a_disputed_principal_is_judged_by_its_live_set() {
+    let rig = Rig::open().await;
+    let (principal, revoked, kept) = (id(20), id(21), id(22));
+    let part = group_part(principal);
+    rig.declare(principal).await;
+    let first = rig.delegate(principal, revoked, Power::Read).await;
+    rig.delegate(principal, kept, Power::Read).await;
+    let second = rig.delegate(principal, kept, Power::Edit).await;
+    assert_eq!(rig.verdict(&part, revoked).await, READ);
+    assert_eq!(rig.verdict(&part, kept).await, READ);
+
+    rig.revoke(principal, first).await;
+    assert_eq!(rig.verdict(&part, revoked).await, Verdict::Denied);
+    assert_eq!(
+        rig.verdict(&part, kept).await,
+        READ,
+        "the other routes of a disputed principal stand"
+    );
+    rig.revoke(principal, second).await;
+    assert_eq!(
+        rig.verdict(&part, kept).await,
+        READ,
+        "its Read route still stands"
+    );
+}
+
+/// A peer refused on a part that is not declared reads nothing and keeps its cursor: the route
+/// answers `UnknownPart` and reads no row, and once the part is declared, a read from the same
+/// cursor returns the backlog.
+#[tokio::test]
+async fn a_peer_refused_on_an_undeclared_part_reads_the_backlog_once_it_is_declared() {
+    let rig = Rig::open().await;
+    let (principal, peer) = (id(30), id(31));
+    let part = group_part(principal);
+    rig.delegate(principal, peer, Power::Relay).await;
+    rig.publish(&part).await;
+
+    let refused = rig.read(&part, peer, 0).await;
+    assert_eq!(refused.parts, [ReadVerdict::UnknownPart]);
+    assert!(refused.rows.entries.is_empty() && refused.payloads.is_empty());
+
+    rig.declare(principal).await;
+    let served = rig.read(&part, peer, 0).await;
+    assert_eq!(served.parts, [ReadVerdict::Permitted]);
+    assert_eq!(
+        served.rows.entries.len(),
+        1,
+        "the backlog from the kept cursor"
+    );
+    assert_eq!(served.payloads.len(), 1);
+}
+
+/// Declaring and undeclaring tell the parked polls over the part, which re-judge: a poll parked
+/// on a part that is refused wakes when it is declared, and one on a served part wakes when it is
+/// undeclared.
+#[tokio::test]
+async fn declaring_and_undeclaring_wake_the_polls_over_the_part() {
+    use big_automata::long_poll::Linger;
+    let rig = Rig::open().await;
+    let (principal, peer) = (id(40), id(41));
+    let part = group_part(principal);
+    rig.delegate(principal, peer, Power::Relay).await;
+    let hub = rig.parts.long_poll();
+    let park = || {
+        let mut interests = Vec::new();
+        LogRoutes {
+            parts: [(part.clone(), 0)].into(),
+            objects: Default::default(),
+        }
+        .interests_into(&PeerKey::new(&peer.to_bytes()), &mut interests);
+        hub.park(
+            &interests,
+            0,
+            hub.now() + std::time::Duration::from_secs(3600),
+            Linger::NONE,
+        )
+    };
+    let parked = park();
+    assert!(parked.outcome().is_none());
+    rig.declare(principal).await;
+    assert!(parked.outcome().is_some(), "declaring woke the poll");
+    assert_eq!(
+        rig.read(&part, peer, 0).await.parts,
+        [ReadVerdict::Permitted]
+    );
+
+    let parked = park();
+    write(&rig.parts, &[principal], None).await;
+    assert!(parked.outcome().is_some(), "undeclaring woke the poll");
+    assert_eq!(
+        rig.read(&part, peer, 0).await.parts,
+        [ReadVerdict::UnknownPart]
+    );
+}

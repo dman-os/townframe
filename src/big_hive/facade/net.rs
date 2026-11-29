@@ -90,11 +90,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::translate::Directory as _;
 use big_automata::PartKey;
 use big_automata::sessions::interest::Tier;
-use big_automata_sqlite::SqlitePartStore;
 use dupe::Dupe;
 use future_form::Sendable;
 use futures::FutureExt;
@@ -891,7 +891,7 @@ pub(super) struct Peers<D: SqliteDb> {
     content: Arc<Content<D>>,
     keyline: keyline_sqlite::SqliteKeyline<(), D>,
     directory: DocDirectory<D>,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
     /// The node's own loop ([`node_pump`]): where a connection's [`Link`] reports its end,
     /// subduction its last connection's, and where connections are made and closed.
@@ -981,7 +981,7 @@ impl<D: SqliteDb> Peers<D> {
         access: Access,
         sessions: Sessions,
         db: D,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         clock: big_automata::kit::Clock,
         wall: WallClock,
         rng: big_automata::kit::Rng,
@@ -1793,7 +1793,7 @@ impl<D: SqliteDb> ServingNode<D> {
     /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a
     /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
     /// parts from.
-    pub fn part_store(&self) -> SqlitePartStore<D> {
+    pub fn part_store(&self) -> HivePartStore<D> {
         self.peers.parts.clone()
     }
 
