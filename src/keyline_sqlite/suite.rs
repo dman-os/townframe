@@ -29,6 +29,7 @@ mod plans;
 mod reach;
 mod recording;
 mod scaling;
+mod sequence;
 mod transactions;
 
 pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
