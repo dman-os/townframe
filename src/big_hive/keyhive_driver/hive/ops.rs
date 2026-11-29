@@ -257,6 +257,14 @@ where
                 .map_err(hydrate_fault)?;
             Served::IsKnownAgent(keyhive.has_agent(id).await.map_err(fault)?)
         }
+        ServeRequest::IsKnownIndividual(id) => {
+            let id = IndividualId::from(agent(id));
+            keyhive
+                .hydrate_individuals(&[id])
+                .await
+                .map_err(hydrate_fault)?;
+            Served::IsKnownIndividual(keyhive.has_individual(id).await)
+        }
         ServeRequest::EventsForAgent { agent: id, within } => {
             let mut events =
                 KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
@@ -709,4 +717,3 @@ pub(super) async fn epochs<D: SqliteDb>(
     }
     Ok(epochs)
 }
-
