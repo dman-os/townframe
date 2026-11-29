@@ -1104,8 +1104,9 @@ impl<D: SqliteDb> BigHive<D> {
     }
 
     /// Undeclare these principals: their parts are no longer served (a peer's route to one is
-    /// refused, and keeps its cursor), and the worker removes their membership in chunks and then
-    /// the declaration. Idempotent, one transaction.
+    /// refused, and keeps its cursor), and the worker drops them (every row, no tombstone) with
+    /// the declaration. A part declared again is a new incarnation, which a client that held the
+    /// old one restarts from 0 when it decides again. Idempotent, one transaction.
     pub async fn undeclare(&self, principals: &[Identifier]) {
         crate::declared::write(&self.parts, principals, None).await;
         self.group_parts.wake();
