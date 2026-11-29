@@ -112,7 +112,13 @@ async fn interest_in_a_group_waits_for_standing_and_pulls_its_documents() {
         .expect("founds a group");
     let doc = a
         .hive
-        .create_doc_with_parents(a.who[0], vec![group.into()])
+        .create_doc(
+            a.who[0],
+            crate::NewDoc {
+                parents: vec![group.into()],
+                ..Default::default()
+            },
+        )
         .await
         .expect("founds a document under the group");
     a.write(0, doc, "k").await;
