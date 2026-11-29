@@ -674,3 +674,32 @@ impl Fragmenting {
         })
     }
 }
+
+/// The drafts of a whole existing history, in causal order: what a document founded with this
+/// history stores as its first commits. Each change is applied to a fresh document and its
+/// fragment taken before the next, exactly as a burst of an author's changes is
+/// ([`Work::Changes`]), because a fragment is built from the document as it is after its head
+/// is applied and may cover the changes before it. Reading a boundary change's fragment out of
+/// `history` itself would hand back a bundle of whatever that document cached when it was
+/// loaded, which is no promise about this change's members.
+pub(crate) fn drafts_of(history: &Automerge, depth: fn(CommitId) -> Depth) -> Vec<Draft> {
+    let fragmenting = Fragmenting {
+        depth,
+        #[cfg(test)]
+        skip: false,
+        #[cfg(test)]
+        short: false,
+    };
+    let changes = history.get_changes(&[]);
+    let mut replay = Automerge::new();
+    let mut drafts = Vec::with_capacity(changes.len());
+    for mut change in changes {
+        let bytes = change.bytes().into_owned();
+        let hash = change.hash();
+        replay
+            .apply_changes([change])
+            .expect("a change of a document applies to its own history in order");
+        drafts.push(fragmenting.draft(&replay, hash, bytes));
+    }
+    drafts
+}

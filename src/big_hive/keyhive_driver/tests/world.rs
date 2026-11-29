@@ -239,8 +239,11 @@ impl<D: SqliteDb> World<D> {
         Arc::new(Hive::open(
             db.clone(),
             parts.clone(),
-            Arc::clone(keys) as Arc<dyn Individuals<MemorySigner>>,
-            Arc::new(|| OsRng),
+            crate::keyhive_driver::Embedding {
+                individuals: Arc::clone(keys) as Arc<dyn Individuals<MemorySigner>>,
+                make_rng: Arc::new(|| OsRng),
+                founder: None,
+            },
             partitions(),
             64,
             crate::scope::ScopeWatch::default(),
@@ -378,7 +381,7 @@ impl Mine {
         founding: &Founding,
     ) -> Result<Founded, crate::keyhive_driver::LockedError> {
         self.handle
-            .found_document(self.us, doc, reserved, founding)
+            .found_document(self.us, doc, reserved, founding, None)
             .await
     }
 
@@ -549,8 +552,11 @@ where
         Arc::new(web_time::Instant::now),
         world.db.clone(),
         world.parts.clone(),
-        Arc::clone(&world.keys) as Arc<dyn Individuals<MemorySigner>>,
-        Arc::new(|| OsRng),
+        crate::keyhive_driver::Embedding {
+            individuals: Arc::clone(&world.keys) as Arc<dyn Individuals<MemorySigner>>,
+            make_rng: Arc::new(|| OsRng),
+            founder: None,
+        },
         partitions(),
     );
     let mine = Mine {

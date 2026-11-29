@@ -34,6 +34,7 @@ use automerge::transaction::Transactable as _;
 use big_hive::BigHive;
 use big_hive::Config;
 use big_hive::DocLookup;
+use big_hive::NewDoc;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -158,10 +159,10 @@ async fn lead(scope: &DedicatedWorkerGlobalScope) {
 async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String {
     const WRITES: usize = 8;
     let docs = [
-        hive.create_doc(me)
+        hive.create_doc(me, NewDoc::default())
             .await
             .expect("the hive founds a document"),
-        hive.create_doc(me)
+        hive.create_doc(me, NewDoc::default())
             .await
             .expect("the hive founds a document"),
     ];
@@ -180,7 +181,7 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     let reads = futures::future::join_all(
         (0..WRITES).map(|_| held[0].with_document_read(|doc| doc.keys(ROOT).count())),
     );
-    let founded = futures::future::join_all((0..2).map(|_| hive.create_doc(me)));
+    let founded = futures::future::join_all((0..2).map(|_| hive.create_doc(me, NewDoc::default())));
     let (writes, reads, founded) = futures::join!(writes, reads, founded);
     for write in writes {
         write.expect("the write commits");
@@ -211,7 +212,7 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId, id: u64
     match op {
         Op::CreateDoc => {
             let doc = hive
-                .create_doc(me)
+                .create_doc(me, NewDoc::default())
                 .await
                 .expect("the hive founds a document");
             Reply::Created {

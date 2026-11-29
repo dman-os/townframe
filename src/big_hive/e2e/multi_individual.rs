@@ -601,8 +601,8 @@ async fn the_hive_lists_its_individuals_and_which_of_them_hold_standing_over_doc
 
     introduce(&hive, a, b).await;
     let (d1, d2) = (
-        hive.create_doc(a).await.unwrap(),
-        hive.create_doc(a).await.unwrap(),
+        hive.create_doc(a, crate::NewDoc::default()).await.unwrap(),
+        hive.create_doc(a, crate::NewDoc::default()).await.unwrap(),
     );
     hive.grant_doc_access(a, d1, b.into(), Power::Read)
         .await
@@ -637,7 +637,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, b] = [who[0], who[1]];
     introduce(&hive, a, b).await;
-    let doc = hive.create_doc(a).await.unwrap();
+    let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
     hive.grant_doc_access(a, doc, b.into(), Power::Edit)
         .await
         .unwrap();
@@ -690,7 +690,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 async fn an_individual_without_standing_does_not_read_the_document() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, c] = [who[0], who[1]];
-    let doc = hive.create_doc(a).await.unwrap();
+    let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
     let DocLookup::Ready(through_a) = hive.get_doc(a, &doc).await.unwrap() else {
         panic!("A holds the document");
     };

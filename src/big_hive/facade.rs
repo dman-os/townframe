@@ -148,8 +148,10 @@ use crate::hub::Draining;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Registry;
 use crate::hub::driver::Spawn;
+use crate::keyhive_driver::Embedding;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founder;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::KeyUnavailable;
@@ -161,6 +163,7 @@ use crate::keyhive_driver::Ref;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::translate::Directory;
+use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod content;
@@ -478,6 +481,77 @@ impl<E: Embedder> Keyring for Keys<E> {
     }
 }
 
+/// An identity to found a document under, known before the document exists
+/// ([`BigHive::reserve_doc`]): the caller can put the identity into the content it founds the
+/// document with. It holds the document's signing key, in memory only: nothing durable stands
+/// behind it, so dropping it abandons it (nothing was written), and a restart forgets it (its
+/// identity is then never founded).
+///
+/// Founding twice under one reservation is idempotent: the second finds the document the first
+/// made and changes nothing, so a caller that lost the answer of a founding (it failed with
+/// [`CreateError::Locked`], or its future was dropped after the founding committed) retries with
+/// a clone. Two foundings under one reservation at the same time are a programming error.
+#[derive(Clone)]
+pub struct DocReservation {
+    key: ed25519_dalek::SigningKey,
+}
+
+impl DocReservation {
+    /// The identity a document founded under this reservation has.
+    pub fn id(&self) -> DocumentId {
+        DocumentId::from(Identifier::from(&self.key))
+    }
+}
+
+impl std::fmt::Debug for DocReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the key is the document's signing authority: only its identity is shown
+        f.debug_struct("DocReservation")
+            .field("id", &self.id())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a document is founded with ([`BigHive::create_doc`]).
+#[derive(Debug, Clone, Default)]
+pub struct NewDoc {
+    /// Principals (agents, groups or documents) made admins of the document by root edges signed
+    /// in the founding itself, so they hold it without a later grant. A group among them governs
+    /// the document: its members reach it.
+    pub parents: Vec<Identifier>,
+    /// The document's first history. `None` is an empty document. A given `Automerge` document
+    /// is the whole of its history: every change of it becomes a commit of the new document (the
+    /// way [`BigDocHandle::ingest`] stores a burst), encrypted under the document's own founding
+    /// epoch in the founding's transaction. That makes this the import of an existing document
+    /// as well as the creation of one with content, and the same path.
+    ///
+    /// Every commit is **signed by the founder** (`by`), and that signature is what the Document's
+    /// author check judges (ADR 070: the author is the signing key of the sedimentree commit,
+    /// and the founder holds `Admin`), so a history made by other automerge actors materializes
+    /// as it is. The actors inside the changes are kept as they are.
+    pub content: Option<automerge::Automerge>,
+    /// The identity to found under; `None` draws a fresh one.
+    pub reservation: Option<DocReservation>,
+}
+
+/// Why a document was not founded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CreateError {
+    /// The founding did not commit: nothing of the document exists.
+    #[error("the founding did not commit: {0:?}")]
+    Locked(LockedError),
+    /// The content cannot be stored as commits: a change depends on more changes than a commit
+    /// can name as parents, or a fragment is larger than the wire format holds. Nothing was done.
+    #[error("the content cannot be stored: a change or a fragment exceeds what a commit holds")]
+    Unstorable,
+}
+
+impl From<LockedError> for CreateError {
+    fn from(error: LockedError) -> Self {
+        Self::Locked(error)
+    }
+}
+
 /// What [`BigHive::get_doc`] found.
 ///
 /// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
@@ -654,21 +728,6 @@ impl<D: SqliteDb> BigHive<D> {
 
         let heads = ScopeCell::new(config.heads_scope.clone());
         config.keyhive.heads = heads.watch();
-        let (keyhive, notices, keyhive_loop) = Handle::start(
-            config.keyhive,
-            Arc::clone(&clock),
-            db.clone(),
-            parts.clone(),
-            Arc::clone(&keys) as Arc<dyn crate::keyhive_driver::Individuals<KeyhiveSigner>>,
-            Arc::new(move || embedder.rng()),
-            PARTITIONS,
-        );
-        let keyhive_loop = n0_future::task::spawn(async move {
-            if let Exit::Trapped { during, cause } = keyhive_loop.await {
-                panic!("the keyhive driver trapped during {during:?}: {cause:?}")
-            }
-        });
-
         let (trap, faults) = Trap::new();
         // The tree is minimal under automerge's own fragment metric (a hash with a leading zero
         // byte), and the Documents build fragments by the same one. A hive has no other choice: a
@@ -710,6 +769,27 @@ impl<D: SqliteDb> BigHive<D> {
             ),
             trap,
         ));
+        let (keyhive, notices, keyhive_loop) = Handle::start(
+            config.keyhive,
+            Arc::clone(&clock),
+            db.clone(),
+            parts.clone(),
+            Embedding {
+                individuals: Arc::clone(&keys)
+                    as Arc<dyn crate::keyhive_driver::Individuals<KeyhiveSigner>>,
+                make_rng: Arc::new(move || embedder.rng()),
+                // a founding writes its document's first history through the backend's own
+                // stores
+                founder: Some(Arc::clone(&backend) as Arc<dyn Founder<D>>),
+            },
+            PARTITIONS,
+        );
+        let keyhive_loop = n0_future::task::spawn(async move {
+            if let Exit::Trapped { during, cause } = keyhive_loop.await {
+                panic!("the keyhive driver trapped during {during:?}: {cause:?}")
+            }
+        });
+
         let cipher = Arc::new(keyhive.clone());
         let slot = net::Slot::empty();
 
@@ -1014,35 +1094,57 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
-    /// Found a document as `by`: a fresh keyhive document with `by` as its only admin and no
-    /// other member, empty, and registered under the hive's own name for `by`'s view of it.
-    /// Returns its identity, which [`get_doc`](Self::get_doc) takes.
+    /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
+    /// row: the key is drawn from the embedder's randomness and held by the caller.
+    pub fn reserve_doc(&self) -> DocReservation {
+        DocReservation {
+            key: ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key()),
+        }
+    }
+
+    /// Found a document as `by`: a fresh keyhive document with `by` as its admin (and `new`'s
+    /// parents beside it), holding `new`'s content, registered under the hive's own name for
+    /// `by`'s view of it. Returns its identity, which [`get_doc`](Self::get_doc) takes.
     ///
-    /// The document's signing key is generated here and reserved, so its identity is known before
-    /// keyhive is asked, and the founding is one atomic transaction in keyhive. The hive's number for
-    /// the document is allocated here and its `hive_document` row is written by that same
-    /// transaction (see the directory's docs), so no registered number exists that no document
-    /// stands behind: a founding that fails, or a crash in the middle of one, leaves no row and
-    /// [`doc_ids`](Self::doc_ids) does not list it.
+    /// **The document either does not exist, or exists with all of its content.** The
+    /// document's signing key is generated here (or taken from `new`'s reservation) and reserved,
+    /// so its identity is known before keyhive is asked, and the founding is one atomic
+    /// transaction: keyhive's rows, the hive's number for the document (its `hive_document` row,
+    /// see the directory's docs), and the content's commits, fragments, keys, tree and first
+    /// frontier are written by the same transaction, the content encrypted under the epoch the
+    /// document has at its founding. A founding that fails, or a crash in the middle of one,
+    /// leaves no row of any of it and [`doc_ids`](Self::doc_ids) does not list it.
+    ///
+    /// Founding under a reservation whose document this hive already holds is a no-op that
+    /// answers the identity: what the first founding stored stays, and `new`'s content is not
+    /// applied (see [`DocReservation`]).
     ///
     /// The founding runs to its end even if this future is dropped, so a caller that gives up
     /// cannot leave the directory out of step with a founding that committed anyway.
-    pub async fn create_doc(&self, by: IndividualId) -> Result<DocumentId, LockedError> {
-        self.create_doc_with_parents(by, Vec::new()).await
-    }
-
-    /// [`create_doc`](Self::create_doc) with `parents` (principals: agents, groups or documents)
-    /// made admins of the document at its founding, by root edges signed in the founding itself,
-    /// so they hold it without a later grant. A group among them governs the document: its
-    /// members reach it. (`big_repo`'s `create_doc_with_parents`.)
-    pub async fn create_doc_with_parents(
+    pub async fn create_doc(
         &self,
         by: IndividualId,
-        parents: Vec<Identifier>,
-    ) -> Result<DocumentId, LockedError> {
-        let reserved = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        new: NewDoc,
+    ) -> Result<DocumentId, CreateError> {
+        let NewDoc {
+            parents,
+            content,
+            reservation,
+        } = new;
+        let reserved = reservation.unwrap_or_else(|| self.reserve_doc()).key;
         let id = DocumentId::from(Identifier::from(&reserved));
-        let doc = self.directory.reserve(id, self.acting(by));
+        // before anything is reserved, and off the founding's critical section: encoding a
+        // large history is the caller's own time, not the exclusive lock's
+        let genesis = content
+            .map(|history| {
+                Genesis::of(&history, |id| CountLeadingZeroBytes.to_depth(id))
+                    .ok_or(CreateError::Unstorable)
+            })
+            .transpose()?;
+        let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+            // the first founding under this key committed: its document stands
+            return Ok(id);
+        };
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
         n0_future::task::spawn(async move {
             match keyhive
@@ -1054,19 +1156,26 @@ impl<D: SqliteDb> BigHive<D> {
                         coparents: parents,
                         members: Vec::new(),
                     },
+                    genesis,
                 )
                 .await
             {
                 Ok(Founded::Document { id: made, created }) => {
-                    assert!(created, "a fresh key's document is new");
                     assert_eq!(made, id, "the document's identity is its reserved key's");
-                    directory.settle(doc);
+                    if created {
+                        directory.settle(doc);
+                    } else {
+                        // keyhive held the document already (an earlier founding under this key
+                        // made it, in a store whose registry the hive did not load): no row was
+                        // written for this name
+                        directory.release(doc);
+                    }
                     Ok(made)
                 }
-                Ok(Founded::Group { .. }) => panic!("a document founding makes a document"),
+                Ok(Founded::Group { .. }) => panic!("a document founding makes a group"),
                 Err(error) => {
                     directory.release(doc);
-                    Err(error)
+                    Err(error.into())
                 }
             }
         })

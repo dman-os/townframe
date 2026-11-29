@@ -239,7 +239,42 @@
 //!
 //! The founder's initial content heads are a placeholder (`[0; 32]`): no content exists yet, and
 //! they only seed the watermark revocations record, which the embedder moves as it sets the real
-//! heads.
+//! heads (a document founded with content gets its real ones, below).
+//!
+//! # Founding with content
+//!
+//! [`Handle::found_document`] can take the document's first history ([`Genesis`]), and then the
+//! document either does not exist or exists with all of it: the history joins the founding's
+//! transaction. Nothing may be encrypted for a document before it exists, and the document exists
+//! for no one before this transaction commits, so the history is encrypted inside the run that
+//! founds it, under the exclusive lock, not by the shared-lock path:
+//!
+//! 1. `ops::apply` founds the document in the instance (it is loaded there).
+//! 2. The run prepares the whole history as ONE batch (`Hive::prepare`, the code of every other
+//!    encryption): each change is prepared with the earlier ones handed to keyhive, so a change's
+//!    predecessors are earlier items of the batch and their keys are taken from there. That is
+//!    also why importing a history needs no key of any earlier document: the envelope of a
+//!    descendant carries its predecessors' keys, and the whole history is re-encrypted as one
+//!    chain under the epoch the document has at its founding. Every change's key is then a
+//!    product of this batch and no stored key is named. The batch is applied at once (a failure
+//!    reopens the instance, which forgets it).
+//! 3. After the rows its readers' parts and its name make, the run hands the ciphertexts to the
+//!    [`Founder`], which seals them into the sedimentree's signed commits and fragments and writes
+//!    them, the tree's heads and the first frontier into the same transaction through the
+//!    executor's own writer (`Executor::write_into`). The frontier is written against revision 0
+//!    and the document's epoch is validated by no one (nobody could have encrypted under it).
+//!    The content keys, a rotation's CGKA operation and leaf secret, and the revocation
+//!    watermark's content heads are written with it.
+//! 4. The transaction commits, and only then the founder moves the stores' observers (the tree's
+//!    change feed and caches), so the Hub hears of the document's tree as of any other commit.
+//!
+//! The first history is held by the loop beside the operation, by the name the document is
+//! founded under, and not inside the operation's payload: the boundary machine does not look
+//! inside a founding, and a history is large and already in memory. A founding that finds its
+//! document made takes no history (an earlier attempt's is what it holds). Every commit is
+//! signed by the individual that founds, which holds `Admin`, so the Document's author check
+//! (it judges the signature of the commit, never the automerge actor inside it) lets an imported
+//! history by any actors materialize.
 //!
 //! # Telling peers
 //!
@@ -345,6 +380,7 @@ use crate::keyhive_boundary::ServeRequest;
 use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_boundary::Step;
+use crate::translate::Genesis;
 
 mod access;
 mod codec;
@@ -363,9 +399,12 @@ pub use codec::EpochKey;
 pub use codec::Founded;
 pub use codec::Founding;
 pub use codec::Membership;
+pub use hive::Embedding;
+pub use hive::Founder;
 pub use hive::Individuals;
 pub use hive::KeyUnavailable;
 pub use hive::Partitions;
+pub use hive::Written;
 
 /// The content reference of a hive: the hash of an automerge change.
 pub type Ref = [u8; 32];
@@ -480,6 +519,8 @@ enum Input {
         /// The individual that runs it.
         by: IndividualId,
         op: LockedOp,
+        /// The first history of the document the operation founds.
+        genesis: Option<Box<Genesis>>,
         reply: oneshot::Sender<Result<Option<Founded>, Refused>>,
     },
     Evict(DocId),
@@ -542,8 +583,7 @@ impl Handle {
         clock: Clock,
         db: D,
         parts: big_automata_sqlite::SqlitePartStore<D>,
-        individuals: Arc<dyn Individuals<S>>,
-        make_rng: Arc<dyn Fn() -> R + Send + Sync>,
+        embedding: Embedding<D, S, R>,
         partitions: Partitions,
     ) -> (
         Self,
@@ -558,8 +598,7 @@ impl Handle {
         let hive = Hive::open(
             db,
             parts,
-            individuals,
-            make_rng,
+            embedding,
             partitions,
             config.event_memory,
             config.heads,
@@ -608,6 +647,7 @@ impl Handle {
             running: None,
             deferred: Vec::new(),
             founding: None,
+            genesis: BTreeMap::new(),
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -660,7 +700,7 @@ impl Handle {
         by: IndividualId,
         change: Membership,
     ) -> Result<(), LockedError> {
-        self.locked(by, LockedOp::Membership(change.encode()))
+        self.locked(by, LockedOp::Membership(change.encode()), None)
             .await
             .map(|_| ())
     }
@@ -679,6 +719,7 @@ impl Handle {
                 from,
                 events: codec::encode_events(events),
             },
+            None,
         )
         .await
         .map(|_| ())
@@ -695,12 +736,19 @@ impl Handle {
     /// attempt committed ([`Founded::Document::created`] is then false and nothing else is done).
     /// A caller can derive `reserved` from its own command, which makes the founding idempotent
     /// without a ledger of its own.
+    ///
+    /// With `genesis`, the document's first history is encrypted under the founding epoch and
+    /// written in the same transaction (see the module docs), so the document either does not
+    /// exist or exists with all of it. A founding that finds its document made takes no genesis:
+    /// the earlier attempt's is what the document holds. Needs a driver started with a
+    /// [`Founder`].
     pub async fn found_document(
         &self,
         by: IndividualId,
         doc: DocId,
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
+        genesis: Option<Genesis>,
     ) -> Result<Founded, LockedError> {
         let kind = codec::FoundKind::Document {
             reserved: reserved.map(|key| key.to_bytes()),
@@ -712,6 +760,7 @@ impl Handle {
                     doc: Some(doc),
                     spec: founding.encode(kind),
                 },
+                genesis,
             )
             .await?
             .expect("a founding answers what it made"))
@@ -730,6 +779,7 @@ impl Handle {
                     doc: None,
                     spec: founding.encode(codec::FoundKind::Group),
                 },
+                None,
             )
             .await?
             .expect("a founding answers what it made");
@@ -755,14 +805,30 @@ impl Handle {
                 from,
                 card: card.to_bytes(),
             },
+            None,
         )
         .await
         .map(|_| ())
     }
 
-    async fn locked(&self, by: IndividualId, op: LockedOp) -> Result<Option<Founded>, LockedError> {
+    /// Run `op` as `by`. `genesis` is the first history of the document a founding makes, which
+    /// the run encrypts and writes in the founding's transaction. It travels beside the
+    /// operation, not inside its payload: the machine does not look inside a founding, and a
+    /// history is large and already in memory.
+    async fn locked(
+        &self,
+        by: IndividualId,
+        op: LockedOp,
+        genesis: Option<Genesis>,
+    ) -> Result<Option<Founded>, LockedError> {
         let (reply, answer) = oneshot::channel();
-        if !self.request(Input::Locked { by, op, reply }) {
+        let genesis = genesis.map(Box::new);
+        if !self.request(Input::Locked {
+            by,
+            op,
+            genesis,
+            reply,
+        }) {
             return Err(LockedError::Trapped);
         }
         match answer.await {
@@ -1040,6 +1106,7 @@ enum Call {
         refill: bool,
         named: BTreeMap<DocId, DocumentId>,
         mine: BTreeSet<DocId>,
+        genesis: Option<Genesis>,
     },
     Commit,
     Rollback,
@@ -1128,7 +1195,8 @@ where
             refill,
             named,
             mine,
-        } => Answer::Run(hive.run(who, op, refill, &named, &mine).await),
+            genesis,
+        } => Answer::Run(hive.run(who, op, refill, &named, &mine, genesis).await),
         Call::Commit => Answer::Commit(hive.commit().await),
         Call::Rollback => Answer::Rollback(hive.rollback().await),
         Call::Reopen => Answer::Reopen(hive.reopen()),
@@ -1286,6 +1354,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What the founding that is running made, and the name its document will be known by once the
     /// commit lands, from its run until its reply.
     founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
+    /// The first histories of the documents being founded, by the name each is founded under,
+    /// from the request until the run that takes it.
+    genesis: BTreeMap<DocId, Genesis>,
     /// The documents the locked operation that is committing moved (see [`Notice::EpochMoved`]),
     /// from its run until its commit lands or fails.
     moved: Vec<DocId>,
@@ -1590,8 +1661,22 @@ where
                 // an applied preparation's keyhive state is consumed by its apply, a dropped
                 // one's by its drop: either way the machine's commands say when
             }
-            Input::Locked { by, op, reply } => {
+            Input::Locked {
+                by,
+                op,
+                genesis,
+                reply,
+            } => {
                 let ticket = self.ask();
+                if let Some(genesis) = genesis {
+                    let LockedOp::Found { doc: Some(doc), .. } = &op else {
+                        panic!("a first history comes with a document founding");
+                    };
+                    // kept by the name the founding is made under, which names no other
+                    // operation, until its run takes it
+                    let held = self.genesis.insert(*doc, *genesis);
+                    assert!(held.is_none(), "a document is founded once at a time");
+                }
                 self.waiters.insert(ticket, Waiter::Locked(reply));
                 self.lane(by).machine.locked(ticket, op);
             }
@@ -2041,6 +2126,10 @@ where
             Command::Begin { call } => (call, Call::Begin(who), false),
             Command::Run { call, op, refill } => {
                 self.running = Some(who);
+                let genesis = match &op {
+                    Some(LockedOp::Found { doc: Some(doc), .. }) => self.genesis.remove(doc),
+                    _ => None,
+                };
                 (
                     call,
                     Call::Run {
@@ -2049,6 +2138,7 @@ where
                         refill,
                         named: self.names.documents(),
                         mine: self.names.of(who),
+                        genesis,
                     },
                     false,
                 )
