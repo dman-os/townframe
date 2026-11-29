@@ -76,41 +76,35 @@ async fn facade_end_a_frame_subduction_cannot_decode_ends_the_connection_as_a_dr
     b.shutdown().await;
 }
 
-/// A connection that a newer one of the peer replaces ends as `Replaced`, with its transport
-/// closed, and the newer one stands; a close ends exactly the connection it names, and a second
-/// close is no second end.
+/// A newer connection of the peer ends no other: both stand, a close ends exactly the connection
+/// it names (the session stays on the other), and a second close is no second end.
 #[tokio::test]
-async fn facade_end_a_replaced_connection_ends_and_the_one_that_replaced_it_stands() {
+async fn facade_end_a_newer_connection_ends_no_other_and_a_close_ends_only_its_own() {
     let (a, b) = (Node::open(1).await, Node::open(2).await);
     let (ours, theirs) = Cuttable::pair();
-    let (first, _) = link_over(&a, &b, ours.clone(), theirs).await;
-    let (ours2, theirs) = Cuttable::pair();
-    let (second, _) = link_over(&a, &b, ours2.clone(), theirs).await;
+    let (first, _) = link_over(&a, &b, ours.clone(), theirs.clone()).await;
+    let (ours2, theirs2) = Cuttable::pair();
+    let (second, _) = link_over(&a, &b, ours2.clone(), theirs2.clone()).await;
     assert_ne!(first, second);
     assert_eq!(first, first.clone());
+    assert!(!first.is_closed() && !second.is_closed());
+    assert!(!ours.is_cut() && !ours2.is_cut());
 
-    // Both ends replace the old connection and close its transport, so this side learns it
-    // either from its own replacement or, if the peer's close lands first, from the transport.
-    let why = first.ended().await;
-    assert!(
-        matches!(why, Ended::Replaced | Ended::Transport(_)),
-        "{why:?}"
-    );
-    assert!(ours.is_cut(), "the replaced connection's transport closed");
-    assert!(
-        !second.is_closed(),
-        "the connection that replaced it stands"
-    );
-    assert!(!ours2.is_cut());
+    a.node().close_connection(&first).await;
+    assert_eq!(first.ended().await, Ended::Closed);
+    assert!(!second.is_closed(), "the other connection stands");
     assert!(a.node().has_session(b.local_peer_id()));
 
-    // closing the ended one is no second end, and leaves the one that stands
+    // a second close is no second end, and leaves the one that stands
     a.node().close_connection(&first).await;
-    assert_eq!(first.ended().await, why);
+    assert_eq!(first.ended().await, Ended::Closed);
     assert!(!second.is_closed());
 
     a.node().close_connection(&second).await;
     assert_eq!(second.ended().await, Ended::Closed);
+    // the wire of a test cuts one end only: the peer's ends of the two closed connections go too
+    theirs.cut();
+    theirs2.cut();
     let (ours, theirs) = Cuttable::pair();
     let (second, _) = link_over(&a, &b, ours, theirs).await;
     // the node stopping ends what still stands, for whoever holds the connection
@@ -121,5 +115,46 @@ async fn facade_end_a_replaced_connection_ends_and_the_one_that_replaced_it_stan
     })
     .await;
     assert_eq!(second.ended().await, Ended::Shutdown);
+    b.shutdown().await;
+}
+
+/// Two nodes dial each other at once. Each node sees the two connections finish in an order of its
+/// own, so a rule that ended "the older" at the arrival of a newer one would have each side close
+/// the connection the other kept, and the pair would be left with no session. No connection is
+/// ended by another's arrival: both stand on both sides, the pair keeps its session, and closing
+/// either of the two leaves the other as the session.
+#[tokio::test]
+async fn facade_end_a_simultaneous_dial_leaves_both_sides_a_session() {
+    use super::super::nodes::Client;
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    super::super::nodes::introduce(&a, &b).await;
+    let (a_out, b_in) = Cuttable::pair();
+    let (b_out, a_in) = Cuttable::pair();
+    let rpc_ab = || Client::to(b.node(), a.local_peer_id());
+    let rpc_ba = || Client::to(a.node(), b.local_peer_id());
+    let (a_dialed, b_accepted, b_dialed, a_accepted) = tokio::join!(
+        a.node().connect(a_out.clone(), rpc_ab(), b.local_peer_id()),
+        b.node().accept(b_in.clone(), rpc_ba()),
+        b.node().connect(b_out.clone(), rpc_ba(), a.local_peer_id()),
+        a.node().accept(a_in.clone(), rpc_ab()),
+    );
+    let [a_dialed, b_accepted, b_dialed, a_accepted] =
+        [a_dialed, b_accepted, b_dialed, a_accepted].map(|made| made.expect("a handshake holds"));
+    // let any end the arrivals caused reach the hives
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    for connection in [&a_dialed, &b_accepted, &b_dialed, &a_accepted] {
+        assert!(!connection.is_closed(), "a newer connection ended another");
+    }
+    assert!(!a_out.is_cut() && !b_out.is_cut() && !a_in.is_cut() && !b_in.is_cut());
+    assert!(a.node().has_session(b.local_peer_id()));
+    assert!(b.node().has_session(a.local_peer_id()));
+
+    // closing one of the pair's two connections, at both ends, leaves the other
+    a.node().close_connection(&a_dialed).await;
+    b.node().close_connection(&b_accepted).await;
+    assert!(a.node().has_session(b.local_peer_id()));
+    assert!(b.node().has_session(a.local_peer_id()));
+    assert!(!b_dialed.is_closed() && !a_accepted.is_closed());
+    a.shutdown().await;
     b.shutdown().await;
 }
