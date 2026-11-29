@@ -633,7 +633,9 @@ where
             "a plan names each document and tree once"
         );
 
+        let instr_start = std::time::Instant::now(); // INSTR
         let mut tx = self.parts.begin().await.map_err(at(Stage::Begin))?;
+        let instr_begin = instr_start.elapsed(); // INSTR
         let written = match self.write(&mut tx, plan).await {
             Ok(written) => written,
             Err(stop) => {
@@ -655,7 +657,9 @@ where
                 };
             }
         };
+        let instr_written = instr_start.elapsed(); // INSTR
         let parts_rev = tx.commit().await.map_err(at(Stage::Commit))?;
+        tracing::info!(?instr_begin, instr_write = ?(instr_written - instr_begin), instr_commit = ?(instr_start.elapsed() - instr_written), total = ?instr_start.elapsed(), "INSTR executor execute timing"); // INSTR
         Ok(Verdict::Committed(self.committed(written, parts_rev)))
     }
 
