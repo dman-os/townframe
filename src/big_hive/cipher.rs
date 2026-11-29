@@ -296,15 +296,16 @@ pub enum Opened {
     NoKey,
 }
 
-/// The Keyhive boundary, as the drivers use it. No `Send` bound on the futures, as for the other
-/// drivers' backends: the loop is `Send` exactly when the implementation's futures are.
+/// The Keyhive boundary, as the drivers use it. The futures are `Send` because the Hub driver
+/// spawns the Document loops that await them, and a harness generic over the cipher has to prove
+/// that loop `Send` itself (ADR 062 section 7, rule 3).
 pub trait Cipher {
     /// Encrypt `plains` for `doc` as one preparation, in order. Changes no keyhive memory.
     fn prepare_encrypt(
         &self,
         doc: DocId,
         plains: Vec<Plain>,
-    ) -> impl Future<Output = Result<Prepared, Refused>>;
+    ) -> impl Future<Output = Result<Prepared, Refused>> + Send;
 
     /// The preparation `token` was committed (`applied`) or will not be. Never blocks: the
     /// boundary takes it as an input.
@@ -315,7 +316,7 @@ pub trait Cipher {
         &self,
         doc: DocId,
         sealed: Vec<Sealed>,
-    ) -> impl Future<Output = Result<Vec<Opened>, Refused>>;
+    ) -> impl Future<Output = Result<Vec<Opened>, Refused>> + Send;
 
     /// The checkpoint `doc` is due, if any (rule 13): `heads` are the heads of the document's
     /// tree, each with its stored ciphertext (whose header names the CGKA operation it was
@@ -324,7 +325,7 @@ pub trait Cipher {
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> impl Future<Output = Result<Option<Plain>, Refused>>;
+    ) -> impl Future<Output = Result<Option<Plain>, Refused>> + Send;
 }
 
 /// What a checkpoint's plaintext is: nothing for Automerge, and no change.

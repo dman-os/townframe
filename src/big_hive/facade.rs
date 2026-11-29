@@ -677,8 +677,8 @@ struct Spawner {
     loops: Arc<Mutex<JoinSet<()>>>,
 }
 
-impl Spawn<Sendable> for Spawner {
-    fn spawn(&self, future: BoxFuture<'static, ()>) {
+impl Spawn for Spawner {
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         let mut loops = self.loops.lock().expect("never held across a panic");
         // a loop that ended is reaped as the next starts, so the set does not grow with every
         // start and stop; one that panicked is reported here, as it is at shutdown
@@ -716,8 +716,7 @@ const PARTITIONS: Partitions = Partitions {
     access_part: crate::access_feed::access_part,
 };
 
-type Backend<D> =
-    SqliteBackend<D, CountLeadingZeroBytes, (), SubductionSigner, DocDirectory<D>, Sendable>;
+type Backend<D> = SqliteBackend<D, CountLeadingZeroBytes, (), SubductionSigner, DocDirectory<D>>;
 
 /// A hive on one database: its individuals, their documents, and the loops that keep them.
 ///
@@ -982,7 +981,7 @@ impl<D: SqliteDb> BigHive<D> {
             executor,
             trees.clone(),
             parts.clone(),
-            Translator::<Sendable, _, _>::new(
+            Translator::new(
                 {
                     let opened = Arc::clone(opened);
                     Arc::new(move |who| opened.signer(who))
