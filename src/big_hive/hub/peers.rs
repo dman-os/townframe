@@ -12,9 +12,9 @@ use big_automata::sessions::session::Command as Dialed;
 use super::Command;
 use super::Hub;
 use super::Plant;
+use super::Subject;
 use super::rounds::Connection;
 use super::rounds::PeerRound;
-use crate::coordinator::DocId;
 use crate::document::CallId;
 
 impl<P, L> Hub<P, L>
@@ -68,20 +68,29 @@ where
         self.drop_rounds(peer, principal);
     }
 
-    /// Which `(peer, principal)` sessions may serve the document: those whose peer and whose
+    /// Which `(peer, principal)` sessions may serve the subject: those whose peer and whose
     /// principal both stand at Relay or above on it, computed by the caller from Keyline. The
-    /// full replacement; empty when standing is revoked. Ignored for a document nobody holds
+    /// full replacement; empty when standing is revoked. Ignored for a subject nobody holds
     /// interest in, so the caller sends it after [`Hub::interest_acquired`].
-    pub fn standing(&mut self, doc: DocId, eligible: BTreeMap<(P, L), Tier>) {
+    pub fn standing(&mut self, subject: Subject, eligible: BTreeMap<(P, L), Tier>) {
         if self.planted(Plant::IgnoreRevoke) && eligible.is_empty() {
             return;
         }
-        self.interest.standing(&doc, eligible);
+        self.interest.standing(&subject, eligible);
     }
 
-    /// The remote refused the document on the session.
-    pub fn refused(&mut self, doc: DocId, session: (P, L)) {
-        self.interest.refused(&doc, &session);
+    /// The remote refused the subject on the session.
+    pub fn refused(&mut self, subject: Subject, session: (P, L)) {
+        self.interest.refused(&subject, &session);
+    }
+
+    /// The sessions the subject is routed on now: what a caller reads to say whether anything is
+    /// being asked of a peer for it.
+    pub fn routed(&self, subject: &Subject) -> Vec<(P, L)> {
+        self.interest
+            .routes(subject)
+            .map(|sessions| sessions.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// The outcome of a [`Command::Dial`].
@@ -121,7 +130,7 @@ where
                         object,
                         session: (peer, principal),
                     } => self.pending.push(Command::AddRoute {
-                        doc: object,
+                        subject: object,
                         peer,
                         principal,
                     }),
@@ -129,7 +138,7 @@ where
                         object,
                         session: (peer, principal),
                     } => self.pending.push(Command::RemoveRoute {
-                        doc: object,
+                        subject: object,
                         peer,
                         principal,
                     }),

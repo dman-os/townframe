@@ -59,7 +59,7 @@ Fates: **ported** (same meaning, same shape), **changed** (same job, new shape),
 | `content_keys` (F61) | day (legacy branching) | **dropped** with `initial_keys` [A2]. |
 | `get_doc(&id)` (F35) | cabinet `doc.rs:466`, `index/datum_set.rs:945`; big_hive_web `worker.rs:165` | **changed**: `get_doc(by, &id, OpenOptions)` [A1]. |
 | `get_doc_for_projection` (F37) | cabinet `index/datum_set.rs:945,1020` | **dropped** (operator): `OpenOptions { interest: false }` [A1]. |
-| `interest`, `DocInterest` (F46) | cabinet `doc/observe.rs:95`, `doc/availability.rs:239`; blobs `admission/runtime/observe.rs:61,89` | **proposed**: `BigHive::interest(by, Subject)` over documents, groups and group parts, with `Interest::{ready, watch_availability}` [A1]. |
+| `interest`, `DocInterest` (F46) | cabinet `doc/observe.rs:95`, `doc/availability.rs:239`; blobs `admission/runtime/observe.rs:61,89` | **proposed**: `BigHive::interest(by, Subject)` over documents, groups and group parts, with `Interest::{ready, changed, availability}` [A1]. |
 | `sync_demand`, `DocSyncDemand` (F44) | cabinet `doc/availability.rs:75,240` (wire field `syncDemand` in `big_cabinet_core/doc/availability.rs:23`) | **proposed**: `BigHive::interests(by)` watch of `Subject`s [A1]. |
 | `drive_sync_demand`, `DocSyncDemandDriver` (F45) | node `peers.rs:425` | **dropped as an embedder call**: the Hub's `Interest` and `Sessions` machines do it inside `serve`. Per-document object routes are not served yet (`facade/content.rs:34-39`): a gap, not a decision [A1]. |
 | `doc_head_state`, `inspect_doc_head_state`, `DocHeadState`, `MaterializationState` (F38, F39) | cabinet `doc/availability.rs:63,256` | **changed**: `doc_head_state` (revisions) stays (`facade.rs:1124`); cabinet's usability field maps to a new `Availability` read [A1]. |
@@ -171,13 +171,19 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn availability(&self, by: IndividualId, subject: &Subject) -> Availability;
 }
 
-pub struct Interest { /* the Hub lease; Drop releases */ }
-impl Interest {
+/// Held until dropped, and for the Hub's grace after. Holds the hive, so it is dropped before
+/// `shutdown`, like a handle.
+pub struct Interest<D> { /* the Hub lease, the demand-set count, the Hub's moves watch */ }
+impl<D> Interest<D> {
     pub fn subject(&self) -> &Subject;
-    /// Availability now and on each change. Old `DocInterest::readiness`.
-    pub fn watch_availability(&self) -> watch::Receiver<Availability>;
-    /// Wait for `Ready`. It does not end for a subject that stays missing, pending or parked.
-    pub async fn ready(&self) -> Result<(), Draining>;
+    /// Where the subject stands now.
+    pub async fn availability(&self) -> Availability;
+    /// Resolves when anything the standing may depend on moved since the last call: a wake-up,
+    /// then re-read `availability`. (A watch of the value was the first draft; a wake-up keeps
+    /// the rule that every watch hands back state to re-read, and needs no producer task.)
+    pub async fn changed(&mut self) -> Result<(), Draining>;
+    /// `loop { availability == Ready ? return : changed }`.
+    pub async fn ready(&mut self) -> Result<(), Draining>;
 }
 
 /// `get_doc` takes the options the operator settled.
@@ -186,14 +192,15 @@ pub async fn get_doc(self: &Arc<Self>, by: IndividualId, id: &DocumentId, option
     -> Result<DocLookup<BigDocHandle<D>>, Draining>;
 ```
 
-`get_doc` with `interest: true` is `get_doc` plus `interest(by, Subject::Document(id))`, and the handle owns the guard (`BigDocHandle::interest()` borrows it). It says `Missing` for an absent document and takes no interest then. **That is an edge, and the doc names it so no caller trips on it:** a caller that wants an absent document calls `interest` first, waits on `ready`, and opens the handle after. (A `get_doc` that never says `Missing` under `interest: true` was the alternative in the first draft; with `interest` standalone it would only duplicate it.) `get_doc_for_projection` is `OpenOptions::default()`.
+`get_doc` with `interest: true` is `get_doc` plus `interest(by, Subject::Document(id))`, and the handle owns the guard (`BigDocHandle::interest()` borrows it). It says `Missing` for an absent document and takes no interest then. **That is an edge, and the doc names it so no caller trips on it:** a caller that wants an absent document calls `interest` first, waits on `ready`, and opens the handle after. `get_doc_for_projection` is `OpenOptions::default()`.
 
+**As built (Area 1 is implemented on this branch).** The Hub's `Interest` machine is keyed by `hub::Subject`: `Doc(DocId)` for a view the hive holds, `Absent { by, doc }` for a document it holds no view of (named by keyhive id, so no registry row and no Document machine: the first draft's in-memory name loan was dropped because a Document started over a name that is later unmade would panic), `Group { by, group }` and `Part { by, part }`. `Subject` is not generic in the principal; `by` is the owner's 32 bytes, so two individuals' leases of one group are two subjects. A part route is a real `RouteUpdate` on the node's `PeerDriver` for the peer (the content path keeps them across a reconnect); a group's route is our own part, which every peer is already asked for. `Availability` of a part and a group reads the drivers' `Facts` (`Facts::synced`), which the node forwards to the Hub as `Peering::NetworkMoved` so `HubHandle::moves()` wakes every waiter.
 What each subject means for the hive, and when it is `Ready`:
 
 | Subject | The hive does | `Ready` when |
 |---|---|---|
 | `Document(id)` | Demands the view's Document if the hive holds it. Routes the object to eligible sessions (see the gap below). | The Hub's `Availability::Ready`: applied, nothing owed. |
-| `Group(id)` | Needs a session to every peer that has standing on the group, so keyhive rounds run with it; implies `GroupPart(id)`. | `known_as(id)` is `Some(Group)` **and** its part is ready. |
+| `Group(id)` | Needs a session to every peer that has standing on the group, so keyhive rounds run with it; implies `GroupPart(id)`. | The individual stands in the group (its effective power over it is at least `Relay`) **and** its own part is caught up on every routed session. |
 | `GroupPart(p)` | Adds a part route for `p` on each eligible session; the content path's `PeerDriver` pulls it. | Every routed session's part driver has reported the part fully synced to the peer's advertised head, and at least one session is routed. |
 
 Eligibility of a session for a subject is the Keyline's: a route exists only on a session whose peer and principal hold standing over the subject (Hub law 11, `hub.rs`). `Mirrored.groups` meeting `groups_with_member` is exactly that test, so the node's per-peer arithmetic (`apply`, `reapply`, `watch`, `wanted`) is replaced by the node holding one `Interest` per mirrored subject. That deletes `big_node/peers/policy.rs`'s `wanted` and the access-delta wake-up of `peers.rs:885` for this job.
@@ -204,11 +211,11 @@ Eligibility of a session for a subject is the Keyline's: a route exists only on 
 |---|---|
 | `repo.interest(doc)` (observe, availability, blobs) | `hive.interest(by, Subject::Document(doc))` |
 | `interest.wait_until_ready()` / `ready()` | `interest.ready()`; then `hive.get_doc(by, &doc, OpenOptions::default())` for the handle |
-| `interest.readiness()` (`watch<bool>`) | `interest.watch_availability()`, true when `Ready` |
+| `interest.readiness()` (`watch<bool>`) | `interest.changed()` then `interest.availability() == Ready` |
 | `repo.sync_demand().documents().contains(doc)` | `hive.interests(by).borrow().contains(&Subject::Document(doc))` |
 | `demand.changed()` | `hive.interests(by).changed()` |
 | `repo.inspect_doc_head_state(doc)` mapped to `LocalDocUsability` | `hive.availability(by, &Subject::Document(doc))`: `Missing` is `NoLocalContent`, `Pending` and `Parked` are `PendingMaterialization`, `Ready` is `Usable` |
-| `repo.subscribe_local_listener(doc filter)` as a wake-up for usability | `interest.watch_availability()` (usability only changes when availability does) |
+| `repo.subscribe_local_listener(doc filter)` as a wake-up for usability | `interest.changed()` (usability only changes when availability does) |
 | `repo.get_doc_for_projection` | `get_doc(.., OpenOptions::default())` |
 | `repo.drive_sync_demand(worker, peers)` | gone: `serve` wires the Hub's Interest and Sessions machines |
 | `Mirrored.groups` through `set_peer(parts)` | `interest(by, Subject::GroupPart(group))` per mirrored group |

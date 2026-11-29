@@ -165,6 +165,7 @@ use crate::translate::Translator;
 
 mod content;
 mod directory;
+mod interest;
 mod net;
 mod sync;
 
@@ -174,6 +175,9 @@ use net::SlotRounds;
 
 pub use content::Backoff;
 pub use content::PeerRpc;
+pub use interest::Interest;
+pub use interest::OpenOptions;
+pub use interest::Subject;
 pub use net::Connection;
 pub use net::NetError;
 pub use net::NodeEphemeral;
@@ -599,6 +603,9 @@ pub struct BigHive<D: SqliteDb> {
     /// The nodes serving the hive's individuals, which the Hub's network and rounds and the
     /// notice pump reach them through.
     slot: Arc<net::Slot<D>>,
+    /// What each individual wants from its peers ([`BigHive::interest`]), which the nodes read to
+    /// tell the Hub who may serve it.
+    interests: Arc<interest::Interests>,
     /// The running Document loops, which [`BigHive::until_evicted`] watches.
     registry: Arc<Registry<Output>>,
     loops: Loops,
@@ -767,6 +774,7 @@ impl<D: SqliteDb> BigHive<D> {
             trees,
             keyline: SqliteKeyline::new(db.clone()),
             slot,
+            interests: Arc::default(),
             db,
             registry,
             loops: Loops {
@@ -1087,10 +1095,15 @@ impl<D: SqliteDb> BigHive<D> {
     /// refused or wait. Two handles on one document through two individuals are two views, two
     /// machines: each reads what its own individual may, and writes under its own signature and
     /// actor.
+    ///
+    /// `options` say what the hold asks of peers: by default nothing ([`OpenOptions`], a
+    /// projection's read), or interest in the document for as long as the handle lives
+    /// ([`OpenOptions::interested`]), which the handle keeps ([`BigDocHandle::interest`]).
     pub async fn get_doc(
         self: &Arc<Self>,
         by: IndividualId,
         document_id: &DocumentId,
+        options: OpenOptions,
     ) -> Result<DocLookup<BigDocHandle<D>>, Draining> {
         let by = self.acting(by);
         let doc = match self.directory.lookup(*document_id, by) {
@@ -1099,6 +1112,11 @@ impl<D: SqliteDb> BigHive<D> {
                 self.directory.register(*document_id, by).await
             }
             None => return Ok(DocLookup::Missing),
+        };
+        let interest = if options.interest {
+            Some(self.interest(by, Subject::Document(*document_id)).await?)
+        } else {
+            None
         };
         let held = self.hub.open(doc).await?;
         let handle = held.document().open().await;
@@ -1109,6 +1127,7 @@ impl<D: SqliteDb> BigHive<D> {
             doc,
             held,
             handle,
+            interest,
         }))
     }
 
@@ -1261,7 +1280,12 @@ async fn pump<D: SqliteDb>(
                     slot.tell(net::Event::Reevaluate(docs.clone()));
                     slot.tell(net::Event::Standing(docs));
                 }
-                Notice::Notify { session, .. } => slot.tell(net::Event::Notified(session)),
+                Notice::Notify { session, .. } => {
+                    // keyhive events were committed: a group or a part an individual wants may
+                    // now be served by a peer that stood over it only in what just landed
+                    slot.tell(net::Event::Subjects);
+                    slot.tell(net::Event::Notified(session));
+                }
                 // everything before it was handed on above, in order
                 Notice::Barrier(reply) => {
                     reply
@@ -1294,6 +1318,9 @@ pub struct BigDocHandle<D: SqliteDb> {
     /// Demands the document from the Hub for as long as this handle lives.
     held: crate::hub::driver::Held<Output, Peer, Peer>,
     handle: crate::document::Handle,
+    /// The document wanted from peers while the handle lives, if it was opened that way
+    /// ([`OpenOptions::interest`]).
+    interest: Option<Interest<D>>,
 }
 
 impl<D: SqliteDb> Drop for BigDocHandle<D> {
@@ -1308,6 +1335,12 @@ impl<D: SqliteDb> Drop for BigDocHandle<D> {
 impl<D: SqliteDb> BigDocHandle<D> {
     pub fn document_id(&self) -> DocumentId {
         self.document_id
+    }
+
+    /// The interest this handle holds in its document, if it was opened with
+    /// [`OpenOptions::interest`].
+    pub fn interest(&mut self) -> Option<&mut Interest<D>> {
+        self.interest.as_mut()
     }
 
     /// The individual whose view of the document this handle is: it reads what that individual

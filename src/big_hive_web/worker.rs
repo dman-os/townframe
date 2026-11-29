@@ -34,6 +34,7 @@ use automerge::transaction::Transactable as _;
 use big_hive::BigHive;
 use big_hive::Config;
 use big_hive::DocLookup;
+use big_hive::OpenOptions;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -167,7 +168,11 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     ];
     let mut held = Vec::new();
     for doc in docs {
-        let DocLookup::Ready(handle) = hive.get_doc(me, &doc).await.expect("the hive runs") else {
+        let DocLookup::Ready(handle) = hive
+            .get_doc(me, &doc, OpenOptions::default())
+            .await
+            .expect("the hive runs")
+        else {
             panic!("a document just founded is ready");
         };
         held.push(handle);
@@ -232,7 +237,10 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId, id: u64
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive.get_doc(me, &doc).await.expect("the hive runs")
+            let DocLookup::Ready(held) = hive
+                .get_doc(me, &doc, OpenOptions::default())
+                .await
+                .expect("the hive runs")
             else {
                 return Reply::Refused {
                     id,
@@ -249,7 +257,10 @@ async fn answer(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId, id: u64
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive.get_doc(me, &doc).await.expect("the hive runs")
+            let DocLookup::Ready(held) = hive
+                .get_doc(me, &doc, OpenOptions::default())
+                .await
+                .expect("the hive runs")
             else {
                 return Reply::Refused {
                     id,

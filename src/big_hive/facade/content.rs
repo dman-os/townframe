@@ -292,6 +292,8 @@ pub(super) struct Content<D: SqliteDb> {
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
+    /// What every driver of the node says of each (peer, part): synced to the peer's head or not.
+    facts: Facts,
 }
 
 /// The drivers pulling from a node's peers, which the node's own loop owns (the old runtime
@@ -301,6 +303,10 @@ pub(super) struct Content<D: SqliteDb> {
 pub(super) struct Drivers<D: SqliteDb> {
     content: Arc<Content<D>>,
     peers: BTreeMap<[u8; 32], PeerLinks>,
+    /// The parts besides our own that are wanted from each peer (an interest in a
+    /// [`Subject::Part`](crate::hub::Subject)), kept apart from the connections so that a peer
+    /// that reconnects is asked for them again.
+    extra: BTreeMap<[u8; 32], BTreeSet<PartKey>>,
     /// The loops, to be joined at shutdown: a panic in one is reported there.
     loops: JoinSet<()>,
 }
@@ -344,7 +350,18 @@ impl<D: SqliteDb> Content<D> {
             clock,
             ours,
             backoff,
+            facts: Facts::new(),
         }
+    }
+
+    /// The facts of the node's drivers: which (peer, part) pairs are caught up.
+    pub(super) fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
+    /// Our own principal's part, which every peer is asked for.
+    pub(super) fn ours(&self) -> &PartKey {
+        &self.ours
     }
 
     /// Pull the tree of `names` from `provider` on a caller's behalf, registering the document
@@ -366,8 +383,45 @@ impl<D: SqliteDb> Drivers<D> {
         Self {
             content,
             peers: BTreeMap::new(),
+            extra: BTreeMap::new(),
             loops: JoinSet::new(),
         }
+    }
+
+    /// Ask `peer` for `part` besides our own, or stop asking. Applied to the driver now if the
+    /// peer has one, and to each driver the peer gets after.
+    pub(super) async fn route(&mut self, peer: PeerId, part: PartKey, wanted: bool) {
+        let parts = self.extra.entry(*peer.as_bytes()).or_default();
+        let changed = if wanted {
+            parts.insert(part.clone())
+        } else {
+            parts.remove(&part)
+        };
+        if parts.is_empty() {
+            self.extra.remove(peer.as_bytes());
+        }
+        if !changed {
+            return;
+        }
+        let Some((_, driver)) = self
+            .peers
+            .get(peer.as_bytes())
+            .and_then(|links| links.driver.as_ref())
+        else {
+            return;
+        };
+        let (added_parts, removed_parts) = if wanted {
+            (vec![part], Vec::new())
+        } else {
+            (Vec::new(), vec![part])
+        };
+        driver
+            .update_routes(RouteUpdate {
+                added_parts,
+                removed_parts,
+                ..RouteUpdate::default()
+            })
+            .await;
     }
 
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
@@ -381,16 +435,24 @@ impl<D: SqliteDb> Drivers<D> {
         let (driver, run) = PeerDriver::start(
             config,
             Arc::clone(&content.clock),
-            Facts::new(),
+            content.facts.clone(),
             content.sync.peer(key.clone()),
             SqlitePeerCursors::new(content.db.clone()),
             content.parts.clone(),
         );
         self.loops.spawn(run);
         driver.connect(Rpc(rpc));
+        let mut added_parts = vec![content.ours.clone()];
+        added_parts.extend(
+            self.extra
+                .get(peer.as_bytes())
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         driver
             .update_routes(RouteUpdate {
-                added_parts: vec![content.ours.clone()],
+                added_parts,
                 ..RouteUpdate::default()
             })
             .await;

@@ -80,6 +80,17 @@ impl Facts {
             .retain(|tx| tx.try_send(event.clone()).is_ok());
     }
 
+    /// What the pair is now: `Some(true)` synced, `Some(false)` wanted and not synced, `None`
+    /// not wanted.
+    pub fn synced(&self, peer: &PeerKey, part: &PartKey) -> Option<bool> {
+        self.inner
+            .lock()
+            .expect("the facts lock poisoned")
+            .current
+            .get(&(peer.clone(), part.clone()))
+            .copied()
+    }
+
     /// Read the current facts under the lock and register a subscriber under the same lock, so
     /// no edge falls between the read and the first event of the channel.
     fn open<T>(

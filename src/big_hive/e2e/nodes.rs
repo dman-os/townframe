@@ -195,7 +195,9 @@ impl Acting {
         &self,
         document_id: &DocumentId,
     ) -> Result<DocLookup<BigDocHandle<Database>>, Draining> {
-        self.hive.get_doc(self.me, document_id).await
+        self.hive
+            .get_doc(self.me, document_id, crate::OpenOptions::default())
+            .await
     }
 
     pub(super) async fn grant_doc_access(
