@@ -148,6 +148,22 @@ The graphs have no ghost variables; `check`, `live*` and the safety mutants have
   modelled: every document is in it (the scope is `heads_moved`, which no configuration toggles), and
   the Rust tests (`tests/laws.rs`, `checkpoint_trigger`) cover the out-of-scope document and the
   question in flight (evictability, a cancelled one asked again).
+* **Audits and retraction (law 16).** The Keyline's watermark can rule out a change the live
+  document applied, and only a revocation arriving after it was applied does so. The machine owns
+  *when the backend is asked* (`Command::Audit`, state `aud` for the move owed and `audIn` for the
+  call in flight, `auditStep`) and what the answer does (`rebuild`: the live document is thrown away
+  and hydrated again once no write holds it, in `pump`); whether a change stands is the backend's,
+  and the model has no Keyline. So the answer is the environment's free choice, the event
+  `aud_ans` with the result `clean` or `retracted` (a retraction of a document that is not live
+  changes nothing: what it hydrates next is judged afresh). Unlike the checkpoint question the
+  audit is a call in flight (the driver reads the Keyline, and `Document::audited` answers
+  later), so its answer is an event of its own. The model lets a retraction be answered every
+  time the machine asks, however little the world moved, which over-approximates the Keyline: a
+  rebuild is always safe. The rebuild reads the tree like any hydration, so the model's content
+  is unchanged by it; what it checks is the machine's behaviour around the rebuild (a write in
+  flight finishes first, a decryption in flight is cancelled, the frontier is brought up to date,
+  the handles are told, nothing is lost or answered twice). `epoch` sets `aud` for a readable
+  document and leaves it alone for an unreadable one.
 * **Handles.** One handle and one interest lease at most (a second changes no machine state but a
   count). Stale handles (`Rejected::StaleHandle`) are not modelled.
 * **Actor ids** and the automerge bundles (`apply_found`'s stuck handling for an empty document) are
@@ -191,6 +207,9 @@ mutant is reported by `noViolation`; `GHOSTS` turns them on):
   checkpoint question about the revision it applied (so the trigger is never missed), and `cov` is
   never ahead of the tree. An evictable machine owes no question (`evictable` includes `not(coverDue)`,
   which `s7` and the stop's guard use).
+* **Law 16** (`s16`): a live document with no audit in flight owes none (`aud` is clear, so a move is
+  never missed; the ghosts `moves` and `asked` (kept only with GHOSTS, so the graphs are unchanged) also make a forgotten trigger a violation: a live document with no audit out has asked since the last readable epoch move; planting the omission fails `livePark` at once), and `rebuild` is set only on a live document (`goCold` clears it). An evictable
+  machine owes no audit (`evictable` includes `not(audIn)` and `not(audPending)`).
 * **The key's order** (`sKeyOrder`): at most one preparation (a batch) is unsettled, and it is exactly the
   write in flight, so a batch's encryption is prepared only after the previous one was settled. (The Rust
   rig also checks the order of the machine's own commands: `PrepareEncrypt` never follows a

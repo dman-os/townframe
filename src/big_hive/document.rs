@@ -382,6 +382,17 @@
 //!     out. A document out of the heads scope is never asked about, so never checkpointed. A
 //!     document with a question out or one due is not evictable. (Whether a checkpoint is *due* is
 //!     the cipher's, over keyhive's operation graph; the machine's law is only when to ask.)
+//! 16. **A keyhive move is audited once, and only a live document is rebuilt.** A revocation can
+//!     rule out a change the live document already applied (the Keyline's `retain` watermark: see
+//!     the backend's module docs), and nothing in the tree says so. [`Document::epoch_moved`] of a
+//!     readable document therefore makes the machine owe an audit, issued as [`Command::Audit`]
+//!     once the document is live (a cold or hydrating one applied nothing: what it hydrates is judged
+//!     afresh) and never while one is out. The driver answers [`Document::audited`] with whether the
+//!     backend found an applied change that no longer stands; `true` makes the machine hydrate again
+//!     from storage, which leaves the change out, once no write holds the live document. A document
+//!     with an audit out or due is not evictable. (Whether a change stands is the backend's; the
+//!     machine's law is only when to ask and what to do with the answer. Old `big_repo` never
+//!     re-judged applied content, so it had no counterpart.)
 //!
 //! # How a local commit and remote content meet
 //!
@@ -766,6 +777,13 @@ pub enum Command<O> {
     Cover {
         call: CallId,
     },
+    /// Ask the backend whether the Keyline now rules out a change the live document applied (a
+    /// revocation arrived whose watermark does not reach it; see the backend's module docs),
+    /// answered by [`Document::audited`]. The machine decided that the question is worth asking
+    /// (a keyhive move left the document readable, and it is live); the driver only reads.
+    Audit {
+        call: CallId,
+    },
     /// The machine has been idle for the configured time and may be stopped.
     Evictable,
 }
@@ -786,7 +804,7 @@ struct Live {
     /// The latest read left out items whose author has never held `Edit`
     /// ([`Materialized::withheld`]): a keyhive epoch move reads again.
     withheld: bool,
-    /// The Keyline now rules some change this document applied out ([`Document::retracted`]): the
+    /// The Keyline now rules some change this document applied out ([`Document::audited`]): the
     /// live document is thrown away and hydrated again from storage, which leaves it out, as
     /// soon as no write holds the live document.
     rebuild: bool,
@@ -990,6 +1008,10 @@ pub struct Document<O> {
     /// commit), so a question is asked once per applied revision and once per epoch move.
     covering: Option<CallId>,
     covered: Option<Rev>,
+    /// A keyhive move ([`Document::epoch_moved`]) left the document readable and nobody has asked
+    /// the backend since whether it still stands ([`Command::Audit`]); and the audit in flight.
+    audit_due: bool,
+    auditing: Option<CallId>,
     /// The heads the last [`Command::Notify`] named: what the handles were last told, empty
     /// before the first. A hydration that ends on other heads notifies (law 9).
     told: Vec<ChangeHash>,
@@ -1033,6 +1055,8 @@ impl<O> Document<O> {
             awaiting_actor: None,
             covering: None,
             covered: None,
+            audit_due: false,
+            auditing: None,
             told: Vec::new(),
             #[cfg(test)]
             plant,

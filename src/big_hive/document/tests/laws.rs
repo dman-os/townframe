@@ -578,7 +578,7 @@ fn law_6_a_key_arriving_after_a_cold_hydration_opens_what_it_blocked() {
 }
 
 /// A hydrated document blocked on content it cannot read still follows the retain watermark: the
-/// driver's audit reports a change that is no longer admissible, the document is rebuilt from
+/// backend's audit reports a change that is no longer admissible, the document is rebuilt from
 /// storage, and what it hydrates next leaves the change out and stays blocked on the rest.
 #[test]
 fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted() {
@@ -644,8 +644,24 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
     assert_eq!(heads, &[changes[1].hash()]);
     assert_eq!(doc.missing(), &blocked[..], "and is blocked on the rest");
 
+    // a keyhive move makes the machine ask the backend whether what it applied still stands, and
     // the audit finds the second change ruled out by a revocation that arrived
-    doc.retracted();
+    doc.epoch_moved(true);
+    out.clear();
+    doc.flush(now, &mut out);
+    let audit = out
+        .iter()
+        .find_map(|command| match command {
+            Command::Audit { call } => Some(*call),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a keyhive move asks for an audit: {out:?}"));
+    for command in &out {
+        if let Command::Decrypt { call, .. } = command {
+            doc.decrypted(*call, Outcome::Cancelled);
+        }
+    }
+    doc.audited(audit, Outcome::Done(true));
     out.clear();
     doc.flush(now, &mut out);
     let [Command::Hydrate { call }] = out[..] else {
@@ -1453,6 +1469,9 @@ mod checkpoint_trigger {
             cover(&out).is_none(),
             "out of scope after a read and an epoch move: {out:?}"
         );
+        // (the move is audited, which has nothing to do with the scope)
+        let call = audit(&out).expect("a live document audits a keyhive move");
+        doc.audited(call, Outcome::Done(false));
         assert!(!doc.evictable(), "(held by its interest)");
         doc.interest_released();
         assert!(
@@ -1487,5 +1506,89 @@ mod checkpoint_trigger {
             "a failed question waits for the tree or the epoch to move"
         );
         assert!(doc.evictable());
+    }
+
+    /// The call of the one `Audit` among `out`, if any.
+    fn audit(out: &[Command<()>]) -> Option<CallId> {
+        let mut calls = out.iter().filter_map(|command| match command {
+            Command::Audit { call } => Some(*call),
+            _ => None,
+        });
+        let call = calls.next();
+        assert!(calls.next().is_none(), "one audit at a time: {out:?}");
+        call
+    }
+
+    /// Law 16: a keyhive move makes the machine ask whether what it applied still stands, once
+    /// per move, of a live document only (a cold one applied nothing, and what it hydrates next
+    /// is judged afresh), and never for a move that left the document unreadable.
+    #[test]
+    fn an_audit_is_asked_once_per_keyhive_move_of_a_live_document() {
+        let mut doc = start(true, 1);
+        doc.epoch_moved(true);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        doc.hydrated(call, found(1));
+        // the move was seen before the document was live: it is asked once it is
+        let out = flush(&mut doc);
+        let call = audit(&out).expect("a live document is asked about the move it saw");
+        doc.audited(call, Outcome::Done(false));
+        let call = cover(&out).expect("its checkpoint question is its own");
+        doc.covered(call, Outcome::Done(()));
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "answered, not asked again"
+        );
+
+        doc.epoch_moved(true);
+        let out = flush(&mut doc);
+        let call = audit(&out).expect("each move is asked about");
+        doc.audited(call, Outcome::Done(false));
+        let out = flush(&mut doc);
+        assert!(
+            !out.iter()
+                .any(|command| matches!(command, Command::Hydrate { .. })),
+            "a clean audit rebuilds nothing: {out:?}"
+        );
+
+        doc.epoch_moved(false);
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "an unreadable move asks nothing"
+        );
+    }
+
+    /// An audit that found a change ruled out makes the live document hydrate again from storage;
+    /// one in flight (or due) keeps the machine from being evictable, a cancelled one is asked
+    /// again, and an answer for a call the machine does not hold changes nothing.
+    #[test]
+    fn a_retraction_rebuilds_from_storage_and_a_question_in_flight_is_not_evictable() {
+        let mut doc = asked(true, 1);
+        doc.interest_released();
+        doc.epoch_moved(true);
+        assert!(!doc.evictable(), "an audit is due");
+        let call = audit(&flush(&mut doc)).expect("asked");
+        assert!(!doc.evictable(), "an audit is out");
+        doc.audited(call, Outcome::Cancelled);
+        assert!(!doc.evictable(), "a cancelled audit is still owed");
+        let call = audit(&flush(&mut doc)).expect("asked again");
+        doc.interest_acquired();
+        doc.audited(call + 1, Outcome::Done(true));
+        assert!(
+            !flush(&mut doc)
+                .iter()
+                .any(|command| matches!(command, Command::Hydrate { .. })),
+            "an answer for another call is ignored"
+        );
+        doc.audited(call, Outcome::Done(true));
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("a retraction rebuilds from storage");
+        };
+        doc.hydrated(call, found(1));
+        assert!(
+            audit(&flush(&mut doc)).is_none(),
+            "what it hydrated is judged afresh: no further question"
+        );
     }
 }

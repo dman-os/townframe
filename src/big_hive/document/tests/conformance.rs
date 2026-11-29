@@ -211,6 +211,7 @@ struct Rig {
     committing: Option<(CallId, Vec<usize>, Plan)>,
     publishing: Option<(CallId, Vec<ChangeHash>, Rev)>,
     actor_call: Option<CallId>,
+    audit_call: Option<CallId>,
     /// Cancelled reads the driver has yet to report.
     cancelled: Vec<(CallId, ReadKind)>,
     next_token: u64,
@@ -280,6 +281,7 @@ impl Rig {
             committing: None,
             publishing: None,
             actor_call: None,
+            audit_call: None,
             cancelled: vec![],
             next_token: 0,
             token_ids: BTreeMap::new(),
@@ -450,7 +452,7 @@ impl Rig {
         );
         format!(
             "{ph}{rm} A{}@{applied_rev} K{} F{}{fr}{pub_text} M{} W{writes} Q{queue} \
-             r{}h{}i{} T{} S{} b{}a{}R{}V{} \
+             r{}h{}i{} T{} S{} b{}a{}R{}V{}U{}{}{} \
              |T{} k{} w{} e{}/{} s{}/{} H{}/{} d{} n{} m{} q{}",
             ids_text(&self.live_ids()),
             self.m.known_rev,
@@ -465,6 +467,9 @@ impl Rig {
             flag(self.m.awaiting_actor.is_some()),
             flag(self.m.readable),
             self.m.covered.map_or(-1, |rev| rev as i64),
+            flag(self.m.audit_due),
+            flag(self.m.auditing.is_some()),
+            flag(matches!(&self.m.phase, Phase::Live(live) if live.rebuild)),
             tree,
             ids_text(&self.keys),
             self.wfrev,
@@ -588,6 +593,9 @@ impl Rig {
         if self.m.awaiting_actor.is_some() {
             events.push(json!({"kind": "actor"}));
         }
+        if self.m.auditing.is_some() {
+            events.extend(answers("aud_ans", &["clean", "retracted"]));
+        }
         if self.m.retry.until.is_some() {
             events.push(json!({"kind": "tick"}));
         }
@@ -646,6 +654,10 @@ impl Rig {
     /// or `pub`) with `res`, and the world takes what the answer did.
     fn answer_call(&mut self, kind: &str, res: &str) {
         match kind {
+            "aud_ans" => {
+                let call = self.audit_call.take().unwrap();
+                self.m.audited(call, Outcome::Done(res == "retracted"));
+            }
             "hyd" => {
                 let (call, snap) = self.hydrating.take().unwrap();
                 let outcome = match res {
@@ -802,7 +814,7 @@ impl Rig {
                 self.rd = arg == 1;
                 return vec![];
             }
-            "hyd" | "dec" | "enc" | "com" | "pub" => self.answer_call(kind, res),
+            "hyd" | "dec" | "enc" | "com" | "pub" | "aud_ans" => self.answer_call(kind, res),
             "cancel_report" => {
                 let (call, read) = self.cancelled.remove(0);
                 self.report_cancelled(call, read);
@@ -975,6 +987,11 @@ impl Rig {
                 // is ever due: the world has no keyhive)
                 self.m.covered(call, Outcome::Done(()));
                 json!({"kind": "Cover"})
+            }
+            Command::Audit { call } => {
+                // answered by a later `aud_ans` event: the world decides what the Keyline ruled
+                self.audit_call = Some(call);
+                json!({"kind": "Audit"})
             }
             other @ (Command::Prepared { .. } | Command::Evictable) => {
                 panic!("the model has no such command: {other:?}")

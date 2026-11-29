@@ -274,6 +274,8 @@ impl Sim {
                 DocCommand::Cancel { call } => self.cancel(&Owner::Doc(doc), call),
                 // no keyhive here, so no checkpoint is ever due: the question ends at once
                 DocCommand::Cover { call } => self.docs[doc].covered(call, Outcome::Done(())),
+                // nor a keyline: nothing is ever ruled out
+                DocCommand::Audit { call } => self.docs[doc].audited(call, Outcome::Done(false)),
                 DocCommand::Prepared { plan, result } => self.on_prepared(doc, plan, result),
                 // single-document writes and listeners are not part of these plans
                 DocCommand::PrepareEncrypt { .. }

@@ -652,6 +652,13 @@ impl Sim {
                 .expect("a machine asks")
                 .doc
                 .covered(call, Outcome::Done(())),
+            // nor a keyline: nothing is ever ruled out
+            C::Audit { call } => self
+                .machines
+                .get_mut(&doc)
+                .expect("a machine asks")
+                .doc
+                .audited(call, Outcome::Done(false)),
             C::Evictable => self.reports.push_back((doc, generation, Report::Evictable)),
             C::Prepared { plan, result } => {
                 self.coordinator.prepared(doc as u64, plan, result);
