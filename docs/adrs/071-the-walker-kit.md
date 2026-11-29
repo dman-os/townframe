@@ -1,6 +1,6 @@
 # ADR 071: The walker kit: a walk over a source, per-key progress as consumer state, certificates as hints
 
-**Status:** Proposed. For operator review: the two open decisions are at the end of "Decided and open". It **amends** [ADR 008](008-delta-walker.md): decisions 3, 4 and 7 (the `DeltaWalker`, delivery and progress state) are superseded, the rest is left to ADRs 061 to 065, which already replaced it. Revised 2026-11-29 after operator review (state split, multi-source research, optional loop, revocations as hints).
+**Status:** Proposed. For operator review: the open decisions are at the end of "Decided and open". It **amends** [ADR 008](008-delta-walker.md): decisions 3, 4 and 7 (the `DeltaWalker`, delivery and progress state) are superseded, the rest is left to ADRs 061 to 065, which already replaced it. Revised 2026-11-29 after two rounds of operator review (state split, multi-source survey, optional loop, certificates as hints, cursorless walks; then a concurrent walker with a prefix watermark, an access policy in place of access rows, and a testing plan).
 
 **Related:** [ADR 061](061-big-automata-one-stamped-log.md) (the stamped log is the cursor),
 [ADR 062](062-big-automata-machines-and-drivers.md) (sans-IO machines and drivers, law 9),
@@ -82,8 +82,8 @@ For each: the sources, how they were merged, how "caught up" was known, and what
 **Independent walks per source, one row of positions per key, jobs recompute from current state.**
 
 - Each source gets its own walk. A key's row holds one position per source (`keyline_through`, `trees_through`). Readiness is "every position at or past its source's head".
-- Keys that sit at the same position share one walk: the page is read once and one transaction applies the effect to all of them (a cohort). A newly declared key starts at 0, forms its own cohort, and **merges into the live cohort when its position equals the live one**. At steady state there is one cohort per source however many keys exist.
-- A chunk is one transaction: read the page, recompute the effect from current state for each key, write the keys' positions. A crash loses at most that chunk and a re-run is idempotent.
+- Keys that sit at the same position share one walk: the page is read once and a job per key is derived from it (a cohort). A newly declared key starts at 0, forms its own cohort, and **merges into the live cohort when its position equals the live walk's issue position**. At steady state there is one cohort per source however many keys exist.
+- A job recomputes the effect from current state, concurrently with others, on read connections. Completed jobs are batched into one bounded write transaction that also writes the positions. A crash loses at most uncommitted batches, and a re-run is idempotent.
 - A short page commits the head it saw, so an empty or fully-filtered page costs one commit, once.
 - One head watch per source, not per key.
 
@@ -119,13 +119,15 @@ Items 1 to 3 are the real loss: a consumer of a datum that needs the **history o
 | **Edge-triggered, per item** | each item once, resumable | datum-set frontier, blob permissions |
 | **Edge-triggered, per key** | each key's own position | group-part parts |
 
-So a cursor is **always the consumer's to persist and never the walk's**, a walk may start at the head, and acknowledging up to the head is legal without reading a page. The level-triggered consumer then costs one comparison and no I/O (4a).
+So a cursor is **always the consumer's to persist and never the walk's**, a walk may start at the head, and skipping to the head is legal without reading a page. The level-triggered consumer then costs one comparison and no I/O (4a).
 
 ## Decision
 
 ### 1. This amends ADR 008; it does not supersede it (decided)
 
-Superseded: decision 3 (`DeltaWalker`), decision 4 (at-least-once, with the optional shared transaction), decision 7 (`ConsumerProgress`, `WatermarkBook`, `DeltaWalkerStateRepo`), migration step 6. Replaced by: cursors live **with the effect rows, in the effect's transaction** (exactly-once is the only mode), and the kit below. Decisions 1, 2, 5, 6, 8 to 11 of 008 stand as reshaped by ADRs 061 and 063 to 065; marking all of 008 superseded would be false about them. The old walker files stay until the last user is ported (the group-part worker first), then are deleted with their state tables.
+Superseded: decision 3 (`DeltaWalker`), decision 4 (at-least-once, with the optional shared transaction), decision 7 (`ConsumerProgress`, `WatermarkBook`, `DeltaWalkerStateRepo`), migration step 6. Replaced by: cursors live **with the effect rows, in the effect's transaction**, and the kit below. Decisions 1, 2, 5, 6, 8 to 11 of 008 stand as reshaped by ADRs 061 and 063 to 065. The old walker files stay until the last user is ported (the group-part worker first), then are deleted with their state tables.
+
+It also amends, by decision 6, the access-rows half of [ADR 061](061-big-automata-one-stamped-log.md) (Context item 3: access changes stamped on the same cursor) and the access rows of [ADR 060](060-big-automata-membership-is-not-authorship.md).
 
 ### 2. Keyline's certificates get a sequence (decided: per certificate, with gaps)
 
@@ -133,16 +135,16 @@ A `seq INTEGER NOT NULL` on `keyline_certificates` (migration 003), a unique ind
 
 - **Per certificate, not per transaction.** `keyline_meta.version` moves once per transaction however many certificates it adds, so using it as the cursor would let a page never split a transaction, and a founding batch can add every certificate of an organisation.
 - **Assigned in the insert.** `insert_in` (`keyline_sqlite/write.rs`) already writes the batch as multi-row `INSERT ... ON CONFLICT DO NOTHING`. It reads `next_seq` once, binds `base + ordinal` as one more column per row, and sets `next_seq = base + batch.len()`. A duplicate keeps its original `seq` and wastes its ordinal. **A cursor compares, it never counts**: gaps are legal.
-- **Visible seqs are a prefix.** SQLite has one writer, so commit order is `seq` order and a reader sees every `seq` up to some value and none above. This is what makes `seq > cursor` a correct resume; it is a law of the column. A backend with concurrent writers would need a visibility bound.
-- **Revocations share the sequence**, and `keyline_meta.last_revocation` is maintained in the same insert (for diagnostics and the lag gauge; decision 7 does not need it).
-- **A page** is `WHERE seq > :after ORDER BY seq LIMIT :n`. A covering index (`seq, kind, subject, audience, revoke`) avoids a primary-key lookup per row; the bench decides. The migration backfills existing rows in `(kind, digest)` order, which is not history and is harmless since nothing holds a cursor yet.
-- **No retention.** Certificates are the source of truth and are never pruned, so no reader registry pins anything and no cursor can fall behind a floor (critique 6). That is now load-bearing.
+- **Visible seqs are a prefix.** SQLite has one writer, so commit order is `seq` order and a reader sees every `seq` up to some value and none above. This is what makes `seq > cursor` a correct resume; it is a law of the column.
+- **Revocations share the sequence**, and `keyline_meta.last_revocation` is maintained in the same insert (diagnostics and the lag gauge).
+- **A page** is `WHERE seq > :after ORDER BY seq LIMIT :n`; a covering index (`seq, kind, subject, audience, revoke`) avoids a primary-key lookup per row, and the bench decides. The migration backfills existing rows in `(kind, digest)` order, which is not history and is harmless since nothing holds a cursor yet.
+- **No retention.** Certificates are never pruned, so no cursor can fall behind a floor (critique 6). That is now load-bearing.
 
 ### 3. Local arrivals: a stamped local part, one marker object per tree (decided)
 
 The equivalent of `/seds`: a **local part** of the part store in a scope nobody is granted (the `frontier_part` precedent, ADR 063 decision 2), joined in the transaction that writes the tree, tailed with a `RevStream`.
 
-Joining the tree object itself would not do: the part store re-stamps an object's member rows on every payload change (ADR 061), so every write to a hot document would be an arrival and a worker transaction. The worker needs *first arrival* and *removal*. So the part's member is a **marker object** per tree (`arrival_obj(tree)`, constant payload), and the part store's own rules do the rest: re-writing a held payload and re-adding a live member stamp nothing, so the marker stamps once, in the transaction that first writes the tree, and again only on a tombstone.
+Joining the tree object itself would not do: the part store re-stamps an object's member rows on every payload change (ADR 061), so every write to a hot document would be an arrival and a worker batch. The worker needs *first arrival* and *removal*. So the part's member is a **marker object** per tree (`arrival_obj(tree)`, constant payload), and the part store's own rules do the rest: re-writing a held payload and re-adding a live member stamp nothing, so the marker stamps once, in the transaction that first writes the tree, and again only on a tombstone.
 
 - Written at both sites that write a tree's payload: the executor's `write_parts` (local plan) and `SedimentreeStore::apply_batch` (remote ingest), so no tree exists without its marker.
 - The source's head is the **part's own latest member-row rev**, not the store's latest rev (which moves on every write and would keep every key lagging).
@@ -150,210 +152,288 @@ Joining the tree object itself would not do: the part store re-stamps an object'
 
 ### 4. The kit: three pieces, each usable without the others
 
-All in `big_automata::kit::walk`, on `Pos = u64` (a Keyline `seq`, a part-store `Rev`). Nothing here owns a table, reads a source, or knows an item.
+All in `big_automata::kit::walk`, on `Pos = u64` (a Keyline `seq`, a part-store `Rev`). Nothing here owns a table or knows what an item is. **The walker is concurrent**: the design point is N jobs in flight, completing in any order, and a durable position that only ever moves over a contiguous settled prefix. (An earlier draft of this ADR chose one chunk in flight, because the effect is a write behind one writer. That conflated the compute with the write; the two are separated below.)
 
-**4a. `Walk`: the walker. One source, one cursor, no keys.** It owns the walk: pages, its source cursor, acknowledgement.
+**4a. `Walk<K>`: the walker. One source, one cursor, jobs keyed by `K`.** It owns the walk: read-ahead of pages, the fetch cursor, the in-flight jobs, the settle bookkeeping, and the durable position.
+
+It **folds in `WatermarkMachine`** rather than replacing it: `Walk` embeds `WatermarkMachine<K, (), Pos>` (one stream, the source), and the earlier choice not to use it is withdrawn. A page covering `(after, through]` opens a slot at `through`; each job the consumer derives from the page joins that slot; the slot is ready when every job joined to it has settled; the durable position is the highest slot with every earlier slot ready. A page with no jobs is ready at once. That is the old walker's design (ADR 008 decision 3: a transient fetch cursor ahead of the durable one, a watermark book draining the contiguous prefix) with the I/O taken out.
 
 ```rust
 pub type Pos = u64;
+pub enum Start { At(Pos), Head }
 
-pub struct Config { pub limit: NonZeroUsize, pub min_backoff: Duration, pub max_backoff: Duration }
-
-pub struct Walk { /* sans-IO */ }
-
-impl Walk {
-    /// Fresh (`Start::At(0)`), resumed from the consumer's durable cursor (`Start::At(c)`), or
-    /// from the head (`Start::Head`: the first `head` call sets the cursor, so nothing replays).
-    pub fn new(start: Start, config: Config) -> Self;
-    /// The source's head moved. Monotone; a lower head is a bug.
-    pub fn head(&mut self, head: Pos);
-    /// At most one read is outstanding, and none while a page awaits its ack.
-    pub fn flush(&mut self, now: Instant, out: &mut Vec<Read>);
-    /// The read answered: it covered `(after, through]`. A short page reports the head it saw.
-    pub fn page(&mut self, call: CallId, page: Page);
-    pub fn failed(&mut self, call: CallId, now: Instant);   // backoff, retry; anything else panics
-    /// The consumer's effect through `through` is committed (in the consumer's transaction, with
-    /// its own cursor columns). May be partial: `after < through <= page.through`. With no read
-    /// outstanding it may go straight to the head, skipping the items: that is the whole cost of
-    /// a consumer that only wants to know "something moved".
-    pub fn ack(&mut self, through: Pos);
-    pub fn cursor(&self) -> Pos;
-    pub fn caught_up(&self) -> bool;                        // cursor >= head
-    pub fn next_due(&self) -> Option<Instant>;
+pub struct Config {
+    pub limit: NonZeroUsize,       // items a page reads
+    pub window: usize,             // pages read ahead of the durable position
+    pub max_jobs: usize,           // jobs running at once (compute concurrency)
+    pub batch: Batch,              // when completed jobs are written: max jobs, max rows
+    pub min_backoff: Duration,
+    pub max_backoff: Duration,
 }
 
-pub struct Read { pub call: CallId, pub after: Pos, pub limit: NonZeroUsize }
-pub struct Page { pub through: Pos }
-pub enum Start { At(Pos), Head }
+pub struct Walk<K: Ord + Clone> { /* sans-IO: WatermarkMachine + KeyedScheduler + the fetch cursor */ }
+
+impl<K: Ord + Clone> Walk<K> {
+    pub fn new(start: Start, config: Config) -> Self;
+    pub fn head(&mut self, head: Pos);                           // monotone
+
+    // reads: up to `window` pages outstanding, in position order, never past the head
+    pub fn page(&mut self, call: CallId, page: Page<K>);         // (after, through] and the jobs it yields
+    pub fn read_failed(&mut self, call: CallId, now: Instant);   // the same range is re-read
+
+    // jobs: one task per key (KeyedScheduler); a hint for a key already running or queued
+    // merges into its pending job (the hint rule, decision 5), so a key owes at most two
+    pub fn job_done(&mut self, call: CallId, done: Done);        // computed; its write intent is held by the driver
+    pub fn job_failed(&mut self, call: CallId, now: Instant);    // backoff, retry
+    pub fn job_partial(&mut self, call: CallId);                 // ran, owes more (fan-out): not settled, runs again
+
+    // writes: completed jobs are grouped for the single writer
+    pub fn next_batch(&mut self) -> Option<WriteBatch<K>>;       // at most one outstanding
+    pub fn settled(&mut self, batch: WriteBatch<K>);             // after the write committed
+    pub fn batch_failed(&mut self, batch: WriteBatch<K>);        // the intents are retried; nothing settles
+
+    pub fn flush(&mut self, now: Instant, out: &mut Vec<Command<K>>);
+    pub fn next_due(&self) -> Option<Instant>;
+
+    pub fn durable(&self) -> Pos;            // the watermark: the prefix everything settled through
+    pub fn caught_up(&self) -> bool;         // durable >= head and nothing owed
+}
+
+pub enum Command<K> {
+    Read { call: CallId, after: Pos, limit: NonZeroUsize },
+    Run  { call: CallId, key: K, from: Pos, through: Pos },   // a job: the hints in (from, through] for `key`
+    Cancel { call: CallId },
+}
+
+pub struct Page<K> { pub through: Pos, pub jobs: Vec<K> }
+
+/// What the driver writes in one transaction: the jobs' held effects and, with them, the
+/// position. `reaches` is the durable position the watermark will have once these settle.
+pub struct WriteBatch<K> { pub jobs: Vec<(K, Pos)>, pub rows: usize, pub reaches: Option<Pos> }
 ```
 
-**A cursorless walk is the same type, used less.** The walk never persists anything: the consumer decides whether `cursor()` is written down. A level-triggered consumer (the old `FacetStoreHandle`, `DatumStoreHandle`) does `Walk::new(Start::Head, ..)`, then reads its state (head first, then state, so a write in between is redelivered and harmless), and on each `head` move calls `ack(head)` and reloads. No page is read, no row is written, and there is no mode. The cursor, the page and the persisted position are three separable things; a consumer takes the ones it needs.
+How completed work is batched into write transactions. A job's compute (Keyline queries on read connections, decode, reach evaluation) runs concurrently and yields a **write intent** (rows to add and remove) that the driver holds. `next_batch` picks completed jobs, **oldest slot first**, until `batch.max_jobs` or `batch.max_rows`, and reports `reaches`, the watermark *as it will be once these settle*, a pure query over the slots. The driver opens one write transaction, applies the batch's intents, writes the position(s) (`reaches`, or each key's `through` for a per-key consumer), commits, and then calls `settled`. If the commit fails the intents stay and the batch is retried; **nothing is settled before its commit, so the durable position never passes an unwritten effect**. Only one batch is outstanding (one writer); computing the next batch's jobs continues meanwhile. The batch is the unit of bounded write transactions: at most `batch.max_rows` rows however many jobs completed.
 
-The page's items never enter the machine: the driver hands them to the consumer. A page stays outstanding until `ack`, so the walk holds one page's worth of position and nothing else. The partial `ack` is how fan-out works: the consumer acks through the last certificate it fully considered and resumes inside the next one from its own columns.
+The rules the machine enforces:
 
-**4b. `Cohorts<K>`: optional per-key state.** The index of "which keys sit where" for a consumer with many keys. It has no storage and no I/O; the consumer's rows are the truth and this is rebuilt from them at boot. It is state, not a walker, and nothing in `Walk` refers to it.
+- **Per key, strictly in order.** A key has one running job; a later hint merges into its single pending job. The merged job runs only after the running one *settled* (not merely completed), so a key's compute always sees its own earlier effects. Across keys there is no order, and none is needed (the hint rule).
+- **Out of order across keys, prefix for the position.** Jobs of different keys complete and settle in any order; the position advances only over the contiguous settled prefix.
+- **Scheduling** is `KeyedScheduler<K, Seed>`: one task per key, `replace_with` to merge hints, backoff and retry for failed jobs, stopped-before-replaced for cancels. The driver drains the spawn queue up to `max_jobs` and hands back the rest with `requeue_spawned`. No new scheduler: the old concurrent walker's 64 tasks existed because its work was async keyhive calls; here the work is read-connection queries, which the bound below sizes.
+- **Bounds.** Pages in flight or awaiting settlement: at most `window`. Jobs running: at most `max_jobs`. Jobs queued: at most one pending per key, so `O(keys)`. Held write intents: at most `batch.max_rows` per batch times the jobs that completed while a batch was writing, capped because `Walk` stops issuing jobs when completed-unwritten rows exceed `2 x batch.max_rows` (backpressure from the writer to the compute). Memory is therefore `window x limit` items, `max_jobs` computes and two batches of intents; nothing else is held across jobs.
+- **Fairness across keys and cohorts.** A key is served once per round: the spawn queue is FIFO and a merged hint keeps its place, so a hot key does not repeat ahead of waiting keys. Across walks (below) the driver grants `max_jobs` slots to walks in rotation, so a large backfill cannot starve the live walk.
+- **`caught_up`** is exact: `durable >= head` and no job or batch owed.
+
+**A cursorless walk is the same type, used less.** The walk never persists anything: the consumer decides whether `durable()` is written down. A level-triggered consumer (the old `FacetStoreHandle`, `DatumStoreHandle`) does `Walk::new(Start::Head, ..)`, then reads its state (head first, then state, so a write in between is redelivered and harmless), and on each `head` move calls `skip(head)`, legal with nothing outstanding, and reloads. No page is read, no row is written and there is no mode.
+
+**4b. `Cohorts<K>`: optional per-key state.** The index of which keys sit where, for a consumer with many keys. No storage, no I/O; the consumer's rows are the truth and this is rebuilt from them at boot. It is state, not a walker.
 
 ```rust
 pub struct Cohorts<K: Ord + Clone> { /* positions grouped by position */ }
 
 impl<K: Ord + Clone> Cohorts<K> {
-    pub fn track(&mut self, key: K, at: Pos);          // declare (0) or resume (durable value)
+    pub fn track(&mut self, key: K, at: Pos);          // declare (0) or resume (the durable value)
     pub fn untrack(&mut self, key: &K);
-    pub fn advance(&mut self, keys: &[K], to: Pos);    // after the consumer's transaction committed
+    pub fn settled(&mut self, key: &K, through: Pos);  // after the consumer's transaction committed
     pub fn position(&self, key: &K) -> Option<Pos>;
     pub fn caught_up(&self, key: &K, head: Pos) -> bool;
-    /// The lagging cohorts, lowest position first, each capped at `max_keys`.
-    pub fn lagging(&self, head: Pos, max_keys: usize) -> impl Iterator<Item = (Pos, &[K])>;
+    /// Keys that share a position share one walk: the page is read once and a job per key is
+    /// derived from it.
+    pub fn groups(&self) -> impl Iterator<Item = (Pos, &[K])>;
+    /// Keys that may join the walk whose next unissued page starts after `issued`: those whose
+    /// position is exactly `issued`, so every page the walk issues later includes them.
+    pub fn joinable(&self, issued: Pos) -> impl Iterator<Item = &K>;
 }
 ```
 
-Keys that reach equal positions are one cohort by construction: that is the merge. A consumer with one cursor (peers, blob permissions) never touches it.
+A key joins a walk only at the walk's *issue* position, never at its durable position: pages between the two are already issued without it, and joining there would skip them. A backfilling key walks from 0 in its own walk, concurrently with the live walk, and joins when its position equals the live walk's issue position; when the live walk is idle (nothing appended) that happens, so a backfill converges while appends continue so long as it gets its share of slots. Per-key positions are written with the batch (each key's `through` of its settled job) and are what restart reads: a restart re-forms walks from the per-key rows, which are never behind the old walk's watermark.
 
-**4c. `drive`: an optional loop.** A helper for the shape "several sources, many keys, effects in the single SQLite writer", over `kit::calls` and `KeyedScheduler`.
+**4c. `Drive`: an optional loop.** A helper for the shape "several sources, many keys, effects behind one SQLite writer", over `kit::calls` (`Pool`, law 9) and the machine's commands.
 
 ```rust
-pub trait Backend<K, S> {
-    /// One transaction: read the page of `source` after `after`, apply the effect for every key
-    /// of the cohort from current state, write each key's position. Returns what was committed.
-    fn chunk(&self, source: S, after: Pos, keys: &[K], limit: NonZeroUsize)
-        -> impl Future<Output = Result<Committed, Failed>>;
-    fn head(&self, source: S) -> impl Future<Output = Pos>;
+pub trait Backend<K> {
+    fn read(&self, after: Pos, limit: NonZeroUsize) -> impl Future<Output = Result<Page<K>, Failed>>;
+    /// Compute one job from current state, on a read connection. Returns the held write intent.
+    fn run(&self, key: &K, from: Pos, through: Pos) -> impl Future<Output = Result<Done, Failed>>;
+    /// One write transaction: apply the batch's intents and the positions.
+    fn write(&self, batch: &WriteBatch<K>) -> impl Future<Output = Result<(), Failed>>;
+    fn head(&self) -> impl Future<Output = Pos>;
 }
-pub struct Committed { pub through: Pos }
-
-pub struct Drive<K, S> { /* one Cohorts and walks per source, a KeyedScheduler, a Pool */ }
 ```
 
-`Drive` owns one `Walk` per live cohort of each source, merges them when positions meet (4b), runs at most `max_in_flight` chunks (default **1**: the work is behind the one writer, and a second chunk only queues and raises foreground latency; decided), serves lagging cohorts round robin so a large backfill advances one chunk per round and never starves the live cohort, retries a `Failed` chunk with backoff through `KeyedScheduler`, and waits on heads only through `Pool::drive` (law 9). Its one public type besides the trait is the machine's input/output surface (`track`, `untrack`, `head`, `flush`).
-
-**It is optional, and a hand-rolled loop is first-class.** `Walk` and `Cohorts` are plain values; a consumer drives them from its own `select!`, with `Pool` and `Aborts` from `kit::calls`, exactly as the Hub and the outbox drive their machines. Nothing in `Walk` or `Cohorts` imports `Drive`.
+`Drive` owns the `Walk`s of a consumer (one per live cohort per source), merges them through `Cohorts`, grants slots in rotation, and runs reads, jobs and the one write on a `Pool`; every inline await goes through `Pool::drive` (law 9, with the `OneTurn` fixture). **It is optional, and a hand-rolled loop is first-class**: `Walk` and `Cohorts` are plain values a consumer drives from its own `select!` with `Pool` and `Aborts`, as the Hub and the outbox drive their machines. Nothing in `Walk` or `Cohorts` imports `Drive`.
 
 How each old site maps:
 
 | Site | Pieces | Honest fit |
 |---|---|---|
-| Group-part worker (new) | `Cohorts` + `Walk` per cohort + `Drive` | The shape `Drive` is for. |
-| Peers access feed | one `Walk`, hand-rolled loop | Fits. Its delta is a hint, so `ack` on hand-off to the actor is correct and now stated; its channel should be bounded, which is its own change. The actor's multi-input `select!` stays hand-rolled and is not `Drive`. |
-| Blob permissions | one `Walk`, hand-rolled loop | Fits the walk. Its per-inventory recompute on a group delta wants a per-inventory position and a bounded chunk, which is `Cohorts` with the inventory as key; it would not use `Drive` (serial, small). |
-| Datum-set frontier | `Walk` for the source cursor, then its own loop | The per-document supersession, parking and wake races are per-item work. That stays on `RevStream` + `WatermarkMachine` + `KeyedScheduler` as the Hub does. `Drive` does not fit and is not offered. |
-| Datum-set tag backfill | does **not** fit | Positions are `u64` stamps. Its source is a scan in document-id order with no stamp, so it would need an entries `seq` first. Said plainly rather than forced. |
-| `FacetStoreHandle` projection (legacy) | `Walk` at `Start::Head`, hand-rolled | Cursorless and level-triggered: wake, `reload`. The walk is nearly free. |
-| Plugs config events (legacy) | per-key state, not a walk cursor | It refolds history from the seed on every open; what it wants is one row, the last applied heads, which is consumer state (4b's argument, with one key). |
-| `DatumStoreHandle` (big_cabinet) | none | Its walk is a long-poll cursor inside the Docs protocol, in memory, behind a service boundary. The kit does not apply and is not needed; it is the same pattern as `Start::Head`. |
+| Group-part worker (new) | `Cohorts` + `Walk<PartKey>` per cohort + `Drive` | The shape `Drive` is for. |
+| Peers access feed | one `Walk<AccessSubject>`, hand-rolled loop | Fits. Its delta is a hint, so settling on hand-off to the actor is correct and now stated; its channel should be bounded, which is its own change. The actor's multi-input `select!` stays hand-rolled. |
+| Blob permissions | one `Walk`, hand-rolled loop | Fits the walk, with jobs keyed by subject and the old serial loop becoming concurrent. Its per-inventory recompute on a group delta wants per-inventory positions, which is `Cohorts` with the inventory as key. |
+| Datum-set frontier | `Walk<DocId>` for the cursor and watermark, own loop | The per-document supersession is the key-merge of a pending job; the parking and wake races stay its own (a parked key is `KeyedScheduler::park`). `Drive` does not fit. |
+| Datum-set tag backfill | does **not** fit | Positions are `u64` stamps. Its source is a scan in document-id order with no stamp, so it would need an entries `seq` first. |
+| `FacetStoreHandle` projection (legacy) | `Walk` at `Start::Head`, hand-rolled | Cursorless and level-triggered: wake, `reload`. |
+| Plugs config events (legacy) | per-key state, not a walk | It refolds history from the seed on every open; what it wants is one row, the last applied heads. |
+| `DatumStoreHandle` (big_cabinet) | none | Its walk is a long-poll cursor inside the Docs protocol, in memory, behind a service boundary. |
 | Hub | none | Already on `WatermarkMachine`; untouched. |
 
 ### 5. Certificates are hints; jobs read the current Keyline, effective not positive (decided)
 
-A certificate in the walk says "something about subject S and audience A changed". It is **not** the thing applied. When a chunk runs it recomputes each affected row from the Keyline as it stands in that transaction, so the result is current whatever order or lateness the hints arrived in, and running a chunk twice, or after later certificates committed, ends in the same rows.
+A certificate in the walk says "something about subject S and audience A changed". It is **not** the thing applied. When a job runs it recomputes each affected row from the Keyline as it stands in its read snapshot, so the result is current whatever order or lateness the hints arrived in, and running a job twice, or after later certificates committed, ends in the same rows. The same fact is what lets a key's pending hints **merge**: a job for the range `(from, through]` subsumes the jobs for its parts.
 
-**Correction to the design note.** `keyline_reach` is stratum 1, *positive* reach with every revocation ignored and append-only ("nothing is ever deleted"). Membership and access must use **effective** standing: `is_disputed(subject)` picks `keyline_reach` for an undisputed subject and `keyline_live` for a disputed one (`keyline_sqlite/read.rs`, `Question::EffectivePower`; the hive's own `KeylinePolicy` uses it for the same reason: "Revocations count"). So: `member(T_D, P)` iff held and `effective_power(D, P) >= Relay`; `access(P, X)` iff `effective_power(P, X) >= Relay`. In a set-based chunk the candidate rows come from positive reach (a superset, and never missing a revoked row, since reach is append-only) and each is filtered by the one-statement effective test. This also settles which documents a revocation affects: those with a positive-reach row to the revoked delegation's subject, whose recompute may now drop them. The cut path is *not* gone from reach.
+**Correction to the design note.** `keyline_reach` is stratum 1, *positive* reach with every revocation ignored and append-only. Membership must use **effective** standing: `is_disputed(subject)` picks `keyline_reach` for an undisputed subject and `keyline_live` for a disputed one (`keyline_sqlite/read.rs`, `Question::EffectivePower`; the hive's `KeylinePolicy` uses it for the same reason). So `member(T_D, P)` iff held and `effective_power(D, P) >= Relay`. In a set-based job the candidate rows come from positive reach (a superset that never misses a revoked row, since reach is append-only) and each is filtered by the effective test. This also settles which documents a revocation affects: those with a positive-reach row to the revoked delegation's subject, whose recompute may now drop them.
 
-**The remaining lag** is only between a revocation committing and its chunk running, during which the part's rows still show the past. Two things are exposed, and they differ.
+**Stale reads are corrected by later hints, not prevented.** A job computed at time t may commit after a certificate that arrived at t+1. That certificate's own hint is past this job's `through`, so it yields a later job for the key, which runs only after this one settled and recomputes. The state is eventually the function of the final Keyline; between, it may show the past. This is accepted (decision 6).
 
-**Membership during the lag.** A stale member lists a document whose fetch is refused anyway: `KeylinePolicy::authorize_fetch` (the subduction `StoragePolicy`) checks the requestor's *effective* standing over the document **live, per fetch**. What the stale listing leaks is the document's object id and its **sedimentree heads** payload, and only to a peer that could already read the part. Never content: ciphertext does not travel without the fetch, and the fetch is refused. Frontier objects are in a scope nobody is served. So stale membership needs no gate; it is bounded exposure of ids and heads for the lag.
+### 6. Access is a policy, not rows (decided by the operator)
 
-**Access during the lag.** Access rows are what authorize a part read, so a revoked peer keeps its row until the chunk runs, and during the lag it still receives the part's listing and any *new* rows (new ids and heads). Two ways to close it:
+**Access rows and `access_changes` are dropped.** Whether a principal is granted a part is not a stored fact the worker maintains; it is a verdict asked at read time. The log, the dirt counts and the summaries become **membership-only**.
 
-- **A. Live standing check at serve time (recommended).** The responder authorizes a part read by the peer's access row **and** a live check of `effective_power(P, peer) >= Relay` in the same read snapshot: one statement (`is_disputed` folded into `CASE` over `keyline_reach`/`keyline_live`, both point lookups on the primary key), once per part route per round, not per row. It can only deny, never grant, so a not-yet-granted peer is still waiting on the worker (liveness only). It does not depend on the worker being healthy: a stalled worker leaves no revoked peer served. Parts that are not group parts have no opinion (rows decide).
-- **B. A serving gate** (`keyline_through(P) >= last_revocation`, refuse until the worker has considered every revocation). It needs the same hook, answers per part instead of per peer, and makes every revocation an outage for **every** declared part, including ones it cannot touch, and its safety is only as good as the worker's liveness.
+```rust
+pub enum Verdict { Granted(AccessLevel), Denied, UnknownPart }
 
-**Recommendation: A, and drop the gate.** The hook A needs: big_automata's authorized reads decide access in four SQL sites in `big_automata_sqlite` (`serve.rs`: `permits`, `part_verdicts`, `object_verdicts`; `read.rs`: the readable-rows join) over the `big_automata_access` table, and `big_automata` has the `PartStoreServe` trait with a memory implementation. The change: a small trait in `big_automata` (`Standing`: `fn denies(&self, x, principal, parts) -> Vec<bool>`, default none), a `SqlitePartStore::with_standing`, a post-filter in those sites (object routes need `(object, part)` pairs instead of `DISTINCT object`), a memory-store implementation, and a conformance law "a principal with a stale access row and no live standing is denied on **every** authorized read path". About **250 to 350 lines** across `big_automata` and `big_automata_sqlite`, a public-API bless, and about 60 lines in big_hive (the implementation, over `SqliteKeyline`; `effective_power_in` takes an `Executor`, so a `QueryExecutor` variant, a few lines, in `keyline_sqlite`). The responder's other readers (`part_summaries`, bucket reads) share `permits` and so inherit it; the law is what proves that they all do.
+/// Judged in the same read snapshot as the page it guards. `Tx` is the store's snapshot type
+/// (the SQLite read transaction; `()` for the memory store).
+pub trait AccessPolicy<Tx: ?Sized>: Send + Sync {
+    fn verdict(&self, tx: &Tx, part: &PartKey, principal: &PeerKey)
+        -> impl Future<Output = Res<Verdict>> + Send;
+}
+```
 
-Revocation of a *document* (as opposed to of access to the part) needs no hook at all: it is the membership case.
+- **Every authorized read path** (`read_authorized`, `part_summaries`, `bucket_list`, `bucket_leaves`, `readable_obj_states`, the replay `admission`) asks the policy once per `(principal, part)` per round, memoized for the round. An object route is permitted iff the object is a live member of a part the policy grants. `Denied` and `UnknownPart` read nothing, and **the route's cursor is kept** (`part_store.rs:350`), so a subscription to an ungranted or undeclared part resumes from its backlog when it is granted. That is already how replay behaves and needs no change.
+- **big_hive implements it** over the `declared` table plus Keyline in the same snapshot: not declared, or declared and not yet `ready`: `UnknownPart`; declared and ready: `Granted` iff `effective_power(P, principal) >= Relay` (the one-statement `is_disputed` fold over `keyline_reach`/`keyline_live`), else `Denied`. `ready` is a durable column the worker sets in the batch that takes both positions to the heads captured at declaration, and it never reverts; later lag is ordinary eventual consistency.
+- **Eventual revocation is accepted.** A revocation takes effect for part reads at the first round after its commit, because the verdict is live and costs one indexed lookup; stale *membership* lags until its job settles. Both are bounded by what subduction refuses live: `KeylinePolicy::authorize_fetch` checks the requestor's effective standing over the document on every fetch, so a stale listing leaks only object ids and sedimentree heads, never content, and frontier parts are never served.
+- **Wake sources.** A parked long-poll must wake when its verdict can change from not-served to served. The store's wakeups gain a producer interface:
 
-### 6. How the group-part worker uses it
+```rust
+pub enum PolicyChange { Any, Principals(Vec<PeerKey>), Parts(Vec<PartKey>) }
+impl<S: PartStoreServe> S { pub fn policy_changed(&self, change: PolicyChange); }
+```
 
-**Keys and sources.** Key = declared part. Sources: `Keyline` (certificates by `seq`), `Trees` (the local arrivals part by rev). The `declared` row (design note section 1) holds `keyline_through`, `trees_through`, and the columns for fan-out resume `(resume_seq, resume_after)`. `PartitionState::{Backfilling, Rescanning, Ready}` becomes `caught_up(part)`; there is no threshold `T` and no `Rescanning`. Declaring a part inserts its row at `(0, 0)`; restart `track`s every row at its stored values; **backfill is the same code as incremental, from 0** (decided).
+  A parked poll registers `LogInterest::Principal(its principal)`, `LogInterest::Part(p)` per part route (already), and one `LogInterest::Policy` if it has object routes (replacing `LogInterest::Access`, which existed for the same reason). `Principals` wakes polls of those principals, `Parts` wakes polls with a route over those parts, `Any` wakes all. A spurious wake re-judges and parks again; waking too much is harmless.
+- **Who feeds it: one hive-level producer into the store's wake bus** (a cloneable `PolicyWake` handle over `policy_changed`), not a task per peer. Three call sites:
+  1. the **keyhive driver** (more exactly the executor's commit observer, since the executor commits certificates, including founding ones), after a commit that added certificates: `Principals(audiences)`;
+  2. **declare and undeclare**: `Parts`;
+  3. the **group-part worker**, when a part becomes `ready` (`UnknownPart` to served): `Parts`.
 
-**A chunk** is one write transaction, bounded in rows by the page and a document-key range:
+  **Evaluated against the worker feeding everything.** The worker only learns of a certificate after it reaches the job, so worker-fed principal wakes would delay every grant by the worker's lag and make worker health a liveness dependency for grants that involve no membership at all; and it would have to re-read the certificates to find the audiences the committer already holds. The committer knows the audiences at commit, the declarer knows the parts, and only the worker knows readiness, so each feeds what it alone knows, at the earliest moment. **Recommendation: the three-way split.** One caveat: `Principals(audiences)` is exact for a direct grant but not for a grant to a *group* audience, whose members' standing changes without their ids appearing in the certificate. Those parked polls wake at the poll's hold deadline instead of immediately (a bounded delay, never a missed grant); the committer may pass `Any` when a batch added a delegation to an audience it cannot show is an individual, trading wakes for promptness. Operator's call.
+- **Size of the big_automata change.** About 250 references to access across about 25 files in `big_automata` and `big_automata_sqlite`:
+  - *New:* the `AccessPolicy` trait, `Verdict`, `PolicyChange`, `LogInterest::{Principal, Policy}`: about 120 lines; a test policy for the memory store and conformance suite (`grant`/`deny` as a settable map): about 80.
+  - *Rewritten:* `read_authorized`, `part_summaries`, `bucket_list`, `bucket_leaves`, `readable_obj_states` and the replay `admission` call the policy instead of joining `big_automata_access` (`serve.rs`, `read.rs`, the memory store): about 300 lines changed, `object_verdicts` returning `(object, part)` pairs and filtering by verdict.
+  - *Removed:* `LogKey::Access`, `LogEntry::Access`, `access_changes` and the access part of the dirt counts (a wire change to `PartSummary`), the `grant`/`revoke` write APIs, `memory/access.rs`, the access table and its queries (`access_permits`, `access_rev`, `all_access_rows`) with a migration dropping the table, and the access arms of the oracle and the laws (`oracle.rs`, `laws.rs`, `laws/*`, about 80 references) and of the peer sim scenarios and replay tests (about 60). Net deletion, perhaps 800 to 1,200 lines.
+  - *Then:* re-bless `public-api.txt` of `big_automata`, `big_automata_sqlite` and `big_hive` (`cargo x guardrails api --all --check`), and a wire-version note because `PartSummary` changes.
+  - In all, about **1,500 to 2,000 lines touched, mostly deletion**, one to two days, and it is independent of the walker kit so it can land first.
 
-- *Keyline chunk, for a cohort of parts.* Read certificates `(after, after+limit]`; for each part find the candidate documents (from positive reach, decision 5), recompute `member`/frontier-member/`access` from effective standing; write the parts' positions. Where the candidates exceed the row budget, write up to it, store `(resume_seq, resume_after)`, and ack only through the previous certificate; the next chunk re-reads that certificate and continues after `resume_after`. The doc-key resume is the consumer's, outside the kit, because it is not a stamped position.
-- *Trees chunk.* Read arrivals `(after, after+limit]`; for each arrived tree and each part of the cohort, one effective-standing probe decides the membership. A tombstone removes the document's rows in every part (idempotent).
-- The position `UPDATE ... WHERE part = P` that affects no row (the part was undeclared) **rolls the chunk back**.
+### 7. How the group-part worker uses it (membership only)
+
+**Keys and sources.** Key = declared part. Sources: `Keyline` (certificates by `seq`) and `Trees` (the local arrivals part by rev). The `declared` row holds `keyline_through`, `trees_through`, the declaration-time heads, `ready`, and the fan-out resume columns `(resume_seq, resume_after)`. `PartitionState::{Backfilling, Rescanning, Ready}` becomes `ready` plus `caught_up(part)`; there is no threshold `T` and no `Rescanning`. Declaring inserts the row at `(0, 0)`; restart `track`s every row at its stored values; **backfill is the same code as incremental, from 0** (decided).
+
+**A job** is (part, hints in `(from, through]` of one source), computed concurrently on read connections:
+
+- *Keyline job.* For the certificates in the range find the candidate documents (positive reach, decision 5), evaluate effective standing for each, and produce the membership rows to add and remove for the part, and the same for its frontier part. Where candidates exceed the row budget the job returns `job_partial`, stores `(resume_seq, resume_after)` in the part's row with its write, and runs again; the resume is the consumer's, outside the kit, because it is not a stamped position.
+- *Trees job.* For the arrivals in the range, one effective-standing probe per arrived tree decides membership. A tombstone removes the document's rows in every part (idempotent).
+- A job for a part undeclared meanwhile is dropped: the batch write's `UPDATE ... WHERE part = P` affecting no row rolls that job's rows back out of the transaction.
+- **The write** is a batch of completed jobs in one transaction, bounded in rows, carrying each part's new position.
 
 **Two payload families, and the pre-creation race.** For a held document `D` there are three objects: the tree object `T_D` (sedimentree heads payload, written with the tree: `SedimentreeStore::apply_batch` for remote content, the executor plan for a local write), the arrival marker `M_D` (written with `T_D`, decision 3), and the frontier `F_D` (automerge heads). **`F_D`'s payload is written in a different, later transaction** for remote content: the Document machine hydrates after the tree lands and commits a frontier-only plan (`Command::PublishFrontier`, executor module docs). For a local write it is the same transaction as the tree. It may also *never* be written: a relay does not materialize, an unreadable document is never hydrated, a blocked one is not published, an out-of-scope one is refused.
 
 | Object | Part | Rows | Payload exists when the worker writes |
 |---|---|---|---|
-| `T_D` | `P` | membership; the **access rows of `P`** (per part, not per object) | always: the worker acts on arrival |
-| `F_D` | `frontier_part(P)` | **membership only** (decided: no access rows, executor law 6, nobody is granted a frontier-scope part) | not necessarily: the membership is created **pending** (ADR 060: no log row, no bucket entry) and goes live in the transaction that writes `F_D`'s payload |
+| `T_D` | `P` | membership | always: the worker acts on arrival |
+| `F_D` | `frontier_part(P)` | membership (decided: no access of any kind, executor law 6) | not necessarily: the membership is created **pending** (ADR 060: no log row, no bucket entry) and goes live in the transaction that writes `F_D`'s payload |
 
-**Pre-creation follows the heads scope** (decided): the worker creates `F_D`'s pending membership in exactly the parts the hive's heads scope admits (`GroupScope`; after the design note, `Declared`), the same filter the executor applies when it writes a frontier. There is no new configuration flag. A node that declares parts but publishes no frontiers (a relay on the default scope) pre-creates rows that never go live: a row each, no log entry. Narrowing the heads scope is how such a node opts out, and the lag gauge should count pending frontier rows so the cost is visible.
+**Pre-creation follows the heads scope** (decided): the worker creates `F_D`'s pending membership in exactly the parts the hive's heads scope admits (`GroupScope`; after the design note, `Declared`), the same filter the executor applies when it writes a frontier. A node that declares parts but publishes no frontiers (a relay on the default scope) pre-creates rows that never go live: a row each, no log entry; narrowing the heads scope is how it opts out, and the lag gauge should count pending frontier rows.
 
 Interleavings, every one of which must end in `member(F_D, frontier_part(P)) <=> member(T_D, P) && admitted(P)`:
 
-1. **Worker before frontier.** The worker adds `T_D` in `P` and pending `F_D` in `frontier_part(P)`. The frontier plan commits later; the part store makes the pending membership live in *that* transaction, stamped once, so a follower of `P` sees the frontier atomically with its payload. The executor's own copy of `like`'s parts is an idempotent re-add.
-2. **Frontier before worker.** The frontier commits with the document's then-current parts, which do not yet include `P`. The worker later adds `T_D` and `F_D`; `F_D` has a payload, so it is live and stamped at that chunk.
+1. **Worker before frontier.** The worker adds `T_D` in `P` and pending `F_D` in `frontier_part(P)`. The frontier plan commits later; the part store makes the pending membership live in *that* transaction, stamped once, so a follower sees the frontier atomically with its payload. The executor's own copy of `like`'s parts is an idempotent re-add.
+2. **Frontier before worker.** The frontier commits with the document's then-current parts, which do not yet include `P`. The worker later adds `T_D` and `F_D`; `F_D` has a payload, so it is live and stamped at that batch.
 3. **Local write of a new document.** The executor writes tree, marker, frontier and the plan's group-part rows in one transaction, so the frontier joins `like`'s parts there (law 6). The worker later finds them present.
-4. **Revocation.** The worker removes `T_D` from `P` and `F_D` from `frontier_part(P)` in one chunk. A pending removal writes no tombstone; a live one does. A frontier plan racing it reads `like`'s parts inside its own transaction, so it sees the removal or is removed by it. The worker never drops a payload, so executor law 2 (dropping a payload that is a live member of a part is a bug) is unreachable from it.
+4. **Revocation.** A job removes `T_D` from `P` and `F_D` from `frontier_part(P)` in one batch. A pending removal writes no tombstone; a live one does. A frontier plan racing it reads `like`'s parts inside its own transaction, so it sees the removal or is removed by it. The worker never drops a payload, so executor law 2 is unreachable from it.
 5. **The frontier never lands.** The pending row stays and is removed by the same revocation path.
-6. **A stale chunk after `undeclare`** rolls back (above); `align_heads` retracts frontiers through ordinary removals, idempotent against the worker's.
+6. **A job overtaken by `undeclare`** is dropped as above; `align_heads` retracts frontiers through ordinary removals, idempotent against the worker's.
 
-**Two writers of frontier membership** (decided): the executor at payload time and the worker from effective standing. They are kept convergent by one function (`T_D`'s parts intersected with the admitted set) and pinned by a structural law. The executor's write stays because it keeps ADR 063 decision 1's atomicity for new documents (interleaving 3).
+**Two writers of frontier membership** (decided): the executor at payload time and the worker from effective standing, convergent by one function (`T_D`'s parts intersected with the admitted set) and pinned by a structural law. The executor's write stays because it keeps ADR 063 decision 1's atomicity for new documents (interleaving 3).
 
-**Per-part cursors and readiness.** `considered_through` per (part, source) is `Cohorts`' position. A new part walks both sources from 0: the Trees walk enumerates every held document once (this alone derives every membership); the Keyline walk derives access and anything an arrival missed. Doing both is redundant, the price of one mechanism (decided); a cheaper start (Keyline at the head after a one-query access seed) is deferred until the bench shows cost proportional to history. `ready(P)` is `caught_up(P)`: both sources at their heads. It governs `declared()` and `Subject::Group` readiness, and nothing about serving, which decision 5 settled.
-
-**Memory.** One page, one document-key range and one set of rows per chunk; the index holds `O(declared)` positions and one `CallId` per in-flight chunk.
+**Per-part cursors and readiness.** `considered_through` per (part, source) is `Cohorts`' position. A new part walks both sources from 0: the Trees walk enumerates every held document once (this alone derives every membership); the Keyline walk covers anything an arrival missed. Doing both is redundant, the price of one mechanism (decided); a cheaper start is deferred. `ready` is the one-way flag decision 6 reads.
 
 **Cross-lane note.** The access feed (`stack/automata-103-access-feed`) writes each subject's whole access set inline in the admission transaction, with the same unbounded fan-out as the inline small delta, in a different place. It does not use certificate `seq` and is untouched here; a candidate for the same chunked treatment later.
 
-### 7. Laws and tests (ADR 069 style: laws, naive oracle, simulation with crash points, planted bugs)
+### 8. Testing
 
-**`Walk`:** (1) the cursor only moves forward, only through an `ack` of a page it issued; (2) at most one read outstanding and none while a page awaits its ack; (3) no read is issued at or past the head; (4) a failed read changes no cursor and retries with backoff; (5) a partial ack inside a page is legal, one past it panics; (5a) `Start::Head` replays nothing: the first head sets the cursor, and an ack to the head with no read outstanding is legal and reads no page; (6) a machine rebuilt at the durable cursor at any step converges to the same final cursor, losing at most one page.
+The lesson of ADR 069 is that tests share their author's blind spots; each item below names the oracle or the fake that is *less* forgiving than the code.
 
-**`Cohorts`:** equal positions are one cohort; `advance` onto another cohort's position merges them; `lagging` is lowest-first and capped; `caught_up` is exactly `position >= head`; an untracked key's late advance is ignored.
+**Machine laws, by proptest, over generated histories.** For `Walk` and `Cohorts` the generator produces: source histories (appends of 1 to n items, with seq gaps, and a final head); adversarial paging (page boundaries drawn anywhere the contract allows: any `through` in `(after, head]`, empty pages that advance `through`, a page re-served after a failure or a cancel); completion order (a permutation of the outstanding reads and jobs at every step, with failures and partials interleaved); write outcomes (commit, fail, and commit-then-lost-reply); and a **crash at every commit boundary** (drop the machine and the held intents, rebuild from the durable position(s)). A shrinker reduces to the smallest failing history.
 
-**`Drive`:** at most `max_in_flight` chunks; one chunk per key; round robin (a lagging cohort is issued within one round of the lagging cohorts); a cancelled chunk's keys are busy until the driver confirms; every inline read goes through `Pool::drive` (the `OneTurn` fixture).
+**Against a reference oracle** (serial, in order, no concurrency, applies each item to a model state): after every step and at quiescence, (1) every item's effect is applied at least once and the final state equals the oracle's (idempotent at-least-once; effect application is counted per committed batch, and a crash may repeat a batch); (2) **the durable position never passes an unprocessed item**: for the durable position `d`, every item `<= d` has its effect in the *committed* model state; (3) the durable position is monotonic across crashes; (4) `caught_up` holds exactly when every position is at the head and nothing is owed; (5) bounds: pages outstanding `<= window`, jobs running `<= max_jobs`, one job per key running, held rows `<= 2 x batch.max_rows`.
 
-**Keyline:** `seq` strictly increases for new rows; a duplicate keeps its `seq`; a rolled-back batch leaves `next_seq`; a concurrent reader sees a prefix; `last_revocation` is the maximum revocation `seq`.
+**Cohort laws.** A key joins a walk only at the walk's issue position and **never skips an item** (every item after the key's position at join appears in a job for that key). A new key backfilling from zero while the live walk advances through generated appends **converges** (it joins, and its position equals the live position at quiescence) under the fair rotation. Two keys with equal positions are one group; settling onto another group's position never loses a hint.
 
-**Group-part backend (structural laws, since tests share their author's blind spots):** after the worker is idle, for every declared `P`: `member(T_D, P) <=> held(D) && effective(D, P) >= Relay`; `member(F_D, frontier_part(P)) <=> member(T_D, P) && admitted(P)`; `access(P, X) <=> effective(P, X) >= Relay`; no access row in a frontier part. Generated sequences of certificates (including revocations of a delegation two links above a held document and disputes), arrivals, removals, declares and undeclares, with limit, cohort cap and row budget shrunk to 1 so boundaries land mid-fan-out, are compared with a full-recompute oracle. Fault injection fails a chunk's transaction at every statement and asserts no position moved ahead of its rows. Each numbered interleaving is a deterministic test. **Serving:** a principal with a stale access row and no live standing is denied on every authorized path (planted bug: one path that reads rows only). Deterministic count gates (rows per chunk at most the budget), not timings.
+**The hint law.** For the consumer's state `S` and any source history: the final `S` after any interleaving, any duplicate delivery (re-served pages, repeated hints, replay after a crash) and any merge of pending hints equals `f(final source state)`, where `f` is a one-shot recompute from the final source. This is the law that justifies merging and at-least-once; it is checked for the machine with a toy consumer and for the group-part worker with the real one.
+
+**A Quint model of `Walk`** with conformance traces, as the Document machine has (`document/spec/document.qnt`, exported graphs, a conformance test replaying every edge against the Rust machine; the `quint` and TLC tooling is in the dev shell). Configurations small enough to export: two keys, three pages, window 2, one failure, one crash. The model states the watermark, the per-key order and the batch invariant and lets TLC explore the whole graph.
+
+**Strict fakes.** The source fake may repeat pages and split them anywhere its contract allows, and answers `through < head` for a short page; a fake is more lenient than the real source in no direction. The same **source contract suite** runs against the fake and the real implementations (the Keyline `certificates_after` query, the part-store `RevStream` over the arrivals part), so a fake cannot drift (ADR 069 decision 2). The write fake fails and half-succeeds (commit then lose the reply) at every statement. Deterministic simulation for crash and restart: ADR 069's machine simulations (`durable_outbox/sim`, `sync/peer/sim`) run the machine with the clock and the calls injected. I could not find a crate named `sim_rs` in this tree; if the operator means a different simulator, the machine's inputs and commands are the whole interface and it plugs in unchanged.
+
+**The group-part worker oracle.** A naive recompute from the final state: after quiescing, `member(T_D, P)` iff `D` is held and `effective_power(D, P) >= Relay` and `P` is declared; `member(F_D, frontier_part(P))` iff `member(T_D, P)` and the heads scope admits `P`, live iff `F_D` has a payload; no access row exists anywhere (the table is gone). The generators cover **delegation chains** (depth 1 to 5, through groups, with attenuation), **revocations** (of the leaf, of a mid-chain delegation, of an issuer), **disputes** (concurrent revocations, so `keyline_live` is exercised), **payload arrivals in both orders** (before and after the standing exists, and after a revocation), **frontier pre-creation** (frontier before the worker, after it, and never), declare and undeclare mid-run, and a row budget, page limit and cohort size shrunk to 1 so every boundary falls inside a fan-out. Faults fail a batch at every statement and assert no position ran ahead of its rows.
+
+**Policy and serving.** The verdict is a function of `(declared, ready, effective power)`; `Denied` and `UnknownPart` keep the cursor and a later grant returns the backlog; **every** authorized path consults the policy (planted bug: one path that reads members only); `policy_changed` wakes exactly the parked polls whose verdict could change, and a spurious wake changes nothing; after a revocation commits, the first round answers `Denied` while the stale membership is still present (the lag the ADR accepts, pinned so it cannot silently widen).
+
+**Keyline.** `seq` strictly increases for new rows, a duplicate keeps its `seq`, a rolled-back batch leaves `next_seq`, a concurrent reader sees a prefix, and `last_revocation` is the maximum revocation `seq`.
+
+**Planted bugs** (each must be caught by a named test): a watermark that passes an unsettled slot; a position written outside the batch's transaction; a key joining a walk at its durable instead of its issue position; a pending hint dropped on merge; a batch settled before its commit; an authorized path that skips the policy.
+
+**Gates.** Deterministic counts (rows per batch at most the budget; policy lookups per round at most one per `(principal, part)`) in CI; timings by hand in the bench.
 
 ## Decided and open
 
-**Decided by the lead (2026-11-29), recorded:** amend ADR 008; a `seq` per certificate, with gaps; one marker object per tree; cohort chunks; `max_in_flight = 1`; backfill both sources from zero; two convergent writers of frontier membership, pinned by a law; pre-creating frontier membership follows the heads scope, not a new flag. **Decided by the operator:** no access rows for the automerge-heads part (local-only, executor law 6, membership only).
+**Decided by the lead (2026-11-29), recorded:** amend ADR 008; a `seq` per certificate, with gaps; one marker object per tree; cohort chunks; backfill both sources from zero; two convergent writers of frontier membership, pinned by a law; pre-creating frontier membership follows the heads scope, not a new flag. **Decided by the operator:** no access rows for the automerge-heads part; **the walker is concurrent** (`max_in_flight = 1` withdrawn, `WatermarkMachine` folded in); **access is an `AccessPolicy` and access rows are dropped**, with eventual revocation accepted.
 
 **Open, for the operator:**
-1. **Access during the revocation lag: live standing check (A, recommended) or the serving gate (B)?** A needs the `Standing` hook in big_automata (about 250 to 350 lines, an API bless); B needs a hook too, outages every part per revocation, and relies on worker liveness.
-2. **Is `drive` (4c) wanted now,** or should the group-part worker hand-roll its loop first and extract it when datum-set's backfill or a second consumer repeats it (the ADR 062 rule, "moves there once three drivers repeat it")? `Walk` and `Cohorts` are needed either way. Recommended: build `Walk` and `Cohorts` first and hand-roll the worker's loop on `kit::calls`; extract `Drive` only if a second user appears.
+1. **The policy wake split.** Recommended: the three-way split of decision 6 (committer, declarer, worker on ready). Open sub-question: for a grant to a group audience, accept the bounded delay to the poll's hold deadline, or have the committer send `Any` when it cannot show an audience is an individual?
+2. **Is `Drive` (4c) wanted now,** or should the group-part worker hand-roll its loop first and extract it when a second consumer repeats it (ADR 062's rule)? `Walk` and `Cohorts` are needed either way. Recommended: `Walk` and `Cohorts` first, hand-rolled worker loop on `kit::calls`.
+3. **Where `ready` is judged:** a durable one-way flag (as written) or recomputed from positions against the declaration-time heads at each verdict. The flag is cheaper; the recompute cannot disagree with the positions. Recommended: the flag, with a law that it implies the positions.
 
 ## Implementation plan
 
-Order is by dependency and by what can be proven alone.
+Order is by dependency, and by what can be proven alone.
 
-1. **Keyline `seq`** (`src/keyline_sqlite`): migration 003, `write.rs` binds it, a `certificates_after(seq, limit)` page query and a `last_revocation()` read (`sqlite/queries/*.sql`, `cargo x sql gen`), a `QueryExecutor` form of the effective-power read, the suite laws. About 150 lines plus SQL; API bless.
-2. **`Walk` and `Cohorts`** (`src/big_automata/kit/walk.rs`, `walk/{tests,oracle,sim}.rs`): about 150 and 120 lines of machine, 500 of laws, oracle and simulation. No big_hive yet; builds for `wasm32-unknown-unknown`.
-3. **The `Standing` hook** (`big_automata`, `big_automata_sqlite`), with its conformance law across all authorized read paths. About 300 lines. Independent of 1 and 2; can land first because it closes the revocation lag with or without the worker.
+1. **The access policy in big_automata** (`big_automata`, `big_automata_sqlite`): the trait, `Verdict`, `PolicyChange`, the new interests, every authorized path on the policy, removal of access rows, `access_changes` and the table, the oracle and law rewrite, the API bless. About 1,500 to 2,000 lines touched, mostly deletion. Independent of everything below; lands first because it removes surface the rest would otherwise carry.
+2. **Keyline `seq`** (`src/keyline_sqlite`): migration 003, `write.rs` binds it, a `certificates_after(seq, limit)` page query and `last_revocation()` (`sqlite/queries/*.sql`, `cargo x sql gen`), the suite laws. About 150 lines plus SQL; API bless.
+3. **`Walk` and `Cohorts`** (`src/big_automata/kit/walk.rs`, `walk/{tests,oracle,sim}.rs`, `walk/spec/walk.qnt` with `walk.py` and a conformance test): about 450 and 120 lines of machine over `WatermarkMachine` and `KeyedScheduler`; about 900 lines of generators, oracle, simulation and model. No big_hive yet; builds for `wasm32-unknown-unknown`.
 4. **The local arrivals part** (`executor.rs`, `sedimentree/write.rs`, `facade.rs`): marker at both write sites, a `RevStream` accessor, laws. About 150 lines.
-5. **The group-part backend** (a `group_parts` module in `src/big_hive`, a migration for the `declared` columns): the two chunk implementations over effective standing, `declare`/`undeclare`/`declared()`, wired into the Hub's loop on `Walk` and `Cohorts`, and the big_hive `Standing` implementation. About 700 to 1,000 lines plus the generated-sequence tests and oracle.
-6. **Frontier pre-creation and the structural laws** (heads-scope filter, the pending writes, the interleaving tests). About 150 lines.
-7. **The bench** (`keyhive_driver/tests/costs.rs` as in the design note, plus chunk limit and cohort cap): sets `limit`, the row budget, `max_keys`, `max_declared`. Count gates in CI, timings by hand.
+5. **The group-part backend** (a `group_parts` module in `src/big_hive`, a migration for the `declared` columns): the two job implementations over effective standing, `declare`/`undeclare`/`declared()`, the batch write, the big_hive `AccessPolicy`, the wake producer at its three sites, wired into the Hub's loop on `Walk` and `Cohorts`. About 800 to 1,100 lines plus the oracle and generators of decision 8.
+6. **Frontier pre-creation and the structural laws** (heads-scope filter, pending writes, the interleaving tests). About 150 lines.
+7. **The bench** (`keyhive_driver/tests/costs.rs` as in the design note, plus page limit, window, `max_jobs`, batch rows, `max_declared`): sets the `Config` defaults. Count gates in CI, timings by hand.
 8. Delete the old group-part worker, then the walker files with their last user.
 
 ## Consequences
 
 - One mechanism for incremental work and backfill; the initial-scan path and the large-delta threshold disappear.
-- Exactly-once effects and cursors, because they share a transaction; no cursor state outside the consumer's rows, so the duplicate-watermark class cannot occur.
-- Per-key progress is the consumer's table, so a consumer chooses its own schema and migrates it itself; the kit imposes none.
-- Revocation exposure during the worker's lag is bounded to ids and sedimentree heads (membership) and, with decision 5A, nil for access.
+- Compute is concurrent and writes are batched behind the one writer; the durable position never passes an unwritten effect, because a job settles only after its batch commits.
+- No cursor state outside the consumer's rows, so the duplicate-watermark class cannot occur; per-key progress is the consumer's table and the kit imposes no schema.
+- Access is judged live in the page's snapshot and no longer stored: the worker's job is membership alone, a revoked principal is denied from the first round after the commit, and the cost is a policy lookup per `(principal, part)` per round and a wire change to `PartSummary`.
+- Revocation exposure during the worker's lag is bounded to ids and sedimentree heads (membership).
 - Frontier membership has two writers, held together by one structural law.
 - Keyline gains a column and a migration; certificates are never pruned, which is now load-bearing for cursors.
 
 ## Deferred
 
-- A pause between chunks and a cap on the worker's share of the writer, until the bench shows foreground p99 inflation.
-- A cheaper backfill start (Keyline cursor at the head after an access seed).
-- Porting datum-set's tag backfill (needs a stamped source), and per-item consumers onto `RevStream` + `WatermarkMachine` (ADR 063 decision 5).
+- A pause between batches and a cap on the worker's share of the writer, until the bench shows foreground p99 inflation.
+- A cheaper backfill start (Keyline cursor at the head after a one-query seed).
+- Porting datum-set's tag backfill (needs a stamped source), and its frontier loop onto `Walk`.
 - Bounding the peers feed's channel.
-- **The datum store's lost history.** Version history with authors, the local-write filter and a typed event diff existed in the facet store and not in `DatumStoreHandle`. Whether the cabinet should offer them (a polled `versions(from, to)`) is a cabinet decision; this ADR only records the loss.
 - Whether the access feed (lane 103) should be chunked the same way.
+- **The datum store's lost history.** Version history with authors, the local-write filter and a typed event diff existed in the facet store and not in `DatumStoreHandle`. Whether the cabinet should offer them is a cabinet decision; this ADR only records the loss.
 
 ## Review notes
 
 These are critique, not decisions.
 
-- **The set-based effective filter is the part to bench first.** Candidates come from positive reach, which over-approximates for a disputed subject, and each candidate pays the `is_disputed` lookup. If disputed subjects are common the filter should batch them.
-- **Live standing (5A) adds one lookup per part route per read round to every replay round.** It should be cheap, but it is on the serving hot path and needs a count gate.
-- **The marker object is a third derived object per document** (`T`, `M`, `F`). It is the smallest thing that gives "first arrival" from the part store's idempotence, but a reader will ask why; the doc comment at the write site has to state the re-stamp rule.
-- **Cohorts assume parts mostly share a position.** If declarations are staggered, backfill runs as many cohorts, one chunk each, and returns to one cohort when they reach the head together.
+- **Concurrent jobs against one writer need the backpressure rule to be real.** Compute that outruns the writer holds intents in memory; the `2 x batch.max_rows` stop is what bounds it, and it is the first thing the simulation should try to break.
+- **The merge of pending hints is only sound under the hint rule.** A consumer whose job depends on the *individual* hint (not on current state) must not use the merging scheduler; the machine cannot check this, so the law in decision 8 is the guard.
+- **Joining a walk at its issue position can starve a backfill under sustained appends.** It converges only if the live walk goes idle or the backfill is faster; a burst workload needs the bench, and a fallback is to pause the live walk's read-ahead while a backfill is within `window` pages.
+- **`ready` as a one-way flag** means a part declared, ready, and then far behind (after a restore) still serves. That is the accepted eventual model; the lag gauge is how it is seen.
+- **Policy lookups on the serving hot path** add a Keyline lookup per `(principal, part)` per round. One statement, but it needs the count gate.
+- **The marker object is a third derived object per document** (`T`, `M`, `F`); the doc comment at the write site has to state the re-stamp rule.
 - **Pending frontier rows on a relay** are real rows for objects that never exist, for as long as the part stays declared under a heads scope that admits it.
+- **Wire change.** Dropping `access_changes` changes `PartSummary` on the wire; peers on the old version must be refused cleanly, which the generation/version handshake of ADR 061 should cover but has not been checked here.
