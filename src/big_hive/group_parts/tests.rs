@@ -207,7 +207,10 @@ impl<D: SqliteDb> World<D> {
 
     async fn stop(&mut self) -> std::thread::Result<()> {
         if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+            // a worker that crashed dropped its end already
+            if stop.send(()).is_err() {
+                assert!(self.crashed, "the worker dropped its end with no crash");
+            }
         }
         match self.join.take() {
             Some(join) => join.await.map_err(|error| error.into_panic()),

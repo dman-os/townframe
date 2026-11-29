@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata_sqlite::SqlitePartStore;
 
 use crate::GroupPartPolicy;
@@ -65,10 +63,6 @@ pub(crate) fn kek() -> Kek {
 
 pub(crate) fn partitions() -> Partitions {
     Partitions {
-        object: |doc| ObjKey::new(&doc.to_bytes()),
-        frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
-        frontier_part: crate::executor::frontier_part,
-        part: |who| PartKey::new(&who.to_bytes()),
         access: crate::access_feed::access_key,
         access_part: crate::access_feed::access_part,
     }
@@ -255,7 +249,6 @@ impl<D: SqliteDb> World<D> {
             },
             partitions(),
             64,
-            crate::scope::ScopeWatch::default(),
         ))
     }
 

@@ -78,7 +78,6 @@ use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
-use big_automata_sqlite::keys::BlobKey as _;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
@@ -160,18 +159,20 @@ pub(crate) struct GroupParts<D: SqliteDb> {
     wake: async_channel::Sender<()>,
     status: watch::Receiver<Status>,
     db: D,
-    parts: HivePartStore<D>,
 }
 
 impl<D: SqliteDb> GroupParts<D> {
     /// Tell the worker the declarations changed. A wake already pending is enough: the worker
     /// reads the table when it runs.
     pub(crate) fn wake(&self) {
+        self.nudge()
+            .expect("the group-part worker outlives the hive's declarations");
+    }
+
+    fn nudge(&self) -> Result<(), WorkerGone> {
         match self.wake.try_send(()) {
-            Ok(()) | Err(async_channel::TrySendError::Full(())) => {}
-            Err(async_channel::TrySendError::Closed(())) => {
-                panic!("the group-part worker outlives the hive's declarations")
-            }
+            Ok(()) | Err(async_channel::TrySendError::Full(())) => Ok(()),
+            Err(async_channel::TrySendError::Closed(())) => Err(WorkerGone),
         }
     }
 
@@ -189,7 +190,7 @@ impl<D: SqliteDb> GroupParts<D> {
     pub(crate) async fn ready_unless_gone(&self) -> Result<(), WorkerGone> {
         let mut status = self.status.clone();
         // the worker reads the tables again before it answers; one that is gone answers below
-        let _ = self.wake.try_send(());
+        self.nudge()?;
         loop {
             let (keyline, trees, _) = self.snapshot().await;
             status
@@ -203,7 +204,7 @@ impl<D: SqliteDb> GroupParts<D> {
             if self.snapshot().await.2 {
                 return Ok(());
             }
-            let _ = self.wake.try_send(());
+            self.nudge()?;
             status.changed().await.map_err(|_| WorkerGone)?;
         }
     }
@@ -251,7 +252,6 @@ pub(crate) fn start<D: SqliteDb>(
         wake,
         status,
         db,
-        parts,
     };
     (handle, stop, run(env, config, clock, wakes, stopped, status_tx))
 }
@@ -615,7 +615,7 @@ async fn retire<D: SqliteDb>(env: &Env<D>, principal: Identifier) {
         }
         cursor = page.through;
     }
-    let mut tx = env.parts.begin().await.expect("a write begins");
+    let tx = env.parts.begin().await.expect("a write begins");
     queries::delete_declared(tx.executor(), principal.to_bytes().to_vec())
         .await
         .expect("the declaration is deleted");
@@ -642,8 +642,7 @@ struct Carrier {
     writing: bool,
 }
 
-struct Worker<D: SqliteDb> {
-    env: Arc<Env<D>>,
+struct Worker {
     config: Config,
     clock: Clock,
     carriers: BTreeMap<u64, Carrier>,
@@ -678,7 +677,7 @@ fn index(source: Source) -> usize {
     }
 }
 
-impl<D: SqliteDb> Worker<D> {
+impl Worker {
     fn head(&self, source: Source) -> Pos {
         match source {
             Source::Keyline => self.keyline_head,
@@ -1064,10 +1063,9 @@ impl<D: SqliteDb> Worker<D> {
     }
 }
 
-impl<D: SqliteDb> Worker<D> {
-    fn new(env: Arc<Env<D>>, config: Config, clock: Clock) -> Self {
+impl Worker {
+    fn new(config: Config, clock: Clock) -> Self {
         Self {
-            env,
             config,
             clock,
             carriers: BTreeMap::new(),
@@ -1100,7 +1098,7 @@ async fn run<D: SqliteDb>(
     mut stopped: oneshot::Receiver<()>,
     status: watch::Sender<Status>,
 ) {
-    let mut worker = Worker::new(Arc::clone(&env), config, clock);
+    let mut worker = Worker::new(config, clock);
     let spawn = |what: Call| call(Arc::clone(&env), what);
     let mut pool = Pool::default();
     loop {

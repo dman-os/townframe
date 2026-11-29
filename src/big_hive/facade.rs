@@ -669,10 +669,6 @@ struct Pumped {
 
 /// How the hive names its objects and parts in the part store, for the keyhive driver.
 const PARTITIONS: Partitions = Partitions {
-    object: directory::object_key,
-    frontier: directory::frontier_key,
-    frontier_part: crate::executor::frontier_part,
-    part: |who| PartKey::new(&who.to_bytes()),
     access: crate::access_feed::access_key,
     access_part: crate::access_feed::access_part,
 };
@@ -785,7 +781,6 @@ impl<D: SqliteDb> BigHive<D> {
         let directory = DocDirectory::load(db.clone()).await;
 
         let heads = ScopeCell::new(config.heads_scope.clone());
-        config.keyhive.heads = heads.watch();
         let (trap, faults) = Trap::new();
         // The tree is minimal under automerge's own fragment metric (a hash with a leading zero
         // byte), and the Documents build fragments by the same one. A hive has no other choice: a
