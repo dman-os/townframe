@@ -107,6 +107,9 @@ impl Sim {
     /// A membership change moves the document's key epoch.
     pub(in crate::document) fn move_epoch(&mut self, doc: usize) {
         self.world.docs[doc].epoch += 1;
+        let model = &self.world.docs[doc];
+        self.mail
+            .push(Mail::Epoch(doc, model.readable, model.epoch));
     }
 
     pub(in crate::document) fn deliver_all(&mut self) {

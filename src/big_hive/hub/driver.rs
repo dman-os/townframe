@@ -45,8 +45,10 @@
 //! there is never more than one and the feed has no queue. A step reads a page, then reads the
 //! two things the Hub wants with each row ([`FeedRow`]):
 //!
-//! - `frontier_rev`: [`Backend::frontier_revs`], read *after* the page, so it can only be newer
+//! - `frontier_rev`: [`Backend::frontiers`], read *after* the page, so it can only be newer
 //!   than the row's revision if the tree moved since, in which case a later row follows;
+//! - `epoch_behind`: the frontier's epoch against [`Backend::epochs`], read only by the startup
+//!   scan (a running Hub is told every epoch move as it happens, which is what a restart lost);
 //! - `readable`: [`Catalog::readable`].
 //!
 //! A row names a tree; [`Directory::views_of`] says which views it is: one feed row per
@@ -1071,6 +1073,7 @@ async fn rows_of<B: Backend, K: Catalog>(
                     frontier_rev: 0,
                     readable: false,
                     heads: false,
+                    epoch_behind: false,
                 };
                 (row, entry.value.is_some())
             })
@@ -1084,22 +1087,31 @@ async fn rows_of<B: Backend, K: Catalog>(
     if live.is_empty() {
         return rows.into_iter().map(|(row, _)| row).collect();
     }
-    let frontier_revs = backend.frontier_revs(&live).await;
-    assert_eq!(
-        frontier_revs.len(),
-        live.len(),
-        "one answer per document asked"
-    );
-    let mut frontier_revs = frontier_revs.into_iter();
+    let published = backend.frontiers(&live).await;
+    assert_eq!(published.len(), live.len(), "one answer per document asked");
+    // the epochs after the frontiers: the epoch only grows, so a frontier read first is never
+    // ahead of it
+    let epochs = if stale_only {
+        let epochs = backend.epochs(&live).await;
+        assert_eq!(epochs.len(), live.len(), "one answer per document asked");
+        epochs
+    } else {
+        Vec::new()
+    };
+    let mut published = published.into_iter().enumerate();
     for (row, live) in &mut rows {
         if *live {
-            row.frontier_rev = frontier_revs.next().expect("counted above");
+            let (at, published) = published.next().expect("counted above");
+            row.frontier_rev = published.rev;
+            row.epoch_behind = epochs.get(at).is_some_and(|epoch| published.epoch < *epoch);
         }
     }
     // the rows readability is asked of
     let asked: Vec<&mut FeedRow> = rows
         .iter_mut()
-        .filter(|(row, live)| *live && (!stale_only || row.frontier_rev < row.rev))
+        .filter(|(row, live)| {
+            *live && (!stale_only || row.frontier_rev < row.rev || row.epoch_behind)
+        })
         .map(|(row, _)| row)
         .collect();
     let docs: Vec<DocId> = asked.iter().map(|row| row.doc).collect();
@@ -1115,7 +1127,10 @@ async fn rows_of<B: Backend, K: Catalog>(
     }
     rows.into_iter()
         .map(|(row, _)| row)
-        .filter(|row| !stale_only || (row.readable && row.heads && row.frontier_rev < row.rev))
+        .filter(|row| {
+            !stale_only
+                || (row.readable && row.heads && (row.frontier_rev < row.rev || row.epoch_behind))
+        })
         .collect()
 }
 
@@ -1536,30 +1551,31 @@ where
     /// which only a keyhive move calls for.
     async fn moves_of(&self, docs: Vec<DocId>) -> Vec<EpochMove> {
         // the frontier before the tree, so it can only be older than the tree
-        let frontier_revs = self.backend.frontier_revs(&docs).await;
-        assert_eq!(
-            frontier_revs.len(),
-            docs.len(),
-            "one answer per document asked"
-        );
+        let published = self.backend.frontiers(&docs).await;
+        assert_eq!(published.len(), docs.len(), "one answer per document asked");
         let mut tree_revs = Vec::with_capacity(docs.len());
         for doc in &docs {
             tree_revs.push(self.backend.tree_rev(*doc).await);
         }
+        // after the frontier: the epoch only grows, so the frontier is never ahead of it
+        let epochs = self.backend.epochs(&docs).await;
+        assert_eq!(epochs.len(), docs.len(), "one answer per document asked");
         let readable = self.catalog.readable(&docs).await;
         assert_eq!(readable.len(), docs.len(), "one answer per document asked");
         let heads = self.catalog.heads(&docs).await;
         assert_eq!(heads.len(), docs.len(), "one answer per document asked");
         docs.into_iter()
             .zip(readable.into_iter().zip(heads))
-            .zip(tree_revs.into_iter().zip(frontier_revs))
+            .zip(tree_revs.into_iter().zip(published.into_iter().zip(epochs)))
             .map(
-                |((doc, (readable, heads)), (tree_rev, frontier_rev))| EpochMove {
+                |((doc, (readable, heads)), (tree_rev, (published, epoch)))| EpochMove {
                     doc,
                     readable,
                     heads,
                     tree_rev,
-                    frontier_rev,
+                    frontier_rev: published.rev,
+                    epoch,
+                    frontier_epoch: published.epoch,
                 },
             )
             .collect()
@@ -1678,8 +1694,9 @@ where
                     actor,
                 } => {
                     // the frontier before the tree, so it can only be older than the tree
-                    let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+                    let published = self.backend.frontiers(&[doc]).await.remove(0);
                     let known_rev = self.backend.tree_rev(doc).await;
+                    let epoch = self.backend.epochs(&[doc]).await.remove(0);
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
                     let heads = self.catalog.heads(&[doc]).await.remove(0);
                     let (handle, document_loop) = (self.launch)(
@@ -1692,7 +1709,9 @@ where
                             readable,
                             heads,
                             known_rev,
-                            frontier_rev,
+                            frontier_rev: published.rev,
+                            epoch,
+                            frontier_epoch: published.epoch,
                         },
                         Arc::clone(&self.backend),
                         Arc::clone(&self.cipher),

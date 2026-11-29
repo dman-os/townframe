@@ -134,6 +134,7 @@ enum Ask {
     Publish {
         heads: Vec<ChangeHash>,
         rev: Rev,
+        epoch: u64,
     },
     Actor,
     /// The checkpoint question: the simulated world has no keyhive, so no checkpoint is ever
@@ -159,13 +160,14 @@ struct Flight {
 #[derive(Debug, Clone)]
 enum Mail {
     Tree(usize, Rev),
-    Epoch(usize, bool),
+    /// The document's key epoch moved to the last field, and its readability is the middle one.
+    Epoch(usize, bool, u64),
 }
 
 impl Mail {
     fn doc(&self) -> usize {
         match self {
-            Mail::Tree(doc, _) | Mail::Epoch(doc, _) => *doc,
+            Mail::Tree(doc, _) | Mail::Epoch(doc, ..) => *doc,
         }
     }
 }
@@ -349,6 +351,8 @@ impl Sim {
                 heads: true,
                 known_rev: model.tree_rev,
                 frontier_rev: self.world.frontier_rev(doc),
+                epoch: model.epoch,
+                frontier_epoch: self.world.frontier_epoch(doc),
             },
         );
         #[cfg(test)]
@@ -449,9 +453,14 @@ impl Sim {
                     "doc {doc}: a notification names an uncommitted change (law 1)"
                 );
             }
-            Command::PublishFrontier { call, heads, rev } => {
+            Command::PublishFrontier {
+                call,
+                heads,
+                rev,
+                epoch,
+            } => {
                 self.check_publish(doc, rev);
-                self.fly(doc, call, Ask::Publish { heads, rev });
+                self.fly(doc, call, Ask::Publish { heads, rev, epoch });
             }
             Command::NewActor { call } => self.fly(doc, call, Ask::Actor),
             Command::Cover { call } => {
@@ -517,7 +526,8 @@ impl Sim {
         let mut started = false;
         for doc in 0..DOCS {
             let model = &self.world.docs[doc];
-            let stale = self.world.frontier_rev(doc) < model.tree_rev;
+            let stale = self.world.frontier_rev(doc) < model.tree_rev
+                || (model.tree_rev > 0 && self.world.frontier_epoch(doc) < model.epoch);
             if self.machines[doc].is_none()
                 && model.readable
                 && stale
@@ -716,13 +726,15 @@ impl Sim {
     pub fn grant_keys(&mut self, doc: usize) {
         self.world.grant_keys(doc);
         self.parked.remove(&doc);
+        let model = &self.world.docs[doc];
         self.mail
-            .push(Mail::Epoch(doc, self.world.docs[doc].readable));
+            .push(Mail::Epoch(doc, model.readable, model.epoch));
     }
 
     pub fn set_readable(&mut self, doc: usize, readable: bool) {
         self.world.docs[doc].readable = readable;
-        self.mail.push(Mail::Epoch(doc, readable));
+        self.mail
+            .push(Mail::Epoch(doc, readable, self.world.docs[doc].epoch));
     }
 
     // ── mail ────────────────────────────────────────────────────────────────────────────────
@@ -746,11 +758,11 @@ impl Sim {
                     self.flush(doc);
                 }
             }
-            Mail::Epoch(doc, readable) => {
+            Mail::Epoch(doc, readable, epoch) => {
                 if let Some(machine) = self.machines[doc].as_mut() {
                     machine.told_readable = readable;
                     machine.covers_asked.clear();
-                    machine.doc.epoch_moved(readable);
+                    machine.doc.epoch_moved(readable, epoch);
                     self.flush(doc);
                 }
             }
@@ -899,8 +911,8 @@ impl Sim {
                     .committed(call, Outcome::Done(landed[0]));
             }
             Ask::Publish { .. } if refused => machine.doc.published(call, refusal(cancelled)),
-            Ask::Publish { heads, rev } => {
-                self.world.publish(doc, heads, rev);
+            Ask::Publish { heads, rev, epoch } => {
+                self.world.publish(doc, heads, rev, epoch);
                 machine.doc.published(call, Outcome::Done(()));
             }
             // (the machine never cancels a checkpoint question)
@@ -1206,12 +1218,14 @@ impl Sim {
                     }
                     batch.push((flight.doc, changes, plan.frontier.clone()));
                 }
-                Ask::Publish { heads, rev } => publishes.push((flight.doc, heads.clone(), *rev)),
+                Ask::Publish { heads, rev, epoch } => {
+                    publishes.push((flight.doc, heads.clone(), *rev, *epoch));
+                }
                 _ => unreachable!("filtered"),
             }
         }
-        for (doc, heads, rev) in publishes {
-            self.world.publish(doc, heads, rev);
+        for (doc, heads, rev, epoch) in publishes {
+            self.world.publish(doc, heads, rev, epoch);
         }
         for item in batch {
             self.land(vec![item]);

@@ -312,7 +312,7 @@ impl Sim {
                 let on_its_way = self
                     .mail
                     .iter()
-                    .any(|mail| matches!(mail, Mail::Epoch(d, _) if *d == doc));
+                    .any(|mail| matches!(mail, Mail::Epoch(d, ..) if *d == doc));
                 assert!(
                     !self.world.docs[doc].keyless().is_empty()
                         || on_its_way
@@ -401,6 +401,10 @@ impl Sim {
                     self.world.frontier_rev(doc),
                     self.world.tree_rev(doc),
                     "doc {doc}: a readable document is left with a stale frontier (law 5)"
+                );
+                assert!(
+                    model.tree_rev == 0 || self.world.frontier_epoch(doc) == model.epoch,
+                    "doc {doc}: a readable document is left with a frontier of an older key epoch (law 5)"
                 );
             }
         }

@@ -202,6 +202,10 @@ pub struct FrontierWrite {
     pub heads: Vec<ChangeHash>,
     /// Written only if the tree's revision before this plan is this one.
     pub if_prior_rev: Rev,
+    /// The key epoch the document was materialized at, stored in the payload as the caller
+    /// states it: the executor does not read the document's epoch for it, because the heads were
+    /// read under the caller's epoch, not under whatever the epoch is when the plan runs.
+    pub epoch: Epoch,
 }
 
 /// One document's rows of a plan.
@@ -278,12 +282,15 @@ impl<T: ContentRef, W> CommitPlan<T, W> {
     }
 }
 
-/// The payload of a frontier object in the part store: the heads, and the tree revision they
-/// reflect (`frontier_rev`).
+/// The payload of a frontier object in the part store: the heads, the tree revision they
+/// reflect (`frontier_rev`), and the key epoch the document was materialized at. A row whose
+/// epoch differs is a different payload, so an epoch move with unchanged heads still draws a new
+/// revision of the frontier object for a consumer following it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frontier {
     pub heads: Vec<ChangeHash>,
     pub rev: Rev,
+    pub epoch: Epoch,
 }
 
 impl Frontier {
@@ -291,6 +298,7 @@ impl Frontier {
         serde_json::json!({
             "heads": self.heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "rev": self.rev,
+            "epoch": self.epoch,
         })
     }
 
@@ -311,6 +319,9 @@ impl Frontier {
             rev: payload["rev"]
                 .as_u64()
                 .expect("a frontier payload has a revision"),
+            epoch: payload["epoch"]
+                .as_u64()
+                .expect("a frontier payload has an epoch"),
         }
     }
 }
@@ -803,6 +814,7 @@ where
                     let frontier = Frontier {
                         heads: row.heads,
                         rev: landed.rev,
+                        epoch: row.epoch,
                     };
                     heads.push((reports.len(), row.obj, row.like, frontier.to_payload()));
                     FrontierOutcome::Written

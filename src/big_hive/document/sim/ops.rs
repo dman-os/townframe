@@ -116,7 +116,7 @@ impl Sim {
             Op::Duplicate(pick) => self.duplicate(usize::from(pick)),
             Op::Advance(by) => self.advance(Duration::from_millis(250 * u64::from(by))),
             Op::Tick => self.tick(),
-            Op::MoveEpoch(d) => self.world.docs[doc(d)].epoch += 1,
+            Op::MoveEpoch(d) => self.move_epoch(doc(d)),
             Op::Evict(d) => {
                 let d = doc(d);
                 if self.machines[d].as_ref().is_some_and(|m| m.doc.evictable()) {

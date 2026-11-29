@@ -309,6 +309,7 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
                 Frontier {
                     heads: heads.iter().copied().map(head).collect(),
                     rev: *rev,
+                    epoch: 0,
                 },
                 parts,
             )

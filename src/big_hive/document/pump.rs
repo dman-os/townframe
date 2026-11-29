@@ -76,7 +76,7 @@ impl<O> Document<O> {
             return false;
         }
         match &self.phase {
-            Phase::Cold => self.publishes && self.known_rev > self.frontier_rev,
+            Phase::Cold => self.publishes && self.frontier_behind(),
             Phase::Live(live) => match live.remote {
                 Remote::Behind | Remote::Applying { .. } => true,
                 Remote::UpToDate => self.publishes && matches!(self.frontier, Frontier::Stale),
@@ -133,7 +133,7 @@ impl<O> Document<O> {
                 || self.interest > 0
                 || !self.queue.is_empty()
                 || !self.reads.is_empty()
-                || (self.publishes && self.known_rev > self.frontier_rev))
+                || (self.publishes && self.frontier_behind()))
     }
 
     fn pump(&mut self) {
@@ -251,7 +251,7 @@ impl<O> Document<O> {
         self.phase = Phase::Cold;
         // A frontier that was current for what was applied is stale for the tree. (One being
         // published stays: its call is still out, and its outcome settles it.)
-        if self.known_rev > self.frontier_rev && matches!(self.frontier, Frontier::Current) {
+        if self.frontier_behind() && matches!(self.frontier, Frontier::Current) {
             self.frontier = Frontier::Stale;
         }
     }
@@ -406,12 +406,19 @@ impl<O> Document<O> {
             rev
         };
         let heads = live.doc.get_heads();
+        let epoch = self.epoch;
         self.pending.push(Command::PublishFrontier {
             call,
             heads: heads.clone(),
             rev,
+            epoch,
         });
-        self.frontier = Frontier::Publishing { call, rev, heads };
+        self.frontier = Frontier::Publishing {
+            call,
+            rev,
+            epoch,
+            heads,
+        };
     }
 
     /// Make the front of the queue on the live document and start its commit (or answer the
@@ -647,6 +654,7 @@ impl<O> Document<O> {
             (self.publishes && matches!(live.remote, Remote::UpToDate)).then(|| FrontierRow {
                 heads: live.doc.get_heads(),
                 if_prior_rev: live.applied_rev,
+                epoch: self.epoch,
             });
         Ok(Drafted {
             drafts,

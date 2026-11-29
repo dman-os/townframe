@@ -243,6 +243,7 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
         world.cipher.withheld_commits.lock().unwrap().clear();
         doc.send(Input::Notice(Notice {
             readable: Some(true),
+            epoch: Some(0),
             ..Notice::default()
         }));
         while value(doc.read(handle, get("remote")).await).as_deref() != Some("2") {
@@ -492,6 +493,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                 frontier: Some(FrontierRow {
                     heads: vec![change.hash()],
                     if_prior_rev: 0,
+                    epoch: encrypted.epoch,
                 }),
                 if_epoch: Some(encrypted.epoch),
             }])

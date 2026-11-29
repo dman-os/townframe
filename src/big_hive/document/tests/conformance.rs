@@ -265,6 +265,10 @@ impl Rig {
                 heads: true,
                 known_rev: 0,
                 frontier_rev: 0,
+                // the spec has no key epoch value (its `epoch_moved` is a readability and a wake
+                // only), so the machine under it never has a frontier trailing the epoch
+                epoch: 0,
+                frontier_epoch: 0,
             },
         );
         let mut rig = Self {
@@ -645,6 +649,7 @@ impl Rig {
             bundles: vec![],
             rev: self.tree.len() as Rev,
             frontier_rev: self.wfrev,
+            frontier_epoch: 0,
             blocked,
             withheld: false,
         }
@@ -798,7 +803,7 @@ impl Rig {
             "epoch" => {
                 self.hub_keys.clone_from(&self.keys);
                 self.hub_epoch = self.epoch;
-                self.m.epoch_moved(self.rd);
+                self.m.epoch_moved(self.rd, 0);
             }
             "remote_commit" => {
                 self.tree.push(vec![arg]);
@@ -961,7 +966,9 @@ impl Rig {
                 "s": match origin { Origin::Local => "local", Origin::Remote => "remote" },
                 "set": self.closure(&heads),
             }),
-            Command::PublishFrontier { call, heads, rev } => {
+            Command::PublishFrontier {
+                call, heads, rev, ..
+            } => {
                 let value = json!({"kind": "Publish", "a": rev, "set": self.closure(&heads)});
                 self.publishing = Some((call, heads, rev));
                 value
