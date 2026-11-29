@@ -260,18 +260,18 @@ async fn is_member(x: &impl QueryExecutor, document: Identifier, principal: Iden
         .is_some()
 }
 
-/// The incarnation of the part of `principal` in the part store: one life of a declaration (it is
+/// The generation of the part of `principal` in the part store: one life of a declaration (it is
 /// minted when the declaration makes the part and ends when the part is dropped), which the worker
 /// holds positions for. `None` when the store holds no such part.
 pub(crate) async fn life_of(x: &impl QueryExecutor, principal: Identifier) -> Option<Vec<u8>> {
     x.query(
-        "SELECT incarnation FROM big_automata_parts WHERE part_key = ?",
+        "SELECT generation FROM big_automata_parts WHERE part_key = ?",
         (group_part(principal).blob(),),
     )
     .await
-    .expect("the incarnation reads")
+    .expect("the generation reads")
     .optional::<Vec<u8>>()
-    .expect("the incarnation decodes")
+    .expect("the generation decodes")
 }
 
 /// One job's contribution to a write: its part, the intent it held, and the position it reaches in
@@ -288,8 +288,8 @@ pub(crate) struct Settling {
 ///
 /// A part undeclared meanwhile (no row, or retiring) has its rows left out and its position
 /// untouched: the declaration is read in this transaction, which holds the writer. So has a part
-/// declared again meanwhile: `lives` is the incarnation each part had when the worker took the work
-/// up, and a part whose incarnation is another one now belongs to a declaration whose positions this
+/// declared again meanwhile: `lives` is the generation each part had when the worker took the work
+/// up, and a part whose generation is another one now belongs to a declaration whose positions this
 /// work knows nothing of, so its rows and positions would corrupt the new backfill. A part that
 /// reaches the heads it was declared against (or raised for a rescan) turns `Ready` in the same
 /// transaction, and the polls over it are told once it commits.

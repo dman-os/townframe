@@ -45,7 +45,6 @@ use std::collections::BTreeSet;
 use crate::AllowedStrat;
 use crate::kit::Instant;
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::part_store::PartSummary;
 use crate::part_store::bucket_summary::BucketSummary;
 use crate::replay::client::ReplayClient;
@@ -181,21 +180,19 @@ pub(crate) enum PeerCommand {
     Cancel {
         call: CallId,
     },
-    /// Write `cursor` as the cursor consumed from this peer for `part`. It carries the peer's
+    /// Write `cursor` as the cursor consumed from this peer for `part`. It carries the part's
     /// generation, which replaces a stored cursor of another generation.
     PersistCursor {
         part: PartKey,
         cursor: PeerCursor,
     },
-    /// The part starts over from cursor 0 (`PartLifecycle` law 10): the peer is on
-    /// `peer_generation` with the part on `peer_incarnation`, its log ending at `peer_latest`,
-    /// and no longer the generation and incarnation `held` was stored under, or has fewer rows
-    /// than `held` consumed. For the embedder to log.
+    /// The part starts over from cursor 0 (`PartLifecycle` law 10): the part is on
+    /// `peer_generation`, its log ending at `peer_latest`, and no longer the generation
+    /// `held` was stored under, or has fewer rows than `held` consumed. For the embedder to log.
     Restarted {
         part: PartKey,
         held: PeerCursor,
         peer_generation: Generation,
-        peer_incarnation: Incarnation,
         peer_latest: Rev,
     },
     Synced {
@@ -492,7 +489,7 @@ impl PeerSync {
         }
     }
 
-    /// Want the replay route of a part the lifecycle has just started, under the incarnation its
+    /// Want the replay route of a part the lifecycle has just started, under the generation its
     /// cursor is a position in (law 15).
     fn want_part(&mut self, part: &PartKey) {
         let route = Route::Part {
@@ -500,8 +497,8 @@ impl PeerSync {
         };
         let life = self
             .lifecycle
-            .incarnation(part)
-            .expect("a started part has an incarnation");
+            .generation(part)
+            .expect("a started part has a generation");
         self.client.want_in(route, life);
     }
 
@@ -543,13 +540,11 @@ impl PeerSync {
                     part,
                     held,
                     peer_generation,
-                    peer_incarnation,
                     peer_latest,
                 } => self.outbox.push(PeerCommand::Restarted {
                     part,
                     held,
                     peer_generation,
-                    peer_incarnation,
                     peer_latest,
                 }),
                 LifecycleCommand::StartWalk { part, strat, since } => {
@@ -725,7 +720,7 @@ impl PeerSync {
             .iter()
             .filter_map(|(id, verdict)| match verdict {
                 Verdict::Events { resume, .. } => Some((*id, (asked_from(request, *id)?, *resume))),
-                Verdict::Refused | Verdict::Reincarnated => None,
+                Verdict::Refused | Verdict::GenerationChanged => None,
             })
             .collect();
         let inside = |id: &TargetId, rev: Rev| {
@@ -852,20 +847,20 @@ impl PeerSync {
                         *cursor = (*cursor).max(*resume);
                     }
                 }
-                // Law 15 (via `PartLifecycle` law 11): the part is another incarnation than the
+                // Law 15 (via `PartLifecycle` law 11): the part is another generation than the
                 // one the route was wanted under, so the part decides again from the summary,
                 // which restarts it from 0 (law 10) instead of reading on from the session's
                 // own cursor.
-                (Route::Part { part_key }, TargetOutcome::Reincarnated) => {
+                (Route::Part { part_key }, TargetOutcome::GenerationChanged) => {
                     self.drained.remove(part_key);
                     self.touched.insert(part_key.clone());
                     let mut cmds = vec![];
-                    self.lifecycle.reincarnated(part_key, &mut cmds);
+                    self.lifecycle.generation_changed(part_key, &mut cmds);
                     self.lifecycle_commands(cmds);
                 }
-                // an object route states no incarnation, so a server that answers one anyway is
+                // an object route states no generation, so a server that answers one anyway is
                 // refusing it
-                (route, TargetOutcome::Refused | TargetOutcome::Reincarnated) => {
+                (route, TargetOutcome::Refused | TargetOutcome::GenerationChanged) => {
                     if let Route::Part { part_key } = route {
                         self.drained.remove(part_key);
                         self.touched.insert(part_key.clone());

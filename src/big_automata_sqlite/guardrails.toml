@@ -23,3 +23,4 @@ default_features = true
 [migrations]
 "src/big_automata_sqlite/sqlite/migrations/001_init.sql" = "44d8896c2b969a82f97154184ba6b100d298e6f1bdca77937d30018d3b2bac2b"
 "src/big_automata_sqlite/sqlite/migrations/002_part_incarnation.sql" = "9e6e8a0f9c85940555913002ff81048bdec495e920f7cf13537a47ded91d4199"
+"src/big_automata_sqlite/sqlite/migrations/003_part_generation.sql" = "ff1e9ffa4fd9eb9490f8a8a47456413490eac0c54bef466122ee054b73eaef32"

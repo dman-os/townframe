@@ -286,12 +286,12 @@ impl<D: SqliteDb> World<D> {
         rows.iter().map(|row| ObjKey::from_blob(row)).collect()
     }
 
-    /// The part's incarnation, if the store holds the part.
-    async fn incarnation(&self, part: &PartKey) -> Option<Vec<u8>> {
+    /// The part's generation, if the store holds the part.
+    async fn generation(&self, part: &PartKey) -> Option<Vec<u8>> {
         let x = self.db.begin_read().await.unwrap();
         let row = x
             .query(
-                "SELECT incarnation FROM big_automata_parts WHERE part_key = ?",
+                "SELECT generation FROM big_automata_parts WHERE part_key = ?",
                 (part.blob(),),
             )
             .await
@@ -583,7 +583,7 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
 /// goes with its declaration (no tombstone, none of the frontier family's pending memberships), and
 /// declaring it again is a new life whose members are derived from nothing.
 #[tokio::test]
-async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_incarnation() {
+async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_generation() {
     let dir = tempfile::tempdir().unwrap();
     let mut world = World::open(
         file_db(&dir.path().join("hive.sqlite")).await,
@@ -600,7 +600,7 @@ async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_incarnati
     let part = group_part(principal);
     assert_eq!(world.members(&part).await.len(), docs.len());
     let first = world
-        .incarnation(&part)
+        .generation(&part)
         .await
         .expect("a declared part exists");
     assert!(!world.pending(&frontier_part(&part)).await.is_empty());
@@ -609,7 +609,7 @@ async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_incarnati
     world.quiesce().await;
     assert!(world.declared().await.is_empty(), "the declaration is gone");
     assert!(world.members(&part).await.is_empty());
-    assert_eq!(world.incarnation(&part).await, None, "its life is over");
+    assert_eq!(world.generation(&part).await, None, "its life is over");
     // no row of the part is left, tombstones included
     assert_eq!(world.rows(&part).await, 0, "the part keeps no log row");
     assert!(
@@ -625,8 +625,8 @@ async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_incarnati
         docs.len(),
         "it is derived again"
     );
-    let second = world.incarnation(&part).await.expect("declared again");
-    assert_ne!(second, first, "a part declared again is a new incarnation");
+    let second = world.generation(&part).await.expect("declared again");
+    assert_ne!(second, first, "a part declared again is a new generation");
     world.stop().await.expect("the worker ends cleanly");
 }
 
@@ -765,7 +765,7 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
 
 /// A worker that never saw a part retire holds positions of a declaration the table no longer
 /// has: the part was undeclared and declared again between two looks at the table, so the row
-/// is `Backfilling` at 0 again, with the part of another incarnation. The worker must start the
+/// is `Backfilling` at 0 again, with the part of another generation. The worker must start the
 /// new declaration from its stored positions, not keep walking from where the old one stood (which
 /// left the part `Backfilling` for ever, its positions ahead of what the table says). A look at the
 /// table is a pure input of the worker, so the sequence is played on the machine, not raced.
@@ -794,7 +794,7 @@ fn a_declaration_made_again_between_two_looks_starts_from_its_stored_positions()
     worker.refreshed(snapshot(vec![row(1, PartitionState::Ready, 7, 5)]));
     assert_eq!(worker.cohorts[0].position(&principal), Some(7));
 
-    // undeclared and declared again before the next look: another incarnation, positions 0
+    // undeclared and declared again before the next look: another generation, positions 0
     worker.refreshed(snapshot(vec![row(2, PartitionState::Backfilling, 0, 0)]));
     assert_eq!(worker.cohorts[0].position(&principal), Some(0));
     assert_eq!(worker.cohorts[1].position(&principal), Some(0));

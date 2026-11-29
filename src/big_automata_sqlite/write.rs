@@ -7,7 +7,7 @@
 //! them after the commit.
 
 use big_automata::kit::Rng;
-use big_automata::part_store::Incarnation;
+use big_automata::part_store::Generation;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PayloadDigest;
@@ -114,7 +114,7 @@ impl Flush {
         .await?;
         crate::buckets::apply(x, rev, self.transitions).await?;
         // A part's cursor is the rev of its latest member row. Every stamped row's part exists:
-        // a membership ensured it, and its incarnation is not minted here.
+        // a membership ensured it, and its generation is not minted here.
         let touched = touched_parts.len();
         let parts = touched_parts
             .into_iter()
@@ -297,7 +297,7 @@ async fn load_pending_pairs(
     Ok(found)
 }
 
-/// Make the parts exist: each new one gets an incarnation minted from `rng`, and a part the
+/// Make the parts exist: each new one gets a generation minted from `rng`, and a part the
 /// store holds keeps the one it has (the minted one is dropped with the ignored row).
 pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Res<()> {
     let rows = parts
@@ -306,13 +306,13 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
             (
                 part.blob(),
                 0_i64,
-                sql::incarnation_to_sql(Incarnation::mint(rng)),
+                sql::generation_to_sql(Generation::mint(rng)),
             )
         })
         .collect();
     sql::execute_values(
         x,
-        "INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, incarnation) ",
+        "INSERT OR IGNORE INTO big_automata_parts (part_key, latest_cursor, generation) ",
         rows,
         3,
         "",
@@ -555,7 +555,7 @@ pub async fn drop_payloads(x: &impl Executor, objs: &[ObjKey]) -> Res<()> {
 ///
 /// The live members' objects lose a membership each (`part_count`, in one statement over the
 /// members index before it is deleted), the member rows, bucket rows and pending memberships go,
-/// and the part's own row goes last: its incarnation ends there.
+/// and the part's own row goes last: its generation ends there.
 pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
     let mut recount = Sql::new(
         "UPDATE big_automata_objs
@@ -579,4 +579,30 @@ pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
         delete.execute(x).await?;
     }
     Ok(())
+}
+
+/// Give every part a new generation, drawn from `rng`, and change nothing else.
+pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
+    let parts = Sql::new("SELECT part_key FROM big_automata_parts")
+        .query(x)
+        .await?
+        .all::<Vec<u8>>()?;
+    let rows = parts
+        .into_iter()
+        .map(|part| (part, sql::generation_to_sql(Generation::mint(rng))))
+        .collect();
+    sql::execute_values(
+        x,
+        "WITH fresh (part_key, generation) AS (",
+        rows,
+        2,
+        ") UPDATE big_automata_parts
+             SET generation = (
+                 SELECT fresh.generation
+                   FROM fresh
+                  WHERE fresh.part_key = big_automata_parts.part_key
+             )
+           WHERE part_key IN (SELECT part_key FROM fresh)",
+    )
+    .await
 }

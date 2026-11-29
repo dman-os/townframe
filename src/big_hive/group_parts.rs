@@ -40,8 +40,8 @@
 //!
 //! Undeclaring marks the row `Retiring` (unserved at once). The worker then drops the part and its
 //! frontier family ([`PartStoreWrite::drop_part`]: every row gone, no tombstone) and deletes the row
-//! in one transaction. A part declared again is a new incarnation
-//! ([`Incarnation`](big_automata::part_store::Incarnation)), so a client that held the old one
+//! in one transaction. A part declared again is a new generation
+//! ([`Generation`](big_automata::part_store::Generation)), so a client that held the old one
 //! restarts it from 0 and does not read the new rows as a continuation (operator decision,
 //! 2026-11-29: an undeclared part is dropped, not tombstoned).
 //!
@@ -281,7 +281,7 @@ struct Declared {
     trees: Pos,
     keyline_head: Pos,
     trees_head: Pos,
-    /// The incarnation of the declaration's part: which life of the part the positions are in.
+    /// The generation of the declaration's part: which life of the part the positions are in.
     life: Option<Vec<u8>>,
 }
 
@@ -577,7 +577,7 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
 
 /// Drop an undeclared part for good: its rows and its frontier family's go ([`PartStoreWrite::drop_part`],
 /// no tombstone, so a client that comes back to a part declared again learns it is a new life
-/// from its incarnation, not from rows it can never be told are gone), and then its declaration, all
+/// from its generation, not from rows it can never be told are gone), and then its declaration, all
 /// in one transaction. A hive's parts are dropped by one set-based delete each, with the writer
 /// held for as long as the part is large; the part has been unserved since it began retiring.
 ///
@@ -641,7 +641,7 @@ struct Worker {
     held: BTreeMap<(Source, Identifier), Intent>,
     /// Where a job that owes more resumes: after this document.
     resume: BTreeMap<(Source, Identifier), DocumentId>,
-    /// The incarnation of each declared part's life the worker holds positions for. A table whose
+    /// The generation of each declared part's life the worker holds positions for. A table whose
     /// row names another one is a declaration made again (or in place of one the worker never saw
     /// retire): everything held for the part belongs to the old declaration and goes.
     lives: BTreeMap<Identifier, Vec<u8>>,

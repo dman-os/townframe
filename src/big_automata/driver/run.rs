@@ -555,18 +555,15 @@ where
                     part,
                     held,
                     peer_generation,
-                    peer_incarnation,
                     peer_latest,
                 } => tracing::warn!(
                     peer = %self.config.peer,
                     %part,
                     stored_generation = %held.generation,
-                    stored_incarnation = %held.incarnation,
                     stored_cursor = held.rev,
                     peer_generation = %peer_generation,
-                    peer_incarnation = %peer_incarnation,
                     peer_latest,
-                    "the peer's part is not the one our cursor is in (data loss, an unminted \
+                    "the peer's part is not the one our cursor is in (data loss, an unreminted \
                      restore, or the part was dropped and declared again); the part restarts \
                      from cursor 0"
                 ),

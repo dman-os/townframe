@@ -14,7 +14,6 @@ use crate::interlude::*;
 
 use crate::fingerprint::FingerprintSeed;
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::part_store::LeafPage;
 use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreServe;
@@ -89,7 +88,7 @@ pub(super) struct Remote {
     pub walk_bias: bool,
     /// The most parts one summary call may name.
     pub summary_cap: usize,
-    /// A backup of the peer taken by [`Self::snapshot`]: its files, generation included.
+    /// A backup of the peer taken by [`Self::snapshot`]: its files, generations included.
     saved: Option<Saved>,
     /// An unminted restore happened: a cursor above the head is a stale one of the old log,
     /// which the part's restart replaces, not a bug.
@@ -100,6 +99,8 @@ pub(super) struct Remote {
     /// not delete our copies, or data loss would propagate across the network; a backend may
     /// reconcile them if it wants (`PartLifecycle` law 10).
     ghosts: BTreeMap<PartKey, BTreeSet<ObjKey>>,
+    /// The parts the peer ever let us read.
+    ever_granted: BTreeSet<PartKey>,
 }
 
 /// A copy of everything that is the peer's data, as a backup holds it.
@@ -118,7 +119,7 @@ impl Remote {
         Self {
             mints,
             responder: Responder::new(store.clone(), Expired),
-            oracle: PartOracle::with_generation(block_on(store.generation()).unwrap()),
+            oracle: PartOracle::default(),
             store,
             server: default(),
             parts: parts.to_vec(),
@@ -131,6 +132,7 @@ impl Remote {
             saved: None,
             unminted: false,
             ghosts: default(),
+            ever_granted: default(),
         }
     }
 
@@ -144,17 +146,22 @@ impl Remote {
         .into()
     }
 
-    pub(super) fn generation(&self) -> Generation {
-        block_on(self.store.generation()).unwrap()
+    /// The generation the peer's store gives `part`, which our principal must be granted.
+    pub(super) fn generation(&self, part: &PartKey) -> Generation {
+        self.current_generation(part)
+            .expect("the part is granted to us")
     }
 
-    /// The incarnation the peer's store gives `part`, which our principal must be granted.
-    pub(super) fn incarnation(&self, part: &PartKey) -> Incarnation {
-        block_on(self.store.part_summaries(&me(), &[(part.clone(), 0)]))
+    /// The generation the peer's store gives `part` if our principal may read it now.
+    pub(super) fn current_generation(&self, part: &PartKey) -> Option<Generation> {
+        Self::generation_in(&self.store, part)
+    }
+
+    fn generation_in(store: &MemoryPartStore, part: &PartKey) -> Option<Generation> {
+        block_on(store.part_summaries(&me(), &[(part.clone(), 0)]))
             .unwrap()
             .remove(0)
-            .expect("the part is granted to us")
-            .incarnation
+            .map(|summary| summary.generation)
     }
 
     /// The peer's server restarts around `store`: its sessions are gone and its responder
@@ -172,12 +179,12 @@ impl Remote {
         }
     }
 
-    /// The peer loses its data: a new store, empty, with a new generation, and no memory of
+    /// The peer loses its data: a new store, empty, with new generations, and no memory of
     /// the old log.
     pub(super) fn lose_data(&mut self) {
         self.leave_ghosts();
         let store = MemoryPartStore::deterministic(Arc::clone(&self.mints));
-        self.oracle = PartOracle::with_generation(block_on(store.generation()).unwrap());
+        self.oracle = PartOracle::default();
         self.views = Self::blank_views(&self.parts);
         self.row_rev = default();
         self.payloads = default();
@@ -200,13 +207,13 @@ impl Remote {
         self.saved.as_ref().map(|saved| saved.oracle.latest_rev())
     }
 
-    /// The generation of the backup's files, if one was taken.
-    pub(super) fn saved_generation(&self) -> Option<Generation> {
-        self.saved.as_ref().map(|saved| saved.oracle.generation())
+    /// The generation of `part` in the backup's files, if one was taken and we may read it there.
+    pub(super) fn saved_generation(&self, part: &PartKey) -> Option<Generation> {
+        Self::generation_in(&self.saved.as_ref()?.store, part)
     }
 
-    /// Restore the backup's files over the peer's, which brings back the generation they were
-    /// taken under; `mint` then tells the store (the operator's step after a restore). Returns
+    /// Restore the backup's files over the peer's, which brings back the generations they
+    /// had; `mint` then re-mints them (the operator's step after a restore). Returns
     /// false when there is no backup. The backup stays for another restore.
     pub(super) fn restore(&mut self, mint: bool) -> bool {
         let Some(saved) = &self.saved else {
@@ -226,8 +233,7 @@ impl Remote {
         self.serve(store);
         self.unminted |= !mint;
         if mint {
-            let minted = block_on(self.store.mint_generation()).unwrap();
-            self.oracle.set_generation(minted);
+            block_on(self.store.remint_generations()).unwrap();
         }
         true
     }
@@ -256,6 +262,12 @@ impl Remote {
                 .is_some_and(|ghosts| ghosts.contains(obj))
     }
 
+    /// Whether the peer's policy ever granted our principal `part` since its store began (the
+    /// network may deliver an answer served while it still did, after a revocation).
+    pub(super) fn ever_granted(&self, part: &PartKey) -> bool {
+        self.ever_granted.contains(part)
+    }
+
     /// Whether the peer's policy grants our principal `part` now.
     pub(super) fn grants(&self, part: &PartKey) -> bool {
         self.oracle.may_read(&me(), part)
@@ -274,6 +286,11 @@ impl Remote {
         }
         let rev = tx.commit();
         assert_eq!(rev, self.oracle.commit(writes));
+        for part in &self.parts {
+            if self.oracle.may_read(&me(), part) {
+                self.ever_granted.insert(part.clone());
+            }
+        }
         if let Some(rev) = rev {
             let live = self.oracle.live_members();
             let mut view = View::default();

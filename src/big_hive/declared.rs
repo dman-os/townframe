@@ -145,7 +145,7 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
 /// (every row, no tombstone) with the declaration.
 ///
 /// Declaring makes the part exist in the part store, minting its
-/// [`Incarnation`](big_automata::part_store::Incarnation). A part declared again while it was
+/// [`Generation`](big_automata::part_store::Generation). A part declared again while it was
 /// still retiring is dropped here, in the same transaction, before the new life: its rows of the
 /// old life would otherwise carry over, and a client that held the old life would never be told
 /// that they are gone.

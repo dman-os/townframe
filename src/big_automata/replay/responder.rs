@@ -122,7 +122,7 @@ where
         }
         let mut until = self.store.latest_rev().await?;
         self.read_round(principal, until).await?;
-        // A reincarnated target (law 15) is an answer the client waits on, like a row.
+        // A target whose generation changed (law 15) is an answer the client waits on, like a row.
         if self.is_empty_read() && !self.round.hold().is_zero() {
             // One deadline for the whole hold, fixed now: each park below waits to it, so a
             // wake that finds nothing does not restart the hold.
@@ -158,7 +158,7 @@ where
     /// Whether the last read has nothing to answer: no row, and no target that must be told its
     /// part is another life (law 15).
     fn is_empty_read(&self) -> bool {
-        self.read.rows.entries.is_empty() && !self.round.has_reincarnated(&self.read)
+        self.read.rows.entries.is_empty() && !self.round.has_generation_changed(&self.read)
     }
 
     /// The round's authorized read up to `until`.

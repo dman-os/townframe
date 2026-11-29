@@ -104,9 +104,10 @@ impl Sim {
     /// cursor is the replay's to deliver, so it is not judged.
     fn check_persisted(&self) {
         for (part, persisted) in &self.local.persisted {
-            // A cursor of another generation is a position in a log the peer no longer has:
-            // the part restarts when it is next decided, and the cursor says nothing now.
-            if persisted.generation != self.remote.generation() {
+            // A cursor of another generation of the part is a position among rows the peer no
+            // longer has: the part restarts when it is next decided, and the cursor says nothing
+            // now.
+            if Some(persisted.generation) != self.remote.current_generation(part) {
                 continue;
             }
             let cursor = &persisted.rev;
@@ -141,8 +142,10 @@ impl Sim {
         let at = self.sync.drained[part];
         let local = self.local.members(part);
         let view = self.remote.view_at(at);
+        // An answer served while the peer still granted the part can be delivered after a
+        // revocation, so only a part never granted is a part the peer did not let us read.
         assert!(
-            self.remote.grants(part),
+            self.remote.ever_granted(part),
             "Synced({part}) at {at}, where the peer did not let us read it"
         );
         if self.remote.holds(part, &local, &view.members[part]) {

@@ -11,7 +11,7 @@ struct OPart {
     phase: Phase,
     /// The call a `Deciding` part is under; `None` while it waits for one.
     call: Option<CallId>,
-    life: Option<(Generation, Incarnation)>,
+    life: Option<Generation>,
     cursor: Rev,
     /// Queue age: smaller is older.
     queued_at: u64,
@@ -107,7 +107,7 @@ impl Oracle {
             part,
             phase: Phase::Deciding,
             call: None,
-            life: cursor.map(|cursor| (cursor.generation, cursor.incarnation)),
+            life: cursor.map(|cursor| cursor.generation),
             cursor: cursor.map_or(0, |cursor| cursor.rev),
             queued_at: self.clock,
         });
@@ -206,43 +206,33 @@ impl Oracle {
     fn start(&mut self, part: &PartKey, strat: PeerPartStrat) -> Vec<LifecycleCommand> {
         let p = self.find_mut(part).expect("member");
         p.call = None;
-        let (peer_generation, peer_incarnation, latest) = match strat {
-            PeerPartStrat::Cursor {
-                generation,
-                incarnation,
-                latest,
-            }
+        let (peer_generation, latest) = match strat {
+            PeerPartStrat::Cursor { generation, latest }
             | PeerPartStrat::BucketWalk {
-                generation,
-                incarnation,
-                latest,
-                ..
-            } => (generation, incarnation, latest),
+                generation, latest, ..
+            } => (generation, latest),
             PeerPartStrat::Unknown => unreachable!("not an answer"),
         };
         let mut cmds = vec![];
-        // The held cursor is a position in the generation and incarnation it was stored
-        // under, and in a log that reaches at least that far. A part never seen holds neither.
+        // The held cursor is a position in the generation it was stored under, and in a log
+        // that reaches at least that far. A part never seen holds neither.
         let restart = match p.life {
-            Some(held) => held != (peer_generation, peer_incarnation) || latest < p.cursor,
+            Some(held) => held != peer_generation || latest < p.cursor,
             None => false,
         };
         if restart {
             cmds.push(LifecycleCommand::Restart {
                 part: part.clone(),
                 held: PeerCursor {
-                    generation: p.life.expect("restart has a generation").0,
-                    incarnation: p.life.expect("restart has a generation").1,
+                    generation: p.life.expect("restart has a generation"),
                     rev: p.cursor,
                 },
                 peer_generation,
-                peer_incarnation,
                 peer_latest: latest,
             });
             p.cursor = 0;
             let zero = PeerCursor {
                 generation: peer_generation,
-                incarnation: peer_incarnation,
                 rev: 0,
             };
             cmds.push(LifecycleCommand::PersistCursor {
@@ -250,7 +240,7 @@ impl Oracle {
                 cursor: zero,
             });
         }
-        p.life = Some((peer_generation, peer_incarnation));
+        p.life = Some(peer_generation);
         match strat {
             PeerPartStrat::Cursor { .. } => {
                 p.phase = Phase::Cursor;
@@ -290,10 +280,8 @@ impl Oracle {
             }
             Phase::Cursor if cursor > p.cursor => {
                 p.cursor = cursor;
-                let (generation, incarnation) = p.life.expect("a decided part has a generation");
                 let held = PeerCursor {
-                    generation,
-                    incarnation,
+                    generation: p.life.expect("a decided part has a generation"),
                     rev: cursor,
                 };
                 self.persisted.insert(part.clone(), held);
@@ -319,7 +307,7 @@ impl Oracle {
         p.phase = Phase::Deciding;
         p.call = None;
         p.cursor = persisted.map_or(0, |held| held.rev);
-        p.life = persisted.map(|held| (held.generation, held.incarnation));
+        p.life = persisted.map(|held| held.generation);
         p.queued_at = clock;
         vec![LifecycleCommand::Retire { part: part.clone() }]
     }
@@ -328,10 +316,8 @@ impl Oracle {
         let p = self.find_mut(part).expect("upgrade of a wanted part");
         assert_eq!(p.phase, Phase::Walking);
         p.phase = Phase::Cursor;
-        let (generation, incarnation) = p.life.expect("a decided part has a generation");
         let held = PeerCursor {
-            generation,
-            incarnation,
+            generation: p.life.expect("a decided part has a generation"),
             rev: p.cursor,
         };
         self.persisted.insert(part.clone(), held);

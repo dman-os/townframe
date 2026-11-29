@@ -238,13 +238,13 @@ Decided (operator, 2026-11-29): undeclaring **drops** the part, with no tombston
   summaries, set-based, then the part row) and deletes the declaration row last. Chunked
   `remove_members` is gone: it left a tombstone per member for a client that returns, and a drop
   needs none.
-- A part is a *life*: `big_automata` gives it an `Incarnation` when it comes into existence
+- A part is a *life*: `big_automata` gives it an `Generation` when it comes into existence
   (`declare` ensures the part) and ends it at the drop. Revs are store-wide, so a part declared
-  again has rows above every cursor a client holds, and without the incarnation nothing would
+  again has rows above every cursor a client holds, and without the generation nothing would
   tell the client that the members it held from the old life are gone. A client compares the
-  incarnation in the summary with the one its cursor was stored under and restarts the part from
+  generation in the summary with the one its cursor was stored under and restarts the part from
   0 when it differs (`PartLifecycle` law 10). A connected client is told by replay itself: its part
-  route states the incarnation it was added under, and a round answers `Reincarnated` once the part
+  route states the generation it was added under, and a round answers `GenerationChanged` once the part
   is another (replay law 15), which sends the client back to that decision (`PartLifecycle` law 11),
   whether or not a refusal fell between the drop and the recreation.
 - A `declare` of a part that is still `Retiring` drops it in its own transaction, before it
@@ -319,7 +319,7 @@ declaring asks nothing of peers. The higher layer declares P on both nodes, then
 ## Open questions
 
 1. **Row cost, `T`, `b`, `max_declared`.** Set by the relay-first bench in section 3.
-2. **Undeclare.** Decided: a part drop with incarnations, no tombstones (section 4).
+2. **Undeclare.** Decided: a part drop with generations, no tombstones (section 4).
 3. **Attenuation under revocations and disputes.** A build check (section 7).
 4. **Object routes do nothing today.** `content.rs` says per-document routes are accepted and
    ignored, and the part pull is the only content path. "No per-individual parts" relies on

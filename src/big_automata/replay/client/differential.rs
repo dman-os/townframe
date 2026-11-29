@@ -41,13 +41,13 @@ enum Op {
 struct NaiveServer {
     held: BTreeMap<TargetId, Route>,
     refusing: BTreeSet<Route>,
-    applied: Option<(Generation, Vec<TargetId>)>,
+    applied: Option<(UpdateSeq, Vec<TargetId>)>,
 }
 
 impl NaiveServer {
     fn apply(&mut self, update: &UpdateSession) -> Vec<TargetId> {
-        if let Some((generation, refused)) = &self.applied
-            && *generation >= update.generation
+        if let Some((seq, refused)) = &self.applied
+            && *seq >= update.seq
         {
             return refused.clone();
         }
@@ -62,7 +62,7 @@ impl NaiveServer {
                 assert!(self.held.insert(*id, route.clone()).is_none(), "id reused");
             }
         }
-        self.applied = Some((update.generation, refused.clone()));
+        self.applied = Some((update.seq, refused.clone()));
         refused
     }
 }
@@ -109,7 +109,7 @@ impl Harness {
                     self.answers.push((
                         update.clone(),
                         Ok(SessionUpdated {
-                            generation: update.generation,
+                            seq: update.seq,
                             refused,
                         }),
                     ));

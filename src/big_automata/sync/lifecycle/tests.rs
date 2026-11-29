@@ -16,14 +16,9 @@ pub(super) fn config() -> Config {
     }
 }
 
-/// The peer's generation number `n`; tests that do not care about generations use 0.
+/// The generation number `n` of a part; tests that do not care about generations use 0.
 fn generation(n: u128) -> Generation {
     Generation(Uuid::from_u128(n))
-}
-
-/// The incarnation number `n` of a part; tests that do not care about incarnations use 0.
-fn incarnation(n: u128) -> Incarnation {
-    Incarnation(Uuid::from_u128(n))
 }
 
 /// The cursor a part holds after consuming `rev` of generation 0; `None` for 0, a part never
@@ -31,7 +26,6 @@ fn incarnation(n: u128) -> Incarnation {
 fn held(rev: Rev) -> Option<PeerCursor> {
     (rev > 0).then(|| PeerCursor {
         generation: generation(0),
-        incarnation: incarnation(0),
         rev,
     })
 }
@@ -45,13 +39,8 @@ fn walk_strat(latest: Rev) -> PeerPartStrat {
 }
 
 fn walk_in(n: u128, latest: Rev) -> PeerPartStrat {
-    walk_in_life(n, 0, latest)
-}
-
-fn walk_in_life(n: u128, life: u128, latest: Rev) -> PeerPartStrat {
     PeerPartStrat::BucketWalk {
         generation: generation(n),
-        incarnation: incarnation(life),
         working_level: 1,
         remote_depth: 2,
         remote_len: 100,
@@ -60,13 +49,8 @@ fn walk_in_life(n: u128, life: u128, latest: Rev) -> PeerPartStrat {
 }
 
 fn cursor_in(n: u128, latest: Rev) -> PeerPartStrat {
-    cursor_in_life(n, 0, latest)
-}
-
-fn cursor_in_life(n: u128, life: u128, latest: Rev) -> PeerPartStrat {
     PeerPartStrat::Cursor {
         generation: generation(n),
-        incarnation: incarnation(life),
         latest,
     }
 }
@@ -125,9 +109,9 @@ impl Rig {
         out
     }
 
-    fn reincarnated(&mut self, p: u8) -> Vec<LifecycleCommand> {
+    fn generation_changed(&mut self, p: u8) -> Vec<LifecycleCommand> {
         let mut out = vec![];
-        self.lc.reincarnated(&part(p), &mut out);
+        self.lc.generation_changed(&part(p), &mut out);
         out
     }
 
@@ -170,13 +154,12 @@ impl Rig {
     }
 }
 
-/// The write of cursor `rev` of part `p` under generation 0 and incarnation 0.
+/// The write of cursor `rev` of part `p` under generation 0.
 fn persist(p: u8, rev: Rev) -> LifecycleCommand {
     LifecycleCommand::PersistCursor {
         part: part(p),
         cursor: PeerCursor {
             generation: generation(0),
-            incarnation: incarnation(0),
             rev,
         },
     }
@@ -412,7 +395,7 @@ fn law_3_a_removed_and_readded_part_ignores_the_old_entry() {
     assert_eq!(
         rig.phase(1),
         Some(Phase::Deciding),
-        "the new incarnation still waits"
+        "the new generation still waits"
     );
     assert_eq!(rig.decide().1, [1]);
 }
@@ -741,18 +724,15 @@ fn law_10_another_generation_restarts_from_zero() {
                 part: part(1),
                 held: PeerCursor {
                     generation: generation(0),
-                    incarnation: incarnation(0),
                     rev: 5
                 },
                 peer_generation: generation(1),
-                peer_incarnation: incarnation(0),
                 peer_latest: 9
             },
             LifecycleCommand::PersistCursor {
                 part: part(1),
                 cursor: PeerCursor {
                     generation: generation(1),
-                    incarnation: incarnation(0),
                     rev: 0
                 }
             },
@@ -787,18 +767,15 @@ fn law_10_a_latest_below_the_cursor_restarts_from_zero() {
                 part: part(1),
                 held: PeerCursor {
                     generation: generation(0),
-                    incarnation: incarnation(0),
                     rev: 5
                 },
                 peer_generation: generation(0),
-                peer_incarnation: incarnation(0),
                 peer_latest: 4
             },
             LifecycleCommand::PersistCursor {
                 part: part(1),
                 cursor: PeerCursor {
                     generation: generation(0),
-                    incarnation: incarnation(0),
                     rev: 0
                 }
             },
@@ -820,7 +797,7 @@ fn law_10_a_latest_below_the_cursor_restarts_from_zero() {
     ));
 }
 
-/// The restart writes `(peer generation, 0)` at once, also for a part that walks: a stale cursor
+/// The restart writes `(generation, 0)` at once, also for a part that walks: a stale cursor
 /// of an unminted restore must not outlive a crash.
 #[test]
 fn law_10_a_restart_persists_zero_under_the_peers_generation_at_once() {
@@ -841,7 +818,6 @@ fn law_10_a_restart_persists_zero_under_the_peers_generation_at_once() {
                 part: part(1),
                 cursor: PeerCursor {
                     generation: generation(peer_generation),
-                    incarnation: incarnation(0),
                     rev: 0
                 }
             },
@@ -859,7 +835,6 @@ fn law_10_a_restart_persists_zero_under_the_peers_generation_at_once() {
 fn law_10_the_persisted_cursor_after_a_restart_carries_the_new_generation() {
     let new = |rev| PeerCursor {
         generation: generation(1),
-        incarnation: incarnation(0),
         rev,
     };
     let (mut rig, _) = decide_held(5, cursor_in(1, 9));
@@ -890,92 +865,22 @@ fn law_10_the_persisted_cursor_after_a_restart_carries_the_new_generation() {
             part: part(1),
             cursor: PeerCursor {
                 generation: generation(0),
-                incarnation: incarnation(0),
                 rev: 6
             }
         }]
     );
 }
 
-/// A part dropped and made again has the same generation and a log that reaches past the held
-/// cursor, which is all a cursor alone could compare: only the incarnation tells.
-#[test]
-fn law_10_another_incarnation_restarts_from_zero() {
-    let (rig, out) = decide_held(5, cursor_in_life(0, 1, 9));
-    assert_eq!(
-        out,
-        [
-            LifecycleCommand::Restart {
-                part: part(1),
-                held: PeerCursor {
-                    generation: generation(0),
-                    incarnation: incarnation(0),
-                    rev: 5
-                },
-                peer_generation: generation(0),
-                peer_incarnation: incarnation(1),
-                peer_latest: 9
-            },
-            LifecycleCommand::PersistCursor {
-                part: part(1),
-                cursor: PeerCursor {
-                    generation: generation(0),
-                    incarnation: incarnation(1),
-                    rev: 0
-                }
-            },
-            LifecycleCommand::StartCursor {
-                part: part(1),
-                from: 0
-            }
-        ]
-    );
-    assert_eq!(rig.lc.cursor(&part(1)), Some(0));
-    let (rig, out) = decide_held(5, walk_in_life(0, 1, 9));
-    assert!(matches!(
-        out[..],
-        [
-            LifecycleCommand::Restart { .. },
-            LifecycleCommand::PersistCursor { .. },
-            LifecycleCommand::StartWalk { since: 0, .. }
-        ]
-    ));
-    assert_eq!(rig.lc.cursor(&part(1)), Some(9));
-    // and the new incarnation is what later persists carry
-    let (mut rig, _) = decide_held(5, cursor_in_life(0, 1, 9));
-    assert_eq!(
-        rig.applied(1, 3),
-        [LifecycleCommand::PersistCursor {
-            part: part(1),
-            cursor: PeerCursor {
-                generation: generation(0),
-                incarnation: incarnation(1),
-                rev: 3
-            }
-        }]
-    );
-}
-
-/// The same incarnation under another generation restarts too: the two are compared together.
-#[test]
-fn law_10_the_same_incarnation_of_another_generation_restarts() {
-    let (_, out) = decide_held(5, cursor_in_life(1, 0, 9));
-    assert!(
-        matches!(out[0], LifecycleCommand::Restart { .. }),
-        "{out:?}"
-    );
-}
-
 /// Law 11: a refusal retires a started part and decides it again from what it has persisted, a
 /// walking part's unpersisted handover cursor not included; the next decision then compares
-/// the incarnation as law 10 says.
+/// the generation as law 10 says.
 #[test]
-fn law_11_a_reincarnated_part_decides_again_from_its_persisted_cursor() {
+fn law_11_a_generation_changed_part_decides_again_from_its_persisted_cursor() {
     // a part in cursor, at 5 persisted
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
     assert_eq!(rig.applied(1, 7), [persist(1, 7)]);
     assert_eq!(
-        rig.reincarnated(1),
+        rig.generation_changed(1),
         [LifecycleCommand::Retire { part: part(1) }],
         "the parent tears the part down"
     );
@@ -984,7 +889,7 @@ fn law_11_a_reincarnated_part_decides_again_from_its_persisted_cursor() {
     let (call, named) = rig.decide();
     assert_eq!(named, [1]);
     // the part made again: the same cursor of another life restarts
-    let out = rig.decided(call, answered(&[(1, cursor_in_life(0, 1, 12))]));
+    let out = rig.decided(call, answered(&[(1, cursor_in(1, 12))]));
     assert!(
         matches!(out[0], LifecycleCommand::Restart { .. }),
         "{out:?}"
@@ -994,7 +899,7 @@ fn law_11_a_reincarnated_part_decides_again_from_its_persisted_cursor() {
     // a part that returned as it was resumes where it left off
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
     rig.applied(1, 7);
-    rig.reincarnated(1);
+    rig.generation_changed(1);
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(0, 12))]));
     assert_eq!(
@@ -1007,7 +912,7 @@ fn law_11_a_reincarnated_part_decides_again_from_its_persisted_cursor() {
 
     // a part that is still refused backs off like any unanswered part
     let (mut rig, _) = decide_held(5, cursor_in(0, 9));
-    rig.reincarnated(1);
+    rig.generation_changed(1);
     let (call, _) = rig.decide();
     assert!(rig.decided(call, answered(&[])).is_empty());
     assert_eq!(rig.phase(1), Some(Phase::Unanswered));
@@ -1019,7 +924,7 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
     // walking from a stored cursor 5: the handover cursor 9 was never persisted
     let (mut rig, _) = decide_held(5, walk_in(0, 9));
     assert_eq!(rig.lc.cursor(&part(1)), Some(9));
-    rig.reincarnated(1);
+    rig.generation_changed(1);
     assert_eq!(rig.lc.cursor(&part(1)), Some(5));
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(0, 9))]));
@@ -1033,7 +938,7 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
     // a part never seen has stored nothing: it decides again as if it had just been added, and
     // adopts whatever life the peer names, with no restart to report
     let (mut rig, _) = decide_held(0, cursor_in(3, 4));
-    rig.reincarnated(1);
+    rig.generation_changed(1);
     assert_eq!(rig.lc.cursor(&part(1)), Some(0));
     let (call, _) = rig.decide();
     let out = rig.decided(call, answered(&[(1, cursor_in(4, 6))]));
@@ -1051,14 +956,14 @@ fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
 fn law_11_only_a_started_part_has_a_route_to_refuse() {
     let mut rig = Rig::new();
     rig.add(1, 5);
-    assert!(rig.reincarnated(1).is_empty(), "queued");
+    assert!(rig.generation_changed(1).is_empty(), "queued");
     assert_eq!(rig.phase(1), Some(Phase::Deciding));
     let (call, _) = rig.decide();
-    assert!(rig.reincarnated(1).is_empty(), "in a call");
+    assert!(rig.generation_changed(1).is_empty(), "in a call");
     rig.decided(call, answered(&[]));
-    assert!(rig.reincarnated(1).is_empty(), "unanswered");
+    assert!(rig.generation_changed(1).is_empty(), "unanswered");
     assert_eq!(rig.phase(1), Some(Phase::Unanswered));
-    assert!(rig.reincarnated(9).is_empty(), "unwanted");
+    assert!(rig.generation_changed(9).is_empty(), "unwanted");
 }
 
 #[test]
@@ -1241,8 +1146,8 @@ mod prop {
             Op::Answer {
                 call: sim::CallPick::Current,
                 reply: sim::Reply::Parts(vec![
-                    Some(sim::Spec::Walk(0, 0, 5)),
-                    Some(sim::Spec::Cursor(1, 0, 2)),
+                    Some(sim::Spec::Walk(0, 5)),
+                    Some(sim::Spec::Cursor(1, 2)),
                     None,
                     None,
                 ]),

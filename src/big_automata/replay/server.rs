@@ -13,14 +13,13 @@ use crate::interlude::*;
 
 use crate::kit::Instant;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Incarnation;
+use crate::part_store::Generation;
 use crate::part_store::LogEntry;
 use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::ObjPayload;
 use crate::part_store::ReadVerdict;
 use crate::replay::wire::CloseSession;
-use crate::replay::wire::Generation;
 use crate::replay::wire::PageEvent;
 use crate::replay::wire::PageSession;
 use crate::replay::wire::Route;
@@ -29,6 +28,7 @@ use crate::replay::wire::SessionId;
 use crate::replay::wire::SessionPage;
 use crate::replay::wire::SessionUpdated;
 use crate::replay::wire::TargetId;
+use crate::replay::wire::UpdateSeq;
 use crate::replay::wire::UpdateSession;
 use crate::replay::wire::Verdict;
 use crate::rev::Limits;
@@ -68,12 +68,12 @@ strike! {
     /// principal can never name, touch or count against another's sessions.
     pub struct ReplayServer {
         clients: Map<PeerKey, Map<SessionId, pub(crate) struct Session {
-            /// The generation of the last update applied.
-            pub(crate) generation: Generation,
+            /// The seq of the last update applied.
+            pub(crate) seq: UpdateSeq,
             pub(crate) targets: Map<TargetId, Route>,
-            /// The incarnation a part target was added under (law 15).
-            pub(crate) lives: Map<TargetId, Incarnation>,
-            /// The additions `generation` did not take. A repeat of that generation (a retry
+            /// The generation a part target was added under (law 15).
+            pub(crate) lives: Map<TargetId, Generation>,
+            /// The additions `seq` did not take. A repeat of that seq (a retry
             /// whose answer was lost) reads them again, as law 2 requires.
             pub(crate) refused: Vec<TargetId>,
             last_touched: Instant,
@@ -95,7 +95,7 @@ impl Default for ReplayServer {
 impl Session {
     fn answer(&self) -> SessionUpdated {
         SessionUpdated {
-            generation: self.generation,
+            seq: self.seq,
             refused: self.refused.clone(),
         }
     }
@@ -133,9 +133,9 @@ impl ReplayServer {
             return self.open(principal, update, now, admits);
         };
         session.last_touched = now;
-        // Law 2: a generation the session already holds (or passed) is a repeat or a stale
-        // copy. It applies nothing and reads back the held generation's outcome.
-        if update.generation <= session.generation {
+        // Law 2: a seq the session already holds (or passed) is a repeat or a stale
+        // copy. It applies nothing and reads back the held seq's outcome.
+        if update.seq <= session.seq {
             return Ok(session.answer());
         }
         // Law 3: removals apply before additions, and removing an unheld id is a no-op. Both
@@ -165,13 +165,13 @@ impl ReplayServer {
             session.targets.remove(id);
             session.lives.remove(id);
         }
-        session.generation = update.generation;
+        session.seq = update.seq;
         session.refused.clear();
         admit_into(session, update, &mut admits);
         Ok(session.answer())
     }
 
-    /// Law 1: only generation 0 opens a session, with its additions as the whole target set
+    /// Law 1: only seq 0 opens a session, with its additions as the whole target set
     /// (its removals have nothing to remove).
     fn open(
         &mut self,
@@ -180,7 +180,7 @@ impl ReplayServer {
         now: Instant,
         mut admits: impl FnMut(&Route) -> bool,
     ) -> Result<SessionUpdated, SessionError> {
-        if update.generation != 0 {
+        if update.seq != 0 {
             return Err(SessionError::UnknownSession);
         }
         if update.additions.len() > MAX_TARGETS_PER_SESSION {
@@ -196,7 +196,7 @@ impl ReplayServer {
             sessions.remove(&idlest);
         }
         let mut session = Session {
-            generation: 0,
+            seq: 0,
             targets: default(),
             lives: default(),
             refused: default(),
@@ -294,7 +294,7 @@ fn admit_into(
         if admits(route) {
             session.targets.insert(*id, route.clone());
             if matches!(route, Route::Part { .. })
-                && let Some((_, life)) = update.incarnations.iter().find(|(held, _)| held == id)
+                && let Some((_, life)) = update.generations.iter().find(|(held, _)| held == id)
             {
                 session.lives.insert(*id, *life);
             }
@@ -331,8 +331,8 @@ strike! {
             id: TargetId,
             route: Route,
             cursor: Rev,
-            /// The incarnation the target was added under, for a part target that stated one.
-            life: Option<Incarnation>,
+            /// The generation the target was added under, for a part target that stated one.
+            life: Option<Generation>,
             /// The route's index in `routes.parts` or `routes.objects`, which is also its
             /// index in the read's verdicts.
             slot: usize,
@@ -478,21 +478,21 @@ impl Round {
         }
     }
 
-    /// Whether any target of the round is [`Verdict::Reincarnated`] by `read`.
-    pub fn has_reincarnated(&self, read: &AuthorizedPage) -> bool {
+    /// Whether any target of the round is [`Verdict::GenerationChanged`] by `read`.
+    pub fn has_generation_changed(&self, read: &AuthorizedPage) -> bool {
         self.targets
             .iter()
-            .any(|target| self.reincarnated(read, target))
+            .any(|target| self.generation_changed(read, target))
     }
 
     /// Whether a permitted part target's cursor is under another life of its part than the one
     /// the part has in the read's snapshot (law 15).
-    fn reincarnated(&self, read: &AuthorizedPage, target: &RoundTarget) -> bool {
+    fn generation_changed(&self, read: &AuthorizedPage, target: &RoundTarget) -> bool {
         matches!(target.route, Route::Part { .. })
             && self.verdict(read, target) == ReadVerdict::Permitted
             && target
                 .life
-                .is_some_and(|life| life != read.incarnations[target.slot])
+                .is_some_and(|life| life != read.generations[target.slot])
     }
 
     /// Map the authorized read of this round to its page, into `out` (cleared first).
@@ -501,8 +501,8 @@ impl Round {
     /// page's events.
     ///
     /// - Verdicts (law 7) are the read's: a permitted route is `Events`, any other `Refused`,
-    ///   except a permitted part target whose incarnation differs from the one it was added
-    ///   under, which is `Reincarnated` and carries nothing (law 15).
+    ///   except a permitted part target whose generation differs from the one it was added
+    ///   under, which is `GenerationChanged` and carries nothing (law 15).
     /// - A live row goes to the permitted part target of its part and the permitted object
     ///   target of its object whose cursor is below the row; one object's live rows at one rev
     ///   are one [`PageEvent::Changed`]. A removal goes to part targets only (law 12).
@@ -513,7 +513,7 @@ impl Round {
     /// decided the rows and verdicts, so every live row has it and none can leak past access.
     pub fn answer(&mut self, read: &mut AuthorizedPage, until: Rev, out: &mut SessionPage) {
         assert_eq!(read.parts.len(), self.routes.parts.len());
-        assert_eq!(read.incarnations.len(), self.routes.parts.len());
+        assert_eq!(read.generations.len(), self.routes.parts.len());
         assert_eq!(read.objects.len(), self.routes.objects.len());
         out.events.clear();
         out.verdicts.clear();
@@ -524,7 +524,9 @@ impl Round {
         let through = read.rows.through;
         out.verdicts.extend(self.targets.iter().map(|target| {
             let verdict = match self.verdict(read, target) {
-                ReadVerdict::Permitted if self.reincarnated(read, target) => Verdict::Reincarnated,
+                ReadVerdict::Permitted if self.generation_changed(read, target) => {
+                    Verdict::GenerationChanged
+                }
                 ReadVerdict::Permitted => {
                     let resume = target.cursor.max(through);
                     Verdict::Events {
@@ -550,7 +552,7 @@ impl Round {
         let carries = |target: &&RoundTarget| {
             target.cursor < rev
                 && self.verdict(read, target) == ReadVerdict::Permitted
-                && !self.reincarnated(read, target)
+                && !self.generation_changed(read, target)
         };
         // Member keys sort object first, so one object's rows of a revision are contiguous.
         for rows in revision.chunk_by(|left, right| member_obj(&left.key) == member_obj(&right.key))

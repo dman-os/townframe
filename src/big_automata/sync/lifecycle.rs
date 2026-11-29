@@ -64,52 +64,52 @@
 //!    emits `PersistCursor` when it raises the cursor; the cursor never goes back.
 //! 9. **Disconnect clears everything.** The machine is per connection; nothing but the
 //!    persisted cursors survives it.
-//! 10. **A cursor belongs to the generation and incarnation it was stored under** (the peer's
-//!     [`Generation`](crate::part_store::Generation), and the
-//!     [`Incarnation`](crate::part_store::Incarnation) of its part). A part is added with
-//!     `Option<PeerCursor>`: `None` is a part never seen, which holds cursor 0 and neither. The
-//!     decision compares the summary's generation and incarnation with the held ones, and the
-//!     summary's `latest` with the held cursor. The part **resumes** from the held cursor when
-//!     both match and `latest` is not below it, or when none is held (the part adopts the
-//!     summary's, nothing was consumed). Otherwise the peer lost or replaced its data (a
-//!     recreated store, a backup restored without a mint) or the part was dropped and made again
-//!     (a drop leaves no tombstones, so a client that resumed would never learn that the members
-//!     it held from the old life are gone, and the new life's rows sit above its cursor all the
-//!     same), and a rev we hold means nothing on the log or the part we now see. The part
+//! 10. **A cursor belongs to the generation it was stored under** (the
+//!     [`Generation`](crate::part_store::Generation) of the peer's part). A part is added with
+//!     `Option<PeerCursor>`: `None` is a part never seen, which holds cursor 0 and no generation.
+//!     The decision compares the summary's generation with the held one, and the summary's
+//!     `latest` with the held cursor. The part **resumes** from the held cursor when the
+//!     generations match and `latest` is not below it, or when none is held (the part adopts the
+//!     summary's, nothing was consumed). Otherwise the part is another life than the one the
+//!     cursor is in: it was dropped and made again (a drop leaves no tombstones, so a client that
+//!     resumed would never learn that the members it held from the old life are gone, and the new
+//!     life's rows sit above its cursor all the same), or its store was lost or restored (a
+//!     recreated store creates its parts under fresh generations, and a restore is followed by a
+//!     re-mint of every part's), or, for a restore the operator forgot to re-mint, the log ends
+//!     below the cursor; a rev we hold means nothing on the part we now see. The part
 //!     **restarts**: the held cursor becomes 0 (so the cursor tail replays the whole log, or the
 //!     walk lists everything and reconciles against the local part), the part takes the
-//!     summary's generation and incarnation, and a `Restart` command (carrying the old cursor with
-//!     its generation and incarnation, and the summary's generation, incarnation and `latest`)
-//!     comes before `StartCursor`/`StartWalk` for the embedder to log. The restart **persists
-//!     `(peer generation, part incarnation, 0)` at once**, before `StartCursor`/`StartWalk`, also
-//!     for a part that then walks (law 7's exception: 0 skips nothing). It is needed because an
-//!     unminted restore keeps the generation and incarnation: the stale high cursor would
-//!     otherwise stay stored until the first raise, and a crash before it, followed by the peer's
-//!     head passing that cursor again, would resume from it and miss the rows the new log stamped
-//!     below it. Every later `PersistCursor` carries the part's current generation and
-//!     incarnation.
+//!     summary's generation, and a `Restart` command (carrying the old cursor with its
+//!     generation, and the summary's generation and `latest`) comes before
+//!     `StartCursor`/`StartWalk` for the embedder to log. The restart **persists
+//!     `(generation, 0)` at once**, before `StartCursor`/`StartWalk`, also for a part that then
+//!     walks (law 7's exception: 0 skips nothing). It is needed because a restore that was not
+//!     re-minted keeps the generation: the stale high cursor would otherwise stay stored until
+//!     the first raise, and a crash before it, followed by the peer's head passing that cursor
+//!     again, would resume from it and miss the rows the new log stamped below it. Every later
+//!     `PersistCursor` carries the part's current generation.
 //!     Rows the part holds that the peer's new log has no row for (ghosts) are kept, here: a peer
 //!     that lost data must not delete our copies, or data loss would propagate across the
 //!     network, and which parts an object is a member of is the backend's own source's to say, not
 //!     the peer's (`SyncBackend`: a peer never modifies the backend's membership), so a removal
 //!     the restart cannot see is for that source to make. A backend may reconcile them if it
 //!     wants; the `Restart` is what tells it that the part's old life is over.
-//!     Checked once per decision, never mid-connection: a generation change while connected
-//!     means the peer restarted, which loses the replay session (its next update or round
-//!     fails) and forces a reconnect, whose parts all decide again from fresh summaries. So
-//!     the decision's summary is the only place a changed generation can first show. A part
-//!     dropped and made again while connected shows at the decision too, by law 11.
-//! 11. **A reincarnated route decides again.** When the peer answers that the route of a part
-//!     that had started is under another incarnation than the one the route was added under
-//!     (`reincarnated`, `PeerSync` law 15), the part is retired (`Retire`, as for a removal: the
-//!     parent tears down its walk, cursor slots and object wants) and queued to decide again,
-//!     advertising the cursor it has persisted, not a walk's unpersisted handover cursor, with
-//!     the generation and incarnation it persisted. The next decision's summary names the part's
-//!     new incarnation, which law 10 turns into a restart from 0: this is the way a part dropped
+//!     Checked once per decision, never mid-connection by the cursor alone: a store lost or
+//!     restored while connected loses the replay session (its next update or round fails) and
+//!     forces a reconnect, whose parts all decide again from fresh summaries, and a part dropped
+//!     and made again while connected is answered `GenerationChanged` by its round (law 11). So
+//!     the decision's summary is where a changed generation shows.
+//! 11. **A route whose generation changed decides again.** When the peer answers that the route
+//!     of a part that had started is under another generation than the one the route was added
+//!     under (`generation_changed`, `PeerSync` law 15), the part is retired (`Retire`, as for a
+//!     removal: the parent tears down its walk, cursor slots and object wants) and queued to
+//!     decide again, advertising the cursor it has persisted, not a walk's unpersisted handover
+//!     cursor, with the generation it persisted. The next decision's summary names the part's
+//!     new generation, which law 10 turns into a restart from 0: this is the way a part dropped
 //!     and made again while a session lives, with no refusal between, reaches law 10. (A refused
 //!     route does not come here: it keeps its cursor on the ladder and is answered
-//!     `Reincarnated` once the part returns as another life.) A part that had not started has no
-//!     route, and `reincarnated` changes nothing.
+//!     `GenerationChanged` once the part returns as another life.) A part that had not started
+//!     has no route, and `generation_changed` changes nothing.
 //!
 //! # Costs
 //!
@@ -143,7 +143,6 @@ use std::collections::BTreeSet;
 
 use crate::kit::Instant;
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::rev::Rev;
 use crate::sync::PeerCursor;
 use crate::sync::strategy::PeerPartStrat;
@@ -169,15 +168,13 @@ pub(crate) enum LifecycleCommand {
         call: CallId,
         parts: Map<PartKey, Rev>,
     },
-    /// Law 10: the part's decision found the peer on another generation, the part on another
-    /// incarnation, or the log behind the cursor we hold, and the part starts over from cursor
-    /// 0. `held` is what we had; the peer is now on `peer_generation` with the part on
-    /// `peer_incarnation`, and its log ends at `peer_latest`.
+    /// Law 10: the part's decision found the part on another generation, or its log behind the
+    /// cursor we hold, and the part starts over from cursor 0. `held` is what we had; the part is
+    /// now on `peer_generation`, and its log ends at `peer_latest`.
     Restart {
         part: PartKey,
         held: PeerCursor,
         peer_generation: Generation,
-        peer_incarnation: Incarnation,
         peer_latest: Rev,
     },
     StartCursor {
@@ -238,15 +235,15 @@ enum State {
 #[derive(Debug)]
 struct Part {
     state: State,
-    /// The peer generation and part incarnation `cursor` was stored under; `None` for a part
-    /// never seen, whose cursor is 0. Set from the summary when the part starts (law 10).
-    life: Option<(Generation, Incarnation)>,
+    /// The part generation `cursor` was stored under; `None` for a part never seen, whose cursor
+    /// is 0. Set from the summary when the part starts (law 10).
+    life: Option<Generation>,
     /// Queued and unanswered: the cursor we advertise. `Walking`: the held handover cursor.
     /// `Cursor`: the persisted cursor.
     cursor: Rev,
     /// The cursor stored for the part: handed to us at `add`, then every `PersistCursor` we
-    /// emitted. What a refusal (law 11) goes back to holding, with its generation and
-    /// incarnation, since a walking part's handover cursor and a part's decided life were never
+    /// emitted. What a refusal (law 11) goes back to holding, with its
+    /// generation, since a walking part's handover cursor and a part's decided life were never
     /// stored.
     persisted: Option<PeerCursor>,
     /// Position in the queue order; meaningful in `Queued`, `InCall` and `Unanswered`.
@@ -280,13 +277,10 @@ pub(crate) struct PartLifecycle {
 }
 
 impl Part {
-    /// The held cursor with its generation and incarnation: only for a part that has been
-    /// decided.
+    /// The held cursor with its generation: only for a part that has been decided.
     fn held(&self) -> PeerCursor {
-        let (generation, incarnation) = self.life.expect("a decided part has a generation");
         PeerCursor {
-            generation,
-            incarnation,
+            generation: self.life.expect("a decided part has a generation"),
             rev: self.cursor,
         }
     }
@@ -322,7 +316,7 @@ impl PartLifecycle {
             part,
             Part {
                 state: State::Queued,
-                life: cursor.map(|cursor| (cursor.generation, cursor.incarnation)),
+                life: cursor.map(|cursor| cursor.generation),
                 cursor: cursor.map_or(0, |cursor| cursor.rev),
                 persisted: cursor,
                 seq: self.seq,
@@ -429,7 +423,7 @@ impl PartLifecycle {
                     cursor: p.held(),
                 });
             }
-            // A report from a previous incarnation of the part, or one that raises nothing.
+            // A report from a previous generation of the part, or one that raises nothing.
             _ => {}
         }
     }
@@ -454,19 +448,16 @@ impl PartLifecycle {
         });
     }
 
-    /// The incarnation of the peer's part that the held cursor is a position in: known once the
+    /// The generation of the peer's part that the held cursor is a position in: known once the
     /// part has been decided.
-    pub(crate) fn incarnation(&self, part: &PartKey) -> Option<Incarnation> {
-        self.parts
-            .get(part)?
-            .life
-            .map(|(_, incarnation)| incarnation)
+    pub(crate) fn generation(&self, part: &PartKey) -> Option<Generation> {
+        self.parts.get(part)?.life
     }
 
-    /// Law 11: the peer answered that the route of `part` is under another incarnation than the
+    /// Law 11: the peer answered that the route of `part` is under another generation than the
     /// part holds. A part that had started (`Walking` or `Cursor`) is retired and decides again,
     /// advertising the cursor it has persisted; any other part has no route and nothing changes.
-    pub(crate) fn reincarnated(&mut self, part: &PartKey, out: &mut Vec<LifecycleCommand>) {
+    pub(crate) fn generation_changed(&mut self, part: &PartKey, out: &mut Vec<LifecycleCommand>) {
         let Some(p) = self.parts.get_mut(part) else {
             return;
         };
@@ -476,9 +467,7 @@ impl PartLifecycle {
         self.seq += 1;
         p.state = State::Queued;
         p.cursor = p.persisted.map_or(0, |cursor| cursor.rev);
-        p.life = p
-            .persisted
-            .map(|cursor| (cursor.generation, cursor.incarnation));
+        p.life = p.persisted.map(|cursor| cursor.generation);
         p.seq = self.seq;
         self.queued.insert((self.seq, part.clone()));
         out.push(LifecycleCommand::Retire { part: part.clone() });
@@ -570,37 +559,26 @@ impl PartLifecycle {
 
     fn start(&mut self, part: PartKey, strat: PeerPartStrat, out: &mut Vec<LifecycleCommand>) {
         let p = self.parts.get_mut(&part).expect("live part");
-        let (peer_generation, peer_incarnation, latest) = match strat {
-            PeerPartStrat::Cursor {
-                generation,
-                incarnation,
-                latest,
-            }
+        let (peer_generation, latest) = match strat {
+            PeerPartStrat::Cursor { generation, latest }
             | PeerPartStrat::BucketWalk {
-                generation,
-                incarnation,
-                latest,
-                ..
-            } => (generation, incarnation, latest),
+                generation, latest, ..
+            } => (generation, latest),
             PeerPartStrat::Unknown => unreachable!("an unknown strat decides nothing"),
         };
         // Law 10. A part never seen holds cursor 0 and has nothing to lose.
-        if let Some((generation, incarnation)) = p.life
-            && (generation != peer_generation
-                || incarnation != peer_incarnation
-                || latest < p.cursor)
+        if let Some(generation) = p.life
+            && (generation != peer_generation || latest < p.cursor)
         {
             out.push(LifecycleCommand::Restart {
                 part: part.clone(),
                 held: p.held(),
                 peer_generation,
-                peer_incarnation,
                 peer_latest: latest,
             });
             p.cursor = 0;
             let zero = PeerCursor {
                 generation: peer_generation,
-                incarnation: peer_incarnation,
                 rev: 0,
             };
             p.persisted = Some(zero);
@@ -609,7 +587,7 @@ impl PartLifecycle {
                 cursor: zero,
             });
         }
-        p.life = Some((peer_generation, peer_incarnation));
+        p.life = Some(peer_generation);
         match strat {
             PeerPartStrat::Cursor { .. } => {
                 p.state = State::Cursor;

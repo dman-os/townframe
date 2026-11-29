@@ -74,7 +74,7 @@ async fn commit(store: &Store, writes: &[PartWrite]) -> Res<()> {
 
 /// Every page of a full replay, by unauthorized and authorized reads, is the oracle's.
 async fn assert_pages(store: &Store, oracle: &mut PartOracle, latest: Rev) -> Res<()> {
-    oracle.learn_incarnations(store).await?;
+    oracle.learn_generations(store).await?;
     let limits = Limits {
         max_entries: NonZeroUsize::new(3).expect("nonzero"),
         max_bytes: None,

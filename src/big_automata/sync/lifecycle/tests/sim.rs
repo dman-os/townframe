@@ -11,9 +11,9 @@ const PARTS: u8 = 4;
 
 #[derive(Debug, Clone)]
 pub(in crate::sync::lifecycle::tests) enum Spec {
-    /// The peer's generation (0 or 1), the part's incarnation (0 or 1) and its latest.
-    Cursor(u8, u8, Rev),
-    Walk(u8, u8, Rev),
+    /// The part's generation (0 or 1) and its latest.
+    Cursor(u8, Rev),
+    Walk(u8, Rev),
     Unknown,
 }
 
@@ -52,8 +52,8 @@ pub(in crate::sync::lifecycle::tests) enum Op {
     Upgrade {
         pick: usize,
     },
-    /// The peer answered that the part is another incarnation than the route's (law 11).
-    Reincarnated {
+    /// The peer answered that the part is another generation than the route's (law 11).
+    GenerationChanged {
         part: u8,
     },
     Flush {
@@ -63,8 +63,8 @@ pub(in crate::sync::lifecycle::tests) enum Op {
 
 pub(in crate::sync::lifecycle::tests) fn op() -> impl Strategy<Value = Op> {
     let spec = prop_oneof![
-        2 => (0u8..2, 0u8..2, 0u64..8).prop_map(|(generation, life, latest)| Spec::Cursor(generation, life, latest)),
-        2 => (0u8..2, 0u8..2, 0u64..8).prop_map(|(generation, life, latest)| Spec::Walk(generation, life, latest)),
+        2 => (0u8..2, 0u64..8).prop_map(|(life, latest)| Spec::Cursor(life, latest)),
+        2 => (0u8..2, 0u64..8).prop_map(|(life, latest)| Spec::Walk(life, latest)),
         1 => Just(Spec::Unknown),
     ];
     let reply = prop_oneof![
@@ -83,7 +83,7 @@ pub(in crate::sync::lifecycle::tests) fn op() -> impl Strategy<Value = Op> {
         8 => (call, reply).prop_map(|(call, reply)| Op::Answer { call, reply }),
         4 => (0..PARTS, 0u64..9).prop_map(|(part, cursor)| Op::Applied { part, cursor }),
         3 => any::<usize>().prop_map(|pick| Op::Upgrade { pick }),
-        2 => (0..PARTS).prop_map(|part| Op::Reincarnated { part }),
+        2 => (0..PARTS).prop_map(|part| Op::GenerationChanged { part }),
         6 => (0u8..4).prop_map(|secs| Op::Flush { secs }),
     ]
 }
@@ -121,7 +121,6 @@ impl Sim {
                     part(p as u8),
                     PeerCursor {
                         generation: generation(0),
-                        incarnation: incarnation(0),
                         rev,
                     },
                 )
@@ -183,12 +182,10 @@ impl Sim {
                             .enumerate()
                             .filter_map(|(p, spec)| {
                                 let strat = match spec.as_ref()? {
-                                    Spec::Cursor(n, life, latest) => {
-                                        cursor_in_life((*n).into(), (*life).into(), *latest)
+                                    Spec::Cursor(life, latest) => {
+                                        cursor_in((*life).into(), *latest)
                                     }
-                                    Spec::Walk(n, life, latest) => {
-                                        walk_in_life((*n).into(), (*life).into(), *latest)
-                                    }
+                                    Spec::Walk(life, latest) => walk_in((*life).into(), *latest),
                                     Spec::Unknown => PeerPartStrat::Unknown,
                                 };
                                 Some((part(p as u8), strat))
@@ -221,8 +218,8 @@ impl Sim {
                     expected = self.oracle.upgrade(&part(p));
                 }
             }
-            Op::Reincarnated { part: p } => {
-                self.lc.reincarnated(&part(*p), &mut out);
+            Op::GenerationChanged { part: p } => {
+                self.lc.generation_changed(&part(*p), &mut out);
                 expected = self.oracle.refused(&part(*p));
             }
             Op::Flush { secs } => {
@@ -321,7 +318,7 @@ impl Sim {
                         matches!(phase_of(p), Some(Phase::Walking | Phase::Cursor)),
                         "{op:?}: retired a part that never started"
                     );
-                    if matches!(op, Op::Reincarnated { .. }) {
+                    if matches!(op, Op::GenerationChanged { .. }) {
                         // a refusal retires the part's route and decides again (law 11)
                         assert_eq!(self.lc.phase(p), Some(Phase::Deciding));
                     } else {

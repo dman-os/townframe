@@ -5,7 +5,6 @@
 use super::*;
 
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::replay::wire::Verdict;
 use crate::sync::PeerCursor;
 use crate::sync::bucket::PartObjDelta;

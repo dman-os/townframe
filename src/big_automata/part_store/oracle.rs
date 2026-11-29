@@ -12,7 +12,6 @@ use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::Generation;
-use crate::part_store::Incarnation;
 use crate::part_store::LeafEntry;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -54,17 +53,13 @@ strike! {
 
 #[derive(Debug, Clone, Default)]
 pub struct PartOracle {
-    /// What the store under test minted: the oracle cannot predict a random id, only follow it
-    /// ([`Self::set_generation`]) and answer that every summary carries it.
-    generation: Generation,
     rev: Rev,
     parts: BTreeSet<PartKey>,
-    /// The incarnation of each part the oracle has seen the store answer for, learned by
-    /// [`Self::observe_incarnation`]: like the generation, the oracle cannot predict a random id,
-    /// only follow it.
-    incarnations: BTreeMap<PartKey, Incarnation>,
-    /// Every incarnation a drop ended: a part recreated never takes one of them back.
-    ended: BTreeSet<Incarnation>,
+    /// The generation of each part the oracle has seen the store answer for, learned by
+    /// [`Self::observe_generation`]: the oracle cannot predict a random id, only follow it.
+    generations: BTreeMap<PartKey, Generation>,
+    /// Every generation a drop or a re-mint ended: a part recreated never takes one back.
+    ended: BTreeSet<Generation>,
     payloads: BTreeMap<ObjKey, ObjPayload>,
     /// Memberships asked for and not removed, live or pending.
     intended: BTreeSet<(ObjKey, PartKey)>,
@@ -74,20 +69,11 @@ pub struct PartOracle {
 }
 
 impl PartOracle {
-    /// An empty oracle for a store that minted `generation` at its creation.
-    pub fn with_generation(generation: Generation) -> Self {
-        Self {
-            generation,
-            ..default()
-        }
-    }
-
-    pub fn generation(&self) -> Generation {
-        self.generation
-    }
-
-    pub fn set_generation(&mut self, generation: Generation) {
-        self.generation = generation;
+    /// The store re-minted the generation of every part ([`PartStoreWrite::remint_generations`]).
+    pub fn remint(&mut self) {
+        // every part has a new generation now, which the store reveals in its summaries
+        self.ended
+            .extend(std::mem::take(&mut self.generations).into_values());
     }
 
     pub fn latest_rev(&self) -> Rev {
@@ -105,38 +91,38 @@ impl PartOracle {
         self.permits(principal, part)
     }
 
-    /// The store answered that `part` is on `incarnation`: it must be the one it was on, or a
-    /// new one that no earlier life of any part had (incarnation laws 1 to 3).
-    pub fn observe_incarnation(&mut self, part: &PartKey, incarnation: Incarnation) {
+    /// The store answered that `part` is on `generation`: it must be the one it was on, or a
+    /// new one that no earlier life of any part had (generation laws 1 to 3).
+    pub fn observe_generation(&mut self, part: &PartKey, generation: Generation) {
         assert_ne!(
-            incarnation,
-            Incarnation::default(),
-            "{part} has no incarnation"
+            generation,
+            Generation::default(),
+            "{part} has no generation"
         );
-        match self.incarnations.get(part) {
+        match self.generations.get(part) {
             Some(known) => assert_eq!(
-                *known, incarnation,
-                "{part} changed its incarnation within one life"
+                *known, generation,
+                "{part} changed its generation within one life"
             ),
             None => {
                 assert!(
-                    !self.ended.contains(&incarnation),
-                    "{part} took an incarnation a drop ended"
+                    !self.ended.contains(&generation),
+                    "{part} took a generation a drop ended"
                 );
                 assert!(
-                    !self.incarnations.values().any(|held| *held == incarnation),
-                    "{part} shares its incarnation with another part"
+                    !self.generations.values().any(|held| *held == generation),
+                    "{part} shares its generation with another part"
                 );
-                self.incarnations.insert(part.clone(), incarnation);
+                self.generations.insert(part.clone(), generation);
             }
         }
     }
 
-    /// Teach the oracle the incarnation of every part it holds that some principal may read (the
-    /// store reveals it only in a summary), which checks incarnation laws 1 to 3 as it goes: one
-    /// life keeps its incarnation, and a new life never repeats an ended one. A mirror calls it
+    /// Teach the oracle the generation of every part it holds that some principal may read (the
+    /// store reveals it only in a summary), which checks generation laws 1 to 3 as it goes: one
+    /// life keeps its generation, and a new life never repeats an ended one. A mirror calls it
     /// after each commit it mirrors, before it compares summaries.
-    pub async fn learn_incarnations<S: crate::part_store::PartStoreServe>(
+    pub async fn learn_generations<S: crate::part_store::PartStoreServe>(
         &mut self,
         store: &S,
     ) -> Res<()> {
@@ -151,14 +137,14 @@ impl PartOracle {
                 .try_into()
                 .expect("one summary per part asked");
             let summary = summary.expect("the oracle grants the part, so the store answers for it");
-            self.observe_incarnation(&part, summary.incarnation);
+            self.observe_generation(&part, summary.generation);
         }
         Ok(())
     }
 
-    /// The part's incarnation, if the store has been seen answering for it in this life.
-    pub fn incarnation(&self, part: &PartKey) -> Option<Incarnation> {
-        self.incarnations.get(part).copied()
+    /// The part's generation, if the store has been seen answering for it in this life.
+    pub fn generation(&self, part: &PartKey) -> Option<Generation> {
+        self.generations.get(part).copied()
     }
 
     /// The live rows the asked-for state implies, with the membership values the log holds
@@ -279,7 +265,7 @@ impl PartOracle {
                     self.log
                         .retain(|LogKey::Member { part: row_part, .. }, _| *row_part != part);
                     self.parts.remove(&part);
-                    if let Some(ended) = self.incarnations.remove(&part) {
+                    if let Some(ended) = self.generations.remove(&part) {
                         self.ended.insert(ended);
                     }
                 }
@@ -566,8 +552,7 @@ impl PartOracle {
         since: Rev,
     ) -> Option<PartSummary> {
         self.may_read(principal, part).then(|| PartSummary {
-            generation: self.generation,
-            incarnation: self.incarnation(part).unwrap_or_default(),
+            generation: self.generation(part).unwrap_or_default(),
             latest_cursor: self
                 .member_rows(part)
                 .map(|(_, rev, _)| rev)
@@ -658,12 +643,12 @@ impl PartOracle {
                 .keys()
                 .map(|part| self.read_verdict(principal, part))
                 .collect(),
-            incarnations: routes
+            generations: routes
                 .parts
                 .keys()
                 .map(|part| match self.read_verdict(principal, part) {
-                    ReadVerdict::Permitted => self.incarnation(part).unwrap_or_default(),
-                    _ => Incarnation::default(),
+                    ReadVerdict::Permitted => self.generation(part).unwrap_or_default(),
+                    _ => Generation::default(),
                 })
                 .collect(),
             objects: routes
