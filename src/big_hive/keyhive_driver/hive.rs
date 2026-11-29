@@ -1536,6 +1536,10 @@ where
             affected.insert(id);
             naming = Some((doc, id));
         }
+        // a founded group has no name to give, but its founder's standing is an access feed entry
+        if let Some(Founded::Group { id }) = founded {
+            affected.insert(DocumentId::from(Identifier::from(id)));
+        }
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
@@ -1616,11 +1620,7 @@ where
             pending: pending_now,
             written,
         });
-        let moved = ops::moved_docs(
-            &named,
-            [&epochs_before, &epochs_after],
-            [&standing_before, &standing_after],
-        );
+        let moved = ops::moved_docs(&named, [&epochs_before, &epochs_after], standings);
         Ok(Ran {
             report: Report {
                 hydrated,

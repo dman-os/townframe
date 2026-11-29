@@ -26,6 +26,7 @@ mod conformance;
 mod demand;
 mod differential;
 mod plans;
+mod reach;
 mod recording;
 mod scaling;
 mod transactions;
