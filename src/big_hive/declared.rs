@@ -37,11 +37,15 @@ pub type HivePartStore<D> = SqlitePartStore<D, GroupPartPolicy>;
 /// How far the upkeep of a declared part has got. Only [`Ready`](Self::Ready) is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionState {
-    /// Just declared: membership is derived from the declaration's cursor.
+    /// Just declared: the worker derives membership from position 0 on both its sources
+    /// ([`crate::group_parts`]).
     Backfilling,
-    /// Hit by a large change: membership is derived again from the cursor.
+    /// Hit by a large change: the worker is deriving the affected membership again, and the part
+    /// is not served meanwhile, so no stale membership of a large revocation is.
     Rescanning,
     Ready,
+    /// Undeclared: the worker removes the part's membership, then the declaration.
+    Retiring,
 }
 
 impl PartitionState {
@@ -50,6 +54,7 @@ impl PartitionState {
             Self::Backfilling => 0,
             Self::Rescanning => 1,
             Self::Ready => 2,
+            Self::Retiring => 3,
         }
     }
 
@@ -58,6 +63,7 @@ impl PartitionState {
             0 => Self::Backfilling,
             1 => Self::Rescanning,
             2 => Self::Ready,
+            3 => Self::Retiring,
             other => unreachable!("stored partition state {other}"),
         }
     }
@@ -96,20 +102,39 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
     }
 }
 
-/// Write `state` as each principal's declaration (none deletes it) in one part-store
+/// Write `state` as each principal's declaration (none retires it) in one part-store
 /// transaction, and tell the polls over their parts once it commits: they re-judge, since a part
 /// that turned served (or stopped being) moves the verdicts of every peer's route to it. A failure
 /// of the database is a panic.
+///
+/// A declaration starts at position 0 on both sources the worker walks, with the heads they have
+/// in this transaction, so a `Backfilling` part is `Ready` once its positions reach them. The
+/// facade declares `Backfilling`; a test that needs a part that is served at once declares
+/// `Ready`. Undeclaring retires the part: it is unserved at once, and the worker removes its
+/// membership and then the declaration.
 pub(crate) async fn write<D: SqliteDb>(
     parts: &HivePartStore<D>,
     principals: &[Identifier],
     state: Option<PartitionState>,
 ) {
     let mut tx = parts.begin().await.expect("the part store begins");
+    let keyline_head = keyline_sqlite::SqliteKeyline::<(), D>::head_in(tx.executor())
+        .await
+        .expect("the keyline head reads");
+    let trees_head = crate::group_parts::arrivals_head(tx.executor()).await;
     for principal in principals {
         let bytes = principal.to_bytes().to_vec();
         match state {
-            Some(state) => queries::declare_principal(tx.executor(), bytes, state.to_sql()).await,
+            Some(state) => {
+                queries::declare_principal(
+                    tx.executor(),
+                    bytes,
+                    state.to_sql(),
+                    i64::try_from(keyline_head).expect("a head fits"),
+                    i64::try_from(trees_head).expect("a head fits"),
+                )
+                .await
+            }
             None => queries::undeclare_principal(tx.executor(), bytes).await,
         }
         .expect("the declaration is written");

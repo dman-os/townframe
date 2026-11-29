@@ -171,7 +171,7 @@ use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod content;
-mod directory;
+pub(crate) mod directory;
 mod interest;
 mod net;
 mod sync;
@@ -293,6 +293,8 @@ pub struct Config {
     /// Which group parts' documents the hive materializes and publishes heads for, to begin with;
     /// [`BigHive::set_heads_scope`] changes it while the hive runs. See [`crate::scope`].
     pub heads_scope: GroupScope,
+    /// How the worker that derives declared parts' membership chunks its work.
+    pub group_parts: crate::group_parts::Config,
 }
 
 /// The embedder's choice of base actor for a view of a document, by the individual acting and the
@@ -647,6 +649,9 @@ impl Spawn<Sendable> for Spawner {
 
 /// Every loop the hive runs, to be stopped in the reverse of the order they were started.
 struct Loops {
+    /// The group-part worker, started last and so stopped first.
+    stop_group_parts: oneshot::Sender<()>,
+    group_parts: JoinHandle<()>,
     stop_pump: oneshot::Sender<()>,
     pump: JoinHandle<Pumped>,
     plans: JoinHandle<()>,
@@ -694,6 +699,7 @@ pub struct BigHive<D: SqliteDb> {
     /// these are the stores a node is built over.
     db: D,
     parts: HivePartStore<D>,
+    group_parts: crate::group_parts::GroupParts<D>,
     clock: Clock,
     wall: crate::ephemeral::WallClock,
     rng: Rng,
@@ -787,40 +793,7 @@ impl<D: SqliteDb> BigHive<D> {
         // history its bundle does not hold. The machine's configurable depth exists only for its
         // store-less simulation, so a hive overrides it here rather than trusting the config.
         config.hub.document.machine.depth = |id| CountLeadingZeroBytes.to_depth(id);
-        // A fragment covers only if its author writes the tree's document in the Keyline (the
-        // store's law 1); a tree is told to its keyhive document by the registry.
-        let writers = directory.clone();
-        let trees = crate::sedimentree::SedimentreeStore::new(
-            db.clone(),
-            CountLeadingZeroBytes,
-            move |tree| writers.document_of(tree).map(Into::into),
-        )
-        // every change of a tree publishes its sedimentree heads, which is what peers replay
-        .publishing(parts.clone());
-        let executor = Executor::new(
-            trees.clone(),
-            SqliteKeyline::<(), D>::new(db.clone()),
-            {
-                let (db, opened) = (db.clone(), Arc::clone(&opened));
-                Arc::new(move |who| opened.store(&db, who))
-            },
-            parts.clone(),
-        )
-        .scoped(heads.watch());
-        let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
-            db.clone(),
-            executor,
-            trees.clone(),
-            parts.clone(),
-            Translator::<Sendable, _, _>::new(
-                {
-                    let opened = Arc::clone(&opened);
-                    Arc::new(move |who| opened.signer(who))
-                },
-                directory.clone(),
-            ),
-            trap,
-        ));
+        let (trees, backend) = Self::backend(&db, &parts, &directory, &opened, &heads, trap);
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
@@ -888,6 +861,15 @@ impl<D: SqliteDb> BigHive<D> {
             stopped,
         ));
 
+        // the worker that derives declared parts' membership: started last, so stopped first
+        let (group_parts, stop_group_parts, group_parts_loop) = crate::group_parts::start(
+            config.group_parts,
+            Arc::clone(&clock),
+            db.clone(),
+            parts.clone(),
+            heads.watch(),
+        );
+
         Arc::new(Self {
             hub,
             keyhive,
@@ -895,6 +877,7 @@ impl<D: SqliteDb> BigHive<D> {
             registered: Mutex::new(registered),
             keyring: keys,
             parts,
+            group_parts,
             clock: Arc::clone(&clock),
             wall,
             rng,
@@ -907,6 +890,8 @@ impl<D: SqliteDb> BigHive<D> {
             db,
             registry,
             loops: Loops {
+                stop_group_parts,
+                group_parts: n0_future::task::spawn(group_parts_loop),
                 stop_pump,
                 pump,
                 plans: n0_future::task::spawn(plans_loop),
@@ -919,6 +904,56 @@ impl<D: SqliteDb> BigHive<D> {
             #[cfg(test)]
             ungated,
         })
+    }
+
+    /// The tree store and the backend over it: the executor and the translator the backend
+    /// serves the Hub through, all on the one database and part store.
+    fn backend(
+        db: &D,
+        parts: &HivePartStore<D>,
+        directory: &DocDirectory<D>,
+        opened: &Arc<Opened>,
+        heads: &ScopeCell,
+        trap: Trap,
+    ) -> (
+        crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
+        Arc<Backend<D>>,
+    ) {
+        // A fragment covers only if its author writes the tree's document in the Keyline (the
+        // store's law 1); a tree is told to its keyhive document by the registry.
+        let writers = directory.clone();
+        let trees = crate::sedimentree::SedimentreeStore::new(
+            db.clone(),
+            CountLeadingZeroBytes,
+            move |tree| writers.document_of(tree).map(Into::into),
+        )
+        // every change of a tree publishes its sedimentree heads, which is what peers replay
+        .publishing(parts.clone());
+        let executor = Executor::new(
+            trees.clone(),
+            SqliteKeyline::<(), D>::new(db.clone()),
+            {
+                let (db, opened) = (db.clone(), Arc::clone(opened));
+                Arc::new(move |who| opened.store(&db, who))
+            },
+            parts.clone(),
+        )
+        .scoped(heads.watch());
+        let backend = Arc::new(SqliteBackend::new(
+            db.clone(),
+            executor,
+            trees.clone(),
+            parts.clone(),
+            Translator::<Sendable, _, _>::new(
+                {
+                    let opened = Arc::clone(opened);
+                    Arc::new(move |who| opened.signer(who))
+                },
+                directory.clone(),
+            ),
+            trap,
+        ));
+        (trees, backend)
     }
 
     /// The Hub's config, with the actor base the embedder chose for a view (if it did) as the
@@ -1013,18 +1048,32 @@ impl<D: SqliteDb> BigHive<D> {
     /// ([`GroupPartPolicy`]), and to no one else. Idempotent, one transaction. A failure of the
     /// database is a panic.
     ///
-    /// A part is served only once it is `Ready`. Nothing derives membership yet, so a declaration
-    /// is `Ready` at once; the worker that backfills a part will declare it `Backfilling` and
-    /// tell the parked polls when it turns `Ready` the way this does.
+    /// A part is served only once it is `Ready`. A declaration is `Backfilling`: the group-part
+    /// worker ([`crate::group_parts`]) derives its membership from the Keyline and the trees this
+    /// node holds in short transactions, and the chunk that reaches the heads the declaration
+    /// saw sets `Ready` and tells the parked polls. [`group_parts_ready`](Self::group_parts_ready)
+    /// waits for that.
     pub async fn declare(&self, principals: &[Identifier]) {
-        crate::declared::write(&self.parts, principals, Some(PartitionState::Ready)).await;
+        crate::declared::write(&self.parts, principals, Some(PartitionState::Backfilling)).await;
+        self.group_parts.wake();
+    }
+
+    /// Wait until every declared part is `Ready` and the group-part worker has worked through
+    /// everything committed before this call: the membership of the declared parts is then the
+    /// function of the Keyline and the trees this node holds ([`crate::group_parts`]). A caller
+    /// that reads or serves a part right after a change waits for this first. It is also what a
+    /// caller waits on after a revocation or a [`declare`](Self::declare): the worker then
+    /// has the revoked members removed, or the declared part backfilled, when this returns.
+    pub async fn group_parts_ready(&self) {
+        self.group_parts.ready().await;
     }
 
     /// Undeclare these principals: their parts are no longer served (a peer's route to one is
-    /// refused, and keeps its cursor). What becomes of the part's membership rows is the
-    /// worker's concern. Idempotent, one transaction.
+    /// refused, and keeps its cursor), and the worker removes their membership in chunks and then
+    /// the declaration. Idempotent, one transaction.
     pub async fn undeclare(&self, principals: &[Identifier]) {
         crate::declared::write(&self.parts, principals, None).await;
+        self.group_parts.wake();
     }
 
     /// The one part of the access feed, in [`access_part_store`](Self::access_part_store).
@@ -1071,7 +1120,16 @@ impl<D: SqliteDb> BigHive<D> {
                 Arc::strong_count(&hive) - 1
             )
         });
-        // the pump holds a Hub handle and reads the keyhive driver's notices: it stops first
+        // the group-part worker was started last: it stops first
+        loops
+            .stop_group_parts
+            .send(())
+            .expect("the group-part worker outlives the hive");
+        loops
+            .group_parts
+            .await
+            .expect("the group-part worker ended cleanly");
+        // the pump holds a Hub handle and reads the keyhive driver's notices: it stops next
         loops
             .stop_pump
             .send(())

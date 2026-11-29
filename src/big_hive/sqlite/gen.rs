@@ -92,14 +92,77 @@ pub async fn commit_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_i
 }
 
 pub const DECLARE_PRINCIPAL_SQL: &str = include_str!("queries/declare_principal.sql");
-pub async fn declare_principal(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>, state: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DECLARE_PRINCIPAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(state)]).await
+pub async fn declare_principal(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>, state: i64, keyline_head: i64, trees_head: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARE_PRINCIPAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(keyline_head), crate::sqlite_rs_alias::IntoValue::into_value(trees_head)]).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredAllRow {
+    pub principal: Vec<u8>,
+    pub state: i64,
+    pub keyline_through: i64,
+    pub trees_through: i64,
+    pub keyline_head: i64,
+    pub trees_head: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for DeclaredAllRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(6)?;
+        Ok(DeclaredAllRow { principal: row.get::<Vec<u8>>("principal")?, state: row.get::<i64>("state")?, keyline_through: row.get::<i64>("keyline_through")?, trees_through: row.get::<i64>("trees_through")?, keyline_head: row.get::<i64>("keyline_head")?, trees_head: row.get::<i64>("trees_head")? })
+    }
+}
+
+pub const DECLARED_ALL_SQL: &str = include_str!("queries/declared_all.sql");
+pub async fn declared_all(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<DeclaredAllRow>> {
+    let set = db.query(DECLARED_ALL_SQL, &[]).await?;
+    set.all()
+}
+
+pub const DECLARED_KEYLINE_THROUGH_SQL: &str = include_str!("queries/declared_keyline_through.sql");
+pub async fn declared_keyline_through(db: &impl crate::sqlite_rs_alias::Executor, through: i64, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARED_KEYLINE_THROUGH_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(through), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredOneRow {
+    pub state: i64,
+    pub keyline_through: i64,
+    pub trees_through: i64,
+    pub keyline_head: i64,
+    pub trees_head: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for DeclaredOneRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(5)?;
+        Ok(DeclaredOneRow { state: row.get::<i64>("state")?, keyline_through: row.get::<i64>("keyline_through")?, trees_through: row.get::<i64>("trees_through")?, keyline_head: row.get::<i64>("keyline_head")?, trees_head: row.get::<i64>("trees_head")? })
+    }
+}
+
+pub const DECLARED_ONE_SQL: &str = include_str!("queries/declared_one.sql");
+pub async fn declared_one(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>) -> SqlResult<Option<DeclaredOneRow>> {
+    let set = db.query(DECLARED_ONE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await?;
+    set.optional()
+}
+
+pub const DECLARED_RAISE_KEYLINE_HEAD_SQL: &str = include_str!("queries/declared_raise_keyline_head.sql");
+pub async fn declared_raise_keyline_head(db: &impl crate::sqlite_rs_alias::Executor, head: i64, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARED_RAISE_KEYLINE_HEAD_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(head), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
+}
+
+pub const DECLARED_SET_STATE_SQL: &str = include_str!("queries/declared_set_state.sql");
+pub async fn declared_set_state(db: &impl crate::sqlite_rs_alias::Executor, state: i64, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARED_SET_STATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
 }
 
 pub const DECLARED_STATE_SQL: &str = include_str!("queries/declared_state.sql");
 pub async fn declared_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>) -> SqlResult<Option<i64>> {
     let set = db.query(DECLARED_STATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await?;
     set.optional()
+}
+
+pub const DECLARED_TREES_THROUGH_SQL: &str = include_str!("queries/declared_trees_through.sql");
+pub async fn declared_trees_through(db: &impl crate::sqlite_rs_alias::Executor, through: i64, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DECLARED_TREES_THROUGH_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(through), crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
 }
 
 pub const DELETE_COMMIT_SQL: &str = include_str!("queries/delete_commit.sql");
@@ -110,6 +173,11 @@ pub async fn delete_commit(db: &impl crate::sqlite_rs_alias::Executor, tree_id: 
 pub const DELETE_COMMITS_SQL: &str = include_str!("queries/delete_commits.sql");
 pub async fn delete_commits(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(DELETE_COMMITS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await
+}
+
+pub const DELETE_DECLARED_SQL: &str = include_str!("queries/delete_declared.sql");
+pub async fn delete_declared(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_DECLARED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
 }
 
 pub const DELETE_FRAGMENT_SQL: &str = include_str!("queries/delete_fragment.sql");
