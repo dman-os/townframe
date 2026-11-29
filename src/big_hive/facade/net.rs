@@ -140,6 +140,8 @@ use subduction_keyhive::handler::OutcomeObserver;
 use tokio::sync::watch;
 
 use super::BigHive;
+use super::connection::Connection;
+use super::connection::Ended;
 use super::content::Backoff;
 use super::content::Content;
 use super::content::Drivers;
@@ -195,17 +197,6 @@ pub enum NetError {
     Refused(String),
 }
 
-/// One connection of a node to a peer: what [`ServingNode::connect`] and [`accept`](ServingNode::accept)
-/// make, and what [`ServingNode::close_connection`] closes. A peer may have several at once (a
-/// reconnect that lands before the old one is torn down): the newest is the one the node speaks
-/// over, and each ends on its own.
-#[derive(Debug, Clone)]
-pub struct Connection {
-    /// The peer, which is whoever signed the handshake.
-    pub peer: Identifier,
-    id: SessionId,
-}
-
 /// A transport's failure, which is all that is kept of it once the transport is erased.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -259,8 +250,8 @@ where
 pub(super) enum Command {
     /// One connection ended, by its id: its transport failed or was disconnected. Subduction
     /// says nothing of a connection that is not its peer's last, so the node tells it itself
-    /// ([`ConnEnd`]).
-    Lost(SessionId),
+    /// ([`ConnEnd`]). The text is the transport's own account of why.
+    Lost(SessionId, String),
     /// Subduction dropped its last connection with a peer (which it also does for a handler's
     /// failure, with the transport still up): every connection of the session is gone.
     PeerLost(Session),
@@ -289,43 +280,72 @@ pub(super) struct Establish {
 /// the connection becomes a session ([`identify`](Self::identify)): a transport that fails in
 /// between is reported then. The first failure or disconnect of the [`Link`] ends the connection,
 /// and the report is once, whatever fails after.
+///
+/// It also holds the end the hive applies to the connection ([`finish`](Self::finish), by the
+/// node's loop) which the connection's [`Connection::ended`] watches.
 pub(super) struct ConnEnd {
-    id: std::sync::OnceLock<SessionId>,
-    ended: std::sync::atomic::AtomicBool,
+    /// Which session this connection is, and why its link failed if it has. The link marks it on
+    /// whatever task its transport runs on and the node's loop names it: two sides, each use a
+    /// few non-await statements, so a `std` mutex.
+    link: Mutex<LinkEnd>,
     lost: async_channel::Sender<Command>,
+    over: watch::Sender<Option<Ended>>,
+}
+
+#[derive(Default)]
+struct LinkEnd {
+    id: Option<SessionId>,
+    /// Why the link failed or was disconnected, set by the first report.
+    failed: Option<String>,
 }
 
 impl ConnEnd {
     fn new(lost: async_channel::Sender<Command>) -> Arc<Self> {
         Arc::new(Self {
-            id: std::sync::OnceLock::new(),
-            ended: std::sync::atomic::AtomicBool::new(false),
+            link: Mutex::new(LinkEnd::default()),
             lost,
+            over: watch::channel(None).0,
         })
     }
 
-    fn tell(&self, id: SessionId) {
+    fn tell(&self, id: SessionId, why: String) {
         // the pump holds the receiver until the node's connections have ended
         self.lost
-            .try_send(Command::Lost(id))
+            .try_send(Command::Lost(id, why))
             .expect("the notice pump outlives the node");
     }
 
-    /// The link failed or was disconnected.
-    fn mark(&self) {
-        if !self.ended.swap(true, std::sync::atomic::Ordering::SeqCst)
-            && let Some(id) = self.id.get()
-        {
-            self.tell(*id);
+    /// The link failed or was disconnected, for `why`. Only the first report is told.
+    fn mark(&self, why: impl FnOnce() -> String) {
+        let mut link = self.link.lock().expect("never held across a panic");
+        if link.failed.is_some() {
+            return;
+        }
+        let why = why();
+        link.failed = Some(why.clone());
+        if let Some(id) = link.id {
+            self.tell(id, why);
         }
     }
 
     /// The connection is the session `id`. A link that ended before this is reported now.
     fn identify(&self, id: SessionId) {
-        self.id.set(id).expect("a connection is named once");
-        if self.ended.load(std::sync::atomic::Ordering::SeqCst) {
-            self.tell(id);
+        let mut link = self.link.lock().expect("never held across a panic");
+        assert!(link.id.replace(id).is_none(), "a connection is named once");
+        if let Some(why) = &link.failed {
+            self.tell(id, why.clone());
         }
+    }
+
+    /// The session is over, for `why`: whoever holds the [`Connection`] is told.
+    fn finish(&self, why: Ended) {
+        self.over.send_if_modified(|state| {
+            let first = state.is_none();
+            if first {
+                *state = Some(why);
+            }
+            first
+        });
     }
 }
 
@@ -367,8 +387,8 @@ impl Transport<Sendable> for Link {
         let send = self.wires.send(bytes.to_vec());
         async move {
             let sent = send.await;
-            if sent.is_err() {
-                self.end.mark();
+            if let Err(error) = &sent {
+                self.end.mark(|| error.to_string());
             }
             sent
         }
@@ -379,8 +399,8 @@ impl Transport<Sendable> for Link {
         let recv = self.wires.recv();
         async move {
             let received = recv.await;
-            if received.is_err() {
-                self.end.mark();
+            if let Err(error) = &received {
+                self.end.mark(|| error.to_string());
             }
             received
         }
@@ -391,7 +411,8 @@ impl Transport<Sendable> for Link {
         let disconnect = self.wires.disconnect();
         async move {
             let result = disconnect.await;
-            self.end.mark();
+            self.end
+                .mark(|| "the transport was disconnected".to_owned());
             result
         }
         .boxed()
@@ -1352,7 +1373,7 @@ struct Lifecycle<D: SqliteDb> {
     drivers: Drivers<D>,
     /// The node's connections by id, for [`ServingNode::close_connection`]: the handle subduction
     /// disconnects exactly this one by.
-    links: BTreeMap<SessionId, Authenticated<Conn, Sendable>>,
+    links: BTreeMap<SessionId, (Authenticated<Conn, Sendable>, Arc<ConnEnd>)>,
 }
 
 impl<D: SqliteDb> Lifecycle<D> {
@@ -1386,7 +1407,7 @@ impl<D: SqliteDb> Lifecycle<D> {
             peers.sessions.close(&peers.keyhive, id);
             return Err(NetError::Refused(format!("{error:?}")));
         }
-        self.links.insert(id, authenticated);
+        self.links.insert(id, (authenticated, Arc::clone(&end)));
         peers
             .handler
             .add_peer(session)
@@ -1408,6 +1429,7 @@ impl<D: SqliteDb> Lifecycle<D> {
             peer: Identifier::from_bytes(*peer.as_bytes())
                 .expect("a handshake verified the peer's key"),
             id,
+            over: end.over.subscribe(),
         })
     }
 
@@ -1415,19 +1437,27 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// the content driver that was on it (another connection of the peer, if one stands, takes
     /// over), and tell the Hub, which takes the peer down only if it was its last. An end of a
     /// connection that already ended is no second end.
-    async fn ended(&mut self, id: SessionId) {
+    ///
+    /// `why` is what the connection's holders are told, **after** the end is applied (the session,
+    /// the driver and the Hub have let go of it), so a holder that reacts to it finds the hive
+    /// already without the connection.
+    async fn ended(&mut self, id: SessionId, why: Ended) {
         let peers = &self.peers;
         let Some((key, _closed)) = peers.sessions.close(&peers.keyhive, id) else {
             return;
         };
         let peer = PeerId::new(key);
-        self.links.remove(&id);
+        let (_, end) = self
+            .links
+            .remove(&id)
+            .expect("an open session has its link");
         self.drivers.detach(peer, id).await;
         self.hub.peering(Peering::Disconnected {
             peer,
             principal: peers.us,
             connection: id,
         });
+        end.finish(why);
     }
 
     /// Subduction dropped its last connection of `session`: every connection of the peer is gone,
@@ -1435,7 +1465,7 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// transport up).
     async fn lost(&mut self, session: Session) {
         for id in self.peers.sessions.all_of(session.remote().as_bytes()) {
-            self.ended(id).await;
+            self.ended(id, Ended::SessionDropped).await;
         }
     }
 
@@ -1444,12 +1474,19 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// connection that was closed (the old `CloseConn`, `hub.rs:866-900`, deregistered before it
     /// resolved the caller). Closing a replaced connection leaves the one that replaced it.
     async fn close_connection(&mut self, id: SessionId) {
-        if let Some(link) = self.links.get(&id)
+        if let Some((link, _)) = self.links.get(&id)
             && let Err(error) = self.peers.node.disconnect(link).await
         {
             tracing::warn!(%error, "a connection could not be disconnected cleanly");
         }
-        self.ended(id).await;
+        self.ended(id, Ended::Closed).await;
+    }
+
+    /// The node stops: every connection still standing is over, as far as its holders are told.
+    fn shutdown(&mut self) {
+        for (_, end) in std::mem::take(&mut self.links).into_values() {
+            end.finish(Ended::Shutdown);
+        }
     }
 }
 
@@ -1645,7 +1682,7 @@ async fn node_pump<D: SqliteDb>(
             // a part's sync fact moved: whoever waits on a subject looks again
             _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
-                Command::Lost(id) => node.ended(id).await,
+                Command::Lost(id, why) => node.ended(id, Ended::Transport(why)).await,
                 Command::PeerLost(session) => node.lost(session).await,
                 Command::Ingested => node.peers.standing_subjects(&node.hub).await,
                 Command::Establish(establish) => {
@@ -1667,6 +1704,7 @@ async fn node_pump<D: SqliteDb>(
             },
             stopped = stopped => {
                 stopped.expect("the node outlives the pump");
+                node.shutdown();
                 return NodePumped { events, commands, drivers: node.drivers };
             }
         }
@@ -1990,6 +2028,25 @@ impl<D: SqliteDb> ServingNode<D> {
     /// sequential, so a close of a connection nobody holds is answered after them.
     #[cfg(test)]
     pub(crate) async fn settled(&self) {
+        self.peers.close_connection(SessionId::MAX).await;
+    }
+
+    /// What subduction tells the node when it drops its last connection with `peer` (a handler's
+    /// failure does, with the transport still up), told to the node directly and applied before
+    /// this returns. The transport is not touched. For tests of an embedder's reaction to
+    /// [`Ended::SessionDropped`], which subduction's own handler failures are too indirect to
+    /// cause on demand.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn drop_session(&self, peer: Identifier) {
+        self.peers
+            .commands
+            .send(Command::PeerLost(Session::new(
+                PeerId::new(peer.to_bytes()),
+                self.peers.us,
+            )))
+            .await
+            .expect("the node's loop runs");
+        // the loop is sequential: a close of a connection nobody holds is answered after the drop
         self.peers.close_connection(SessionId::MAX).await;
     }
 

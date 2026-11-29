@@ -63,6 +63,7 @@ pub use facade::DocHeadState;
 pub use facade::DocLookup;
 pub use facade::DocReservation;
 pub use facade::Embedder;
+pub use facade::Ended;
 pub use facade::Interest;
 pub use facade::Known;
 pub use facade::NewDoc;

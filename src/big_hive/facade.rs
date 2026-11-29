@@ -170,6 +170,7 @@ use crate::translate::Directory;
 use crate::translate::Genesis;
 use crate::translate::Translator;
 
+mod connection;
 mod content;
 pub(crate) mod directory;
 mod interest;
@@ -180,12 +181,13 @@ use directory::DocDirectory;
 use net::Connections;
 use net::SlotRounds;
 
+pub use connection::Connection;
+pub use connection::Ended;
 pub use content::Backoff;
 pub use content::PeerRpc;
 pub use interest::Interest;
 pub use interest::OpenOptions;
 pub use interest::Subject;
-pub use net::Connection;
 pub use net::NetError;
 pub use net::NodeEphemeral;
 #[cfg(test)]
