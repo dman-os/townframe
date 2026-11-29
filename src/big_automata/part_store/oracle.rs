@@ -45,6 +45,8 @@ strike! {
         AddMembers(Vec<(ObjKey, PartKey)>),
         RemoveMembers(Vec<(ObjKey, PartKey)>),
         DropPayloads(Vec<ObjKey>),
+        /// Hard-delete a part ([`PartStoreWrite::drop_part`](crate::part_store::PartStoreWrite)).
+        DropPart(PartKey),
         GrantAccess(Vec<(PartKey, PeerKey, AccessLevel)>),
         RevokeAccess(Vec<(PartKey, PeerKey)>),
     }
@@ -269,6 +271,18 @@ impl PartOracle {
                         });
                     }
                 }
+                PartWrite::DropPart(part) => {
+                    // No tombstone and no rev: every row of the part is forgotten, and the
+                    // objects stay. Grants are the policy's and stay too.
+                    self.intended
+                        .retain(|(_, member_part)| *member_part != part);
+                    self.log
+                        .retain(|LogKey::Member { part: row_part, .. }, _| *row_part != part);
+                    self.parts.remove(&part);
+                    if let Some(ended) = self.incarnations.remove(&part) {
+                        self.ended.insert(ended);
+                    }
+                }
                 // The policy's writes stamp no row: the log is membership only.
                 PartWrite::GrantAccess(grants) => {
                     for (part, principal, level) in grants {
@@ -283,6 +297,8 @@ impl PartOracle {
                 }
             }
         }
+        // A transaction that dropped a part after stamping rows of it stamped nothing of them.
+        let stamped = stamped && self.log.values().any(|(row_rev, _)| *row_rev == rev);
         if stamped {
             self.rev = rev;
         }
@@ -519,8 +535,10 @@ impl PartOracle {
             .collect()
     }
 
+    /// Whether the stock policy grants the part: a grant on a part the store holds. Grants
+    /// outlive a drop (they are the policy's, not the part's) but a dropped part is unknown.
     fn permits(&self, principal: &PeerKey, part: &PartKey) -> bool {
-        self.access.contains_key(&(part.clone(), principal.clone()))
+        self.parts.contains(part) && self.access.contains_key(&(part.clone(), principal.clone()))
     }
 
     fn read_verdict(&self, principal: &PeerKey, part: &PartKey) -> ReadVerdict {

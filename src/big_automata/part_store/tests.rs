@@ -186,6 +186,21 @@ fn dropping_is_atomic_with_its_transaction() -> Res<()> {
 }
 
 #[test]
+fn a_dropped_part_is_gone() -> Res<()> {
+    block_on(laws::a_dropped_part_is_gone(&Memory))
+}
+
+#[test]
+fn a_part_made_again_is_a_new_incarnation() -> Res<()> {
+    block_on(laws::a_part_made_again_is_a_new_incarnation(&Memory))
+}
+
+#[test]
+fn a_client_of_the_old_incarnation_ends_with_the_new_membership() -> Res<()> {
+    block_on(laws::a_client_of_the_old_incarnation_ends_with_the_new_membership(&Memory))
+}
+
+#[test]
 fn log_stream_commit_during_replay() -> Res<()> {
     block_on(stream_laws::stream_commit_during_replay(&LogStreams::new(
         Memory,

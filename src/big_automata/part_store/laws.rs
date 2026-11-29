@@ -36,6 +36,9 @@
 //! | dropping the payload of a live member is a caller bug and panics; remove-then-drop in one transaction is valid | [`dropping_the_payload_of_a_member_is_a_caller_bug`], [`removing_then_dropping_in_one_transaction_is_valid`] |
 //! | a part-less object is listed, in key order, until its payload is dropped | [`a_partless_object_is_listed_until_its_payload_is_dropped`], every check |
 //! | dropping is a batch of its transaction | [`dropping_is_atomic_with_its_transaction`], [`differential`] |
+//! | a dropped part is gone with its tombstones and pending memberships, stamps nothing, and leaves its objects and other parts | [`a_dropped_part_is_gone`], [`differential`] |
+//! | a part has one incarnation for its life; a drop ends it and a part made again has a new one, with none of the old rows | [`a_part_made_again_is_a_new_incarnation`], every check |
+//! | a client of the old incarnation ends with exactly the new membership | [`a_client_of_the_old_incarnation_ends_with_the_new_membership`] |
 //! | a transaction is atomic: nothing before commit, everything after, nothing on rollback | [`writes_are_atomic`] |
 //! | a write that changes nothing stamps nothing | [`unchanged_writes_stamp_nothing`] |
 //! | many keys sharing deep buckets: every level counts every member under it and its leaves list them in order, whole or paged | [`crowded_buckets_count_and_list_every_member`] |
@@ -109,6 +112,11 @@ pub use policy::an_object_grant_serves_its_route_outside_every_granted_part;
 pub use policy::grants_stamp_no_row_and_wake_polls_when_they_commit;
 pub use policy::policy_changed_wakes_a_parked_session_that_rejudges;
 
+mod parts;
+pub use parts::a_client_of_the_old_incarnation_ends_with_the_new_membership;
+pub use parts::a_dropped_part_is_gone;
+pub use parts::a_part_made_again_is_a_new_incarnation;
+
 mod payloads;
 pub use payloads::a_dropped_payload_is_gone;
 pub use payloads::a_partless_object_is_listed_until_its_payload_is_dropped;
@@ -144,6 +152,7 @@ use universe::OBJS;
 use universe::PARTS;
 use universe::PRINCIPALS;
 pub use universe::add;
+pub use universe::drop_part;
 pub use universe::drop_payloads;
 pub use universe::grant;
 pub use universe::obj;

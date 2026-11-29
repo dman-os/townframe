@@ -147,6 +147,7 @@ enum Staged {
     AddMembers(Vec<(ObjKey, PartKey)>),
     RemoveMembers(Vec<(ObjKey, PartKey)>),
     DropPayloads(Vec<ObjKey>),
+    DropPart(PartKey),
 }
 
 /// A transaction on one [`MemoryPartStore`]: staged batches, applied together at
@@ -292,7 +293,8 @@ impl MemoryPartTx {
             for batch in staged {
                 stamped |= state.apply(rev, batch);
             }
-            if !stamped {
+            // A part dropped after rows of it were stamped leaves nothing stamped.
+            if !stamped || state.stamped.is_empty() {
                 assert!(state.stamped.is_empty(), "rows were stamped by no batch");
                 return None;
             }
@@ -339,6 +341,10 @@ impl State {
             Staged::RemoveMembers(members) => self.remove_members(rev, &members),
             Staged::DropPayloads(objs) => {
                 self.drop_payloads(&objs);
+                false
+            }
+            Staged::DropPart(part) => {
+                self.drop_part(&part);
                 false
             }
         }
@@ -430,6 +436,15 @@ impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
         objs: &[ObjKey],
     ) -> impl Future<Output = Res<()>> + Send {
         self.stage(tx, Staged::DropPayloads(objs.to_vec()));
+        std::future::ready(Ok(()))
+    }
+
+    fn drop_part(
+        &self,
+        tx: &mut MemoryPartTx,
+        part: &PartKey,
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.stage(tx, Staged::DropPart(part.clone()));
         std::future::ready(Ok(()))
     }
 

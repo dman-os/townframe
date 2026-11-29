@@ -343,6 +343,20 @@ where
         self.rev = rev;
     }
 
+    /// Delete `key`'s row outright, tombstone included, and consume no rev: the key was never
+    /// written, as far as any read from now on can tell. Only for a store that drops what the
+    /// log was about (a dropped part), never for a removal a reader is owed.
+    pub(crate) fn erase(&mut self, key: &K) {
+        let Some(rev) = self.rev_by_key.remove(key) else {
+            return;
+        };
+        let rows = self.rows_by_rev.get_mut(&rev).expect(ERROR_IMPOSSIBLE);
+        assert!(rows.remove(key).is_some(), "okv row index is stale");
+        if rows.is_empty() {
+            self.rows_by_rev.remove(&rev);
+        }
+    }
+
     /// Register `consumer` and return its cursor, `0` if it is new.
     pub(crate) fn register_consumer(&mut self, consumer: &str) -> Rev {
         *self.consumers.entry(consumer.to_owned()).or_insert(0)

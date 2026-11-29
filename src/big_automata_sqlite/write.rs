@@ -549,3 +549,34 @@ pub async fn drop_payloads(x: &impl Executor, objs: &[ObjKey]) -> Res<()> {
     }
     Ok(())
 }
+
+/// Hard-delete every row of `part` (drop law 1), with no rev. The writer is held for the
+/// length of the set-based deletes below, each one an index range over the part's rows.
+///
+/// The live members' objects lose a membership each (`part_count`, in one statement over the
+/// members index before it is deleted), the member rows, bucket rows and pending memberships go,
+/// and the part's own row goes last: its incarnation ends there.
+pub async fn drop_part(x: &impl Executor, part: &PartKey) -> Res<()> {
+    let mut recount = Sql::new(
+        "UPDATE big_automata_objs
+            SET part_count = part_count - 1
+          WHERE obj_key IN (
+                SELECT obj_key
+                  FROM big_automata_members
+                 WHERE live = 1
+                   AND part_key = ",
+    );
+    recount.bind(part.blob()).push(")");
+    recount.execute(x).await?;
+    for table in [
+        "big_automata_members",
+        "big_automata_buckets",
+        "big_automata_pending",
+        "big_automata_parts",
+    ] {
+        let mut delete = Sql::new(format!("DELETE FROM {table} WHERE part_key = "));
+        delete.bind(part.blob());
+        delete.execute(x).await?;
+    }
+    Ok(())
+}

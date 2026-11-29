@@ -284,6 +284,15 @@ impl<D: SqliteDb, P: Clone + Send + Sync> PartStoreWrite for SqlitePartStore<D, 
         write::drop_payloads(&tx.tx, objs).await
     }
 
+    async fn drop_part(&self, tx: &mut SqlitePartTx<D>, part: &PartKey) -> Res<()> {
+        write::drop_part(&tx.tx, part).await?;
+        // Rows this transaction stamped and now erased were never a change for anyone: no rev
+        // for them, and no poll woken by them.
+        tx.stamped
+            .retain(|LogKey::Member { part: row_part, .. }| row_part != part);
+        Ok(())
+    }
+
     /// Its own write transaction, taken and committed here: the store's one writer, so it waits
     /// for an open [`SqlitePartTx`] and must not be called while holding one. It sets the meta
     /// row's generation and nothing else, so no rev is consumed and the watch stays put.
