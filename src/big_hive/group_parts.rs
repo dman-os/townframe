@@ -281,6 +281,8 @@ struct Declared {
     trees: Pos,
     keyline_head: Pos,
     trees_head: Pos,
+    /// The incarnation of the declaration's part: which life of the part the positions are in.
+    life: Option<Vec<u8>>,
 }
 
 /// A call the loop's pool runs.
@@ -313,6 +315,8 @@ enum Call {
         batch: Option<WriteBatch<Identifier>>,
         jobs: Vec<Settling>,
         carried: Vec<(Identifier, Pos)>,
+        /// The lives the work was taken up under ([`work::write`]).
+        lives: BTreeMap<Identifier, Vec<u8>>,
     },
     /// Turn the parts that reached their heads while idle `Ready`.
     Settle(Vec<Identifier>),
@@ -342,6 +346,7 @@ enum Outcome {
         source: Source,
         batch: Option<WriteBatch<Identifier>>,
         carried: Vec<(Identifier, Pos)>,
+        lives: BTreeMap<Identifier, Vec<u8>>,
     },
     Settled,
     Retired(Identifier),
@@ -358,24 +363,26 @@ impl<D: SqliteDb> Env<D> {
         let rows = queries::declared_all(&x)
             .await
             .expect("the declarations read");
+        let mut declared = Vec::with_capacity(rows.len());
+        for row in rows {
+            let principal =
+                Identifier::from_bytes(row.principal.as_slice().try_into().expect("32 bytes"))
+                    .expect("a declared principal is an identifier");
+            declared.push(Declared {
+                principal,
+                state: PartitionState::from_sql(row.state),
+                keyline: from_sql(row.keyline_through),
+                trees: from_sql(row.trees_through),
+                keyline_head: from_sql(row.keyline_head),
+                trees_head: from_sql(row.trees_head),
+                life: work::life_of(&x, principal).await,
+            });
+        }
         D::end_read(x).await.expect("the read ends");
         Snapshot {
             keyline,
             trees,
-            declared: rows
-                .into_iter()
-                .map(|row| Declared {
-                    principal: Identifier::from_bytes(
-                        row.principal.as_slice().try_into().expect("32 bytes"),
-                    )
-                    .expect("a declared principal is an identifier"),
-                    state: PartitionState::from_sql(row.state),
-                    keyline: from_sql(row.keyline_through),
-                    trees: from_sql(row.trees_through),
-                    keyline_head: from_sql(row.keyline_head),
-                    trees_head: from_sql(row.trees_head),
-                })
-                .collect(),
+            declared,
         }
     }
 
@@ -535,8 +542,9 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
             batch,
             jobs,
             carried,
+            lives,
         } => {
-            work::write(&env.parts, source, jobs, &carried)
+            work::write(&env.parts, source, jobs, &carried, &lives)
                 .await
                 .expect("the batch writes");
             Outcome::Wrote {
@@ -544,13 +552,20 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
                 source,
                 batch,
                 carried,
+                lives,
             }
         }
         Call::Settle(principals) => {
             let carried = env.keyline_carried(principals).await;
-            work::write(&env.parts, Source::Keyline, Vec::new(), &carried)
-                .await
-                .expect("the settlement writes");
+            work::write(
+                &env.parts,
+                Source::Keyline,
+                Vec::new(),
+                &carried,
+                &BTreeMap::new(),
+            )
+            .await
+            .expect("the settlement writes");
             Outcome::Settled
         }
         Call::Retire(principal) => {
@@ -626,6 +641,10 @@ struct Worker {
     held: BTreeMap<(Source, Identifier), Intent>,
     /// Where a job that owes more resumes: after this document.
     resume: BTreeMap<(Source, Identifier), DocumentId>,
+    /// The incarnation of each declared part's life the worker holds positions for. A table whose
+    /// row names another one is a declaration made again (or in place of one the worker never saw
+    /// retire): everything held for the part belongs to the old declaration and goes.
+    lives: BTreeMap<Identifier, Vec<u8>>,
     retiring: BTreeSet<Identifier>,
     /// A look at the tables is out, and one is owed (something moved since the last was asked).
     refreshing: bool,
@@ -690,10 +709,19 @@ impl Worker {
                 }
             }
         }
+        self.lives.retain(|principal, _| live.contains(principal));
         // parts declared since: tracked at their stored positions
         for row in &snapshot.declared {
             if !live.contains(&row.principal) {
                 continue;
+            }
+            let life = row
+                .life
+                .clone()
+                .expect("a declared part exists in the part store");
+            if self.lives.get(&row.principal) != Some(&life) {
+                self.forget(row.principal);
+                self.lives.insert(row.principal, life);
             }
             for (source, through) in [(Source::Keyline, row.keyline), (Source::Trees, row.trees)] {
                 if self.cohorts[index(source)]
@@ -715,6 +743,21 @@ impl Worker {
             }
         }
         self.retire_idle_carriers();
+    }
+
+    /// Everything the worker holds for `principal` besides its life: its positions, its place in
+    /// the carriers' walks, the job it holds and where that resumes. The part is tracked again from
+    /// its stored positions, which are those of the declaration now in the table.
+    fn forget(&mut self, principal: Identifier) {
+        for source in [Source::Keyline, Source::Trees] {
+            self.cohorts[index(source)].untrack(&principal);
+            for carrier in self.carriers.values_mut().filter(|c| c.source == source) {
+                carrier.members.remove(&principal);
+            }
+            self.resume.remove(&(source, principal));
+            self.held.remove(&(source, principal));
+        }
+        self.to_settle.remove(&principal);
     }
 
     /// Track `principal` at `position` in `source`: it joins the walk that has issued exactly
@@ -899,6 +942,7 @@ impl Worker {
                         batch: Some(batch),
                         jobs,
                         carried,
+                        lives: self.lives.clone(),
                     });
                 } else if carrier.walk.durable() > carrier.persisted {
                     // an empty page moved the position with no batch to carry it
@@ -909,6 +953,7 @@ impl Worker {
                         source,
                         batch: None,
                         jobs: Vec::new(),
+                        lives: self.lives.clone(),
                         carried: carrier
                             .members
                             .iter()
@@ -981,15 +1026,27 @@ impl Worker {
                 source,
                 batch,
                 carried,
+                lives,
             } => {
                 // a write may have turned a part `Ready`, which only the table says
                 self.dirty = true;
+                // a part declared again since the work was taken up wrote nothing of it
+                let stale: BTreeSet<Identifier> = lives
+                    .iter()
+                    .filter(|(principal, life)| self.lives.get(principal) != Some(life))
+                    .map(|(principal, _)| *principal)
+                    .collect();
+                let current = |principal: &Identifier| !stale.contains(principal);
                 for (principal, position) in &carried {
-                    self.advance(source, *principal, *position);
+                    if current(principal) {
+                        self.advance(source, *principal, *position);
+                    }
                 }
                 if let Some(batch) = &batch {
                     for written in batch.jobs.iter().filter(|written| !written.more) {
-                        self.advance(source, written.key, written.through);
+                        if current(&written.key) {
+                            self.advance(source, written.key, written.through);
+                        }
                     }
                 }
                 if let Some(carrier) = self.carriers.get_mut(&carrier) {
@@ -1064,6 +1121,7 @@ impl Worker {
             states: BTreeMap::new(),
             held: BTreeMap::new(),
             resume: BTreeMap::new(),
+            lives: BTreeMap::new(),
             retiring: BTreeSet::new(),
             refreshing: false,
             dirty: true,
