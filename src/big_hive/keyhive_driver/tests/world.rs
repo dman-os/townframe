@@ -66,6 +66,8 @@ pub(crate) fn partitions() -> Partitions {
         frontier: |doc| ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat()),
         frontier_part: crate::executor::frontier_part,
         part: |who| PartKey::new(&who.to_bytes()),
+        access: crate::access_feed::access_key,
+        access_part: crate::access_feed::access_part,
         peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
     }
 }

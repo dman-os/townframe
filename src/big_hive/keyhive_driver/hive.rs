@@ -304,6 +304,11 @@ pub struct Partitions {
     /// The frontier-scope part that stands for a group part: no peer is ever granted it.
     pub frontier_part: fn(&PartKey) -> PartKey,
     pub part: fn(Identifier) -> PartKey,
+    /// The object that holds a subject's entry of the local access feed
+    /// ([`access_feed`](crate::access_feed)).
+    pub access: fn(Identifier) -> ObjKey,
+    /// The access feed's one part: no peer is ever granted it.
+    pub access_part: fn() -> PartKey,
     /// The part-store principal of a keyhive principal, which the access to its part is granted to.
     pub peer: fn(Identifier) -> PeerKey,
 }
@@ -1503,7 +1508,6 @@ where
         let subjects = self.operation_subjects(keyhive, &op).await?;
         let mut affected = self.affected(named, subjects).await?;
         let standing_before = self.standing(affected.iter().copied()).await?;
-        let readers_before = ops::readers_of(&standing_before);
 
         // A revocation records, for every document the revoked member may stand over, the content
         // heads this replica last set for it (keyhive's `retain` watermark). Keyhive does not
@@ -1552,7 +1556,6 @@ where
         let standing_after = self
             .standing_after(version_before, &affected, &standing_before)
             .await?;
-        let readers_after = ops::readers_of(&standing_after);
         let hydrated = inst.loaded(&named, mine, found_doc).await;
 
         // Close the shared transaction: from here the part store owns it, and everything below
@@ -1582,7 +1585,7 @@ where
             let epochs_after = ops::epochs::<D>(&session, &cgka_docs).await?;
             (durable, epochs_before, epochs_after)
         };
-        self.write_parts(&mut tx, &readers_before, &readers_after)
+        self.write_parts(&mut tx, &standing_before, &standing_after)
             .await?;
         ops::write_name(&tx, who, naming, founded).await?;
         // The document's first history joins the transaction that makes the document, after the
@@ -1735,9 +1738,21 @@ where
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
-        before: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
-        after: &BTreeMap<DocumentId, BTreeSet<Identifier>>,
+        standing_before: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+        standing_after: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
     ) -> Result<(), Fail> {
+        // The access feed's entries follow the same diff, in the same transaction.
+        crate::access_feed::write(
+            &self.parts,
+            tx,
+            &self.partitions,
+            standing_before,
+            standing_after,
+        )
+        .await
+        .map_err(fault)?;
+        let before = &ops::readers_of(standing_before);
+        let after = &ops::readers_of(standing_after);
         // which of the documents that changed have a frontier payload: only those frontiers are
         // members of parts
         let changed: Vec<DocumentId> = after

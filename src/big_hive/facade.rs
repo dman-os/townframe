@@ -645,6 +645,8 @@ const PARTITIONS: Partitions = Partitions {
     frontier: directory::frontier_key,
     frontier_part: crate::executor::frontier_part,
     part: |who| PartKey::new(&who.to_bytes()),
+    access: crate::access_feed::access_key,
+    access_part: crate::access_feed::access_part,
     peer: |who| big_automata::PeerKey::new(&who.to_bytes()),
 };
 
@@ -946,6 +948,22 @@ impl<D: SqliteDb> BigHive<D> {
     /// `group`, in [`frontier_part_store`](Self::frontier_part_store).
     pub fn frontier_part(group: &PartKey) -> PartKey {
         crate::executor::frontier_part(group)
+    }
+
+    /// The part store a local consumer walks the keyhive **access feed** from: one entry per
+    /// subject (a document or a group), the whole set of principals that stand over it, written in
+    /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
+    /// [`access_selector`](crate::access_feed::access_selector) and decode payloads with
+    /// [`AccessDelta::from_payload`](crate::access_feed::AccessDelta::from_payload); see the
+    /// [`access_feed`](crate::access_feed) module. The part is local: nobody is ever granted it, so
+    /// no peer is served the feed. Read it, do not write it.
+    pub fn access_part_store(&self) -> SqlitePartStore<D> {
+        self.parts.clone()
+    }
+
+    /// The one part of the access feed, in [`access_part_store`](Self::access_part_store).
+    pub fn access_part() -> PartKey {
+        crate::access_feed::access_part()
     }
 
     /// How many Document loops run now: none, for a hive that holds documents it cannot read and
