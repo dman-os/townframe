@@ -95,6 +95,10 @@ impl Catalog for TestCatalog {
 struct FakeNetwork {
     routes: watch::Sender<BTreeSet<(Subject, Peer, Principal)>>,
     synced: Mutex<BTreeSet<(Subject, Peer, Principal)>>,
+    /// The confirmations the Hub asked for, which a test ends ([`FakeNetwork::confirm`]): until
+    /// then the pair is not synced, whatever `synced` says, as the real network's is not.
+    verifying: Mutex<BTreeSet<(Subject, Peer, Principal)>>,
+    verified: AtomicUsize,
 }
 
 impl FakeNetwork {
@@ -102,7 +106,14 @@ impl FakeNetwork {
         Self {
             routes,
             synced: Mutex::default(),
+            verifying: Mutex::default(),
+            verified: AtomicUsize::new(0),
         }
+    }
+
+    /// The confirmation of every pair asked for ends.
+    fn confirm(&self) {
+        self.verifying.lock().unwrap().clear();
     }
 }
 
@@ -132,10 +143,17 @@ impl Network<Peer, Principal> for FakeNetwork {
     }
 
     fn synced(&self, subject: &Subject, peer: &Peer, principal: &Principal) -> bool {
-        self.synced
+        let pair = (*subject, *peer, *principal);
+        !self.verifying.lock().unwrap().contains(&pair)
+            && self.synced.lock().unwrap().contains(&pair)
+    }
+
+    fn verify(&self, subject: &Subject, peer: &Peer, principal: &Principal) {
+        self.verified.fetch_add(1, Ordering::SeqCst);
+        self.verifying
             .lock()
             .unwrap()
-            .contains(&(*subject, *peer, *principal))
+            .insert((*subject, *peer, *principal));
     }
 }
 
@@ -978,17 +996,39 @@ fn a_part_and_a_group_are_leased_routed_and_read_like_a_document() {
             Availability::Ready
         );
 
-        // the group is ready once the individual stands in it and its own part is caught up
-        world.catalog.standing.lock().unwrap().insert((by, group));
+        // Law: a group is ready only on a sync fact made after its standing. The driver reached
+        // the peer's head long ago (the fact is there), and the peer's head moved with the
+        // individual's grant, which the driver has not heard of: the stale fact must not make
+        // the group ready.
         world
             .network
             .synced
             .lock()
             .unwrap()
             .insert((group_subject, 1, 7));
+        world.catalog.standing.lock().unwrap().insert((by, group));
         assert_eq!(
             world.hub.availability(group_subject).await,
-            Availability::Ready
+            Availability::Pending,
+            "standing is new and the fact is older: the part is confirmed again first"
+        );
+        assert_eq!(
+            world.network.verified.load(Ordering::SeqCst),
+            1,
+            "the network was asked to confirm the part once"
+        );
+        assert_eq!(
+            world.hub.availability(group_subject).await,
+            Availability::Pending,
+            "and is not synced while the confirmation runs, however often it is read"
+        );
+        assert_eq!(world.network.verified.load(Ordering::SeqCst), 1);
+        world.network.confirm();
+        world.hub.peering(Peering::NetworkMoved);
+        assert_eq!(
+            world.hub.availability(group_subject).await,
+            Availability::Ready,
+            "ready once the part was confirmed after the standing"
         );
 
         drop(part_lease);

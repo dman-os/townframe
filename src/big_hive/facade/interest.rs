@@ -24,6 +24,23 @@
 //! held also stays alive while it is leased. It never reads or writes the subject: a handle
 //! does ([`BigHive::get_doc`]), and a handle opened with [`OpenOptions::interest`] holds one.
 //!
+//! # What an interest does not do yet
+//!
+//! A document's interest fetches nothing the part pull would not fetch anyway: the content path
+//! serves whole-part routes only, and the Hub's per-document object routes are accepted and do
+//! nothing (`facade/content.rs`, "Routes"). So today a document interest keeps the document alive
+//! while it is held, puts it in the demand set, and is the wait for it to arrive and be applied;
+//! asking one peer for one document that no part of ours carries is ADR 066 section 4's work.
+//!
+//! # When a group is ready
+//!
+//! A [`Subject::Group`] is `Ready` when the individual stands in the group **and** its own part
+//! is caught up, by a sync fact made after the standing. The fact has to be newer because the
+//! part usually reached the peer's head long before the grant, and the peer's head moved with it:
+//! the first read that finds the individual standing makes the node confirm the part against the
+//! peer's head again (`Network::verify`), and the part is not synced until it has. Ready then
+//! means the documents the group governs are stored, not that each has been applied.
+//!
 //! Waiting follows the rule that every watch is a wake-up and then a read of state:
 //! [`Interest::changed`] resolves when anything the Hub or the network saw may have changed the
 //! subject's standing, and [`Interest::availability`] reads it. [`Interest::ready`] is the loop of

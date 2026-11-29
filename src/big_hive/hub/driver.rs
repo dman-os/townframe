@@ -205,6 +205,10 @@ pub trait Network<P, L> {
     /// own part, which is where the documents a group governs reach it. Never asked of a
     /// document, whose readiness is the Hub's.
     fn synced(&self, subject: &Subject, peer: &P, principal: &L) -> bool;
+    /// Confirm the part of `subject` against `peer`'s head again. [`synced`](Self::synced) is
+    /// `false` for it from this call until the confirmation is done, and the network then says so
+    /// with [`Peering::NetworkMoved`].
+    fn verify(&self, subject: &Subject, peer: &P, principal: &L);
 }
 
 /// Keyhive sync rounds with a peer over the connection as one of our principals. A round ends with the admission sequence number it covered
@@ -615,6 +619,7 @@ impl<O, P, L> HubHandle<O, P, L> {
             touched: BTreeSet::new(),
             moved,
             dirty: false,
+            verified: BTreeSet::new(),
         };
         (
             Self {
@@ -1087,6 +1092,9 @@ struct Driver<B: Backend, C, K, N, R, S, M, F, O, P, L> {
     /// The counter of [`HubHandle::moves`], and whether something moved since it last did.
     moved: tokio::sync::watch::Sender<u64>,
     dirty: bool,
+    /// The groups whose part the network was asked to confirm since their individual stood in
+    /// them ([`Driver::subject_availability`]).
+    verified: BTreeSet<Subject>,
 }
 
 impl<B, C, K, N, R, S, M, F, O, P, L> Driver<B, C, K, N, R, S, M, F, O, P, L>
@@ -1232,6 +1240,7 @@ where
             }
             Input::Release(subject) => {
                 self.dirty = true;
+                self.verified.remove(&subject);
                 self.hub.interest_released(subject);
             }
             Input::Epoch(docs) => {
@@ -1316,7 +1325,15 @@ where
     /// `Missing` while no session routes it, `Pending` while a routed session has not reached
     /// the peer's head, and `Ready` when every routed session has. A group is a part that
     /// is wanted only once its individual stands in it, so it is `Missing` before that.
-    async fn subject_availability(&self, subject: Subject) -> Availability {
+    ///
+    /// **A sync fact older than the standing does not count.** What a group governs reaches the
+    /// individual in its own part, which a driver usually reached the head of long before the
+    /// individual stood in the group: the peer's head moved with the grant, the driver has not
+    /// heard of it yet, and `Synced` is still true of the old head. So the first read that finds
+    /// the individual standing, with a session routed, asks the network to confirm the part
+    /// against the peer's head again ([`Network::verify`]), and the facts of that session are not
+    /// synced until it has. A group is `Ready` only for a fact made after its standing.
+    async fn subject_availability(&mut self, subject: Subject) -> Availability {
         let (by, owned) = match subject {
             Subject::Doc(doc) => {
                 let held = self.held(doc).await;
@@ -1349,11 +1366,17 @@ where
         if let Some(group) = owned
             && !self.catalog.standing_over(&[(by, group)]).await[0]
         {
+            self.verified.remove(&subject);
             return Availability::Missing;
         }
         let routed = self.hub.routed(&subject);
         if routed.is_empty() {
             return Availability::Missing;
+        }
+        if owned.is_some() && self.verified.insert(subject) {
+            for (peer, principal) in &routed {
+                self.network.verify(&subject, peer, principal);
+            }
         }
         if routed
             .iter()

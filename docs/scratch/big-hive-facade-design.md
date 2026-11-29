@@ -495,14 +495,12 @@ impl Connection {
 
 ## Operator decisions
 
-Settled since the first draft: D1 (interest over `Subject`, Area 1), D2's rule (evidence in Area 3; recommendation in-memory), D3 (genesis in the founding transaction, sized in Area 2), D5 (a part-store scope, Area 4), D7 (one database per hive).
+Settled: D1 (interest over `Subject`, Area 1, built; a group is `Ready` when the individual stands in it and its own part is synced by a fact made after the standing), D2 (the in-memory `DocReservation`: a crash before founding leaves cabinet's command row naming an id with no document, which cabinet discards as before), D3 (genesis in the founding transaction, sized in Area 2), D5 (a part-store scope, Area 4), D6 (the heads object of a document `d` is `ObjKey("frontier/" ++ d)`, stated in Area 6; the facade has no `heads_object`), D7 (one database per hive). A document interest fetches nothing beyond the part pull for now; the module docs of `facade/interest.rs` say so.
 
 | # | Open decision | Recommendation |
 |---|---|---|
 | D1b | Does the wire keep `syncDemand`? | if not, drop `interests(by)` |
-| D2 | Confirm the in-memory `DocReservation` given that cabinet persists the id in its own ledger | yes; the durable form is one table and buys nothing the evidence uses |
 | D4 | Reading of "the errors are `Draining` and `Disconnected`" (Area 7) | the shared-leaf reading; keep the pull's answers |
-| D6 | Heads object key: big_hive keys it `"frontier/" ++ id`, old big_repo keyed it by the bare id in its own scope | keep the prefix, ship the `From`/`TryFrom` pair; or move heads to their own scope to restore the identity |
 | D8 | `Connection::ended()` with `Ended::{Transport, SessionDropped, Closed, Replaced, Shutdown}` and `is_live()` (Area 8) | yes |
 
 ## Where the ledger disagrees with the code at `7dcce3ed`
