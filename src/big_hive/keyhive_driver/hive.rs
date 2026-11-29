@@ -1506,7 +1506,7 @@ where
         // with a new delegation whose subject already has that standing, so the subjects of what
         // the operation brings, and of the events waiting that it may release, are enough.
         let subjects = self.operation_subjects(keyhive, &op).await?;
-        let mut affected = self.affected(named, subjects).await?;
+        let mut affected = self.affected(subjects).await?;
         let standing_before = self.standing(affected.iter().copied()).await?;
 
         // A revocation records, for every document the revoked member may stand over, the content
@@ -1585,7 +1585,8 @@ where
             let epochs_after = ops::epochs::<D>(&session, &cgka_docs).await?;
             (durable, epochs_before, epochs_after)
         };
-        self.write_parts(&mut tx, &standing_before, &standing_after)
+        let standings = [&standing_before, &standing_after];
+        self.write_parts(&mut tx, &inst, standings, &cgka_docs)
             .await?;
         ops::write_name(&tx, who, naming, founded).await?;
         // The document's first history joins the transaction that makes the document, after the
@@ -1738,19 +1739,22 @@ where
     async fn write_parts(
         &self,
         tx: &mut SqlitePartTx<D>,
-        standing_before: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
-        standing_after: &BTreeMap<DocumentId, BTreeMap<Identifier, Power>>,
+        inst: &Inst<D, S, R>,
+        standings @ [standing_before, standing_after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>;
+            2],
+        cgka_docs: &BTreeSet<DocumentId>,
     ) -> Result<(), Fail> {
         // The access feed's entries follow the same diff, in the same transaction.
-        crate::access_feed::write(
-            &self.parts,
-            tx,
-            &self.partitions,
-            standing_before,
-            standing_after,
+        let documents = crate::access_feed::documents::<D>(
+            &inst.store.session(tx.executor()),
+            standings,
+            cgka_docs,
         )
         .await
         .map_err(fault)?;
+        crate::access_feed::write(&self.parts, tx, &self.partitions, standings, &documents)
+            .await
+            .map_err(fault)?;
         let before = &ops::readers_of(standing_before);
         let after = &ops::readers_of(standing_after);
         // which of the documents that changed have a frontier payload: only those frontiers are
@@ -1852,15 +1856,12 @@ where
         Ok(())
     }
 
-    /// The named documents whose readers an operation concerning `subjects` can change. A subject
-    /// that is a named document affects it with no query, and every subject is probed against each
-    /// other named document (a group may govern it, a document may be its coparent), which costs a
-    /// query each.
-    async fn affected(
-        &self,
-        named: &BTreeMap<DocId, DocumentId>,
-        subjects: BTreeSet<Identifier>,
-    ) -> Result<BTreeSet<DocumentId>, Fail> {
+    /// The documents and groups whose readers an operation concerning `subjects` can change: the
+    /// subjects themselves, and every subject any of them has standing over, however far up (a
+    /// group governs the documents it is a member of, and the groups those are members of), named
+    /// to the hive or not. One indexed range read of Keyline's reach per subject, whatever the
+    /// number of documents the hive holds.
+    async fn affected(&self, subjects: BTreeSet<Identifier>) -> Result<BTreeSet<DocumentId>, Fail> {
         let mut affected = BTreeSet::new();
         // Every subject an operation concerns has its membership mirrored into the part store, named
         // to the hive or not: a document a peer granted us is not one the hive has registered yet,
@@ -1868,34 +1869,15 @@ where
         // the membership exists). A subject that is a group gets rows for its own object, which
         // nothing publishes a frontier for.
         affected.extend(subjects.iter().map(|subject| DocumentId::from(*subject)));
-        for doc in named.values() {
-            if subjects.contains(&Identifier::from(*doc)) {
-                affected.insert(*doc);
-            }
-        }
-        // A subject that is a document can be a member of other documents (a coparent of one it
-        // was named at founding): whoever it admits then reads those too, so the other named
-        // documents are probed against it like against a group.
-        if !subjects.is_empty() {
-            for doc in named.values() {
-                if affected.contains(doc) {
-                    continue;
-                }
-                for subject in &subjects {
-                    let standing = Keyline::<Sendable>::positive_power(
-                        &self.routed_keyline,
-                        (*doc).into(),
-                        *subject,
-                    )
-                    .await
-                    .map_err(fault)?
-                    .value;
-                    if standing.is_some() {
-                        affected.insert(*doc);
-                        break;
-                    }
-                }
-            }
+        // Whoever a subject admits reads whatever the subject is a member of, so those are affected
+        // too, and a document nobody named to the driver is as much one of them as a named one.
+        for subject in &subjects {
+            let reached = self
+                .routed_keyline
+                .positive_reach_of(*subject)
+                .await
+                .map_err(fault)?;
+            affected.extend(reached.into_iter().map(DocumentId::from));
         }
         Ok(affected)
     }

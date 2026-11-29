@@ -8,6 +8,7 @@ use big_automata::PeerKey;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
+use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::Rev;
@@ -24,6 +25,7 @@ use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
 use crate::access_feed::AccessDelta;
+use crate::access_feed::SubjectKind;
 use crate::access_feed::access_key;
 use crate::access_feed::access_part;
 use crate::access_feed::access_selector;
@@ -38,7 +40,7 @@ const SOURCE: u64 = 7;
 
 /// What a consumer does with the feed: read the member rows past its own cursor and decode the
 /// payloads. Returns the deltas in revision order and the cursor to persist (`through`).
-async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<AccessDelta>, Rev) {
+pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<AccessDelta>, Rev) {
     let until = RevSource::latest_rev(&world.parts).await.unwrap();
     if until <= after {
         return (Vec::new(), after);
@@ -252,4 +254,119 @@ async fn no_principal_is_served_the_feed() {
             .unwrap();
         assert_eq!(states, [None], "the entry is unreadable to {who}");
     }
+}
+
+/// A group that governs a document the operation does not name (nobody named it to the driver:
+/// it is not one of the hive's registered documents) changes who reads that document when a
+/// principal joins the group. The principal's group-part rows for the document, and the
+/// document's feed entry, follow: both are written in the transaction of the operation that
+/// added the principal, from the group's closure and not from the names the driver was given.
+#[tokio::test]
+async fn a_membership_of_a_group_moves_the_unnamed_documents_the_group_governs() {
+    let world = World::on(fresh_db().await).await;
+    let Scene { founder, doc, .. } = world.founded().await;
+    let group = founder.generate_group(vec![]).await.unwrap();
+    founder
+        .add_member(world.identifier(), MemberedId::GroupId(group), Power::Admin)
+        .await
+        .unwrap();
+    // the group governs the document: whoever joins it reads the document
+    founder
+        .add_member(Identifier::from(group), doc, Power::Read)
+        .await
+        .unwrap();
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let (them, subject) = (Identifier::from(third.id()), Identifier::from(doc));
+    let events: Vec<_> = founder
+        .events_for_agent(world.identifier())
+        .await
+        .unwrap()
+        .into_values()
+        .map(keyhive_core::event::static_event::StaticEvent::from)
+        .collect();
+    let object = (super::world::partitions().object)(doc);
+    driven(&world, quick(), async |handle, _| {
+        // the document is never named to the driver; its tree object has a payload (the
+        // sedimentree's heads), which is what makes its part rows live
+        handle.ingest(SOURCE, &events).await.unwrap();
+        handle.ingest(SOURCE, &intro).await.unwrap();
+        let mut tx = world.parts.begin().await.unwrap();
+        world
+            .parts
+            .set_payloads(&mut tx, vec![(object.clone(), serde_json::json!({}))])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (_, cursor) = walk(&world, 0).await;
+
+        handle
+            .membership(Membership::Add {
+                who: them,
+                resource: MemberedId::GroupId(group),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+
+        let parts = world
+            .parts
+            .obj_states(std::slice::from_ref(&object))
+            .await
+            .unwrap()
+            .remove(0)
+            .expect("the document's object has a payload")
+            .parts;
+        assert!(
+            parts.contains(&(super::world::partitions().part)(them)),
+            "the new member of the group reads the document: its object joins their part"
+        );
+        let (deltas, _) = walk(&world, cursor).await;
+        assert_eq!(
+            of(&deltas, subject).last().and_then(|set| set.get(&them)),
+            Some(&Power::Read),
+            "the feed names the new reader of the document the operation never named: {deltas:?}"
+        );
+        let kind = |of: Identifier| {
+            deltas
+                .iter()
+                .rfind(|delta| delta.subject == of)
+                .map(|delta| delta.kind)
+        };
+        assert_eq!(kind(subject), Some(SubjectKind::Document));
+        assert_eq!(kind(Identifier::from(group)), Some(SubjectKind::Group));
+    })
+    .await;
+}
+
+/// A document whose delegations reach the store before its CGKA operations is first written as a
+/// group (the store knows no key epoch for it) and is rewritten as a document, with the set it
+/// already had, by the admission that brings its first operation.
+#[tokio::test]
+async fn a_subject_is_rewritten_as_a_document_when_its_first_operation_lands() {
+    use keyhive_core::event::static_event::StaticEvent;
+    let world = World::on(fresh_db().await).await;
+    let Scene { doc, events, .. } = world.founded().await;
+    let (operations, delegations): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .partition(|event| matches!(event, StaticEvent::CgkaOperation(_)));
+    assert!(!operations.is_empty() && !delegations.is_empty());
+    let subject = Identifier::from(doc);
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &delegations).await.unwrap();
+        let (deltas, cursor) = walk(&world, 0).await;
+        let first = deltas.iter().rfind(|delta| delta.subject == subject);
+        assert_eq!(first.map(|delta| delta.kind), Some(SubjectKind::Group));
+
+        handle.ingest(SOURCE, &operations).await.unwrap();
+        let (deltas, _) = walk(&world, cursor).await;
+        let flipped = deltas.iter().rfind(|delta| delta.subject == subject);
+        assert_eq!(flipped.map(|delta| delta.kind), Some(SubjectKind::Document));
+        assert_eq!(
+            flipped.map(|delta| delta.agents.clone()),
+            first.map(|delta| delta.agents.clone()),
+            "only the kind changed"
+        );
+    })
+    .await;
 }
