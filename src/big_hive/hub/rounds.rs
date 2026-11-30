@@ -111,6 +111,10 @@ pub struct PeerRound {
     started: Option<Instant>,
     /// The round in flight was reported as slow ([`Command::RoundSlow`]): once per round.
     slow_reported: bool,
+    /// The round in flight was told to stop because a connection of the peer ended while others
+    /// stand ([`Hub::restart_round`]): the outcome that reports its stop starts a round in its
+    /// place, with the demand it held.
+    restart: bool,
 }
 
 impl PeerRound {
@@ -123,6 +127,7 @@ impl PeerRound {
             notify: false,
             started: None,
             slow_reported: false,
+            restart: false,
         }
     }
 }
@@ -171,6 +176,11 @@ impl PeerRound {
             }
             None => true,
         }
+    }
+
+    /// Whether `connection` stands.
+    pub(super) fn holds(&self, connection: Connection) -> bool {
+        self.connections.current == connection || self.connections.replaced.contains(&connection)
     }
 
     /// The connection the peer is current on.
@@ -257,6 +267,12 @@ where
         else {
             panic!("an outcome for a round that is not in flight");
         };
+        if self.peers[&key].restart {
+            // whatever the outcome (the stop, or an answer that raced it), the round rode a
+            // connection that is gone as far as we can tell, so it is run again
+            self.rerun_round(&key);
+            return;
+        }
         match result {
             RoundResult::Done(seq) => {
                 let round = self.peers.get_mut(&key).expect("found above");
@@ -376,6 +392,7 @@ where
                 .into_iter()
                 .chain(std::mem::take(&mut round.waiting))
                 .collect();
+            round.restart = false;
             round.notify = false;
             self.cancel_state(state);
             self.resolve(waiters.into_iter(), RoundEnd::Draining);
@@ -390,6 +407,7 @@ where
         round.admitted = admitted;
         round.started = None;
         round.slow_reported = false;
+        round.restart = false;
         self.pending.push(Command::StartRound {
             call,
             peer: key.0.clone(),
@@ -424,6 +442,40 @@ where
             // some)
             Some(next) => self.resolve(next.into_iter(), RoundEnd::Draining),
             None => {}
+        }
+    }
+
+    /// A connection of the peer ended and others stand. A round in flight went out over one of
+    /// them, and which one is not known here: if it was the one that ended, its frames are lost
+    /// with it and nothing ever answers it, or fails it (a connection's end is not a failure of
+    /// the round to the keyhive protocol), so the peer would never run a round again. The round is
+    /// told to stop, and [`rerun_round`](Self::rerun_round) starts its replacement when the stop
+    /// is reported (not before: the stopped round's wait on the peer is dropped by then, and the
+    /// network allows one round of a peer at a time). A round that is deferred on the admitted
+    /// head has completed and is not in flight.
+    pub(super) fn restart_round(&mut self, key: &(P, L)) {
+        let round = self.peers.get_mut(key).expect("a connected peer");
+        if let RoundState::Active { call } = round.state
+            && !round.restart
+        {
+            round.restart = true;
+            self.pending.push(Command::CancelRound { call });
+        }
+    }
+
+    /// The round that was stopped by [`restart_round`](Self::restart_round) is over: a round
+    /// starts in its place for everything that waited on it or was queued behind it, and for the
+    /// notice alone when nobody waits.
+    fn rerun_round(&mut self, key: &(P, L)) {
+        let round = self.peers.get_mut(key).expect("a connected peer");
+        round.state = RoundState::Idle;
+        round.notify = false;
+        let mut waiters = std::mem::take(&mut round.admitted);
+        waiters.append(&mut round.waiting);
+        if self.life == super::Life::Open {
+            self.start_round(key, waiters);
+        } else {
+            self.resolve(waiters.into_iter(), RoundEnd::Draining);
         }
     }
 

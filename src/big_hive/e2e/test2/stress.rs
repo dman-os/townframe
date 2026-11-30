@@ -1703,18 +1703,17 @@ mod sim {
         };
     }
 
-    // Seed 14 is not in the corpus: it fails (a relay that had the older of two connections retired
-    // while its first round was in flight never receives the owner's revocation, and the settle
-    // never goes quiet: "revoked node 1 has not learned it"). It is pinned narrowly by
-    // `nodes::sim::tests::the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight`,
-    // and joins the corpus when that is fixed. (`should_panic` cannot hold it here: the process
-    // panic hook the tests install ends the process on a panic.)
+    // Seed 14 once failed here (a relay that had the older of two connections retired while its
+    // first round was in flight never received the owner's revocation): the Hub now runs such a
+    // round again, pinned narrowly by
+    // `nodes::sim::tests::the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight`.
 
     corpus!(
         long_test_seed_0: 0, long_test_seed_1: 1, long_test_seed_2: 2, long_test_seed_3: 3,
         long_test_seed_4: 4, long_test_seed_5: 5, long_test_seed_6: 6, long_test_seed_7: 7,
         long_test_seed_8: 8, long_test_seed_9: 9, long_test_seed_10: 10, long_test_seed_11: 11,
-        long_test_seed_12: 12, long_test_seed_13: 13, long_test_seed_15: 15,
+        long_test_seed_12: 12, long_test_seed_13: 13, long_test_seed_14: 14,
+        long_test_seed_15: 15,
         long_test_seed_16: 16, long_test_seed_17: 17, long_test_seed_18: 18, long_test_seed_19: 19
     );
 }
