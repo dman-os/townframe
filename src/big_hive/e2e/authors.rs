@@ -541,11 +541,12 @@ fn a_regrant_readmits_what_the_watermark_withheld() {
     });
 }
 
-/// Grant, revoke (retaining `b`), re-grant, revoke again (retaining `d`), the re-grant being the
+/// Grant, revoke (retaining `b`), re-grant, revoke again (retaining `second_retains`), the re-grant being the
 /// delegation `regrant` (cited or not) and the second revocation naming it. Returns what the
 /// Document shows of `a` to `d`, whose `c` and `d` the author wrote after the first revocation's
 /// watermark.
 async fn shown_after_a_second_revocation(
+    second_retains: usize,
     also_revoked_at: Option<usize>,
     regrant: impl FnOnce(
         keyline::test_utils::Issued<keyline::delegation::Delegation>,
@@ -561,7 +562,7 @@ async fn shown_after_a_second_revocation(
     let also =
         also_revoked_at.map(|at| revoking(Power::Edit, [(document(), vec![chain[at].hash()])]));
     let second = revocation::<Watermarks>(document(), regrant.digest()).retaining(
-        [(document(), vec![chain[3].hash().0])]
+        [(document(), vec![chain[second_retains].hash().0])]
             .into_iter()
             .map(|(subject, heads)| (subject, heads.into_iter().collect()))
             .collect(),
@@ -589,7 +590,7 @@ async fn shown_after_a_second_revocation(
 /// made by `Keyhive::unrevoked`; the `content::` laws pin that over two real hives.)
 #[test]
 fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
-    let shown = local(shown_after_a_second_revocation(None, |regrant, first| {
+    let shown = local(shown_after_a_second_revocation(3, None, |regrant, first| {
         regrant.reissue(first.digest())
     }));
     assert_eq!(shown, [true; 4]);
@@ -603,10 +604,25 @@ fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_
 #[test]
 fn a_heal_citing_one_revocation_answers_every_revocation_of_that_delegation() {
     let shown = local(shown_after_a_second_revocation(
+        3,
         Some(0),
         |regrant, first| regrant.reissue(first.digest()),
     ));
     assert_eq!(shown, [true; 4]);
+}
+
+/// The other side of rule 3, the fail-open case it must not open: a heal answers the revocations
+/// that came before it, not the one that comes after. The final revocation of the healed
+/// delegation is cited by nothing, so it still cuts the author at its own watermark: what the
+/// author wrote after it (`d`) is withheld, though the first revocation was healed.
+#[test]
+fn a_final_revocation_after_a_heal_still_withholds_what_follows_its_watermark() {
+    let shown = local(shown_after_a_second_revocation(
+        2,
+        Some(0),
+        |regrant, first| regrant.reissue(first.digest()),
+    ));
+    assert_eq!(shown, [true, true, true, false]);
 }
 
 /// What stays fail-closed: a re-grant that is not a heal of the revoked delegation (another
@@ -616,7 +632,7 @@ fn a_heal_citing_one_revocation_answers_every_revocation_of_that_delegation() {
 /// by the intersection of the two watermarks and withheld.
 #[test]
 fn an_uncited_regrant_is_judged_by_both_revocations_and_fails_closed() {
-    let shown = local(shown_after_a_second_revocation(None, |_, _| {
+    let shown = local(shown_after_a_second_revocation(3, None, |_, _| {
         granted(Power::Admin)
     }));
     assert_eq!(shown, CUT);

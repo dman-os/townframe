@@ -482,6 +482,22 @@ async fn run_episodes(
     (revoked, healed)
 }
 
+/// The case rule 3 is for. Each heal cites a revocation of the newest delegation (keyhive's grant
+/// path follows the chain of heals, whichever revocation of the first delegation sorts first by
+/// digest), and the Admin revocation after it re-revokes the first delegation too: a revocation
+/// of the first delegation whose watermark predates the later episodes. Rule 3 makes the first
+/// heal answer it, so every episode is kept, the third included.
+#[tokio::test]
+async fn a_writer_revoked_and_healed_twice_keeps_every_episode() {
+    let (revoked, _) = run_episodes(
+        &[&[Power::Edit], &[Power::Edit], &[Power::Edit]],
+        &[],
+        false,
+    )
+    .await;
+    assert_eq!(revoked, [true; 3]);
+}
+
 /// Documented residual, fail-closed. The re-grant is at another power, so it is not a heal of
 /// the delegation the first revocation named: that revocation stays uncited and reaches `b` at
 /// its old watermark, which predates the second episode, so `a` withholds it (and, never having
