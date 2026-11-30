@@ -154,8 +154,8 @@ use subduction_core::peer::session::Session;
 use subduction_core::remote_heads::RemoteHeads;
 use subduction_core::remote_heads::RemoteHeadsNotifier;
 use subduction_core::spawn::Spawn;
-use subduction_core::subduction::Subduction;
 use subduction_core::subduction::QueueCapacities;
+use subduction_core::subduction::Subduction;
 use subduction_core::subduction::builder::SubductionBuilder;
 use subduction_core::transport::Transport;
 use subduction_core::transport::message::MessageTransport;
@@ -216,20 +216,6 @@ pub(super) const OUT_OF_BAND: SessionId = 0;
 
 /// How far a peer's clock may be from ours at a handshake.
 const MAX_DRIFT: Duration = Duration::from_secs(600);
-
-/// The node's inbound queues. A queue's whole ring is allocated when the node is built, and the
-/// hive builds one node per individual (and one per device, per context), so the sizes are the
-/// per-individual heap floor: subduction's defaults (4096 messages, 8192 responses, 1024
-/// ephemeral events) cost 2.2 MB together, about 96% of a served individual's heap
-/// (`docs/scratch/big-hive-cost-census.md` section 1). A full queue backpressures the
-/// connection readers, never drops a message; an individual has a handful of peers, each of which
-/// waits on its own reply before sending the next request, so a few hundred slots bound what can
-/// be outstanding. Ephemeral events are droppable by contract.
-const QUEUES: QueueCapacities = QueueCapacities {
-    messages: 256,
-    responses: 256,
-};
-const EPHEMERAL_EVENTS: usize = 128;
 
 /// Why a connection was not made.
 #[derive(Debug, thiserror::Error)]
@@ -1155,7 +1141,18 @@ impl<D: SqliteDb> Peers<D> {
                 .signer(signer.clone())
                 .storage(trees.clone(), Arc::new(policy))
                 .minimized_tree_store(trees.clone())
-                .queue_capacities(QUEUES)
+                // A queue's whole ring is allocated when the node is built, and the hive builds one
+                // node per individual (per device, per context), so these sizes are the
+                // per-individual heap floor: subduction's defaults (4096 messages, 8192
+                // responses, 1024 ephemeral events) cost 2.2 MB together, 96% of a served
+                // individual's heap (`docs/scratch/big-hive-cost-census.md` section 1). A full queue
+                // backpressures the connection readers and never drops a message; a node has a
+                // handful of peers, each waiting on its reply before its next request, so a few
+                // hundred slots bound what is outstanding. Ephemeral events are droppable.
+                .queue_capacities(QueueCapacities {
+                    messages: 256,
+                    responses: 256,
+                })
                 .spawner(NodeSpawn)
                 .timer(Timer)
                 .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
@@ -1165,7 +1162,7 @@ impl<D: SqliteDb> Peers<D> {
                         sync.connections(),
                         ephemeral_policy,
                         EphemeralConfig {
-                            channel_capacity: EPHEMERAL_EVENTS,
+                            channel_capacity: 128,
                             ..EphemeralConfig::default()
                         },
                         wall.clone(),
