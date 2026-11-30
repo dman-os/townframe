@@ -546,6 +546,7 @@ fn a_regrant_readmits_what_the_watermark_withheld() {
 /// Document shows of `a` to `d`, whose `c` and `d` the author wrote after the first revocation's
 /// watermark.
 async fn shown_after_a_second_revocation(
+    also_revoked_at: Option<usize>,
     regrant: impl FnOnce(
         keyline::test_utils::Issued<keyline::delegation::Delegation>,
         &keyline::test_utils::Issued<Revocation<Watermarks>>,
@@ -556,6 +557,9 @@ async fn shown_after_a_second_revocation(
     grant(&world, Power::Edit).await;
     let first = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
     let regrant = regrant(granted(Power::Edit), &first);
+    // a second revocation of the same delegation, which no heal names
+    let also =
+        also_revoked_at.map(|at| revoking(Power::Edit, [(document(), vec![chain[at].hash()])]));
     let second = revocation::<Watermarks>(document(), regrant.digest()).retaining(
         [(document(), vec![chain[3].hash().0])]
             .into_iter()
@@ -563,6 +567,9 @@ async fn shown_after_a_second_revocation(
             .collect(),
     );
     insert(&world, first).await;
+    if let Some(also) = also {
+        insert(&world, also).await;
+    }
     Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(regrant)])
         .await
         .expect("the re-grant is ingested");
@@ -578,25 +585,38 @@ async fn shown_after_a_second_revocation(
 
 /// A re-grant that cites the first revocation separates the episodes: the first revocation no
 /// longer reaches the author, and the second, whose watermark covers what was written under the
-/// second grant, is the only one that judges it. (Through keyhive's own grant path the citations
-/// are made by `Keyhive::add_member`, one delegation per revocation reaching the grantee;
-/// the `content::a_regrant_...` laws pin that over two real hives.)
+/// second grant, is the only one that judges it. (Through keyhive's own grant path the citation is
+/// made by `Keyhive::unrevoked`; the `content::` laws pin that over two real hives.)
 #[test]
 fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
-    let shown = local(shown_after_a_second_revocation(|regrant, first| {
+    let shown = local(shown_after_a_second_revocation(None, |regrant, first| {
         regrant.reissue(first.digest())
     }));
     assert_eq!(shown, [true; 4]);
 }
 
-/// What stays fail-closed: a re-grant that does not cite the revocation (a foreign one, issued by
-/// a client that does not cite, here modelled as a delegation at another power; keyhive's own
-/// grant path cites at any power) leaves both
+/// Keyline README, "The `citation` Field", rule 3: "When several revocations name the same
+/// delegation, any of them serves." The heal cites only the first revocation, and a second
+/// revocation of the same delegation (an Admin `revoke_member` re-revokes every delegation to the
+/// member, `implementation.md:581`) is answered by it too: it would otherwise cut the author at
+/// its older heads and withhold the second episode.
+#[test]
+fn a_heal_citing_one_revocation_answers_every_revocation_of_that_delegation() {
+    let shown = local(shown_after_a_second_revocation(
+        Some(0),
+        |regrant, first| regrant.reissue(first.digest()),
+    ));
+    assert_eq!(shown, [true; 4]);
+}
+
+/// What stays fail-closed: a re-grant that is not a heal of the revoked delegation (another
+/// granter or another power, here modelled as a delegation at another power: keyhive's grant path
+/// cites only the identical delegation's revocations) leaves both
 /// revocations reaching the author, which keyline cannot order, so the second episode is judged
 /// by the intersection of the two watermarks and withheld.
 #[test]
 fn an_uncited_regrant_is_judged_by_both_revocations_and_fails_closed() {
-    let shown = local(shown_after_a_second_revocation(|_, _| {
+    let shown = local(shown_after_a_second_revocation(None, |_, _| {
         granted(Power::Admin)
     }));
     assert_eq!(shown, CUT);
