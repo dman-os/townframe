@@ -965,6 +965,12 @@ async fn census_heap_of_an_individual_by_owner() {
         profiled / 1024,
         per(profiled) / 1024
     );
+    // the queues were 96% of 2.2 MB; a ring sized for a lone node would put it back
+    assert!(
+        per(profiled) < 512 * 1024,
+        "a served individual holds {} KB",
+        per(profiled) / 1024
+    );
     const OWNERS: &[&str] = &[
         "big_hive::",
         "keyhive_core::",
