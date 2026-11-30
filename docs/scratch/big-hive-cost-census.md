@@ -43,18 +43,42 @@ The `COST` and `INSTR` lines name every figure below. Instrumentation (own commi
 
 ## 1. Per individual (before any document)
 
-| individuals | heap (served) | per individual | RSS | boot | SQLite connections | threads |
-|---|---|---|---|---|---|---|
-| 1 | 2330 KB | 2330 KB | 3.0 MB | 29 ms | +3 | +0 |
-| 10 | 22.4 MB | 2238 KB | 20.6 MB | 95 ms | +3 | +0 |
-| 50 | 111.6 MB | 2231 KB | 89.4 MB | 395 ms (380 ms CPU) | +3 | +0 |
+Lane 130 split the heap by owner and removed the waste. Heap is the Rust heap of a *served*
+individual (`census_an_individual_costs_this_much_before_it_holds_a_document`); the split is
+`census_heap_of_an_individual_by_owner` (a live-allocation profile: every allocation's stack is
+recorded against its address while 10 individuals are added to a hive serving one, and the bytes
+still live afterwards are grouped by the allocating stack; slow, release, counts are exact).
 
-- Linear, marginal 2.23 MB and about 8 ms (all CPU) per individual. **G** for the time; the heap is
-  more than the known 250 to 650 KB keyhive instance because this row is a *served* individual
-  (instance plus node); I did not split the two, and `an_idle_individual_costs_bounded_heap_...`
-  still measures the instance alone.
+| owner (per individual, release) | before | after |
+|---|---|---|
+| subduction node's inbound message queue (`async_channel::bounded(4096)` of ~336 B slots, allocated whole in `Subduction::with_effects`) | 1344 KB | 84 KB (256 slots) |
+| subduction node's batch-sync response queue (`bounded(8192)` of 88 B slots) | 704 KB | 22 KB (256 slots) |
+| ephemeral handler's event channel (`bounded(1024)` of 104 B slots) | 104 KB | 14 KB (128 slots) |
+| everything else in the subduction node (Arc'd maps, powerbox, counters) | ~52 KB | ~31 KB |
+| keyhive instance, big_automata facts/driver, hub, tasks, Keyline state, all other | ~26 KB | ~26 KB |
+| **total** | **2228 KB** | **176 KB** |
+
+The 2.2 MB was not the keyhive instance (an open instance is 9.9 KB with the pinned keyhive; the
+"250 to 650 KB" figure is from older keyhive revisions) and not big_hive's actors or tasks: 96% was
+three channel rings that `async_channel::bounded` allocates up front, sized for a process that
+holds one node. A device in 100 contexts held 220 MB of them. big_hive now sizes them for a node
+with a handful of peers (`facade/net.rs` `QUEUES`, `EPHEMERAL_EVENTS`; the subduction fork got
+`QueueCapacities` and `.queue_capacities()`, defaults unchanged, branch
+`keyline/queue-capacities`). A full queue backpressures the connection readers and never drops a
+message; ephemeral events were already droppable when full.
+
+| individuals | heap (served) before | heap after | per individual before / after | RSS before / after |
+|---|---|---|---|---|
+| 1 | 2330 KB | 277 KB | 2330 / 277 KB | 3.0 / 0.96 MB |
+| 10 | 22.4 MB | 1854 KB | 2238 / 185 KB | 20.6 / 2.0 MB |
+| 50 | 111.6 MB | 8901 KB | 2231 / 178 KB | 89.4 / 7.1 MB |
+
+- Marginal heap 2.23 MB -> 176 KB per individual (12.7x). 100 individuals: about 17 MB.
+- About 8 ms of CPU per individual (boot 414 ms at 50) is unchanged by this and not split here.
 - SQLite connections are per hive (one writer and its readers, +3 in total), not per individual,
   and no threads are added per individual. Good, nothing to fix.
+- What is left (176 KB) is 122 KB of queue rings (message 84 KB at 256 slots) and about 54 KB of
+  everything else; the queues are the only part that scales with a tunable.
 
 ## 2. Writes (one individual, one document)
 
@@ -181,5 +205,4 @@ Nothing was fixed.
    queueing (section 6). Per-document read batching or a verdict cache would change the lease count.
 3. A write's cost rises with the document's history (section 2): where, was not isolated.
 4. Concurrent writes to one document are not batched (200 commits for 100 writes).
-5. Heap of a served individual is 2.2 MB against the 250 to 650 KB instance; the split between the
-   instance and the node is unmeasured.
+5. Settled by lane 130 (section 1): the 2.2 MB was subduction's preallocated queues, now 176 KB. Open: is 256 slots the right bound for a node with many peers, and should subduction allocate its rings lazily instead?
