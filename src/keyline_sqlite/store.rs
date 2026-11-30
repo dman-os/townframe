@@ -19,6 +19,7 @@ use keyline::certificate::VerifiedCertificate;
 use keyline::contract::CertificateSet;
 use keyline::contract::Keyline;
 use keyline::contract::Query;
+use keyline::contract::Standing;
 use keyline::contract::Version;
 use keyline::contract::Versioned;
 use keyline::contract::set_digest;
@@ -28,6 +29,7 @@ use keyline::revocation::RevocationId;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Reader;
+use sqlite_rs::Sql;
 use sqlite_rs::SharedTx;
 
 use crate::closure;
@@ -41,6 +43,10 @@ use crate::sqlite::queries;
 use crate::write;
 use crate::write::Staged;
 use sqlite_rs::SqliteDb;
+
+/// How many subjects one statement of [`SqliteKeyline::closures`] names: the list is bound four
+/// times, under SQLite's default limit of 32766 variables.
+const MAX_SUBJECTS: usize = 7_000;
 
 /// The Keyline certificate set in a SQLite database.
 ///
@@ -265,6 +271,41 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         }
         snapshot.finish().await?;
         Ok(powers)
+    }
+
+    /// How each of `audiences` stands over `subject`, in the order given, in one snapshot: its
+    /// effective power now, and how many delegations over `subject` the set ever received for it,
+    /// revoked and dead ones included. What a caller that explains a refusal asks of both the
+    /// peer and itself, which through [`effective_power`](Keyline::effective_power) and
+    /// [`delegations_to`](Keyline::delegations_to) is a snapshot each.
+    pub async fn standing_of(
+        &self,
+        subject: Identifier,
+        audiences: &[Identifier],
+    ) -> Result<Vec<(Option<Power>, usize)>, Error> {
+        let snapshot = self.snapshot().await?;
+        let mut standing = Vec::with_capacity(audiences.len());
+        for audience in audiences {
+            let power = match read::ask(
+                &snapshot.tx,
+                &Question::EffectivePower(subject, *audience),
+            )
+            .await?
+            {
+                Reply::Power(power) => power,
+                other => unreachable!("effective_power answered with {other:?}"),
+            };
+            let delegations = queries::delegations_to(
+                &snapshot.tx,
+                subject.to_bytes().to_vec(),
+                audience.to_bytes().to_vec(),
+            )
+            .await?
+            .len();
+            standing.push((power, delegations));
+        }
+        snapshot.finish().await?;
+        Ok(standing)
     }
 
     /// The members of each of `subjects` with their powers, in the order given, in one snapshot
@@ -625,6 +666,86 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
             let snapshot = self.snapshot().await?;
             let value = Self::closure_in(&snapshot.tx, subject).await?;
             let version = snapshot.finish().await?;
+            Ok(Versioned { version, value })
+        })
+    }
+
+    fn standing_over(&self, audience: Identifier) -> Query<'_, F, Standing, Error> {
+        F::from_future(async move {
+            let snapshot = self.snapshot().await?;
+            let mut standing = Standing::default();
+            // The effective power is at most the positive power, so the subjects the audience
+            // reaches are the only ones either answer can name: one scan of the reach index
+            // names them, and each is then asked its effective power.
+            let reached =
+                queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
+            for subject in reached.iter().map(|subject| rows::identifier_from_sql(subject)) {
+                if subject == audience {
+                    continue;
+                }
+                match read::ask(&snapshot.tx, &Question::EffectivePower(subject, audience)).await? {
+                    Reply::Power(Some(power)) => {
+                        standing.live.insert(subject, power);
+                    }
+                    Reply::Power(None) => {
+                        standing.cut.insert(subject);
+                    }
+                    other => unreachable!("effective_power answered with {other:?}"),
+                }
+            }
+            // Every node stands at `Admin` over itself, but only a subject is listed.
+            if queries::is_subject(&snapshot.tx, audience.to_bytes().to_vec()).await? {
+                standing.live.insert(audience, Power::Admin);
+            }
+            let version = snapshot.finish().await?;
+            Ok(Versioned {
+                version,
+                value: standing,
+            })
+        })
+    }
+
+    fn closures(&self, subjects: BTreeSet<Identifier>) -> Query<'_, F, Vec<Certificate<W>>, Error> {
+        F::from_future(async move {
+            let snapshot = self.snapshot().await?;
+            // The closure of a subject (`closure_certificates.sql`) for each of a chunk of
+            // subjects in one statement: the delegations about a subject or about a node that
+            // stands over it, and the revocations naming them. `UNION` keeps each row once,
+            // which matters because closures overlap (the delegations of a group are in the
+            // closure of every document that names it).
+            const ROWS: &str = " UNION SELECT kind, digest, signed FROM keyline_certificates WHERE ";
+            const NODES: &str = "(SELECT n FROM keyline_reach WHERE lvl = 0 AND s IN ";
+            const ABOUT: &str = "revoke IN (SELECT digest FROM keyline_certificates WHERE subject IN ";
+            let subjects: Vec<Vec<u8>> = subjects
+                .into_iter()
+                .map(|subject| subject.to_bytes().to_vec())
+                .collect();
+            let mut unique = BTreeMap::new();
+            for chunk in subjects.chunks(MAX_SUBJECTS) {
+                let mut sql = Sql::new(
+                    "SELECT kind, digest, signed FROM keyline_certificates WHERE subject IN ",
+                );
+                sql.bind_list(chunk.iter().cloned());
+                sql.push(ROWS).push("subject IN ").push(NODES);
+                sql.bind_list(chunk.iter().cloned()).push(")");
+                sql.push(ROWS).push(ABOUT);
+                sql.bind_list(chunk.iter().cloned()).push(")");
+                sql.push(ROWS).push(ABOUT).push(NODES);
+                sql.bind_list(chunk.iter().cloned()).push("))");
+                for (kind, digest, signed) in sql
+                    .query(&snapshot.tx)
+                    .await?
+                    .all::<(i64, Vec<u8>, Vec<u8>)>()?
+                {
+                    unique.entry((kind, digest)).or_insert(signed);
+                }
+            }
+            let version = snapshot.finish().await?;
+            let mut value: Vec<Certificate<W>> = unique
+                .values()
+                .map(|signed| rows::certificate_from_sql(signed))
+                .collect();
+            value.sort_by_key(|certificate| certificate.id());
             Ok(Versioned { version, value })
         })
     }
