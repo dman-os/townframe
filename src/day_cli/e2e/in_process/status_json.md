@@ -1,11 +1,10 @@
 # `status --json`
 
 ```console
-$ day node init
+$ day init
 initialized node [..] at [..]/node
 
-$ day node status --json
-? 3
+$ day status --json
 {
   "mode": "inProcess",
   "nodeId": "[..]",

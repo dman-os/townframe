@@ -6,7 +6,6 @@ use automerge::ChangeHash;
 use automerge::ObjId;
 use automerge::ObjType;
 use automerge::ReadDoc;
-use automerge::ScalarValue;
 use automerge::transaction::Transactable;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::authority::AttenuateCapability;
@@ -43,6 +42,7 @@ use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Admission;
+use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::IrpcAdapter;
 use service_utils_rs::RequestContext;
@@ -145,6 +145,8 @@ impl Fixture {
                 .put_object(automerge::ROOT, "datums", ObjType::Map)
                 .unwrap();
             let dmeta = tx.put_object(&datums, DMETA, ObjType::Map).unwrap();
+            let aliases = tx.put_object(&dmeta, "datumUuids", ObjType::Map).unwrap();
+            tx.put(&aliases, alias.to_string(), DATUM).unwrap();
             let bindings = tx.put_object(&dmeta, "docUuids", ObjType::Map).unwrap();
             let actors = tx.put_object(&dmeta, "actors", ObjType::Map).unwrap();
             let actor_meta = tx
@@ -154,8 +156,6 @@ impl Fixture {
                 .unwrap();
             let metadata = tx.put_object(&dmeta, "datums", ObjType::Map).unwrap();
             let datum_meta = tx.put_object(&metadata, DATUM, ObjType::Map).unwrap();
-            let aliases = tx.put_object(&datum_meta, "uuids", ObjType::Map).unwrap();
-            tx.put(&aliases, alias.to_string(), true).unwrap();
             let signatures = tx
                 .put_object(&datum_meta, "signatures", ObjType::List)
                 .unwrap();
@@ -190,24 +190,17 @@ impl Fixture {
             ..signed
         };
         signed.verify().unwrap();
-        let packed = DatumSignature {
-            extra: Default::default(),
-            actor_uuid: actor,
-            doc_uuid,
-            signature: signed.signature.clone(),
-            message: None,
-            inherited: None,
-        }
-        .packed();
         let (marker, introduction_hash, parents, automerge_actor) = document
             .with_document(|doc| {
                 let parents = doc.get_heads();
                 let automerge_actor = Bytes::from(doc.get_actor().to_bytes().to_vec());
                 let mut tx = doc.transaction();
                 tx.put(&datums, DATUM, vec![0_u8, 255, 128]).unwrap();
-                tx.insert(&signatures, 0, ScalarValue::Bytes(packed.to_vec()))
+                let marker = tx.insert_object(&signatures, 0, ObjType::Map).unwrap();
+                tx.put(&marker, "actorUuid", actor.to_string()).unwrap();
+                tx.put(&marker, "docUuid", doc_uuid.to_string()).unwrap();
+                tx.put(&marker, "signature", signed.signature.as_bytes().to_vec())
                     .unwrap();
-                let marker = tx.get(&signatures, 0).unwrap().unwrap().1;
                 tx.put(&bindings, doc_uuid.to_string(), doc_id.to_string())
                     .unwrap();
                 let hash = tx.commit().0.unwrap();
@@ -335,17 +328,15 @@ impl Fixture {
                     }
                     _ => unreachable!(),
                 };
-                // The entry is one packed bytes value: format byte, actor, document, then the
-                // signature bytes if any are given.
-                let mut entry = vec![0x01];
-                entry.extend(actor_uuid.as_uuid().as_bytes());
-                entry.extend(doc_uuid.as_uuid().as_bytes());
-                entry.extend(bytes.unwrap_or_default());
                 let mut tx = doc.transaction();
                 tx.delete(&signatures, 0).unwrap();
-                tx.insert(&signatures, 0, ScalarValue::Bytes(entry))
+                let marker = tx.insert_object(&signatures, 0, ObjType::Map).unwrap();
+                tx.put(&marker, "actorUuid", actor_uuid.to_string())
                     .unwrap();
-                let marker = tx.get(&signatures, 0).unwrap().unwrap().1;
+                tx.put(&marker, "docUuid", doc_uuid.to_string()).unwrap();
+                if let Some(bytes) = bytes {
+                    tx.put(&marker, "signature", bytes).unwrap();
+                }
                 tx.commit();
                 (marker, doc.get_heads())
             })
@@ -517,7 +508,7 @@ async fn unknown_heads_resource_refusal_and_unsupported_values_are_not_rejection
 }
 
 #[tokio::test]
-async fn a_truncated_signature_entry_is_forgery_and_does_not_poison_descendants() {
+async fn missing_signature_bytes_is_forgery_and_does_not_poison_descendants() {
     let fixture = Fixture::new().await;
     let (marker, heads) = fixture.replace_signature(None).await;
     let mut request = fixture.request();
@@ -530,7 +521,7 @@ async fn a_truncated_signature_entry_is_forgery_and_does_not_poison_descendants(
         evidence: vec![DatumClaimEvidence {
             marker: marker.to_string(),
             result: SignatureEvidence::ProvenForgery {
-                reason: "malformed witness: signature entry".into(),
+                reason: "malformed witness: signature bytes".into(),
             },
         }],
     };
@@ -905,7 +896,7 @@ async fn direct_irpc_and_xrpc_share_exact_heads_evidence_and_denials() {
     let base = url::Url::parse(&format!("http://{address}/")).unwrap();
     let transports = [
         fixture.docs.client.clone(),
-        Client::new(Transport::irpc(irpc)),
+        Client::new(Transport::irpc(irpc, CallOrigin::LocalNode)),
         Client::new(Transport::xrpc(XrpcClient::new(base, BODY_LIMIT).unwrap())),
     ];
     for client in &transports {

@@ -42,7 +42,9 @@ impl Core {
         meta: &BigKeyhiveGroup,
         doc: &DocId,
     ) -> Result<bool, DrawersError> {
-        let key = keyhive_key(doc)?;
+        let key =
+            ed25519_dalek::VerifyingKey::from_bytes(&doc.to_bytes32().map_err(keyhive_error)?)
+                .map_err(|_| keyhive_error(format!("{doc} is not a valid Ed25519 point")))?;
         Ok(self
             .big_repo
             .keyhive()

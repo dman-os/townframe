@@ -31,12 +31,6 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
         .ok_or_eyre("listNodules did not answer a `nodules` list")?;
 
     let socket_path = conf.node_dir.socket_path()?;
-    // Any exit but 0 means "no daemon serving", the convention `systemctl status` follows.
-    let exit = if client.mode() == crate::client::Mode::Daemon {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(3)
-    };
     if as_json {
         let status = json!({
             "nodeId": info.node_id,
@@ -49,7 +43,7 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
             "relay": conf.node_dir.settings()?.relay,
         });
         println!("{}", serde_json::to_string_pretty(&status)?);
-        return Ok(exit);
+        return Ok(ExitCode::SUCCESS);
     }
     println!("node      {}", info.node_id);
     println!("path      {}", conf.node_dir.root().display());
@@ -92,7 +86,7 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
             }
         }
     }
-    Ok(exit)
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Asks the node who it is and what it is connected to.

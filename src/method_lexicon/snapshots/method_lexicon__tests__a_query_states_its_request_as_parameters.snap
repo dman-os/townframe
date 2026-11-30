@@ -77,9 +77,6 @@ expression: "lexicon_of::<big_cabinet_core::doc::GetDocAvailability>()"
           "name": "InvalidValue"
         },
         {
-          "name": "ValueTooLarge"
-        },
-        {
           "name": "Conflict"
         },
         {

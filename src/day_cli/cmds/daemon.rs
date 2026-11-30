@@ -7,7 +7,6 @@
 //! `start` waits for the daemon's readiness line, `stop` blocks on the lock.
 
 use crate::context::Booted;
-use crate::context::LockRole;
 use crate::context::NodeDir;
 use crate::context::SocketState;
 use crate::interlude::*;
@@ -24,6 +23,8 @@ pub enum DaemonCommands {
     Start,
     /// Stop the background daemon and return once it has exited
     Stop,
+    /// Report whether a daemon is running (exit status 3 when it is not)
+    Status,
 }
 
 /// What the foreground daemon prints, once, when it is serving. `start` waits for this line.
@@ -36,6 +37,7 @@ pub async fn run(command: DaemonCommands) -> Res<ExitCode> {
         DaemonCommands::Run => run_foreground(dir).await,
         DaemonCommands::Start => start(dir).await,
         DaemonCommands::Stop => stop(dir).await,
+        DaemonCommands::Status => status(dir).await,
     }
 }
 
@@ -47,24 +49,15 @@ pub async fn serve(
     ready: impl FnOnce(&Booted) -> Res<()>,
     shutdown: impl Future<Output = ()>,
 ) -> Res<()> {
-    let lock = loop {
-        match dir.try_lock(LockRole::Daemon)? {
-            Ok(lock) => break lock,
-            Err(held) if held.role == Some(LockRole::Command) => {
-                // A command has the node open for the length of its work: wait for it.
-                let waiting = dir.clone();
-                tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
-                    .await
-                    .expect(ERROR_TOKIO)?;
-            }
-            Err(held) => eyre::bail!(
-                "{held} already has the node at {} open",
-                dir.root().display()
-            ),
-        }
+    let lock = match dir.try_lock()? {
+        Ok(lock) => lock,
+        Err(held) => eyre::bail!(
+            "{held} already has the node at {} open",
+            dir.root().display()
+        ),
     };
     dir.ensure_run_dir()?;
-    let booted = Booted::boot(dir, lock, LockRole::Daemon).await?;
+    let booted = Booted::boot(dir, lock, true).await?;
     let served = ready(&booted);
     if served.is_ok() {
         shutdown.await;
@@ -108,22 +101,12 @@ async fn run_foreground(dir: &NodeDir) -> Res<ExitCode> {
 }
 
 async fn start(dir: &NodeDir) -> Res<ExitCode> {
-    // A command that has the node open is not a daemon: wait for it to finish, then start one.
-    // A daemon that is still booting is awaited, so `start` never reports one that is not
-    // serving.
-    if let Err(held) = dir.try_lock(LockRole::Command)? {
-        if held.role == Some(LockRole::Daemon) {
-            let waiting = dir.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_until_serving())
-                .await
-                .expect(ERROR_TOKIO)?;
+    match dir.probe_socket().await? {
+        SocketState::Live => {
             println!("daemon already running on {}", dir.socket_path()?.display());
             return Ok(ExitCode::SUCCESS);
         }
-        let waiting = dir.clone();
-        tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
-            .await
-            .expect(ERROR_TOKIO)?;
+        SocketState::Stale | SocketState::Absent => {}
     }
     dir.ensure_run_dir()?;
     let log_path = dir.log_path();
@@ -136,7 +119,7 @@ async fn start(dir: &NodeDir) -> Res<ExitCode> {
     let mut child = tokio::process::Command::new(std::env::current_exe()?)
         .arg("--node")
         .arg(dir.root())
-        .args(["node", "run"])
+        .args(["daemon", "run"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(log)
@@ -165,7 +148,7 @@ async fn start(dir: &NodeDir) -> Res<ExitCode> {
 }
 
 async fn stop(dir: &NodeDir) -> Res<ExitCode> {
-    let held = match dir.try_lock(LockRole::Command)? {
+    let held = match dir.try_lock()? {
         Ok(_free) => {
             // Nobody has the node. A socket file left behind is a daemon that died uncleanly.
             if dir.probe_socket().await? == SocketState::Stale {
@@ -178,10 +161,10 @@ async fn stop(dir: &NodeDir) -> Res<ExitCode> {
         }
         Err(held) => held,
     };
-    if held.role != Some(LockRole::Daemon) {
-        println!("daemon not running; {held} has the node open for a command");
-        return Ok(ExitCode::SUCCESS);
-    }
+    eyre::ensure!(
+        dir.probe_socket().await? == SocketState::Live,
+        "{held} has the node open but is not serving its socket, so it is not a running daemon"
+    );
     let pid = held
         .pid
         .ok_or_eyre("the daemon holds the node lock but has not recorded its pid")?;
@@ -197,4 +180,31 @@ async fn stop(dir: &NodeDir) -> Res<ExitCode> {
         .expect(ERROR_TOKIO)?;
     println!("daemon stopped (pid {pid})");
     Ok(ExitCode::SUCCESS)
+}
+
+async fn status(dir: &NodeDir) -> Res<ExitCode> {
+    let socket = dir.socket_path()?;
+    if dir.probe_socket().await? == SocketState::Live {
+        match dir.try_lock()? {
+            Err(held) => println!("running ({held}) on {}", socket.display()),
+            Ok(_free) => eyre::bail!(
+                "{} is live but nothing holds the node lock; another program owns that socket",
+                socket.display()
+            ),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Any exit but 0 means "no daemon serving", the convention `systemctl status` follows.
+    let not_running = ExitCode::from(3);
+    match dir.try_lock()? {
+        Err(held) => println!("not serving: {held} has the node open"),
+        Ok(_free) => {
+            if dir.probe_socket().await? == SocketState::Stale {
+                println!("stopped (stale socket at {})", socket.display());
+            } else {
+                println!("stopped");
+            }
+        }
+    }
+    Ok(not_running)
 }

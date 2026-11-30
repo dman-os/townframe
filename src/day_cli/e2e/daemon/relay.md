@@ -1,19 +1,19 @@
 # A relay node
 
-`day node init --relay` records the relay flag and the network attachment a relay is reached over.
-The daemon runs the relay policy, and `node status` says so. The test binds the loopback interface
+`day init --relay` records the relay flag and the network attachment a relay is reached over.
+The daemon runs the relay policy, and `status` says so. The test binds the loopback interface
 only, so nothing leaves the machine.
 
 ```console
-$ day node init --relay
+$ day init --relay
 initialized node [..] at [..]/node
 
 $ sh -c 'sed -i "s/\"loopbackOnly\": false/\"loopbackOnly\": true/" "$DAY_NODE/node.json"'
 
-$ day node start
+$ day daemon start
 daemon started (pid [..]) listening on [..]/run/day/[..].sock
 
-$ day node status
+$ day status
 node      [..]
 path      [..]/node
 mode      daemon
@@ -24,7 +24,7 @@ services  not exposed by the node
 peers     0 connected
   address [..]
 
-$ day node stop
+$ day daemon stop
 daemon stopped (pid [..])
 
 ```

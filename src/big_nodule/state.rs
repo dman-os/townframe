@@ -65,7 +65,7 @@ use big_nodule_core::inventory::InventoryError;
 use big_nodule_core::protocol::NoduleActor;
 use big_nodule_core::protocol::NoduleGrantStatus;
 use big_nodule_core::protocol::NoduleInitStatus;
-use big_nodule_core::protocol::NoduleMethodGrantStatus;
+use big_nodule_core::protocol::NoduleOperationGrantStatus;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NoduleScope;
 use big_nodule_core::protocol::NodulesError;
@@ -73,6 +73,7 @@ use big_nodule_core::providers::LockedProvider;
 use big_nodule_core::providers::ProviderIndex;
 use big_nodule_core::providers::RequestStatus;
 use big_nodule_core::providers::Unresolved;
+use futures::StreamExt;
 use indexmap::IndexMap;
 use serde_json::Value;
 use service_client_native_rs::Client;
@@ -106,10 +107,8 @@ pub(crate) struct Stores {
     pub(crate) dispatch_authority: CapId,
     pub(crate) executor: Option<Arc<dyn NoduleExecutor>>,
     /// The node's schema repo: an enabled nodule's held datums are registered here and retired
-    /// when it is disabled, refused, taken over or uninstalled.
+    /// when it is disabled, refused, substituted away or uninstalled.
     pub(crate) schemas: Arc<SchemaRepo>,
-    /// `NodulesConfig::allow_slot_takeover`.
-    pub(crate) allow_slot_takeover: bool,
 }
 
 impl Stores {
@@ -154,10 +153,10 @@ pub(crate) enum Command {
         drawers: BTreeMap<DrawerId, DrawerAccess>,
         reply: Reply<NoduleRecord>,
     },
-    SetMethodGrants {
+    SetOperationGrants {
         context: RequestContext,
         cartridge_id: CartridgeId,
-        methods: DispatchScope,
+        operations: DispatchScope,
         reply: Reply<NoduleRecord>,
     },
     ConfirmResolution {
@@ -166,13 +165,7 @@ pub(crate) enum Command {
         binding: String,
         reply: Reply<NoduleRecord>,
     },
-    SetMethodRoute {
-        context: RequestContext,
-        pattern: String,
-        provider: Option<String>,
-        reply: Reply<()>,
-    },
-    SetDevTakeover {
+    SetSubstitution {
         context: RequestContext,
         cartridge_id: CartridgeId,
         by: Option<CartridgeId>,
@@ -319,7 +312,7 @@ pub(crate) struct State {
     persisted_actors: BTreeMap<CartridgeId, Uuid7>,
     actors: BTreeMap<CartridgeId, OpenedActor>,
     applied_grants: BTreeMap<CartridgeId, BTreeMap<DrawerId, (DrawerAccess, CapId)>>,
-    /// The dispatch handle minted for each nodule from its method grants, with the scope it
+    /// The dispatch handle minted for each nodule from its operation grants, with the scope it
     /// was minted for.
     applied_operations: BTreeMap<CartridgeId, (DispatchScope, CapId)>,
     /// The resolution lockfile: the provider each enabled nodule's operation request is pinned
@@ -336,8 +329,6 @@ pub(crate) struct State {
     /// The revision whose datum Lexicons are registered in the node's schema repo for each cartridge,
     /// under the cartridge id as owner. A cartridge is here exactly while it is enabled and admitted.
     registered_schemas: BTreeMap<CartridgeId, Revision>,
-    /// The unusable route datums already reported (see `NoduleConfig::routes`).
-    reported_unreadable_routes: BTreeSet<String>,
     /// Cartridges whose executor asked to be ensured again. The state actor constructs it and
     /// outlives nothing that holds a handle to it in a way that matters (see [`ReensureQueue`]).
     reensure: Arc<ReensureQueue>,
@@ -398,7 +389,11 @@ impl State {
             .watch()
             .await
             .map_err(crate::store_error)?;
-        let initial = stores.config().await?;
+        let initial = stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
 
         let (commands, mut inbox) = mpsc::channel(64);
         let (init_results, mut finished_inits) = mpsc::channel(16);
@@ -414,7 +409,6 @@ impl State {
             locks,
             applied_heads: BTreeMap::new(),
             registered_schemas: BTreeMap::new(),
-            reported_unreadable_routes: BTreeSet::new(),
             records: BTreeMap::new(),
             observed_heads: Vec::new(),
             admission_cache: Arc::default(),
@@ -462,7 +456,11 @@ impl State {
                             state.hosted.contains_key(cartridge_id) || state.inits.contains_key(cartridge_id)
                         }) {
                             let snapshot = state
-                                .stores.config().await?;
+                                .stores
+                                .datum_store
+                                .snapshot()
+                                .await
+                                .map_err(crate::store_error)?;
                             drop(
                                 state
                                     .reconcile(&RequestContext::root(), snapshot, Trigger::Change)
@@ -478,28 +476,29 @@ impl State {
                         Some(command) => state.run(command).await,
                         None => break,
                     },
-                    changed = watch.changed() => {
-                        // The watch only says the config moved. Read the current snapshot here: one
-                        // taken when the event was produced can predate the change a command of this
-                        // actor made while the actor was blocked (an enable waiting on its workload),
-                        // and reconciling to it would withdraw what that command just served.
-                        // Shutdown stops this task before the datum store it watches, so a closed
-                        // watch while we are still running is a lifecycle break.
-                        changed.expect("nodule config watch closed while the state actor was running");
+                    event = watch.next() => match event {
                         // Revoke failures come back as a map of per-cartridge outcomes that
                         // `reconcile` already folded into the refused records, so only
                         // an `Err` (storage, actor or capability failure) is fatal.
                         // A change this actor made itself (`mutate_config` reconciles it before
                         // its own watch event arrives) is already applied at these heads; only
                         // a change from elsewhere, such as a synced config edit, has others.
-                        let snapshot = state
-                            .stores.config().await?;
-                        if snapshot.heads != state.observed_heads {
-                            drop(
-                                state
-                                    .reconcile(&RequestContext::root(), snapshot, Trigger::Change)
-                                    .await?,
-                            );
+                        Some(Ok(snapshot)) => {
+                            if snapshot.heads != state.observed_heads {
+                                drop(
+                                    state
+                                        .reconcile(&RequestContext::root(), snapshot, Trigger::Change)
+                                        .await?,
+                                );
+                            }
+                        }
+                        Some(Err(err)) => return Err(crate::store_error(err)),
+                        // Shutdown stops this task before the datum store it watches, so a
+                        // closed watch while we are still running is a lifecycle break.
+                        None => {
+                            return Err(NodulesError::Storage(
+                                "nodule config watch closed while the state actor was running".into(),
+                            ));
                         }
                     },
                 }
@@ -552,15 +551,15 @@ impl State {
                 )
                 .await
             }
-            Command::SetMethodGrants {
+            Command::SetOperationGrants {
                 context,
                 cartridge_id,
-                methods,
+                operations,
                 reply,
             } => {
                 answer(
                     reply,
-                    self.set_method_grants(&context, &cartridge_id, methods),
+                    self.set_operation_grants(&context, &cartridge_id, operations),
                 )
                 .await
             }
@@ -576,18 +575,12 @@ impl State {
                 )
                 .await
             }
-            Command::SetMethodRoute {
-                context,
-                pattern,
-                provider,
-                reply,
-            } => answer(reply, self.set_method_route(&context, pattern, provider)).await,
-            Command::SetDevTakeover {
+            Command::SetSubstitution {
                 context,
                 cartridge_id,
                 by,
                 reply,
-            } => answer(reply, self.set_dev_takeover(&context, &cartridge_id, by)).await,
+            } => answer(reply, self.set_substitution(&context, &cartridge_id, by)).await,
             Command::Uninstall {
                 context,
                 cartridge_id,
@@ -630,7 +623,12 @@ impl State {
             }
             return Err(crate::store_error(err));
         }
-        let snapshot = self.stores.config().await?;
+        let snapshot = self
+            .stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
         drop(self.reconcile(context, snapshot, Trigger::Change).await?);
         Ok(())
     }
@@ -688,38 +686,22 @@ impl State {
             .ok_or_else(|| NodulesError::UnknownCartridge(cartridge_id.clone()))
     }
 
-    async fn set_dev_takeover(
+    async fn set_substitution(
         &mut self,
         context: &RequestContext,
         cartridge_id: &CartridgeId,
         by: Option<CartridgeId>,
     ) -> Res<NoduleRecord> {
-        // Clearing is always allowed, which is how a slot refused for a stray takeover recovers.
-        if by.is_some() && !self.stores.allow_slot_takeover {
-            return Err(NodulesError::Rejected(
-                "dev slot takeover is off: set `dev.allow_slot_takeover` in node.json".into(),
-            ));
-        }
         let target = cartridge_id.clone();
         let cache = Arc::clone(&self.admission_cache);
         self.mutate_config(context, move |config| {
-            config.set_dev_takeover(&cache, &target, by)
+            config.set_substitution(&cache, &target, by)
         })
         .await?;
         self.records
             .get(cartridge_id)
             .cloned()
             .ok_or_else(|| NodulesError::UnknownCartridge(cartridge_id.clone()))
-    }
-
-    async fn set_method_route(
-        &mut self,
-        context: &RequestContext,
-        pattern: String,
-        provider: Option<String>,
-    ) -> Res<()> {
-        self.mutate_config(context, move |config| config.set_route(&pattern, provider))
-            .await
     }
 
     async fn set_drawer_grants(
@@ -739,15 +721,15 @@ impl State {
             .ok_or_else(|| NodulesError::UnknownCartridge(cartridge_id.clone()))
     }
 
-    async fn set_method_grants(
+    async fn set_operation_grants(
         &mut self,
         context: &RequestContext,
         cartridge_id: &CartridgeId,
-        methods: DispatchScope,
+        operations: DispatchScope,
     ) -> Res<NoduleRecord> {
         let target = cartridge_id.clone();
         self.mutate_config(context, move |config| {
-            config.set_method_grants(&target, methods).map(|_| ())
+            config.set_operation_grants(&target, operations).map(|_| ())
         })
         .await?;
         self.records
@@ -782,11 +764,16 @@ impl State {
                  provider"
             )));
         };
-        let snapshot = self.stores.config().await?;
+        let snapshot = self
+            .stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
         // `refresh_if_needed` brought the records to this snapshot, so the recorded provider
         // change is still what the offers say, and the one offer is the cartridge to pin.
         let resolved = snapshot.value.resolve(&self.admission_cache);
-        let index = ProviderIndex::new(&resolved, snapshot.value.routes().0);
+        let index = ProviderIndex::new(&resolved);
         let Some(NoduleResolution::Admitted { installed, .. }) = resolved.get(cartridge_id) else {
             unreachable!("a request awaiting confirmation belongs to an admitted nodule")
         };
@@ -855,7 +842,12 @@ impl State {
             }
             return Err(crate::store_error(err));
         }
-        let snapshot = self.stores.config().await?;
+        let snapshot = self
+            .stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
         let revoke_errors = self.reconcile(context, snapshot, Trigger::Change).await?;
         if let Some(err) = revoke_errors.get(cartridge_id) {
             return Err(err.clone());
@@ -864,7 +856,12 @@ impl State {
     }
 
     async fn refresh_if_needed(&mut self, context: &RequestContext) -> Res<()> {
-        let snapshot = self.stores.config().await?;
+        let snapshot = self
+            .stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
         let has_unapplied = self
             .records
             .values()
@@ -988,20 +985,7 @@ impl State {
         // Providers are indexed from the snapshot, not read back from the routing table as the
         // loop registers them, so a dependent that sorts before its provider resolves in the
         // same pass.
-        // Routes and claims are pushed in one pass, so dispatch never routes by a table that
-        // disagrees with the one dependents were resolved against.
-        let (routes, unreadable) = snapshot.value.routes();
-        // Reported once per distinct problem, not on every reconcile; a fixed one is forgotten
-        // so it reports again if it comes back.
-        for problem in &unreadable {
-            if self.reported_unreadable_routes.insert(problem.clone()) {
-                tracing::error!(%problem, "a route datum in the config document is unusable and is ignored");
-            }
-        }
-        self.reported_unreadable_routes
-            .retain(|problem| unreadable.contains(problem));
-        self.stores.dispatch.set_routes(routes.clone());
-        let providers = ProviderIndex::new(&resolved, routes);
+        let providers = ProviderIndex::new(&resolved);
         let mut new_records = BTreeMap::new();
         for (cartridge_id, resolution) in resolved {
             match resolution {
@@ -1031,7 +1015,7 @@ impl State {
                             config,
                             artifacts: BTreeMap::new(),
                             drawers: BTreeMap::new(),
-                            methods: None,
+                            operations: None,
                             requests: BTreeMap::new(),
                             init: None,
                             observed_heads: snapshot.heads.clone(),
@@ -1172,24 +1156,6 @@ impl State {
     /// frame and references, but only the validator compiler knows whether a position can be
     /// checked at all. A nodule whose contract cannot be enforced is not served: it is refused,
     /// as if admission had refused it, and the state registered is that refusal.
-    /// Keeps `installed`'s operations routed to `provider_id` while it cannot serve them, so
-    /// callers get the retryable not-ready answer instead of an unknown operation.
-    fn register_not_ready(
-        &self,
-        provider_id: &str,
-        installed: &InstalledNodule,
-        readiness: Readiness,
-    ) {
-        self.stores
-            .dispatch
-            .register(
-                provider_id,
-                unchecked_claims(&installed.admitted.operations),
-                ProviderState::NotReady(readiness),
-            )
-            .expect("claims without a Lexicon compile nothing");
-    }
-
     fn register_claims(
         &self,
         provider_id: &str,
@@ -1279,7 +1245,14 @@ impl State {
         // until it is granted, and callers get the retryable not-ready.
         if installed.nodule.unmet_requests(granted).next().is_some() {
             self.retire(&cartridge_id).await;
-            self.register_not_ready(&provider_id, installed, Readiness::NeedsConfiguration);
+            self.stores
+                .dispatch
+                .register(
+                    &provider_id,
+                    unchecked_claims(&installed.admitted.operations),
+                    ProviderState::NotReady(Readiness::NeedsConfiguration),
+                )
+                .expect("claims without a Lexicon compile nothing");
             return Readiness::NeedsConfiguration;
         }
         // Likewise a required operation nobody (or more than one, or the wrong cartridge) provides:
@@ -1294,7 +1267,14 @@ impl State {
             .is_some()
         {
             self.retire(&cartridge_id).await;
-            self.register_not_ready(&provider_id, installed, Readiness::ProviderMissing);
+            self.stores
+                .dispatch
+                .register(
+                    &provider_id,
+                    unchecked_claims(&installed.admitted.operations),
+                    ProviderState::NotReady(Readiness::ProviderMissing),
+                )
+                .expect("claims without a Lexicon compile nothing");
             return Readiness::ProviderMissing;
         }
         let Some((executor, artifact_key)) = hosting else {
@@ -1310,21 +1290,25 @@ impl State {
                     .await
                     .unwrap_or(readiness);
             }
-            self.register_not_ready(&provider_id, installed, readiness);
+            self.stores
+                .dispatch
+                .register(
+                    &provider_id,
+                    unchecked_claims(&installed.admitted.operations),
+                    ProviderState::NotReady(readiness),
+                )
+                .expect("claims without a Lexicon compile nothing");
             return readiness;
         };
         // Upgrading to another revision replaces the workload: the old one stops being routed
-        // to and is retired before the new one is ensured (an executor hosts one workload per
-        // cartridge, so the two cannot overlap). Ensuring can take as long as compiling the
-        // new handler, so the operations stay registered meanwhile, not ready, and callers get
-        // the retryable answer instead of an unknown operation; the registration after
-        // `ensure` replaces it in one step.
+        // to (the registration below swaps it in one step) and is retired before the new one
+        // is ensured.
         if self
             .hosted
             .get(&cartridge_id)
             .is_some_and(|hosted| *hosted != installed.revision)
         {
-            self.register_not_ready(&provider_id, installed, Readiness::Initializing);
+            self.stores.dispatch.unbind(&provider_id);
             self.retire(&cartridge_id).await;
         }
         let (handler, _) = installed
@@ -1646,7 +1630,12 @@ impl State {
                 run.error = Some(error);
             }
         }
-        let snapshot = self.stores.config().await?;
+        let snapshot = self
+            .stores
+            .datum_store
+            .snapshot()
+            .await
+            .map_err(crate::store_error)?;
         drop(
             self.reconcile(&RequestContext::root(), snapshot, Trigger::InitResult)
                 .await?,
@@ -1679,23 +1668,7 @@ impl State {
                 .locks
                 .get(cartridge_id)
                 .and_then(|locks| locks.get(&request.binding))
-                .filter(|pin| pin.contract == request.contract)
-                // A route is the operator's consent, so a routed request re-pins to whatever
-                // the route names instead of waiting on a confirmation.
-                .filter(|_| !providers.is_routed(&request.contract));
-            if let Some(reason) = providers.route_problem(&request.contract) {
-                statuses.insert(
-                    request.binding.clone(),
-                    RequestStatus {
-                        contract: request.contract.clone(),
-                        locked: pinned.cloned(),
-                        unresolved: Some(Unresolved::RouteInvalid {
-                            reason: reason.to_owned(),
-                        }),
-                    },
-                );
-                continue;
-            }
+                .filter(|pin| pin.contract == request.contract);
             let offers = providers.offers(
                 &request.contract,
                 self.stores
@@ -1897,7 +1870,7 @@ impl State {
             config: installed.config.clone(),
             artifacts: installed.artifact_states(),
             drawers: drawer_statuses,
-            methods: (!desired_operations.is_empty()).then(|| NoduleMethodGrantStatus {
+            operations: (!desired_operations.is_empty()).then(|| NoduleOperationGrantStatus {
                 desired: bound_operations,
                 unrequested: unrequested_operations,
                 granted: capability.is_some(),
@@ -2025,21 +1998,6 @@ impl State {
 }
 
 impl Stores {
-    /// The nodule config as it is now: what every reconcile starts from.
-    async fn config(&self) -> Res<StoreSnapshot<NoduleConfig>> {
-        let mut snapshot = self
-            .datum_store
-            .snapshot()
-            .await
-            .map_err(crate::store_error)?;
-        if !self.allow_slot_takeover {
-            // A takeover datum that reaches the document by any other path (a sync, a hand
-            // edit) must not run another cartridge as a slot on a node that did not opt in.
-            snapshot.value.refuse_dev_takeover();
-        }
-        Ok(snapshot)
-    }
-
     async fn open_actor(
         &self,
         context: &RequestContext,
@@ -2229,7 +2187,6 @@ fn claims(installed: &InstalledNodule, state: &ProviderState) -> Vec<(String, Op
                 Operation {
                     kind: *kind,
                     lexicon,
-                    privileged: false,
                 },
             )
         })
@@ -2245,7 +2202,8 @@ fn dispatch_error(error: ClientError<DispatchError>) -> NodulesError {
         }
         // Dispatch refuses a scope wider than the authority the service was granted.
         ClientError::Method(DispatchError::Denied) => NodulesError::Rejected(
-            "the method grant exceeds the dispatch authority granted to the nodule service".into(),
+            "the operation grant exceeds the dispatch authority granted to the nodule service"
+                .into(),
         ),
         ClientError::Method(other) => NodulesError::Rejected(other.to_string()),
         ClientError::Transport { message, .. } => NodulesError::Storage(message),

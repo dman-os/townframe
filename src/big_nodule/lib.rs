@@ -5,11 +5,12 @@
 //! lives in the node's config drawer document and is projected through
 //! [`big_cabinet::DatumStoreHandle`] over [`big_nodule_core::config::NoduleConfig`].
 //! Host-specific state (each nodule's durable local actor, the service-owned drawer grant
-//! capabilities and the dispatch handles minted from method grants applied on this node)
+//! capabilities and the dispatch handles minted from operation grants applied on this node)
 //! lives in SQLite.
 
 #![recursion_limit = "256"]
 
+use service_utils_rs::CallOrigin;
 use sqlite_rs as sqlite_rs_alias;
 
 mod sqlite {
@@ -66,11 +67,10 @@ use big_nodule_core::protocol::NoduleScope;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::NodulesMessage;
 use big_nodule_core::protocol::NodulesProtocol;
-use big_nodule_core::protocol::SetMethodRoute;
-use big_nodule_core::protocol::SetNoduleDevTakeover;
 use big_nodule_core::protocol::SetNoduleDrawerGrants;
 use big_nodule_core::protocol::SetNoduleEnabled;
-use big_nodule_core::protocol::SetNoduleMethodGrants;
+use big_nodule_core::protocol::SetNoduleOperationGrants;
+use big_nodule_core::protocol::SetNoduleSubstitution;
 use big_nodule_core::protocol::UninstallNodule;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
@@ -109,8 +109,8 @@ pub fn schema_group() -> SchemaRegistrationGroup<'static> {
 /// the subsystem actor it provisions nodule actors under and that actor's registry path, the
 /// namespace it mints management handles in, the operator whose identity administers nodules,
 /// the dispatch router it registers each admitted nodule's implemented operations in, the dispatch
-/// client and dispatch handle it mints every nodule's own handle from (a
-/// handle covering every authority but no privileged method), the optional executor that hosts their
+/// client and operator-granted dispatch handle it mints every nodule's own handle from (the
+/// ceiling of what any nodule may be granted to invoke), the optional executor that hosts their
 /// handlers, the node's schema repo it registers each enabled nodule's datum Lexicons in, and its
 /// database. Without an executor a handler is never
 /// ready: its operations are registered not ready with the nodule's own readiness.
@@ -128,10 +128,6 @@ pub struct NodulesConfig {
     pub dispatch_authority: CapId,
     pub executor: Option<Arc<dyn executor::NoduleExecutor>>,
     pub schemas: Arc<SchemaRepo>,
-    /// Whether the dev takeover hook is on (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5).
-    /// Fixed at boot: with it off, `setNoduleDevTakeover` refuses to set one and a takeover datum
-    /// found in the config document is not honored, so the slot is refused.
-    pub allow_slot_takeover: bool,
     pub sql: Database,
 }
 
@@ -338,11 +334,11 @@ impl NoduleService {
             .await
     }
 
-    async fn set_dev_takeover(
+    async fn set_substitution(
         &self,
         context: &RequestContext,
         authorization: Authorization,
-        params: SetNoduleDevTakeover,
+        params: SetNoduleSubstitution,
     ) -> Res<NoduleRecord> {
         let caller = self.caller(context, authorization).await?;
         self.require_manage(&caller, &params.cartridge_id)?;
@@ -351,33 +347,10 @@ impl NoduleService {
         }
         let context = context.clone();
         self.state
-            .ask(|reply| Command::SetDevTakeover {
+            .ask(|reply| Command::SetSubstitution {
                 context,
                 cartridge_id: params.cartridge_id,
                 by: params.by,
-                reply,
-            })
-            .await
-    }
-
-    /// Routes are node-wide, so only the operator's own identity may set them: a scoped handle
-    /// manages named cartridges and never decides where every caller's data goes.
-    async fn set_method_route(
-        &self,
-        context: &RequestContext,
-        authorization: Authorization,
-        params: SetMethodRoute,
-    ) -> Res<()> {
-        let caller = self.caller(context, authorization).await?;
-        if self.scope_of(&caller)?.is_some() {
-            return Err(NodulesError::Denied);
-        }
-        let context = context.clone();
-        self.state
-            .ask(|reply| Command::SetMethodRoute {
-                context,
-                pattern: params.pattern,
-                provider: params.provider,
                 reply,
             })
             .await
@@ -402,20 +375,20 @@ impl NoduleService {
             .await
     }
 
-    async fn set_method_grants(
+    async fn set_operation_grants(
         &self,
         context: &RequestContext,
         authorization: Authorization,
-        params: SetNoduleMethodGrants,
+        params: SetNoduleOperationGrants,
     ) -> Res<NoduleRecord> {
         let caller = self.caller(context, authorization).await?;
         self.require_manage(&caller, &params.cartridge_id)?;
         let context = context.clone();
         self.state
-            .ask(|reply| Command::SetMethodGrants {
+            .ask(|reply| Command::SetOperationGrants {
                 context,
                 cartridge_id: params.cartridge_id,
-                methods: params.methods,
+                operations: params.operations,
                 reply,
             })
             .await
@@ -500,10 +473,9 @@ handlers! {
     ConfigureNodule => configure: NoduleRecord;
     SetNoduleEnabled => set_enabled: NoduleRecord;
     SetNoduleDrawerGrants => set_drawer_grants: NoduleRecord;
-    SetNoduleMethodGrants => set_method_grants: NoduleRecord;
+    SetNoduleOperationGrants => set_operation_grants: NoduleRecord;
     ConfirmNoduleResolution => confirm_resolution: NoduleRecord;
-    SetNoduleDevTakeover => set_dev_takeover: NoduleRecord;
-    SetMethodRoute => set_method_route: ();
+    SetNoduleSubstitution => set_substitution: NoduleRecord;
     UninstallNodule => uninstall: ();
     GetNodule => get: NoduleRecord;
     ListNodules => list: NoduleList;
@@ -517,10 +489,9 @@ service_utils_rs::bind_service_protocol! {
             ConfigureNodule(ConfigureNodule),
             SetNoduleEnabled(SetNoduleEnabled),
             SetNoduleDrawerGrants(SetNoduleDrawerGrants),
-            SetNoduleMethodGrants(SetNoduleMethodGrants),
+            SetNoduleOperationGrants(SetNoduleOperationGrants),
             ConfirmNoduleResolution(ConfirmNoduleResolution),
-            SetNoduleDevTakeover(SetNoduleDevTakeover),
-            SetMethodRoute(SetMethodRoute),
+            SetNoduleSubstitution(SetNoduleSubstitution),
             UninstallNodule(UninstallNodule),
             GetNodule(GetNodule),
             ListNodules(ListNodules)
@@ -582,7 +553,6 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         dispatch_authority: config.dispatch_authority,
         executor: config.executor,
         schemas: config.schemas,
-        allow_slot_takeover: config.allow_slot_takeover,
     })
     .await
     {
@@ -598,7 +568,10 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         state,
     });
     let (host, host_stop) = Host::new(Arc::clone(&service));
-    let client = Client::new(Transport::direct(NodulesBinding::new(Arc::clone(&host))));
+    let client = Client::new(Transport::direct(
+        NodulesBinding::new(Arc::clone(&host)),
+        CallOrigin::LocalNode,
+    ));
     Ok((
         Nodules { host, client },
         host_stop

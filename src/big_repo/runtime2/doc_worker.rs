@@ -741,13 +741,7 @@ impl<F: FutureForm> DocWorker2<F> {
     #[tracing::instrument(skip_all)]
     async fn load_doc_snapshot(&self) -> eyre::Result<LoadedDocSnapshot> {
         let instr_start = std::time::Instant::now(); // INSTR
-        let (
-            mut instr_cached,
-            mut instr_causal,
-            mut instr_causal_complete,
-            mut instr_bytes,
-            mut instr_covered,
-        ) = (0usize, 0usize, 0usize, 0usize, 0usize); // INSTR
+        let (mut instr_cached, mut instr_causal, mut instr_causal_complete, mut instr_bytes, mut instr_covered) = (0usize, 0usize, 0usize, 0usize, 0usize); // INSTR
         let Some(mut tree) = self.io.hydrate_tree(self.sed_id).await? else {
             return Ok(LoadedDocSnapshot::Missing);
         };
@@ -770,18 +764,6 @@ impl<F: FutureForm> DocWorker2<F> {
             checkpoint_count,
             "load_doc_snapshot: tree composition"
         );
-        // Each topologically ordered item as the (kind, head) pair both passes below key on.
-        let refs: Vec<(BigRepoCiphertextKind, CommitId)> = order
-            .iter()
-            .map(|item| match item {
-                SedimentreeItem::Fragment(index) => {
-                    (BigRepoCiphertextKind::Fragment, fragments[*index].head())
-                }
-                SedimentreeItem::LooseCommit(index) => {
-                    (BigRepoCiphertextKind::LooseCommit, commits[*index].head())
-                }
-            })
-            .collect();
         let mut plaintexts = HashMap::<Vec<u8>, Vec<u8>>::new();
         let mut blockers = Vec::new();
 
@@ -795,7 +777,15 @@ impl<F: FutureForm> DocWorker2<F> {
         // Blockers lose nothing: a descendant's closure is a superset of any
         // ancestor's, so its walk already reported every blocker the ancestor's
         // own walk would.
-        for &(kind, head) in refs.iter().rev() {
+        for item in order.iter().rev() {
+            let (kind, head) = match item {
+                SedimentreeItem::Fragment(index) => {
+                    (BigRepoCiphertextKind::Fragment, fragments[*index].head())
+                }
+                SedimentreeItem::LooseCommit(index) => {
+                    (BigRepoCiphertextKind::LooseCommit, commits[*index].head())
+                }
+            };
             let locator = BigRepoCiphertextLocator::new(kind, self.sed_id, head);
 
             // ARK-style recovered-key fast path: a cached application secret
@@ -823,20 +813,13 @@ impl<F: FutureForm> DocWorker2<F> {
             if !is_checkpoint
                 && let Some(plaintext) = self.decrypt_with_recovered_key(head, locator).await?
             {
-                instr_cached += 1;
-                instr_bytes += plaintext.len(); // INSTR
+                instr_cached += 1; instr_bytes += plaintext.len(); // INSTR
                 plaintexts.insert(head.as_bytes().to_vec(), plaintext);
                 continue;
             }
 
             let result = self.io.try_causal_decrypt(self.sed_id, locator).await?;
-            instr_causal += 1;
-            instr_causal_complete += result.complete.len();
-            instr_bytes += result
-                .complete
-                .iter()
-                .map(|(_, plain)| plain.len())
-                .sum::<usize>(); // INSTR
+            instr_causal += 1; instr_causal_complete += result.complete.len(); instr_bytes += result.complete.iter().map(|(_, plain)| plain.len()).sum::<usize>(); // INSTR
             {
                 let mut cache = self
                     .recovered_keys
@@ -852,11 +835,33 @@ impl<F: FutureForm> DocWorker2<F> {
             blockers.extend(result.blockers);
         }
 
-        let ClaimedPlaintexts {
-            mut pending,
-            blocked_refs,
-        } = Self::claim_ordered_plaintexts(&refs, &mut plaintexts);
-        let partially_decrypted = !blocked_refs.is_empty();
+        let mut partially_decrypted = false;
+        let mut pending: Vec<(BigRepoCiphertextKind, CommitId, Vec<u8>)> = Vec::new();
+        let mut blocked_refs = Vec::new();
+        for item in &order {
+            let (kind, head) = match item {
+                SedimentreeItem::Fragment(index) => {
+                    (BigRepoCiphertextKind::Fragment, fragments[*index].head())
+                }
+                SedimentreeItem::LooseCommit(index) => {
+                    (BigRepoCiphertextKind::LooseCommit, commits[*index].head())
+                }
+            };
+            let content_ref = match item {
+                SedimentreeItem::Fragment(index) => fragments[*index].head().as_bytes().to_vec(),
+                SedimentreeItem::LooseCommit(index) => commits[*index].head().as_bytes().to_vec(),
+            };
+            match plaintexts.remove(&content_ref) {
+                Some(plaintext) => pending.push((kind, head, plaintext)),
+                None => {
+                    if kind == BigRepoCiphertextKind::LooseCommit && is_causal_checkpoint_id(head) {
+                        continue;
+                    }
+                    partially_decrypted = true;
+                    blocked_refs.push((kind, head));
+                }
+            }
+        }
 
         // Minimized fragments can hide loose ancestors that causal decryption
         // still returns. Include those dependencies in the same fixed-point
@@ -892,32 +897,6 @@ impl<F: FutureForm> DocWorker2<F> {
         );
         tracing::info!(doc_id = %self.doc_id, order_len = order.len(), instr_cached, instr_covered, instr_causal, instr_causal_complete, instr_bytes, ?instr_walk, wall = ?instr_start.elapsed(), "INSTR load_doc_snapshot"); // INSTR
         instr_result
-    }
-
-    /// Takes each ordered item's plaintext out of `plaintexts`, leaving only the dependencies the
-    /// causal walk returned beyond the ordered items. Items with no plaintext are blocked, except
-    /// causal checkpoints, which carry only a key and so are never expected to decrypt.
-    fn claim_ordered_plaintexts(
-        refs: &[(BigRepoCiphertextKind, CommitId)],
-        plaintexts: &mut HashMap<Vec<u8>, Vec<u8>>,
-    ) -> ClaimedPlaintexts {
-        let mut pending = Vec::new();
-        let mut blocked_refs = Vec::new();
-        for &(kind, head) in refs {
-            match plaintexts.remove(head.as_bytes().as_slice()) {
-                Some(plaintext) => pending.push((kind, head, plaintext)),
-                None => {
-                    if kind == BigRepoCiphertextKind::LooseCommit && is_causal_checkpoint_id(head) {
-                        continue;
-                    }
-                    blocked_refs.push((kind, head));
-                }
-            }
-        }
-        ClaimedPlaintexts {
-            pending,
-            blocked_refs,
-        }
     }
 
     /// Open one blob with its cached application secret, if the recovered-key cache holds one.
@@ -2333,10 +2312,3 @@ impl<F: FutureForm> DocWorker2<F> {
 
 #[cfg(test)]
 mod tests;
-
-/// What [`DocWorker2::claim_ordered_plaintexts`] took from the decrypted set: the ordered items
-/// ready to apply, and those whose plaintext is missing.
-struct ClaimedPlaintexts {
-    pending: Vec<(BigRepoCiphertextKind, CommitId, Vec<u8>)>,
-    blocked_refs: Vec<(BigRepoCiphertextKind, CommitId)>,
-}
