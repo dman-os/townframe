@@ -77,6 +77,37 @@
 //! order the two, and the loop owns what the registration builds (the content drivers, the
 //! connection handles) without sharing it.
 //!
+//! # Connection management is the layer above's
+//!
+//! The hive makes sessions of the connections it is handed and reports their ends; it does not
+//! decide how many transports a peer should have, nor close one on its own account. (The old
+//! `big_repo` closed connections inside the hub because it had no protocol for replacing one;
+//! that is not ported. The operator's ruling: connections are managed by a layer above the hive,
+//! with per-peer replacement in the API, and closing does not happen inside it.) The API is
+//! [`ServingNode::connections`], [`ServingNode::replace`] and [`ServingNode::close_connection`],
+//! and the laws:
+//!
+//! 1. **Who closes a transport.** The hive closes a connection's transport only when the caller
+//!    asks for exactly that ([`ServingNode::close_connection`], ended [`Ended::Closed`], and
+//!    [`ServingNode::shutdown`], which disconnects what it still holds). Every other end
+//!    ([`Ended::Transport`], [`Ended::SessionDropped`], [`Ended::Replaced`]) leaves the transport as
+//!    it is: it is the embedder's, and `ended` is the cue to close it. A zombie (a transport up
+//!    with no session over it) is prevented by the embedder closing on `ended`, as
+//!    `big_hive_iroh` does.
+//! 2. **A session drop is reported, not acted on.** Subduction dropping a session with the
+//!    transport up ends every connection of the peer with [`Ended::SessionDropped`], and the
+//!    transport stays up.
+//! 3. **Replacement leaves no gap.** [`ServingNode::replace`] `(old, new)` makes `new` the peer's
+//!    current connection (the Hub's session and the content driver move to it, the new driver
+//!    starting before the old stops) and only then ends `old` with [`Ended::Replaced`]. At no
+//!    moment does the peer have no session, whichever of the two was the newer.
+//! 4. **The hive chooses nothing.** A new connection of a peer becomes current on arrival and
+//!    ends no other (see [`Lifecycle::established`]: two nodes that dial each other at once see
+//!    the pair finish in orders of their own, so any rule the hive applied to "the older" would
+//!    have each side end what the other kept). Which connection should stand, and the closing of
+//!    the others, is the embedder's, through [`ServingNode::connections`] (the current one last)
+//!    and [`ServingNode::replace`].
+//!
 //! # Losing a peer
 //!
 //! The composed handler is wrapped in [`Hooked`], which tells the notice pump which session
@@ -197,6 +228,12 @@ pub enum NetError {
     Refused(String),
 }
 
+/// Why [`ServingNode::replace`] changed nothing: a connection it names is over already, which is
+/// a race with the transport or the node and not a bug of the caller.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[error("the connection to be replaced or its replacement is over already")]
+pub struct ReplaceError;
+
 /// A transport's failure, which is all that is kept of it once the transport is erased.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -266,6 +303,17 @@ pub(super) enum Command {
         id: SessionId,
         done: oneshot::Sender<()>,
     },
+    /// Make `new` the peer's current connection and end `old` ([`ServingNode::replace`]).
+    Replace {
+        old: SessionId,
+        new: SessionId,
+        done: oneshot::Sender<Result<(), ReplaceError>>,
+    },
+    /// The standing connections of a peer ([`ServingNode::connections`]).
+    Connections {
+        peer: [u8; 32],
+        done: oneshot::Sender<Vec<Connection>>,
+    },
 }
 
 /// A connection to make a session, and where its caller waits for the result.
@@ -290,9 +338,6 @@ pub(super) struct ConnEnd {
     link: Mutex<LinkEnd>,
     lost: async_channel::Sender<Command>,
     over: watch::Sender<Option<Ended>>,
-    /// The connection's transport, for closing it when subduction no longer holds the connection
-    /// to disconnect it by ([`Lifecycle::hang_up`]). Set once, by [`Link::new`].
-    wires: std::sync::OnceLock<Arc<dyn Wires>>,
 }
 
 #[derive(Default)]
@@ -308,7 +353,6 @@ impl ConnEnd {
             link: Mutex::new(LinkEnd::default()),
             lost,
             over: watch::channel(None).0,
-            wires: std::sync::OnceLock::new(),
         })
     }
 
@@ -363,11 +407,10 @@ pub(super) struct Link {
 
 impl Link {
     fn new(transport: impl Transport<Sendable> + Send + Sync + 'static, end: Arc<ConnEnd>) -> Self {
-        let wires: Arc<dyn Wires> = Arc::new(transport);
-        end.wires
-            .set(Arc::clone(&wires))
-            .unwrap_or_else(|_| panic!("a connection has one transport"));
-        Self { wires, end }
+        Self {
+            wires: Arc::new(transport),
+            end,
+        }
     }
 }
 
@@ -1223,6 +1266,34 @@ impl<D: SqliteDb> Peers<D> {
             .expect("the node's loop answers every close it is asked for");
     }
 
+    /// Ask the node's loop to replace connection `old` by `new` ([`Lifecycle::replace`]).
+    async fn replace(&self, old: SessionId, new: SessionId) -> Result<(), ReplaceError> {
+        let (done, replaced) = oneshot::channel();
+        self.commands
+            .send(Command::Replace { old, new, done })
+            .await
+            .expect(
+                "the node's loop runs until the node is shut down, and shutdown needs the node",
+            );
+        replaced
+            .await
+            .expect("the node's loop answers every replace it is asked for")
+    }
+
+    /// Ask the node's loop for the standing connections of `peer` ([`Lifecycle::connections`]).
+    async fn connections(&self, peer: [u8; 32]) -> Vec<Connection> {
+        let (done, connections) = oneshot::channel();
+        self.commands
+            .send(Command::Connections { peer, done })
+            .await
+            .expect(
+                "the node's loop runs until the node is shut down, and shutdown needs the node",
+            );
+        connections
+            .await
+            .expect("the node's loop answers every question it is asked")
+    }
+
     /// Tell the Hub which connected peers may serve each of `docs` (the views among them that are
     /// of this node's individual; another's are its own node's to tell): those whose current
     /// standing in our Keyline is [`serves`](crate::sync::serves)-level, the floor the serving
@@ -1393,8 +1464,8 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// once each see the two connections finish in an order of their own, so ending "the older" at
     /// the arrival of a newer would have each side close the connection the other kept and leave the
     /// pair with no session; coexisting connections cannot. The Hub keeps the newest that remains as
-    /// current when one ends, and an embedder that wants one transport per peer closes the extra
-    /// itself ([`ServingNode::close_connection`]).
+    /// current when one ends, and an embedder that wants one transport per peer
+    /// replaces the extra ([`ServingNode::replace`])
     /// This is the case that used to panic ("a peer has one session at a time"). `end` is the
     /// connection's [`Link`] end, which the session names here.
     async fn established(
@@ -1474,45 +1545,83 @@ impl<D: SqliteDb> Lifecycle<D> {
     /// Subduction dropped its last connection of `session`: every connection of the peer is gone,
     /// whether or not its link reported it (a handler's failure drops a connection with its
     /// transport up).
+    ///
+    /// The hive **closes no transport** for this: the connection reports [`Ended::SessionDropped`]
+    /// and its transport is the embedder's to close (see the "Who closes a transport" law of the
+    /// module docs).
     async fn lost(&mut self, session: Session) {
         for id in self.peers.sessions.all_of(session.remote().as_bytes()) {
-            self.hang_up(id, Ended::SessionDropped).await;
+            self.ended(id, Ended::SessionDropped).await;
         }
     }
 
     /// Close one connection: disconnect exactly its transport and apply its end **before this
     /// returns**, so a sync issued the instant it does cannot start a round against the
     /// connection that was closed (the old `CloseConn`, `hub.rs:866-900`, deregistered before it
-    /// resolved the caller). Closing a replaced connection leaves the one that replaced it.
+    /// resolved the caller). Closing a replaced connection leaves the one that replaced it. This
+    /// is the one place the hive closes a transport on its own account, because the caller asked
+    /// for exactly that; the transport is left alone when subduction no longer holds the
+    /// connection to disconnect it by (a session it dropped), where the embedder owns it as for
+    /// any end.
     async fn close_connection(&mut self, id: SessionId) {
-        self.hang_up(id, Ended::Closed).await;
-    }
-
-    /// End connection `id` for `why` and close its transport, so that the session and the
-    /// transport end together and no zombie link is left standing. The transport is closed through
-    /// the node while subduction still holds the connection, and directly when subduction has
-    /// dropped it already (a session it dropped with the transport up). A connection that ended
-    /// already is left as it is.
-    async fn hang_up(&mut self, id: SessionId, why: Ended) {
-        if let Some((link, end)) = self.links.get(&id) {
-            let closed = match self.peers.node.disconnect(link).await {
-                Ok(true) => Ok(()),
-                Ok(false) => end
-                    .wires
-                    .get()
-                    .expect("a link made its connection's transport")
-                    .disconnect()
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-            if let Err(error) = closed {
-                tracing::warn!(%error, "a connection could not be disconnected cleanly");
-            }
+        if let Some((link, _)) = self.links.get(&id)
+            && let Err(error) = self.peers.node.disconnect(link).await
+        {
+            tracing::warn!(%error, "a connection could not be disconnected cleanly");
         }
-        self.ended(id, why).await;
+        self.ended(id, Ended::Closed).await;
     }
 
+    /// The standing connections of the peer that signs as `peer`, the current one last.
+    fn connections(&self, peer: &PeerId) -> Vec<Connection> {
+        self.peers
+            .sessions
+            .all_of(peer.as_bytes())
+            .into_iter()
+            .map(|id| {
+                let (authenticated, end) = &self.links[&id];
+                Connection {
+                    peer: Identifier::from_bytes(*authenticated.peer_id().as_bytes())
+                        .expect("a handshake verified the peer's key"),
+                    id,
+                    over: end.over.subscribe(),
+                }
+            })
+            .collect()
+    }
+
+    /// Make `new` the current connection of its peer and end `old` with [`Ended::Replaced`], its
+    /// transport untouched. In this order, each step finished before the next: the Hub moves the
+    /// peer's session to `new` ([`Hub::peer_promoted`](crate::hub::Hub::peer_promoted)), the
+    /// content driver moves to `new`'s RPC (the new driver starts before the old stops), and only
+    /// then does `old` end, by which time it is no longer current, so the Hub and the drivers
+    /// treat its end as a replaced connection's (law 14) and the peer has a session throughout.
+    ///
+    /// Both must be standing and of the one peer. A connection that is over already is a race
+    /// the caller is told of; connections of two peers, or replacing a connection by itself, are
+    /// bugs of the caller.
+    async fn replace(&mut self, old: SessionId, new: SessionId) -> Result<(), ReplaceError> {
+        let (Some((old_link, _)), Some((new_link, _))) =
+            (self.links.get(&old), self.links.get(&new))
+        else {
+            return Err(ReplaceError);
+        };
+        assert!(old != new, "a connection is not replaced by itself");
+        let peer = new_link.peer_id();
+        assert!(
+            old_link.peer_id() == peer,
+            "a connection is replaced by one of the same peer"
+        );
+        self.peers.sessions.promote(new);
+        self.hub.peering(Peering::Promoted {
+            peer,
+            principal: self.peers.us,
+            connection: new,
+        });
+        self.drivers.promote(peer, new).await;
+        self.ended(old, Ended::Replaced).await;
+        Ok(())
+    }
     /// The node stops: every connection still standing is over, as far as its holders are told.
     fn shutdown(&mut self) {
         for (_, end) in std::mem::take(&mut self.links).into_values() {
@@ -1731,6 +1840,19 @@ async fn node_pump<D: SqliteDb>(
                     if done.send(()).is_err() {
                         tracing::debug!("a connection's close was dropped by its caller after the end was applied");
                     }
+                }
+                Command::Replace { old, new, done } => {
+                    let replaced = node.replace(old, new).await;
+                    assert!(
+                        done.send(replaced).is_ok(),
+                        "a replace's caller waits for its answer"
+                    );
+                }
+                Command::Connections { peer, done } => {
+                    assert!(
+                        done.send(node.connections(&PeerId::new(peer))).is_ok(),
+                        "a question's caller waits for its answer"
+                    );
                 }
             },
             stopped = stopped => {
@@ -1999,6 +2121,21 @@ impl<D: SqliteDb> ServingNode<D> {
     /// does nothing.
     pub async fn close_connection(&self, connection: &Connection) {
         self.peers.close_connection(connection.id).await;
+    }
+
+    /// The standing connections of `peer`, the **current** one last and the others oldest first:
+    /// the one the node speaks over is the last. Empty for a peer with none.
+    pub async fn connections(&self, peer: Identifier) -> Vec<Connection> {
+        self.peers.connections(peer.to_bytes()).await
+    }
+
+    /// Make `new` the current connection of its peer and end `old` with [`Ended::Replaced`],
+    /// leaving `old`'s transport up for the caller to close. See the module docs' laws on
+    /// connection management: the peer has a session throughout, and the hive chooses nothing.
+    /// `Err` if either connection is over already (the caller raced its end); both must be of one
+    /// peer and distinct, or the call panics.
+    pub async fn replace(&self, old: &Connection, new: &Connection) -> Result<(), ReplaceError> {
+        self.peers.replace(old.id, new.id).await
     }
 
     /// [`BigHive::sync_doc_with_peer`] as this node's individual: a node *is* an individual, so

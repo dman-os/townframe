@@ -194,6 +194,7 @@ pub use net::NodeEphemeral;
 #[cfg(test)]
 pub(crate) use net::NodeSpawn;
 pub use net::NodeSubscription;
+pub use net::ReplaceError;
 pub use net::ServingNode;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
