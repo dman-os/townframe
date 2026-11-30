@@ -141,6 +141,10 @@ type IndexEntry = (Digest<CgkaOperation>, Vec<Digest<CgkaOperation>>);
 struct Answers {
     key_pairs: BTreeMap<ShareKey, ShareSecretKey>,
     individuals: Vec<IndividualId>,
+    /// The batched reads: every individual's prekey operations in one call, and every document's
+    /// CGKA operations in one call, by digest (the order of a batch is not promised).
+    prekey_ops_of: BTreeMap<IndividualId, Vec<Digest<KeyOp>>>,
+    cgka_ops_of: Vec<Digest<CgkaOperation>>,
     /// Per individual: all, the digests, and the by-digest probe.
     prekey_ops: Vec<PrekeyAnswers>,
     documents: Vec<DocumentId>,
@@ -221,6 +225,46 @@ where
         cgka.push((all, by_digest, index));
     }
 
+    // The batches answer as the single reads they stand for: an individual with no operations is
+    // left out, and the documents' operations come back concatenated.
+    let batched = store
+        .load_prekey_ops_of(&pool.individuals)
+        .await
+        .expect("the store answers");
+    let prekey_ops_of: BTreeMap<IndividualId, Vec<Digest<KeyOp>>> = batched
+        .into_iter()
+        .map(|(who, ops)| {
+            let mut digests: Vec<_> = ops.iter().map(|op| op.digest()).collect();
+            digests.sort_by_key(|digest| digest.as_slice().to_vec());
+            (who, digests)
+        })
+        .collect();
+    for (who, (all, _, _)) in pool.individuals.iter().zip(&prekey_ops) {
+        let single: Vec<_> = all.iter().map(|op| op.digest()).collect();
+        assert_eq!(
+            prekey_ops_of.get(who).cloned().unwrap_or_default(),
+            single,
+            "the batch of prekey operations is the single read"
+        );
+    }
+    let mut cgka_ops_of: Vec<_> = store
+        .load_cgka_ops_of(&pool.docs)
+        .await
+        .expect("the store answers")
+        .iter()
+        .map(|op| op.digest())
+        .collect();
+    cgka_ops_of.sort_by_key(|digest| digest.as_slice().to_vec());
+    let mut single: Vec<_> = cgka
+        .iter()
+        .flat_map(|(all, _, _)| all.iter().map(|op| op.digest()))
+        .collect();
+    single.sort_by_key(|digest| digest.as_slice().to_vec());
+    assert_eq!(
+        cgka_ops_of, single,
+        "the batch of CGKA operations is the single reads"
+    );
+
     let mut heads = Vec::new();
     let mut keys = Vec::new();
     for doc in &pool.docs {
@@ -249,6 +293,8 @@ where
         key_pairs: store.load_key_pairs().await.expect("the store answers"),
         individuals,
         prekey_ops,
+        prekey_ops_of,
+        cgka_ops_of,
         documents,
         total_ops: store.total_op_count().await.expect("the store answers"),
         cgka,
