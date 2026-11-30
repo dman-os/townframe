@@ -139,6 +139,24 @@ impl PeerRound {
         self.connections.replaced.push(old);
     }
 
+    /// The embedder's choice rather than the newest-wins default of [`replace`](Self::replace):
+    /// `connection`, which stands, becomes the current one, and the one it displaces stays as a
+    /// replaced one until it ends.
+    pub(super) fn promote(&mut self, connection: Connection) {
+        if connection == self.connections.current {
+            return;
+        }
+        let at = self
+            .connections
+            .replaced
+            .iter()
+            .position(|held| *held == connection)
+            .expect("only a connection that stands is promoted");
+        self.connections.replaced.remove(at);
+        let old = std::mem::replace(&mut self.connections.current, connection);
+        self.connections.replaced.push(old);
+    }
+
     /// A connection ended. `true` if it was the peer's last, so the peer is gone; otherwise
     /// `false`, with a survivor promoted if it was the current one.
     pub(super) fn end(&mut self, connection: Connection) -> bool {
@@ -429,5 +447,43 @@ where
         for waiter in waiters {
             self.pending.push(Command::RoundResolved { waiter, end });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Law 17: a promoted connection is current, the one it displaces stays standing, and when the
+    /// promoted one ends the newest that remains is current, as for any current connection (law
+    /// 14). Without the promotion the third connection's end would hand the peer to the second,
+    /// the newest of what was left, instead of the first, the embedder's choice.
+    #[test]
+    fn promoting_a_connection_makes_it_current_and_leaves_the_displaced_standing() {
+        let mut round = PeerRound::new(1);
+        round.replace(2);
+        round.replace(3);
+        assert_eq!(round.current(), 3);
+
+        round.promote(1);
+        assert_eq!(round.current(), 1);
+        // the displaced one stands: its end is a replaced connection's and changes nothing
+        assert!(!round.end(3));
+        assert_eq!(round.current(), 1);
+        // the promoted one ends: the survivor is current, and the last to end takes the peer
+        assert!(!round.end(1));
+        assert_eq!(round.current(), 2);
+        assert!(round.end(2));
+    }
+
+    /// Promoting the current connection changes nothing.
+    #[test]
+    fn promoting_the_current_connection_changes_nothing() {
+        let mut round = PeerRound::new(1);
+        round.replace(2);
+        round.promote(2);
+        assert_eq!(round.current(), 2);
+        assert!(!round.end(2));
+        assert_eq!(round.current(), 1);
     }
 }

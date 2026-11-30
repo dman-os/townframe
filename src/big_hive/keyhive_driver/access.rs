@@ -193,6 +193,22 @@ impl Sessions {
         Some((key, closed))
     }
 
+    /// Make the open `session` its peer's current one: the others stay open, in the order they
+    /// were, and an end of the one it displaces changes nothing of the peer's
+    /// ([`Closed::Superseded`]). For an embedder's choice of which connection of a peer the node
+    /// speaks over; frames and cards are the current session's. A session that is not open is a
+    /// bug of the caller, which holds only open ones.
+    pub fn promote(&self, session: SessionId) {
+        let mut table = self.inner.lock().expect("never held across a panic");
+        let open = table
+            .by_peer
+            .values_mut()
+            .find(|open| open.contains(&session))
+            .expect("only an open session is promoted");
+        open.retain(|held| *held != session);
+        open.push(session);
+    }
+
     /// The peer that signs as the key of an open `session`, if it is still open.
     pub fn peer_of(&self, session: SessionId) -> Option<[u8; 32]> {
         self.inner

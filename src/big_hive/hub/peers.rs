@@ -47,6 +47,21 @@ where
         self.peers.insert(key, PeerRound::new(connection));
     }
 
+    /// The embedder chose `connection`, one of the peer's standing connections as `principal`, as
+    /// its current one (law 17): the session and the round carry on over it, with no moment at
+    /// which the peer has no connection, and the connection it displaces stays until it ends,
+    /// when its end changes nothing. Promoting a connection the Hub does not hold is a bug of the
+    /// embedder, which reports a promotion only for a connection it holds.
+    pub fn peer_promoted(&mut self, peer: &P, principal: &L, connection: Connection) {
+        if self.life != super::Life::Open {
+            return;
+        }
+        self.peers
+            .get_mut(&(peer.clone(), principal.clone()))
+            .expect("a promoted connection's peer is connected")
+            .promote(connection);
+    }
+
     /// A connection of the peer as `principal` ended. Only the **current** connection's end takes
     /// the peer down, and then only if no other connection stands: the newest of those is the
     /// current one from then on (old `close_connection_async`'s promotion of the survivor,

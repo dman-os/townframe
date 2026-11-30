@@ -149,6 +149,18 @@ async fn a_frame_from_a_peer_with_no_open_session_is_refused() {
             Some((*from.verifying_key(), Closed::Promoted(third)))
         );
         assert_eq!(sessions.of(from.verifying_key()), Some(third));
+
+        // the embedder's choice: a promoted session is current, the displaced one stays open, and
+        // the end of the displaced one leaves the peer as it was
+        let fifth = sessions.open(&handle, &from, handle.us);
+        sessions.promote(third);
+        assert_eq!(sessions.of(from.verifying_key()), Some(third));
+        assert_eq!(sessions.all_of(from.verifying_key()), vec![fifth, third]);
+        assert_eq!(
+            sessions.close(&handle, fifth),
+            Some((*from.verifying_key(), Closed::Superseded))
+        );
+        assert_eq!(sessions.of(from.verifying_key()), Some(third));
     })
     .await;
 }
