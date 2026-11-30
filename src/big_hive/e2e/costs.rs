@@ -528,7 +528,7 @@ fn callers_dump(op: &str) {
         .into_iter()
         .collect();
     callers.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    for (caller, count) in callers.iter().take(25) {
+    for (caller, count) in callers.iter().take(80) {
         eprintln!("INSTR sql caller of {op} x16 {count}: {caller}");
     }
 }
