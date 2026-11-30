@@ -47,3 +47,4 @@ pub use trace::Trace;
 pub use world::World;
 pub use world::assert_replays;
 pub use world::run;
+pub use world::turn;

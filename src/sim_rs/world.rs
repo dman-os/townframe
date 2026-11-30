@@ -49,6 +49,9 @@ where
         .enable_time()
         .start_paused(true)
         .rng_seed(rng_seed)
+        // the scenario's own task is polled after every task that ran, not after a batch of 61, so
+        // that [`turn`] is one hop of a pipeline and not all of it
+        .event_interval(1)
         .unhandled_panic(tokio::runtime::UnhandledPanic::ShutdownRuntime)
         .build()
         .expect("a current-thread runtime builds");
@@ -64,6 +67,24 @@ where
         let value = scenario(world).await;
         (value, trace.snapshot())
     })
+}
+
+/// Let every other ready task run one step before this one continues: one turn of the runtime's run
+/// queue. `tokio::task::yield_now` is not that: it defers this task until the runtime has run
+/// everything that could run, so a pipeline that crosses several tasks finishes in one yield. A
+/// scenario that must cut an operation at a chosen point inside such a pipeline counts turns.
+pub async fn turn() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            return std::task::Poll::Ready(());
+        }
+        yielded = true;
+        // woken at once, so it queues behind the tasks that are ready now and not behind the clock
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
 }
 
 /// Run `scenario` twice on `seed`, each on a fresh runtime, and panic with the first divergent
@@ -85,8 +106,11 @@ where
                 .enumerate()
                 .map(|(index, event)| format!("#{index} {event}\n"))
                 .collect();
-            std::fs::write(std::path::Path::new(&dir).join(format!("seed-{seed}-{name}.txt")), lines)
-                .expect("the trace dump is writable");
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("seed-{seed}-{name}.txt")),
+                lines,
+            )
+            .expect("the trace dump is writable");
         }
     }
     if let Some(divergence) = first.first_divergence(&second) {
@@ -209,6 +233,37 @@ mod tests {
                 link.pipe().0.send(b"x").is_ok(),
                 "a healed link carries a new connection"
             );
+        });
+    }
+
+    /// A pipeline of tasks handing a value along advances one hop per turn, where a `yield_now`
+    /// would let all of it finish: the point of counting turns is to cut inside it.
+    #[test]
+    fn a_turn_is_one_hop_of_a_pipeline() {
+        run(6, |_| async move {
+            let (first_tx, mut first_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
+            let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
+            let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
+            tokio::spawn(async move {
+                while let Some(value) = first_rx.recv().await {
+                    second_tx.send(value + 1).expect("open");
+                }
+            });
+            tokio::spawn(async move {
+                while let Some(value) = second_rx.recv().await {
+                    done_tx.send(value + 1).expect("open");
+                }
+            });
+            first_tx.send(0).expect("open");
+            turn().await;
+            assert!(done_rx.try_recv().is_err(), "one turn is not the pipeline");
+            let mut turns = 1;
+            while done_rx.try_recv().is_err() {
+                turn().await;
+                turns += 1;
+                assert!(turns < 10, "the pipeline ends in a few turns");
+            }
+            assert!(turns > 1);
         });
     }
 }
