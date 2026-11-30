@@ -8,8 +8,7 @@ name = "dayframe_desktop"
 path = "main.rs"
 
 [dependencies]
-#
-# internal
+dioxus = { workspace = true }
 ui = { workspace = true }
 dayframe_composition = { workspace = true }
 dayframe_native = { workspace = true }
@@ -28,12 +27,9 @@ micro_toolbar_manifest = { workspace = true }
 micro_sample = { workspace = true }
 micro_counter_manifest = { workspace = true }
 daybook_types = { workspace = true }
-
-#
-# misc
-dioxus = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
 dioxus-native = { workspace = true, features = ["scrollbars"], optional = true }
 anyrender = { version = "0.13.0", optional = true }
 anyrender_vello = { version = "0.14.0", optional = true }
@@ -62,16 +58,11 @@ blitz = [
 ]
 
 [dev-dependencies]
-#
-# internal
+ciborium.workspace = true
 micro_layout_manifest = { workspace = true }
 clay_guest_session = { workspace = true }
 clay_surface = { workspace = true }
 clay_rt_wcmp = { workspace = true }
-
-#
-# misc
-ciborium.workspace = true
 wcmp = { workspace = true }
 wcmp-wasm-core-wasmi = { workspace = true }
 blitz-dom.workspace = true
@@ -87,6 +78,5 @@ dioxus-core.workspace = true
 dioxus-html.workspace = true
 dioxus-native-dom.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
-
 [lints]
 workspace = true

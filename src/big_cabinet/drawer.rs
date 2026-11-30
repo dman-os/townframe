@@ -34,7 +34,6 @@ mod keys;
 mod known;
 mod ledger;
 mod list;
-mod list_doc_drawers;
 mod list_docs;
 mod mirror;
 mod principal;
@@ -112,8 +111,6 @@ use big_cabinet_core::drawer::protocol::CREATE_DRAWER_OBJECT;
 use big_cabinet_core::drawer::protocol::CreateDrawer;
 use big_cabinet_core::drawer::protocol::CreateLayout;
 use big_cabinet_core::drawer::protocol::CreateMetaDoc;
-use big_cabinet_core::drawer::protocol::DocDrawer;
-use big_cabinet_core::drawer::protocol::DocDrawers;
 use big_cabinet_core::drawer::protocol::DrawerCreated;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerRecord;
@@ -128,7 +125,6 @@ use big_cabinet_core::drawer::protocol::GrantDrawer;
 use big_cabinet_core::drawer::protocol::InvitePrincipal;
 use big_cabinet_core::drawer::protocol::KnownDrawer;
 use big_cabinet_core::drawer::protocol::KnownDrawers;
-use big_cabinet_core::drawer::protocol::ListDocDrawers;
 use big_cabinet_core::drawer::protocol::ListDocs;
 use big_cabinet_core::drawer::protocol::ListDrawers;
 use big_cabinet_core::drawer::protocol::ListKnownDrawers;
@@ -363,7 +359,6 @@ service_utils_rs::bind_service_protocol! {
             SetDrawerSuccessor(SetDrawerSuccessor),
             ResolveDrawerSuccessor(ResolveDrawerSuccessor),
             ListDrawers(ListDrawers),
-            ListDocDrawers(ListDocDrawers),
             GrantDrawer(GrantDrawer),
             RevokeDrawer(RevokeDrawer),
             InvitePrincipal(InvitePrincipal),
@@ -418,21 +413,8 @@ pub(crate) fn docs_error(error: ClientError<DocsError>) -> DrawersError {
     }
 }
 
-/// A Keyhive operation failing is storage or the engine, never the caller's doing: the
-/// caller-input conditions (`InvalidKey`, `UnknownPrincipal`, `UnknownPeer`) are checked and typed
-/// before the operation runs.
 pub(crate) fn keyhive_error(error: impl std::fmt::Display) -> DrawersError {
     DrawersError::Keyhive(error.to_string())
-}
-
-/// A doc id as the Keyhive identifier it is: 32 bytes naming an Ed25519 point. The id is caller
-/// input (or content synced from a peer), so another width or a point off the curve is refused
-/// as `InvalidKey` here rather than asserted deeper in Keyhive.
-pub(crate) fn keyhive_key(doc: &DocId) -> Result<ed25519_dalek::VerifyingKey, DrawersError> {
-    doc.to_bytes32()
-        .ok()
-        .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
-        .ok_or_else(|| DrawersError::InvalidKey(doc.to_string()))
 }
 
 impl Projection {
@@ -1038,7 +1020,7 @@ impl Core {
         self.big_repo
             .get_group_by_id(key.0)
             .await
-            .ok_or(DrawersError::UnknownGroup(key))
+            .ok_or_else(|| DrawersError::Keyhive(format!("group {key} is not in keyhive")))
     }
 
     /// A known single-group drawer's three groups — public metadata, docs, sensitive metadata,
@@ -1121,7 +1103,10 @@ pub async fn boot(config: DrawerConfig<'_>) -> Result<(Drawers, StopToken), Draw
         .sync_discovered(&RequestContext::root())
         .await?;
     let (host, host_stop) = Host::new(Arc::clone(&service));
-    let client = Client::new(Transport::direct(DrawersBinding::new(Arc::clone(&host))));
+    let client = Client::new(Transport::direct(
+        DrawersBinding::new(Arc::clone(&host)),
+        service_utils_rs::CallOrigin::LocalNode,
+    ));
     Ok((
         Drawers {
             host,

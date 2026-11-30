@@ -1,23 +1,16 @@
-//! One client type over the ways to reach a node (ADR 033 section 5).
+//! One client type over the two ways to reach a node (ADR 033 section 5).
 //!
-//! Whoever holds the node lock serves the node's Unix socket for as long as it holds it, so a
-//! node has one process and every other `day` is a client of it.
-//!
-//! - **Socket:** another process holds the node; calls are `POST /xrpc/<nsid>` over its socket,
-//!   and the kernel's peer credentials make this process the operator. If that process is still
-//!   booting, the client blocks on the node's boot lock until its socket is up, bounded by the
-//!   connect deadline.
-//! - **Holder:** nothing holds the node, so this process boots it, serves the socket for other
-//!   `day`s, and serves the same XRPC router to itself without a socket. The request goes
+//! - **Daemon:** a process already serves the node on its Unix socket; calls are `POST
+//!   /xrpc/<nsid>` over it, and the kernel's peer credentials make this process the operator.
+//! - **In process:** nothing serves the node, so this process boots it for as long as the
+//!   client lives and serves the same XRPC router to itself, without a socket. The request goes
 //!   through the very router and `Anonymous::Acts(operator)` admission the listener uses, so
-//!   routing, admission and the error mapping are not reimplemented here. After its command the
-//!   holder stays up until the last client has disconnected.
+//!   routing, admission and the error mapping are not reimplemented here.
 //!
 //! Commands see only [`NodeClient::call`]; the mode is a fact they can report, not a branch they
 //! take.
 
 use crate::context::Booted;
-use crate::context::LockRole;
 use crate::context::NodeDir;
 use crate::context::SocketState;
 use crate::interlude::*;
@@ -31,17 +24,10 @@ use tower::ServiceExt;
 /// The bound on one request or response body, the same as the listener's.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long a client waits for a node another process is booting, or is shutting down, before it
-/// gives up.
-pub const CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// The node is held by `day node run`, with the peers service its `node.json` asks for.
     Daemon,
-    /// The node is held by a command (this one, or another running at the same time), which
-    /// attaches no peers service.
     InProcess,
 }
 
@@ -77,111 +63,57 @@ impl Reply {
 }
 
 enum Transport {
-    /// One HTTP/1 connection to the holder's socket, opened in [`NodeClient::acquire`] and never
-    /// idled out. The holder counts it, and a holder that has finished its own command accepts
-    /// no new connection, so every call goes over this one. Commands call one operation at a
-    /// time; a call made while another is in flight would open a second connection, which a
-    /// draining holder refuses (an error, not a hang).
-    Socket(reqwest::Client),
+    Daemon(service_client_native_rs::XrpcClient),
     /// The booted node and the router that serves it. They are dropped together on stop: the
     /// router holds the dispatch client, which must not outlive the node it calls.
-    Holder(Box<(Booted, axum::Router)>),
+    InProcess(Box<(Booted, axum::Router)>),
 }
 
 pub struct NodeClient {
     transport: Transport,
-    mode: Mode,
     socket: SocketState,
 }
 
 impl NodeClient {
-    /// Reaches the node in `dir`: through the socket of the process that holds it, or, if none
-    /// does, by booting it here. Finding the node held by a process that is still booting waits
-    /// for its socket, and finding it held by one that is shutting down waits for the lock, both
-    /// bounded by `deadline`.
-    pub async fn connect(dir: &NodeDir, deadline: std::time::Duration) -> Res<Self> {
-        let found = dir.probe_socket().await?;
-        tokio::time::timeout(deadline, Self::acquire(dir, found))
-            .await
-            .map_err(|_| {
-                eyre::eyre!(
-                    "the node at {} stayed held by another process for {deadline:?}",
-                    dir.root().display()
-                )
-            })?
-    }
-
-    async fn acquire(dir: &NodeDir, found: SocketState) -> Res<Self> {
-        loop {
-            let held = match dir.try_lock(LockRole::Command)? {
-                Ok(lock) => {
-                    let booted = Booted::boot(dir, lock, LockRole::Command).await?;
-                    let router = big_dispatch::xrpc_router(
-                        booted.node.dispatch.client.clone(),
-                        Anonymous::Acts(Authorization::identity(booted.node.authority.root)),
-                        MAX_BODY_BYTES,
-                    )
-                    .into_router();
-                    return Ok(Self {
-                        transport: Transport::Holder(Box::new((booted, router))),
-                        mode: Mode::InProcess,
-                        socket: found,
-                    });
-                }
-                Err(held) => held,
-            };
-            // The holder's socket is up once its boot lock is released.
-            let waiting = dir.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_until_serving())
-                .await
-                .expect(ERROR_TOKIO)?;
-            let socket = match &held.socket {
-                Some(socket) => socket.clone(),
-                None => dir.socket_path()?,
-            };
-            // A holder that has finished its own command closes its socket and exits once the
-            // connections it accepted have ended. So this client opens one connection before
-            // anything else, proves the holder accepted it by having it answer a request (a
-            // connect alone can sit in the backlog of a listener about to close), and makes
-            // every call over it. A refusal or a reset means the holder is on its way out.
-            let http = reqwest::Client::builder()
-                .unix_socket(socket.as_path())
-                .pool_max_idle_per_host(1)
-                .pool_idle_timeout(None)
-                .build()?;
-            match http
-                .get(format!("http://localhost/xrpc/{}", big_node::GET_NODE_INFO))
-                .send()
-                .await
-            {
-                Ok(_) => {
-                    return Ok(Self {
-                        transport: Transport::Socket(http),
-                        mode: if held.role == Some(LockRole::Daemon) {
-                            Mode::Daemon
-                        } else {
-                            Mode::InProcess
-                        },
-                        socket: SocketState::Live,
-                    });
-                }
-                Err(error) if error.is_connect() => {}
-                Err(error) => {
-                    return Err(error)
-                        .wrap_err_with(|| format!("connecting to {}", socket.display()));
-                }
-            }
-            // No socket: the holder is shutting down, or it was only a process probing the lock.
-            // Either way the lock is the signal, so wait for it to be free and try again.
-            let waiting = dir.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
-                .await
-                .expect(ERROR_TOKIO)?;
+    /// Reaches the node in `dir`: through its daemon if the socket is live, otherwise by booting
+    /// it here. A node that something else has booted but is not yet serving (a daemon still
+    /// starting, another command) is an error: two processes must not open one node's storage.
+    pub async fn connect(dir: &NodeDir) -> Res<Self> {
+        let socket = dir.probe_socket().await?;
+        if socket == SocketState::Live {
+            let http =
+                service_client_native_rs::XrpcClient::unix(dir.socket_path()?, MAX_BODY_BYTES)
+                    .map_err(|error| eyre::eyre!("{error:?}"))?;
+            return Ok(Self {
+                transport: Transport::Daemon(http),
+                socket,
+            });
         }
+        let lock = match dir.try_lock()? {
+            Ok(lock) => lock,
+            Err(held) => eyre::bail!(
+                "{held} has the node at {} open but is not serving its socket; try again once it has finished starting",
+                dir.root().display()
+            ),
+        };
+        let booted = Booted::boot(dir, lock, false).await?;
+        let router = big_dispatch::xrpc_router(
+            booted.node.dispatch.client.clone(),
+            Anonymous::Acts(Authorization::identity(booted.node.authority.root)),
+            MAX_BODY_BYTES,
+        )
+        .into_router();
+        Ok(Self {
+            transport: Transport::InProcess(Box::new((booted, router))),
+            socket,
+        })
     }
 
     pub fn mode(&self) -> Mode {
-        self.mode
+        match self.transport {
+            Transport::Daemon(_) => Mode::Daemon,
+            Transport::InProcess(_) => Mode::InProcess,
+        }
     }
 
     /// The socket's state when the client connected: for an in-process client, whether it found
@@ -195,13 +127,19 @@ impl NodeClient {
     /// so `input` must be an object of primitives (or arrays of them), the shape a query's
     /// Lexicon `parameters` take. The node holds the verb to the method's kind.
     pub async fn call(&self, nsid: &str, verb: HttpMethod, input: &Value) -> Res<Reply> {
-        ensure_nsid(nsid)?;
+        eyre::ensure!(
+            !nsid.is_empty()
+                && nsid
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'),
+            "`{nsid}` is not an NSID (dot-separated letters, digits and hyphens)"
+        );
         match &self.transport {
-            Transport::Socket(http) => {
-                let url = format!("http://localhost/xrpc/{nsid}");
+            Transport::Daemon(client) => {
+                let url = client.base_url().join(&format!("xrpc/{nsid}"))?;
                 let request = match verb {
-                    HttpMethod::Post => http.post(url).json(input),
-                    HttpMethod::Get => http.get(url).query(&query_pairs(input)?),
+                    HttpMethod::Post => client.http_client().post(url).json(input),
+                    HttpMethod::Get => client.http_client().get(url).query(&query_pairs(input)?),
                 };
                 let response = request.send().await?;
                 Ok(Reply {
@@ -209,7 +147,7 @@ impl NodeClient {
                     body: response.json().await?,
                 })
             }
-            Transport::Holder(running) => {
+            Transport::InProcess(running) => {
                 let router = running.1.clone();
                 let request = match verb {
                     HttpMethod::Post => http::Request::post(format!("/xrpc/{nsid}"))
@@ -235,39 +173,17 @@ impl NodeClient {
         }
     }
 
-    /// Stops the node this client booted, once no other client is connected to it. A client of
-    /// another process's node has nothing to stop.
+    /// Stops the node this client booted. A daemon client has nothing to stop.
     pub async fn stop(self) -> Res<()> {
         match self.transport {
-            Transport::Socket(_) => Ok(()),
-            Transport::Holder(running) => {
+            Transport::Daemon(_) => Ok(()),
+            Transport::InProcess(running) => {
                 let (booted, router) = *running;
                 drop(router);
-                // No new client is accepted from here on; the ones already connected finish.
-                booted
-                    .node
-                    .unix_clients
-                    .as_ref()
-                    .expect("a holder boots with its socket attached")
-                    .drain()
-                    .await?;
                 booted.stop().await
             }
         }
     }
-}
-
-/// Refuses text that cannot be an NSID or an NSID prefix (an authority): what the router is
-/// keyed by.
-pub fn ensure_nsid(nsid: &str) -> Res<()> {
-    eyre::ensure!(
-        !nsid.is_empty()
-            && nsid
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'),
-        "`{nsid}` is not an NSID (dot-separated letters, digits and hyphens)"
-    );
-    Ok(())
 }
 
 /// The query string pairs of a query's `input`: each property a pair, an array a pair per item

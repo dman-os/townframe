@@ -11,32 +11,32 @@ path = "lib.rs"
 
 [features]
 default = []
-iroh-http = ["dep:iroh", "dep:hyper", "dep:hyper-util", "dep:http-body-util"]
+# The `Transport::Iroh` variant: XRPC to a peer over iroh streams.
+iroh = ["dep:service_client_iroh_rs"]
+# The `Transport::Xrpc` variant and `XrpcClient`: HTTP over TCP or a Unix socket through reqwest
+# and tokio's `net`, which have no browser build. Without it the crate is the portable core of
+# the client (direct and irpc transports, the websocket framing) and builds for wasm32.
+xrpc = ["dep:reqwest", "tokio/net"]
 
 [dependencies]
-#
-# internal
+rand.workspace = true
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
-
-#
-# misc
+service_client_iroh_rs = { workspace = true, optional = true }
 futures.workspace = true
-tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "net", "io-util"] }
+# Channels, `select!` and the I/O traits only; the runtime is n0-future's.
+tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
+n0-future.workspace = true
 irpc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 http.workspace = true
 uuid = { version = "1", features = ["v7"] }
-reqwest.workspace = true
+reqwest = { workspace = true, optional = true }
 serde_urlencoded = "0.7"
 base64 = "0.22"
 sha1 = "0.10"
-iroh = { workspace = true, optional = true }
-hyper = { version = "1", features = ["http1", "client"], optional = true }
-hyper-util = { version = "0.1", features = ["tokio"], optional = true }
-http-body-util = { version = "0.1", optional = true }
 
 [dev-dependencies]
 tracing.workspace = true

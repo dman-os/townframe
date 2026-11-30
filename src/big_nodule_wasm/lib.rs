@@ -523,10 +523,7 @@ impl Egress {
             &self.dispatch,
             signer,
             &parts.method,
-            parts
-                .uri
-                .path_and_query()
-                .map_or(parts.uri.path(), |target| target.as_str()),
+            parts.uri.path(),
             &parts.headers,
             &body.to_bytes(),
         )

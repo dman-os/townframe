@@ -28,10 +28,15 @@ pub struct WsIo<S> {
     client: bool,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> WsIo<S> {
+impl<S> WsIo<S> {
     pub fn new(stream: S, client: bool) -> Self {
         Self { stream, client }
     }
+}
+
+/// Writing needs only the write half, so a server can write events while another future
+/// watches the read half for the client's close.
+impl<S: AsyncWrite + Unpin> WsIo<S> {
     pub async fn write_text(&mut self, text: &str) -> io::Result<()> {
         self.write_frame(0x1, text.as_bytes()).await
     }
@@ -54,9 +59,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsIo<S> {
             }
         }
         if self.client {
-            let mask: [u8; 4] = uuid::Uuid::now_v7().as_bytes()[..4]
-                .try_into()
-                .expect("uuid prefix is a mask key");
+            // RFC 6455 §5.3: a fresh, unpredictable mask per frame. (A v7 uuid's prefix is
+            // its timestamp, which an intermediary could predict.)
+            let mask: [u8; 4] = rand::random();
             header.extend_from_slice(&mask);
             self.stream.write_all(&header).await?;
             let masked: Vec<u8> = payload
@@ -71,7 +76,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsIo<S> {
         }
         self.stream.flush().await
     }
+}
 
+impl<S: AsyncRead + AsyncWrite + Unpin> WsIo<S> {
     pub async fn read_message(&mut self) -> io::Result<Option<WsMessage>> {
         let mut assembled: Vec<u8> = Vec::new();
         loop {

@@ -9,7 +9,6 @@ pub use info::GET_NODE_INFO;
 pub use info::NodeInfo;
 use listeners::Listener;
 pub use listeners::Listeners;
-pub use listeners::UnixClients;
 
 use big_blobs::BlobService;
 use big_cabinet::Authority;
@@ -106,16 +105,16 @@ pub struct Config {
     pub index_concurrency: NonZeroUsize,
     /// The blob store, opened by the composition root.
     pub blob_storage: big_blobs::Storage,
+    /// The operator's grant of dispatch to the nodule service: the ceiling of what any nodule
+    /// can be granted to invoke. A nodule's own operation grants are minted from it, so a grant
+    /// outside it is reported on the nodule's record as not applied.
+    pub nodule_operations: DispatchScope,
     /// The attachments that serve the node's router. Empty is a complete node.
     pub listeners: Listeners,
     /// The network attachment: the Iroh endpoint, the peers service and the peer policy. `None`
     /// is a complete node that talks to no other node. The endpoint is keyed by
     /// `repo.node_identity_seed`, the same key as the node's keyhive identity.
     pub peers: Option<peers::PeersConfig>,
-    /// The dev takeover hook (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5): whether the
-    /// nodule service lets a dev build run as an installed cartridge, with its data and grants.
-    /// Fixed at boot, so no nodule or runtime call can turn it on.
-    pub allow_slot_takeover: bool,
 }
 
 /// A node's id: the public half of its identity seed in lowercase hex, which is its keyhive
@@ -212,10 +211,6 @@ pub struct BigNode {
     pub registry_drawer: DrawerId,
     /// What the node listens on, as bound (a TCP port of `0` in the config is resolved here).
     pub listeners: Listeners,
-    /// The Unix socket listener's connections, when it runs. A process that opened the node only
-    /// to serve its own command drains them before it stops the node, so it never closes a
-    /// client that is still connected.
-    pub unix_clients: Option<UnixClients>,
     /// The network attachment, when the config asked for one.
     pub peers: Option<peers::Peers>,
 }
@@ -242,15 +237,15 @@ impl Attachments {
 }
 
 impl BigNode {
-    /// Starts the attachments the config asks for and registers the late built-in providers
-    /// ([`BigNode::register_late_built_ins`]). They come last in boot, so they stop first: nothing is served or dialed from a node whose services
+    /// Starts the attachments the config asks for and registers the built-in providers. They come
+    /// last in boot, so they stop first: nothing is served or dialed from a node whose services
     /// are coming down. Each is pushed as soon as it runs, so a later one failing to start still
     /// stops the earlier ones.
     async fn attach(&mut self, attachments: Attachments, stop: &mut StopToken) -> Res<()> {
-        // The peers service is attached before the late built-ins are registered because the
-        // node info provider holds its handle. Stop order is the reverse of this: the listeners
-        // go first (nothing is served from a node coming down), then the late built-ins are
-        // unbound (so no call reaches the peers handle), then the peers service.
+        // The peers service is attached before the built-ins are registered because the node
+        // info provider holds its handle. Stop order is the reverse of this: the listeners go
+        // first (nothing is served from a node coming down), then the built-ins are unbound
+        // (so no call reaches the peers handle), then the peers service.
         if let Some(config) = attachments.peers {
             self.peers = Some(
                 attach_peers(
@@ -263,9 +258,8 @@ impl BigNode {
                 .await?,
             );
         }
-        stop.stages.push(self.register_late_built_ins());
-        (self.listeners, self.unix_clients) =
-            attach_listeners(self, attachments.listeners, stop).await?;
+        stop.stages.push(self.register_built_ins());
+        self.listeners = attach_listeners(self, attachments.listeners, stop).await?;
         Ok(())
     }
 
@@ -314,7 +308,6 @@ impl BigNode {
                 sql: config.sql.clone(),
                 authority: authority.client.clone(),
                 namespace: blobs_namespace,
-                operator: authority.service.operator_uuid(),
             })
             .await?;
             stop.stages.push(Stage::Service(blobs_stop));
@@ -386,6 +379,7 @@ impl BigNode {
                 &authority,
                 nodules_actor.actor.actor_id,
                 dispatch_namespace,
+                config.nodule_operations,
                 &mut stop,
             )
             .await?;
@@ -399,10 +393,8 @@ impl BigNode {
                 &dispatch,
                 nodule_dispatch_authority,
                 host,
-                &blobs,
-                &cartridges,
+                &blobs.service,
                 schemas,
-                config.allow_slot_takeover,
                 config.sql,
                 &mut stop,
             )
@@ -432,7 +424,6 @@ impl BigNode {
                 cartridges,
                 registry_drawer,
                 listeners: Listeners::default(),
-                unix_clients: None,
                 peers: None,
             };
             node.attach(attachments, &mut stop).await?;
@@ -448,22 +439,46 @@ impl BigNode {
         }
     }
 
-    /// Registers the built-in providers that cannot exist before the node is assembled: the
-    /// nodule service (whose client boots after dispatch and its consumers) and the node info
-    /// provider (which holds the peers handle, attached after the node is built). Everything else
-    /// is registered earlier by [`register_built_ins`], before the nodule service reconciles.
+    /// Registers the node's own services in dispatch's router as built-in providers, under the NSIDs
+    /// their operations declare. They are reached through the same clients the composition root wired
+    /// them with, and keep checking the `Authorization` in each request themselves: dispatch admits
+    /// the caller to the NSID, it does not vouch for the call.
     ///
-    /// These two stay late on purpose: no nodule can require a nodules or node method today. If
-    /// one ever does, a nodule would be held at `ProviderMissing` at boot just as the early
-    /// built-ins once were, and the fix is a reconcile-on-claims-change trigger in the nodule
-    /// service, a separate design, not moving these earlier.
-    ///
-    /// Like the early ones, they are unbound first on stop (the returned stage runs before any
-    /// service stops) to break the router-to-client cycle and to stop routing to services about
-    /// to go away.
-    fn register_late_built_ins(&self) -> Stage {
-        let provider = ServiceProvider::default().serve(&self.nodules.client);
-        provider.register(&self.dispatch.router, "builtin:nodules");
+    /// A provider holds its service's client and the nodule service holds the router, so the
+    /// registrations are unbound first on stop (the returned stage runs before any service stops) to
+    /// break that cycle and to stop routing to services about to go away.
+    fn register_built_ins(&self) -> Stage {
+        let built_ins = [
+            (
+                "builtin:authority",
+                ServiceProvider::default().serve(&self.authority.client),
+            ),
+            (
+                "builtin:docs",
+                ServiceProvider::default().serve(&self.docs.client),
+            ),
+            (
+                "builtin:drawers",
+                ServiceProvider::default().serve(&self.drawers.client),
+            ),
+            (
+                "builtin:blobs",
+                ServiceProvider::default().serve(&self.blobs.client),
+            ),
+            (
+                "builtin:cartridges",
+                ServiceProvider::default().serve(&self.cartridges.client),
+            ),
+            (
+                "builtin:nodules",
+                ServiceProvider::default().serve(&self.nodules.client),
+            ),
+        ];
+        let mut provider_ids = Vec::with_capacity(built_ins.len() + 1);
+        for (provider_id, provider) in built_ins {
+            provider.register(&self.dispatch.router, provider_id);
+            provider_ids.push(provider_id);
+        }
         // The node's own facts are not a hosted service: there is no client behind them, only
         // the node id and the peers handle, so the provider is registered directly.
         info::register(
@@ -473,61 +488,11 @@ impl BigNode {
             self.drawers.local().known_drawers_id,
             self.peers.clone(),
         );
+        provider_ids.push("builtin:node");
         Stage::BuiltIns {
             router: Arc::clone(&self.dispatch.router),
-            provider_ids: vec!["builtin:nodules", "builtin:node"],
+            provider_ids,
         }
-    }
-}
-
-/// Registers the node's own services that exist before the nodule service boots in dispatch's
-/// router as built-in providers, under the NSIDs their operations declare. They are reached
-/// through the same clients the composition root wired them with, and keep checking the
-/// `Authorization` in each request themselves: dispatch admits the caller to the NSID, it does
-/// not vouch for the call.
-///
-/// A provider holds its service's client and the nodule service holds the router, so the
-/// registrations are unbound on stop (the returned stage) after the nodule service stops and
-/// before the services behind them stop, to break that cycle and to stop routing to services about
-/// to go away.
-fn register_built_ins(
-    dispatch: &Dispatch,
-    authority: &Authority,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    blobs: &big_blobs::Blobs,
-    cartridges: &Cartridges,
-) -> Stage {
-    let built_ins = [
-        (
-            "builtin:authority",
-            ServiceProvider::default().serve(&authority.client),
-        ),
-        (
-            "builtin:docs",
-            ServiceProvider::default().serve(&docs.client),
-        ),
-        (
-            "builtin:drawers",
-            ServiceProvider::default().serve(&drawers.client),
-        ),
-        (
-            "builtin:blobs",
-            ServiceProvider::default().serve(&blobs.client),
-        ),
-        (
-            "builtin:cartridges",
-            ServiceProvider::default().serve(&cartridges.client),
-        ),
-    ];
-    let mut provider_ids = Vec::with_capacity(built_ins.len());
-    for (provider_id, provider) in built_ins {
-        provider.register(&dispatch.router, provider_id);
-        provider_ids.push(provider_id);
-    }
-    Stage::BuiltIns {
-        router: Arc::clone(&dispatch.router),
-        provider_ids,
     }
 }
 
@@ -655,11 +620,10 @@ async fn attach_listeners(
     node: &BigNode,
     requested: Listeners,
     stop: &mut StopToken,
-) -> Res<(Listeners, Option<UnixClients>)> {
+) -> Res<Listeners> {
     let mut bound = Listeners::default();
-    let mut clients = None;
     if let Some(path) = requested.unix_socket {
-        let (listener, connections) = Listener::unix(
+        let listener = Listener::unix(
             &path,
             node.dispatch.client.clone(),
             Authorization::identity(node.authority.root),
@@ -667,14 +631,13 @@ async fn attach_listeners(
         .await?;
         stop.stages.push(Stage::Listener(listener));
         bound.unix_socket = Some(path);
-        clients = Some(connections);
     }
     if let Some(address) = requested.tcp {
         let (listener, address) = Listener::tcp(address, node.dispatch.client.clone()).await?;
         stop.stages.push(Stage::Listener(listener));
         bound.tcp = Some(address);
     }
-    Ok((bound, clients))
+    Ok(bound)
 }
 
 /// Starts the peers service. It is the last attachment, so it stops first: no connection is
@@ -740,10 +703,8 @@ async fn boot_nodules<Host, Hosting>(
     dispatch: &Dispatch,
     dispatch_authority: CapId,
     host: Host,
-    blobs: &big_blobs::Blobs,
-    cartridges: &Cartridges,
+    blobs: &Arc<BlobService>,
     schemas: Arc<SchemaRepo>,
-    allow_slot_takeover: bool,
     sql: Database,
     stop: &mut StopToken,
 ) -> Res<(Arc<dyn NoduleExecutor>, Nodules)>
@@ -751,18 +712,7 @@ where
     Host: FnOnce(ExecutorDeps) -> Hosting + Send,
     Hosting: Future<Output = Res<HostedExecutor>> + Send,
 {
-    // The node's own providers must be in the router before the nodule service boots: its Boot
-    // reconcile resolves every nodule's requests against what the router claims, and a nodule
-    // requiring a docs or drawers method would otherwise be held at `ProviderMissing` until
-    // something else reconciles it (nothing does when built-ins appear). Pushed before the
-    // executor and nodule stages, so shutdown unbinds them only after the nodule service (their
-    // consumer, which holds the router) has stopped, and before the services behind them and
-    // dispatch stop.
-    stop.stages.push(register_built_ins(
-        dispatch, authority, docs, drawers, blobs, cartridges,
-    ));
-    let (executor, executor_stop) =
-        host(ExecutorDeps::of(&blobs.service, &dispatch.client)).await?;
+    let (executor, executor_stop) = host(ExecutorDeps::of(blobs, &dispatch.client)).await?;
     stop.stages.push(Stage::Service(executor_stop));
     let config_drawer = drawers.local().config_id.clone();
     grant_drawer_admin(drawers, drawers_actor, nodules_actor, &config_drawer).await?;
@@ -780,7 +730,6 @@ where
         dispatch_authority,
         executor: Some(Arc::clone(&executor)),
         schemas,
-        allow_slot_takeover,
         sql,
     })
     .await?;
@@ -804,6 +753,7 @@ async fn boot_dispatch(
     authority: &Authority,
     nodules_actor: Uuid7,
     namespace: Namespace,
+    scope: DispatchScope,
     stop: &mut StopToken,
 ) -> Res<(Dispatch, CapId)> {
     let (dispatch, dispatch_stop) = big_dispatch::boot(DispatchConfig {
@@ -818,13 +768,7 @@ async fn boot_dispatch(
             RequestContext::root(),
             Authorization::identity(authority.root).metadata(),
             MintDispatchCapability {
-                // Every method that is not privileged: a nodule's method grants are narrowed
-                // from this scope, so no grant reaches a method that manages nodules or mints
-                // authority (`XrpcMethod::privileged`), however it is configured.
-                scope: DispatchScope {
-                    authorities: [DispatchScope::ALL_AUTHORITIES.to_owned()].into(),
-                    ..Default::default()
-                },
+                scope,
                 rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
                 subject: Some(nodules_actor),
             },

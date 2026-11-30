@@ -5,6 +5,7 @@ _: {
     { pkgs, inputs', ... }:
     let
       tools = import ./toolchains.nix { inherit pkgs; };
+      formalTools = import ./formal-tools.nix { inherit pkgs; };
       mbx = inputs'.mr-boxington.packages.mbx;
       inherit (tools) rustRust rustAndroid rustFull;
 
@@ -196,6 +197,7 @@ _: {
         cargo-udeps
         cargo-nextest
         cargo-machete
+        formalTools
       ];
 
       kotliLintTools = with pkgs; [
@@ -287,7 +289,10 @@ _: {
         ++ kotliLintTools
         ++ devOnlyInputs
         ++ desktopRuntimeLibPackages
-        ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.linuxHeaders ]
+        ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+          pkgs.linuxHeaders
+          pkgs.valgrind
+        ]
         ++ [ rustFull ];
 
       ciRustShell = pkgs.mkShell (
@@ -302,7 +307,11 @@ _: {
               pkgs.llvmPackages.libclang
               pkgs.stdenv.cc.cc.lib
             ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.linuxHeaders ];
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.linuxHeaders
+              # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
+              pkgs.valgrind
+            ];
           shellHook = ''
             export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''

@@ -17,6 +17,9 @@ members = [
   "./src/big_ndk_testing/",
   "./src/big_blobs/",
   "./src/big_blobs_core/",
+  "./src/big_automata/",
+  "./src/big_automata_iroh/",
+  "./src/big_automata_web/",
   "./src/big_sync/",
   "./src/big_sync_core/",
   "./src/big_repo/",
@@ -40,6 +43,7 @@ members = [
   "./src/service_core_rs/",
   "./src/service_client_core_rs/",
   "./src/service_client_native_rs/",
+  "./src/service_client_iroh_rs/",
   "./src/service_utils_rs/",
   "./src/sqlite_rs/",
   "./src/utils_rs",
@@ -118,6 +122,7 @@ method_core = { path = "./src/method_core", default-features = false }
 service_core_rs = { path = "./src/service_core_rs", default-features = false }
 service_client_core_rs = { path = "./src/service_client_core_rs", default-features = false }
 service_client_native_rs = { path = "./src/service_client_native_rs", default-features = false }
+service_client_iroh_rs = { path = "./src/service_client_iroh_rs", default-features = false }
 service_utils_rs = { path = "./src/service_utils_rs", default-features = false }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 daybook_types = { path = "./src/daybook_types", default-features = false }
@@ -132,13 +137,6 @@ wash_plugin_wflow = { path = "./src/wash_plugin_wflow", default-features = false
 big_sync_core = { path = "./src/big_sync_core/", default-features = false }
 datum_core = { path = "./src/datum_core", default-features = false }
 big_cartridges_core = { path = "./src/big_cartridges_core/", default-features = false }
-big_cabinet = { path = "./src/big_cabinet/" }
-# `default = ["manifest"]` is an empty marker feature; members that want it ask for it explicitly.
-big_cabinet_core = { path = "./src/big_cabinet_core/", default-features = false }
-big_blobs = { path = "./src/big_blobs/" }
-big_blobs_core = { path = "./src/big_blobs_core/" }
-macros = { path = "./src/macros/" }
-method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
 big_dispatch_core = { path = "./src/big_dispatch_core/" }
 big_dispatch = { path = "./src/big_dispatch/" }
@@ -177,7 +175,6 @@ micro_sample = { path = "./src/micro_sample" }
 micro_counter = { path = "./src/micro_counter" }
 micro_counter_manifest = { path = "./src/micro_counter_manifest" }
 dayframe_composition = { path = "./src/dayframe_composition" }
-ui = { path = "./src/ui" }
 dayframe_native = { path = "./src/dayframe_native" }
 
 #
@@ -226,6 +223,7 @@ blake3 = "1.8"
 zstd = "0.13"
 camino = { version = "1.2.2", features = ["serde1"] }
 atproto-dasl = "0.14.5"
+siphasher = "1.0.3"
 
 #
 # macros
@@ -311,6 +309,7 @@ qrcode = { version = "0.14.1", default-features = false }
 # testing
 insta = { version =  "1.44", features = ["yaml", "filters"] }
 proptest = "1.12"
+quint-connect = "=0.1.2"
 tempfile = "3"
 loom = "0.7.2"
 
@@ -351,6 +350,8 @@ wcmp-wasm-core-wasmi = { git = "https://github.com/dman-os/wasm-component-model-
 wcmp-wasm-core-web = { git = "https://github.com/dman-os/wasm-component-model-polyfill", rev = "da35a9b4e4cc71dacb57323b906093f9e18e78b6" }
 wasm-bindgen = "=0.2.127"
 wasm-bindgen-futures = "0.4.77"
+web-time = "1.1"
+json-canon = "0.1.3"
 js-sys = "0.3.104"
 web-sys = "0.3.104"
 # wash-runtime = { path = "../wash/crates/wash-runtime/"}
@@ -363,6 +364,8 @@ clap_complete = "4.5"
 # 
 # networks
 iroh = "1"
+# the in-process relay of the browser e2e fixture (`big_automata_iroh`'s `web_fixture` example)
+iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
 iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "b3d641036c807b30d9fc62fd22a83801a38386d3" }
@@ -372,6 +375,9 @@ iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "b3d641036c8
 # actors
 irpc = { version = "0.17.0", features = ["derive"] }
 irpc-iroh = "0.17.0"
+# Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
+# already depends on it.
+n0-future = "0.3.2"
 
 #
 # gui
@@ -381,10 +387,16 @@ dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7df
 dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
 dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
 blitz-dom = "=0.3.0-beta.4"
+ui = { path = "./src/ui" }
 # xilem = { path = "../xilem/xilem/" }
 #
 
 [patch.crates-io]
+# hyper 1.12.0 plus a fix: the h1 server refreshed its cached Date value on every connection even
+# with `auto_date_header(false)`, and the refresh reads `SystemTime::now()`, which panics on
+# wasm32-unknown-unknown, so a browser node could not serve HTTP/1. The fix skips the refresh when
+# the header is off. Branch townframe/skip-date-when-disabled; the upstream PR is not opened yet.
+hyper = { git = "https://github.com/dman-os/hyper", rev = "388ad2634fe3a61d350690e02826ef021ced7458" }
 wasmtime = { git = "https://github.com/dman-os/wasmtime", rev = "a24366c874177c2beecd96c7dfae6754c847d361" }
 autosurgeon = { git = "https://github.com/dman-os/autosurgeon", rev = "6a1df66f667667f1d14bc2272c4d426815de66b8" }
 autosurgeon-derive = { git = "https://github.com/dman-os/autosurgeon", rev = "6a1df66f667667f1d14bc2272c4d426815de66b8" }

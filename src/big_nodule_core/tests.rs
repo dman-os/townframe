@@ -10,50 +10,6 @@ fn file(value: Value) -> IndexMap<String, Value> {
     serde_json::from_value(value).unwrap()
 }
 
-/// A datum whose `main` is a record or an object under the authority is held; a Lexicon with no
-/// `main` (a type library) and a datum outside the authority are carried.
-#[test]
-fn registrable_datums_hold_record_and_object_mains_under_the_authority() {
-    let mut nodule = Nodule::default();
-    for (id, defs) in [
-        (
-            "org.example.photos.record",
-            json!({"main": {"type": "record", "key": "any", "record": {"type": "object", "properties": {}}}}),
-        ),
-        (
-            "org.example.photos.object",
-            json!({"main": {"type": "object", "properties": {}}}),
-        ),
-        (
-            "org.example.photos.library",
-            json!({"shared": {"type": "object", "properties": {}}}),
-        ),
-        (
-            "org.example.other.object",
-            json!({"main": {"type": "object", "properties": {}}}),
-        ),
-    ] {
-        nodule
-            .lexicons
-            .push(file(json!({"lexicon": 1, "id": id, "defs": defs})));
-    }
-    let split = nodule.registrable_datums(Some(PHOTOS));
-    let held: Vec<&str> = split.held.iter().map(|(id, ..)| *id).collect();
-    assert_eq!(
-        held,
-        ["org.example.photos.record", "org.example.photos.object"]
-    );
-    let carried: Vec<&str> = split
-        .carried
-        .iter()
-        .map(|file| file["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        carried,
-        ["org.example.photos.library", "org.example.other.object"]
-    );
-}
-
 /// The photo browser of ADR 027 §3: declares its own datum, query and subscription, requires
 /// the search vocabulary, and carries a command, view and processor binding it never interprets.
 fn photos() -> Nodule {
@@ -354,61 +310,6 @@ fn own_references_resolve_and_foreign_ones_pass() {
     foreign.admit(Some(PHOTOS)).unwrap();
 }
 
-/// The node's reference defs resolve for any cartridge without a request or a vendored copy; a
-/// vendored copy is accepted only when it is the node's own, and a def the library lacks is
-/// refused.
-#[test]
-fn the_nodes_reference_defs_resolve_without_a_request_or_a_vendored_copy() {
-    let tagging = |reference: &str| {
-        let mut nodule = Nodule::default();
-        nodule.lexicons.push(file(json!({
-            "lexicon": 1,
-            "id": "org.example.photos.tag",
-            "defs": { "main": {
-                "type": "procedure",
-                "input": {
-                    "encoding": "application/json",
-                    "schema": {
-                        "type": "object",
-                        "properties": { "part": { "type": "ref", "ref": reference } },
-                    },
-                },
-            }},
-        })));
-        nodule.handler = Some(Handler {
-            artifact: "handler".into(),
-            extra: Default::default(),
-        });
-        nodule.implements = ["org.example.photos.tag".to_owned()].into();
-        nodule
-    };
-    for reference in [
-        "org.example.daybook.defs#datumRef",
-        "org.example.daybook.defs#datumLocation",
-        "org.example.daybook.defs#datumPin",
-    ] {
-        tagging(reference).admit(Some(PHOTOS)).unwrap();
-    }
-    refuse(
-        tagging("org.example.daybook.defs#datumNope"),
-        "declares no definition `datumNope`",
-    );
-
-    let mut vendored = tagging("org.example.daybook.defs#datumRef");
-    let copy = big_cabinet_core::reference::defs_lexicon();
-    vendored.lexicons.push(file(copy.clone()));
-    vendored.admit(Some(PHOTOS)).unwrap();
-
-    let mut conflicting = tagging("org.example.daybook.defs#datumRef");
-    let mut altered = copy;
-    altered["defs"]["datumRef"]["description"] = json!("a different datumRef");
-    conflicting.lexicons.push(file(altered));
-    refuse(
-        conflicting,
-        "`org.example.daybook.defs` is a type library the node provides; a vendored copy must equal the node's",
-    );
-}
-
 #[test]
 fn the_handler_implements_each_declared_operation_once() {
     let mut twice = photos();
@@ -706,7 +607,6 @@ fn grants_never_exceed_requests() {
         authorities: ["org.example.tags", "org.example.search"]
             .map(String::from)
             .into(),
-        privileged: false,
     };
     let (applied, unrequested) = nodule.bind_operations(&grants);
     // The `org.example.tags` prefix is applied as the two requested operations it covers, not as
@@ -730,7 +630,6 @@ fn grants_never_exceed_requests() {
     let only_apply = DispatchScope {
         operations: ["org.example.tags.apply".to_owned()].into(),
         authorities: Default::default(),
-        privileged: false,
     };
     let unmet: Vec<_> = nodule
         .unmet_requests(&only_apply)
@@ -971,7 +870,7 @@ mod admission_tests {
     }
 
     #[test]
-    fn method_grants_resolve_beside_drawer_grants_and_revoke_to_absence() {
+    fn operation_grants_resolve_beside_drawer_grants_and_revoke_to_absence() {
         use big_dispatch_core::DispatchScope;
         let mut config = NoduleConfig::new();
         let cache = AdmissionCache::new();
@@ -987,9 +886,8 @@ mod admission_tests {
         let scope = DispatchScope {
             operations: ["org.example.search.query".to_owned()].into(),
             authorities: ["org.example.callee".to_owned()].into(),
-            privileged: false,
         };
-        config.set_method_grants(&id, scope.clone()).unwrap();
+        config.set_operation_grants(&id, scope.clone()).unwrap();
         let resolved = |config: &NoduleConfig| {
             let Some(NoduleResolution::Admitted {
                 desired_grants,
@@ -1009,7 +907,7 @@ mod admission_tests {
             )
         );
 
-        // Rewriting the drawer grants keeps the methods, and emptying the methods keeps the
+        // Rewriting the drawer grants keeps the operations, and emptying the operations keeps the
         // drawer grants; with nothing left the datum is absent.
         config.set_drawer_grants(&id, BTreeMap::new()).unwrap();
         assert_eq!(resolved(&config).1.authorities.len(), 1);
@@ -1017,7 +915,7 @@ mod admission_tests {
             .set_drawer_grants(&id, BTreeMap::from([(drawer.clone(), DrawerAccess::Write)]))
             .unwrap();
         config
-            .set_method_grants(&id, DispatchScope::default())
+            .set_operation_grants(&id, DispatchScope::default())
             .unwrap();
         assert_eq!(
             resolved(&config),
@@ -1431,11 +1329,10 @@ mod declaration {
 
     #[test]
     fn the_config_datums_declare_publish_and_admit() {
-        use crate::config::MethodRoute;
-        use crate::config::NoduleDevTakeover;
         use crate::config::NoduleGrants;
         use crate::config::NoduleInstall;
         use crate::config::NoduleSettings;
+        use crate::config::NoduleSubstitution;
         use crate::config::config_universe;
 
         let universe = config_universe();
@@ -1450,13 +1347,12 @@ mod declaration {
                 NoduleInstall::ID,
                 NoduleSettings::ID,
                 NoduleGrants::ID,
-                NoduleDevTakeover::ID,
-                MethodRoute::ID
+                NoduleSubstitution::ID
             ]
         );
         let bundle = Bundle::new(&universe, Vec::new());
         let lexicons = bundle.lexicons().unwrap();
-        assert_eq!(lexicons.len(), 5);
+        assert_eq!(lexicons.len(), 4);
 
         let grants_lex = lexicons
             .iter()
@@ -1763,78 +1659,6 @@ mod config_tests {
             version: DatumVersion::default(),
             authors: Vec::new(),
         }
-    }
-
-    #[test]
-    fn route_datums_round_trip_by_pattern_and_a_damaged_one_is_an_error_until_cleared() {
-        use crate::config::route_key;
-        use big_dispatch_core::Route;
-
-        let mut config = NoduleConfig::new();
-        config
-            .set_route("org.example.beta", Some("p".into()))
-            .unwrap();
-        config
-            .set_route("org.example.beta.ping", Some("q".into()))
-            .unwrap();
-        let patch = NoduleConfig::diff(&NoduleConfig::new(), &config).unwrap();
-        assert_eq!(
-            patch.set.keys().cloned().collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                route_key("org.example.beta"),
-                route_key("org.example.beta.ping")
-            ])
-        );
-        assert_eq!(
-            patch.set[&route_key("org.example.beta")],
-            json!({"provider": "p"})
-        );
-        assert!(NoduleConfig::owns(&route_key("org.example.beta")));
-
-        let mut read = DatumsRead {
-            heads: Vec::new(),
-            datums: BTreeMap::new(),
-        };
-        for (key, value) in &patch.set {
-            read.datums.insert(key.clone(), accepted(value.clone()));
-        }
-        let stored = NoduleConfig::hydrate(&read);
-        assert_eq!(
-            stored.routes().0,
-            BTreeMap::from([
-                ("org.example.beta".to_owned(), Route::Provider("p".into())),
-                (
-                    "org.example.beta.ping".to_owned(),
-                    Route::Provider("q".into())
-                )
-            ])
-        );
-
-        // Clearing deletes the datum, and a stored datum that does not decode is reported rather
-        // than dropped, which would send its calls to whichever provider claims them.
-        let mut cleared = stored.clone();
-        cleared.set_route("org.example.beta", None).unwrap();
-        assert_eq!(
-            NoduleConfig::diff(&stored, &cleared).unwrap().remove,
-            BTreeSet::from([route_key("org.example.beta")])
-        );
-        read.datums.insert(
-            route_key("org.example.beta"),
-            accepted(json!({"provider": 7})),
-        );
-        let damaged = NoduleConfig::hydrate(&read);
-        // The damaged datum is a route that refuses what its pattern covers, not a failure of
-        // the others; one whose pattern is unusable is left out and described.
-        let (table, unreadable) = damaged.routes();
-        assert!(matches!(
-            table.get("org.example.beta"),
-            Some(Route::Invalid(reason)) if reason.contains("damaged")
-        ));
-        assert_eq!(table["org.example.beta.ping"], Route::Provider("q".into()));
-        assert!(unreadable.is_empty());
-        let mut repaired = damaged;
-        repaired.set_route("org.example.beta", None).unwrap();
-        assert_eq!(repaired.routes().0.len(), 1);
     }
 
     #[test]

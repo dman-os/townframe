@@ -52,6 +52,7 @@ use method_lexicon::MethodContract;
 use serde_json::Value;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
+use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -97,10 +98,10 @@ fn authority_error(error: ClientError<AuthorityServiceError>) -> DispatchError {
 
 impl DispatchService {
     /// Verifies `authorization` through the authority service, the same path the nodule service
-    /// uses, which also refuses a scoped handle presented by an actor it is not
-    /// bound to. Cost per call: one `ResolveAuthority` for the presented handle, plus one
-    /// `ResolveActor` for the actor it signs as. Each one that names an actor currently reads the
-    /// actor's registry row on the authority's reader pool.
+    /// uses. Cost per call: one `ResolveAuthority` for the presented handle, plus one
+    /// `ResolveActor` for the actor it is bound to when it is a scoped handle. Resolving the
+    /// presenter (see `invoke`) adds another `ResolveAuthority`. Each one that names an actor
+    /// currently reads the actor's registry row on the authority's reader pool.
     async fn caller(
         &self,
         context: &RequestContext,
@@ -145,11 +146,23 @@ impl DispatchService {
             return Err(ContextError::DeadlineExceeded.into());
         }
         let verified = self.caller(context, authorization).await?;
-        // The holder check ran in `source`: a scoped handle presented under another actor's
-        // signer is already refused, which is what lets the Wasm egress hand a guest nothing but
-        // the handle id (the signer is always the nodule's own actor there).
-        let presenter = verified.signer.actor_id;
+        let presenter = self
+            .capabilities
+            .presenter(context, authorization.signer)
+            .await
+            .map_err(authority_error)?
+            .actor_id;
         let scope = self.scope_of(&verified)?;
+        // A handle is its holder's: it was minted bound to one actor and only that actor may
+        // invoke through it. Presenting another actor's handle under one's own signer is the
+        // forgery this refuses, and it is what lets the Wasm egress hand a guest nothing but the
+        // handle id: the signer is always the nodule's own actor there.
+        if verified
+            .bound_signer
+            .is_some_and(|holder| holder != presenter)
+        {
+            return Err(DispatchError::Denied);
+        }
         // Denied is settled before the lookup so an unauthorized caller cannot probe which
         // operations exist.
         if let Some(scope) = scope
@@ -163,14 +176,6 @@ impl DispatchService {
             scope: scope.cloned(),
         };
         let entry = self.router.resolve(&params.operation)?;
-        // Privilege is a property of the method's declaration, which only the resolved entry
-        // knows, so it is checked here: a scope that names the method still needs
-        // `privileged` to reach one that is.
-        if let Some(scope) = scope
-            && !scope.admits(&params.operation, entry.privileged)
-        {
-            return Err(DispatchError::Denied);
-        }
         let kind = match &entry.state {
             ProviderState::Ready(kind) => kind,
             ProviderState::NotReady(readiness) => {
@@ -359,7 +364,10 @@ pub fn boot(config: DispatchConfig) -> (Dispatch, StopToken) {
         router: Arc::clone(&router),
     });
     let (host, host_stop) = Host::new(service);
-    let client = Client::new(Transport::direct(DispatchBinding::new(Arc::clone(&host))));
+    let client = Client::new(Transport::direct(
+        DispatchBinding::new(Arc::clone(&host)),
+        CallOrigin::LocalNode,
+    ));
     (
         Dispatch {
             host,

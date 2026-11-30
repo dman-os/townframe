@@ -5,11 +5,10 @@ A fresh node has no nodules and, reached in process, no peers service; the servi
 exposed by any operation.
 
 ```console
-$ day node init
+$ day init
 initialized node [..] at [..]/node
 
-$ day node status
-? 3
+$ day status
 node      [..]
 path      [..]/node
 mode      in-process

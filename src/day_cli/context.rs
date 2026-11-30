@@ -4,7 +4,7 @@
 //! where it is):
 //!
 //! ```text
-//! <node>/node.json        identity seed, operator policy and peers, created by `day node init` (0600)
+//! <node>/node.json        identity seed, operator policy and peers, created by `day init` (0600)
 //! <node>/node.lock        flock held for as long as a process has the node booted; holds its pid
 //! <node>/run/daemon.log   the background daemon's stderr
 //! <node>/node.sqlite, repo/, blobs/   the node's own storage, opened by `big_node::Bindings`
@@ -17,6 +17,7 @@
 
 use crate::interlude::*;
 
+use big_dispatch_core::DispatchScope;
 use big_node::BigNode;
 use big_node::Listeners;
 use secrets_rs::SecretStore;
@@ -77,7 +78,7 @@ pub struct NodeDir {
     socket_dir: PathBuf,
 }
 
-/// What `day node init` records. The identity seed is the node's keyhive identity and, through it, its
+/// What `day init` records. The identity seed is the node's keyhive identity and, through it, its
 /// node id (ADR 033 section 6: one node key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,37 +86,19 @@ pub struct NodeSettings {
     version: u32,
     /// 32 bytes, lowercase hex.
     identity_seed: String,
+    /// The operator's grant of dispatch to the nodule service: the ceiling of what any nodule
+    /// can be granted to invoke. Empty (the default) lets nodules invoke nothing.
+    #[serde(default)]
+    pub nodule_operations: DispatchScope,
     /// The node's network attachment. Absent: the daemon attaches none, so the node neither
     /// dials nor can be dialed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<PeerSettings>,
     /// Run the node as a relay (ADR 038 section 3): accept any peer and mirror every drawer the
-    /// node is a member of, which a user grants with `day drawers add-member`. A relay needs the
+    /// node is a member of, which a user grants with `day drawers invite`. A relay needs the
     /// network attachment, so this requires a `peers` section.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay: bool,
-    /// Development hooks, all off unless set here by hand (a command can't turn one on, since
-    /// the node reads this file at boot).
-    #[serde(default, skip_serializing_if = "DevSettings::is_default")]
-    pub dev: DevSettings,
-}
-
-/// The `dev` section of `node.json`. Keys are snake_case, as the file's other top-level keys are.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DevSettings {
-    /// Lets `day carts dev-takeover` run an installed dev build as another installed cartridge,
-    /// with its actor, data and grants (ADR 045 section 5). Never a side effect of anything
-    /// else: with it off the node refuses to set a takeover and does not honor one found in
-    /// its config document.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub allow_slot_takeover: bool,
-}
-
-impl DevSettings {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// The `peers` section of `node.json`: its presence is what makes the daemon attach the peers
@@ -272,9 +255,9 @@ impl NodeDir {
         let settings = NodeSettings {
             version: NodeSettings::VERSION,
             identity_seed: data_encoding::HEXLOWER.encode(&seed),
+            nodule_operations: DispatchScope::default(),
             peers: None,
             relay: false,
-            dev: DevSettings::default(),
         };
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -290,7 +273,7 @@ impl NodeDir {
         let path = self.settings_path();
         let bytes = std::fs::read(&path).wrap_err_with(|| {
             format!(
-                "reading {}; is there a node here? (`day node init`)",
+                "reading {}; is there a node here? (`day init`)",
                 path.display()
             )
         })?;
@@ -398,104 +381,42 @@ impl NodeDir {
         }
     }
 
-    fn boot_lock_path(&self) -> PathBuf {
-        self.root.join("node.boot")
-    }
-
-    /// Takes the node lock as `role`, or reports who holds it. The lock is what makes a node's
-    /// storage single-process (the node opens SQLite and keyhive archives that a second process
-    /// must not), and whoever holds it serves the node's socket.
-    ///
-    /// Two files carry that. `node.lock` is the holder's identity, held for as long as it lives,
-    /// and records the holder's pid, its socket and its role. `node.boot` is held from before
-    /// `node.lock` is taken until the holder's socket accepts connections ([`NodeLock::serving`]),
-    /// so a process that finds the node held can block on it ([`Self::wait_until_serving`])
-    /// instead of polling for the socket. A process that only probes holds `node.boot` briefly
-    /// too, which can make a booting holder see the node as held for that moment; it then waits
-    /// out the probe and takes the lock on its next attempt.
-    pub fn try_lock(&self, role: LockRole) -> Res<Result<NodeLock, LockHeld>> {
+    /// Takes the node lock, or reports the pid of whoever holds it. The lock is what makes a
+    /// node's storage single-process (the node opens SQLite and keyhive archives that a second
+    /// process must not): a booting daemon holds it before its socket exists, so a command that
+    /// would otherwise boot its own in-process node sees it.
+    pub fn try_lock(&self) -> Res<Result<NodeLock, LockHeld>> {
         let path = self.lock_path();
-        let boot = Self::open_lock_file(&self.boot_lock_path())?;
-        match boot.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(Err(LockHeld::read(&path)?)),
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(error).wrap_err("locking the node's boot lock");
-            }
-        }
-        let file = Self::open_lock_file(&path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .wrap_err_with(|| format!("opening {}", path.display()))?;
         match file.try_lock() {
             Ok(()) => {
                 file.set_len(0)?;
-                std::io::Write::write_all(
-                    &mut &file,
-                    format!(
-                        "{}
-{}
-{}",
-                        std::process::id(),
-                        self.socket_path()?.display(),
-                        role.as_str()
-                    )
-                    .as_bytes(),
-                )?;
-                Ok(Ok(NodeLock {
-                    _file: file,
-                    boot: Some(boot),
-                }))
+                std::io::Write::write_all(&mut &file, std::process::id().to_string().as_bytes())?;
+                Ok(Ok(NodeLock { _file: file }))
             }
-            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(LockHeld::read(&path)?)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(LockHeld {
+                pid: std::fs::read_to_string(&path)?.trim().parse().ok(),
+            })),
             Err(std::fs::TryLockError::Error(error)) => {
                 Err(error).wrap_err_with(|| format!("locking {}", path.display()))
             }
         }
     }
 
-    fn open_lock_file(path: &Path) -> Res<std::fs::File> {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .wrap_err_with(|| format!("opening {}", path.display()))
-    }
-
     /// Blocks until the holder of the node lock has exited. Run on a blocking thread.
     pub fn wait_for_lock_release(&self) -> Res<()> {
         let path = self.lock_path();
-        Self::open_lock_file(&path)?
-            .lock_shared()
+        let file =
+            std::fs::File::open(&path).wrap_err_with(|| format!("opening {}", path.display()))?;
+        file.lock_shared()
             .wrap_err_with(|| format!("waiting on {}", path.display()))
-    }
-
-    /// Blocks until whoever is booting the node has its socket up (or has given up, which
-    /// leaves the node free). Run on a blocking thread.
-    pub fn wait_until_serving(&self) -> Res<()> {
-        let path = self.boot_lock_path();
-        Self::open_lock_file(&path)?
-            .lock_shared()
-            .wrap_err_with(|| format!("waiting on {}", path.display()))
-    }
-}
-
-/// What the holder of the node lock is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockRole {
-    /// `day node run`: it serves until stopped, and attaches the peers service.
-    Daemon,
-    /// A command that opened the node for itself: it serves its socket while it runs and for as
-    /// long as clients remain connected after, and attaches no peers service.
-    Command,
-}
-
-impl LockRole {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Daemon => "daemon",
-            Self::Command => "command",
-        }
     }
 }
 
@@ -503,51 +424,13 @@ impl LockRole {
 #[derive(Debug)]
 pub struct NodeLock {
     _file: std::fs::File,
-    /// Held until the socket accepts connections.
-    boot: Option<std::fs::File>,
 }
 
-impl NodeLock {
-    /// Announces that the holder's socket accepts connections: processes waiting on it proceed.
-    pub fn serving(&mut self) -> Res<()> {
-        self.boot
-            .take()
-            .expect("a node announces it is serving once")
-            .unlock()
-            .wrap_err("releasing the node's boot lock")
-    }
-}
-
-/// Another process holds the node lock, and what it recorded there. Each field is absent if the
-/// holder has not written it yet.
-#[derive(Debug, Clone)]
+/// Another process holds the node lock. `pid` is what it recorded, absent if it has not written
+/// it yet.
+#[derive(Debug, Clone, Copy)]
 pub struct LockHeld {
     pub pid: Option<u32>,
-    pub socket: Option<PathBuf>,
-    pub role: Option<LockRole>,
-}
-
-impl LockHeld {
-    fn read(path: &Path) -> Res<Self> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            // The holder has the boot lock but has not created its lock file yet.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(error).wrap_err_with(|| format!("reading {}", path.display()));
-            }
-        };
-        let mut lines = text.lines();
-        Ok(Self {
-            pid: lines.next().and_then(|line| line.parse().ok()),
-            socket: lines.next().map(PathBuf::from),
-            role: lines.next().and_then(|line| match line {
-                "daemon" => Some(LockRole::Daemon),
-                "command" => Some(LockRole::Command),
-                _ => None,
-            }),
-        })
-    }
 }
 
 impl std::fmt::Display for LockHeld {
@@ -569,24 +452,26 @@ pub struct Booted {
 }
 
 impl Booted {
-    /// Boots the node in `dir` on the lock the caller holds, serving its socket. `role` is how
-    /// it attaches to the network: a daemon attaches the peers service when `node.json` has a
-    /// `peers` section; a command's own node attaches none, since it lives for one command and
-    /// must not dial or hold the node's endpoint. The lock announces it is serving once the
-    /// socket accepts connections.
-    pub async fn boot(dir: &NodeDir, mut lock: NodeLock, role: LockRole) -> Res<Self> {
+    /// Boots the node in `dir` on the lock the caller holds. `serving` is how it attaches to
+    /// the outside: a daemon serves its socket and attaches the peers service when `node.json`
+    /// has a `peers` section; a command's own node (not serving) attaches neither, since it
+    /// lives for one command and must not dial or hold the node's endpoint.
+    pub async fn boot(dir: &NodeDir, lock: NodeLock, serving: bool) -> Res<Self> {
         let settings = dir.settings()?;
-        let listeners = Listeners {
-            unix_socket: Some(dir.socket_path()?),
-            ..default()
-        };
-        let peers = match role {
-            LockRole::Daemon => settings
-                .peers
-                .as_ref()
-                .map(|peers| peers.peers_config(settings.relay))
-                .transpose()?,
-            LockRole::Command => None,
+        let (listeners, peers) = if serving {
+            (
+                Listeners {
+                    unix_socket: Some(dir.socket_path()?),
+                    ..default()
+                },
+                settings
+                    .peers
+                    .as_ref()
+                    .map(|peers| peers.peers_config(settings.relay))
+                    .transpose()?,
+            )
+        } else {
+            (default(), None)
         };
         let runtime = Arc::new(SqliteRuntime::new(default()));
         let bindings = big_node::Bindings::in_directory(&runtime, dir.root(), None).await?;
@@ -606,12 +491,11 @@ impl Booted {
             secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
             blob_storage: bindings.blobs,
+            nodule_operations: settings.nodule_operations,
             listeners,
             peers,
-            allow_slot_takeover: settings.dev.allow_slot_takeover,
         };
         let (node, stop) = BigNode::boot(config).await?;
-        lock.serving()?;
         Ok(Self {
             node,
             stop,

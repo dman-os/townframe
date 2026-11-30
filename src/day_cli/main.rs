@@ -133,8 +133,8 @@ fn try_static_cli() -> Res<StaticCliResult> {
     // would drop the serving future with the node still booted.
     let owns_signals = matches!(
         cli.command,
-        StaticCommands::Node {
-            command: cmds::node::NodeCommands::Run
+        StaticCommands::Daemon {
+            command: cmds::daemon::DaemonCommands::Run
         }
     );
     lazy::rt()
@@ -153,10 +153,7 @@ fn try_static_cli() -> Res<StaticCliResult> {
 }
 
 async fn static_cli(cli: Cli) -> Res<ExitCode> {
-    if let StaticCommands::Node {
-        command: cmds::node::NodeCommands::Init { dir, relay },
-    } = &cli.command
-    {
+    if let StaticCommands::Init { dir, relay } = &cli.command {
         return cmds::init::run(dir.clone(), *relay).await;
     }
 
@@ -164,17 +161,17 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
     if !conf.node_dir.is_initialized() {
         error!(
             path = ?conf.cli_config.node_path,
-            "node not initialized at resolved path; run `day node init`",
+            "node not initialized at resolved path; run `day init`",
         );
         return Ok(ExitCode::FAILURE);
     }
 
     match cli.command {
-        StaticCommands::Completions { .. } => unreachable!(),
-        StaticCommands::Node { command } => cmds::node::run(command).await,
-        StaticCommands::Carts { command } => cmds::carts::run(command).await,
+        StaticCommands::Init { .. } | StaticCommands::Completions { .. } => unreachable!(),
+        StaticCommands::Daemon { command } => cmds::daemon::run(command).await,
         StaticCommands::Peers { command } => cmds::peers::run(command).await,
         StaticCommands::Drawers { command } => cmds::drawers::run(command).await,
+        StaticCommands::Status { json } => cmds::status::run(json).await,
         StaticCommands::Exec { nsid, input, get } => cmds::exec::run(nsid, input, get).await,
     }
 }
@@ -211,28 +208,35 @@ struct Cli {
 
 #[derive(Debug, clap::Subcommand)]
 enum StaticCommands {
-    /// Set up, run, stop and inspect the node
-    Node {
-        #[clap(subcommand)]
-        command: cmds::node::NodeCommands,
+    /// Set up a new node directory with a fresh identity
+    Init {
+        /// The directory to create the node in (default: the --node directory)
+        dir: Option<PathBuf>,
+        /// Run the node as a relay: it accepts any peer and mirrors the drawers it is made a
+        /// member of
+        #[arg(long)]
+        relay: bool,
     },
-    /// Installed cartridges
-    #[clap(visible_alias = "cart")]
-    Carts {
+    /// Run, start, stop and inspect the node's background daemon
+    Daemon {
         #[clap(subcommand)]
-        command: cmds::carts::CartsCommands,
+        command: cmds::daemon::DaemonCommands,
     },
     /// Manage the peers the node's daemon dials at start
-    #[clap(visible_alias = "peer")]
     Peers {
         #[clap(subcommand)]
         command: cmds::peers::PeersCommands,
     },
     /// Share drawers with other nodes
-    #[clap(visible_alias = "drawer")]
     Drawers {
         #[clap(subcommand)]
         command: cmds::drawers::DrawersCommands,
+    },
+    /// Show the node's id, how it was reached, and what it runs
+    Status {
+        /// Print JSON instead of text
+        #[arg(long)]
+        json: bool,
     },
     /// Execute an operation through the node's dispatch router and print the JSON answer
     #[clap(visible_alias = "x")]

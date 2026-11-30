@@ -17,16 +17,16 @@ schemars = ["dep:schemars"]
 test-support = []
 
 [dependencies]
-#
-# internal
+schemars = { version = "1.2", optional = true }
 utils_rs = { workspace = true, features = ["hash"] }
 datum_core = { workspace = true }
 
-#
-# misc
-schemars = { version = "1.2", optional = true }
 rand.workspace = true
+
 structstruck.workspace = true
+
+#
+# collections
 
 #
 # encoding

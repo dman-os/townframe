@@ -3,7 +3,8 @@
 
 use super::super::*;
 use super::all_datums;
-use super::put_cap;
+use super::blob_cap;
+use big_blobs::BlobService;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
@@ -61,8 +62,8 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
         .call(
             RequestContext::root(),
             PutBlob {
-                capability: put_cap(&node).await,
-                bytes: bytes.to_vec().into(),
+                capability: blob_cap(&node, BlobService::put_object().into(), Vec::new()).await,
+                bytes: bytes.to_vec(),
             },
         )
         .await

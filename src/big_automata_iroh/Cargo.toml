@@ -1,0 +1,34 @@
+[package]
+name = "big_automata_iroh"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+big_automata = { path = "../big_automata" }
+method_core.workspace = true
+service_core_rs.workspace = true
+service_client_core_rs.workspace = true
+service_client_iroh_rs.workspace = true
+
+# The serving half (`serve`) sits on `service_utils_rs`'s portable core and the client's portable
+# transports, so a browser node serves too; its clock is web-time's.
+service_client_native_rs.workspace = true
+service_utils_rs.workspace = true
+web-time.workspace = true
+
+[dev-dependencies]
+big_automata = { path = "../big_automata", features = ["test-support"] }
+service_client_native_rs = { workspace = true, features = ["iroh"] }
+service_utils_rs = { workspace = true, features = ["iroh-http"] }
+iroh.workspace = true
+# `server` is the relay the `web_fixture` example runs for the browser e2e: plain HTTP, in process.
+iroh-relay = { workspace = true, features = ["server"] }
+serde_json.workspace = true
+utils_rs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

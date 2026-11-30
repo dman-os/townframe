@@ -1,19 +1,19 @@
 # Commands on a directory with no node say so
 
 `status`, `exec` and `daemon` need a node; without one they fail with a pointer to
-`day node init` instead of creating anything.
+`day init` instead of creating anything.
 
 ```console
-$ day node status
+$ day status
 ? 1
-[..]node not initialized at resolved path; run `day node init`[..]
+[..]node not initialized at resolved path; run `day init`[..]
 
 $ day exec org.example.nothing.here
 ? 1
-[..]node not initialized at resolved path; run `day node init`[..]
+[..]node not initialized at resolved path; run `day init`[..]
 
-$ day node start
+$ day daemon start
 ? 1
-[..]node not initialized at resolved path; run `day node init`[..]
+[..]node not initialized at resolved path; run `day init`[..]
 
 ```
