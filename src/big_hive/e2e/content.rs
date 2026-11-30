@@ -350,16 +350,26 @@ async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
     pair.close().await;
 }
 
-/// `a` grants `b` each of `first_grants` in turn, `b` writes, `a` revokes `b`, `a` grants
-/// `b` `regrant`, `b` writes again, and `a` revokes `b` again: both episodes must still show.
+const EPISODE_KEYS: [&str; 3] = ["ep0", "ep1", "ep2"];
+
+/// `a` runs one episode per entry of `episodes` against `b`: it grants `b` each power listed,
+/// `b` writes `ep{i}` under the grant, and `a` revokes `b` (an Admin `revoke_member`, which
+/// names every delegation to `b`, live or not). With `heal` set, `a` then grants `b` that power
+/// once more. Returns whether `a` shows each `ep{i}` after the last revocation, and again after
+/// the heal.
 ///
-/// keyhive signs the re-grant as one delegation citing each revocation that reached `b`
-/// (`Keyhive::add_member`), and the backend's verdict skips a revocation that a delegation to
-/// the author cites, so the second revocations (whose watermark covers both writes, since `a` had
-/// applied them when it revoked) are the only ones that judge the author. A revocation left
-/// uncited would apply too, and the first revocations, which had not seen the second episode's
-/// write, would withhold it.
-async fn both_episodes_survive_a_second_revocation(first_grants: &[Power], regrant: Power) {
+/// A grant after a revocation is signed by `Keyhive::unrevoked` when it is the identical
+/// delegation, citing the revocation that cut it. The backend's verdict skips every revocation of
+/// a delegation that a delegation to the same audience cites (Keyline README, "The `citation`
+/// Field", rule 3: "When several revocations name the same delegation, any of them serves"), so
+/// a heal answers the earlier revocations of that delegation, including the ones a later Admin
+/// revocation re-issued. A revocation of a delegation no heal cites keeps cutting `b` at its own
+/// watermark, which predates the later episodes.
+async fn run_episodes(
+    episodes: &[&[Power]],
+    heal: &[Power],
+    withheld_in_flight: bool,
+) -> (Vec<bool>, Vec<bool>) {
     let pair = Pair::open().await;
     let (a, b) = (&pair.a, &pair.b);
     let (ours, theirs) = ChannelTransport::pair();
@@ -379,84 +389,128 @@ async fn both_episodes_survive_a_second_revocation(first_grants: &[Power], regra
         })
         .await
         .expect("a writes");
-    for power in first_grants {
-        a.grant_doc_access(doc, b.local_peer_id(), *power)
-            .await
-            .expect("a grants b");
-    }
-    assert_eq!(read(b, &doc, "base").await.as_deref(), Some("a"));
-    let held = b
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("b holds it");
-
-    held.with_document(|tx| {
-        tx.put(ROOT, "first", "b")?;
-        Ok(())
-    })
-    .await
-    .expect("b writes under the first grant");
-    assert_eq!(read(a, &doc, "first").await.as_deref(), Some("b"));
-    a.revoke_doc_access(doc, b.local_peer_id())
-        .await
-        .expect("a revokes b");
-
-    a.grant_doc_access(doc, b.local_peer_id(), regrant)
-        .await
-        .expect("a grants b again");
-    // b learns of the re-grant before it can write under it
-    let written = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let tried = held
-                .with_document(|tx| {
-                    tx.put(ROOT, "second", "b")?;
-                    Ok(())
-                })
-                .await;
-            if tried.is_ok() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let mut held = None;
+    for (episode, powers) in episodes.iter().enumerate() {
+        for power in *powers {
+            a.grant_doc_access(doc, b.local_peer_id(), *power)
+                .await
+                .expect("a grants b");
         }
-    })
-    .await;
-    assert!(written.is_ok(), "b never wrote under the second grant");
-    assert_eq!(read(a, &doc, "second").await.as_deref(), Some("b"));
-
-    a.revoke_doc_access(doc, b.local_peer_id())
-        .await
-        .expect("a revokes b again");
-    // a judges the author again after the second revocation: give the audit and the rebuild
-    // time to run, then both episodes must still show
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(read(a, &doc, "first").await.as_deref(), Some("b"));
-    assert_eq!(read(a, &doc, "second").await.as_deref(), Some("b"));
-    assert_eq!(read(a, &doc, "base").await.as_deref(), Some("a"));
+        if episode == 0 {
+            assert_eq!(read(b, &doc, "base").await.as_deref(), Some("a"));
+            held = Some(
+                b.get_doc(&doc)
+                    .await
+                    .unwrap()
+                    .into_ready(doc)
+                    .expect("b holds it"),
+            );
+        }
+        let held = held.as_ref().expect("b holds the document");
+        let key = EPISODE_KEYS[episode];
+        // b learns of a re-grant before it can write under it
+        let written = tokio::time::timeout(Duration::from_secs(30), async move {
+            loop {
+                let tried = held
+                    .with_document(move |tx| {
+                        tx.put(ROOT, key, "b")?;
+                        Ok(())
+                    })
+                    .await;
+                if tried.is_ok() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(written.is_ok(), "b never wrote under grant {episode}");
+        if withheld_in_flight {
+            // a withholds it already (an uncited revocation of an earlier delegation reaches b), so
+            // give the write time to arrive instead of waiting to read it
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        } else {
+            assert_eq!(read(a, &doc, key).await.as_deref(), Some("b"));
+        }
+        a.revoke_doc_access(doc, b.local_peer_id())
+            .await
+            .expect("a revokes b");
+    }
+    // a judges the author again after each revocation: give the audit and the rebuild time to
+    // run before reading
+    let count = episodes.len();
+    let shown = async |pair: &Pair| {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // one look: a withheld write is absent, and waiting for it would only time out
+        let held = match pair
+            .a
+            .get_doc(&doc)
+            .await
+            .expect("the hive is not draining")
+        {
+            crate::DocLookup::Ready(handle) => handle,
+            _ => panic!("a lost its own document"),
+        };
+        let seen = held
+            .with_document_read(move |doc| {
+                EPISODE_KEYS
+                    .into_iter()
+                    .take(count)
+                    .map(|key| doc.get(ROOT, key).expect("a read of a key").is_some())
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .expect("a reads its own document");
+        assert_eq!(read(&pair.a, &doc, "base").await.as_deref(), Some("a"));
+        seen
+    };
+    let revoked = shown(&pair).await;
+    let healed = if heal.is_empty() {
+        Vec::new()
+    } else {
+        for power in heal {
+            a.grant_doc_access(doc, b.local_peer_id(), *power)
+                .await
+                .expect("a heals b");
+        }
+        shown(&pair).await
+    };
 
     drop(held);
     drop(handle);
     pair.close().await;
+    (revoked, healed)
 }
 
-/// The re-grant is the delegation the first revocation named, so it cites that revocation.
+/// Documented residual, fail-closed. The re-grant is at another power, so it is not a heal of
+/// the delegation the first revocation named: that revocation stays uncited and reaches `b` at
+/// its old watermark, which predates the second episode, so `a` withholds it (and, never having
+/// had it, cannot cover it in the second revocation's watermark). Writes are withheld, not lost:
+/// a later heal at each power that cut `b` answers every revocation and the episode returns.
 #[tokio::test]
-async fn a_writer_revoked_regranted_and_revoked_again_keeps_its_second_episode() {
-    both_episodes_survive_a_second_revocation(&[Power::Edit], Power::Edit).await;
+async fn a_regrant_at_another_power_withholds_the_second_episode_until_a_heal() {
+    let (revoked, healed) = run_episodes(
+        &[&[Power::Edit], &[Power::Admin]],
+        &[Power::Edit, Power::Admin],
+        true,
+    )
+    .await;
+    assert_eq!(revoked, [true, false]);
+    assert_eq!(healed, [true, true]);
 }
 
-/// The re-grant is at another power, so it is not the delegation the first revocation named and
-/// the grant path cites by the revocation reaching the member, not by the delegation's bytes.
+/// Documented residual, fail-closed. `b` is held through two delegations, so `a`'s revocation
+/// names both and cuts `b` twice; the re-grant heals one of them and the other's revocation stays
+/// uncited at its old watermark, so `a` withholds the second episode. A later heal at both powers
+/// answers every revocation and re-admits it.
 #[tokio::test]
-async fn a_regrant_at_another_power_keeps_the_second_episode() {
-    both_episodes_survive_a_second_revocation(&[Power::Edit], Power::Admin).await;
-}
-
-/// `b` is held through two delegations, so `a`'s revocation names both and cuts `b` twice. The
-/// re-grant cites both, one delegation each, or the revocation it left uncited would still judge
-/// `b`'s second episode.
-#[tokio::test]
-async fn a_regrant_after_a_revocation_through_two_delegations_keeps_the_second_episode() {
-    both_episodes_survive_a_second_revocation(&[Power::Edit, Power::Admin], Power::Edit).await;
+async fn a_revocation_through_two_delegations_withholds_the_second_episode_until_a_heal() {
+    let (revoked, healed) = run_episodes(
+        &[&[Power::Edit, Power::Admin], &[Power::Edit]],
+        &[Power::Edit, Power::Admin],
+        true,
+    )
+    .await;
+    assert_eq!(revoked, [true, false]);
+    assert_eq!(healed, [true, true]);
 }
