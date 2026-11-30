@@ -75,10 +75,18 @@ where
 {
     let ((), first) = run(seed, &scenario);
     let ((), second) = run(seed, &scenario);
-    // `SIM_TRACE=1` prints the first run's trace, one event a line, to read next to a divergence
-    if std::env::var_os("SIM_TRACE").is_some() {
-        for (index, event) in first.0.iter().enumerate() {
-            eprintln!("#{index} {event}");
+    // `SIM_TRACE_DIR=<dir>` writes both runs' traces, one event a line, to `<dir>/seed-<seed>-{first,second}.txt`
+    // to diff beside a divergence
+    if let Some(dir) = std::env::var_os("SIM_TRACE_DIR") {
+        for (name, trace) in [("first", &first), ("second", &second)] {
+            let lines: String = trace
+                .0
+                .iter()
+                .enumerate()
+                .map(|(index, event)| format!("#{index} {event}\n"))
+                .collect();
+            std::fs::write(std::path::Path::new(&dir).join(format!("seed-{seed}-{name}.txt")), lines)
+                .expect("the trace dump is writable");
         }
     }
     if let Some(divergence) = first.first_divergence(&second) {
