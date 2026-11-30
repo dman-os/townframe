@@ -1795,6 +1795,7 @@ dependencies = [
  "async-lock",
  "async-trait",
  "automerge 0.12.0",
+ "backtrace",
  "beekem 0.9.0",
  "big_automata",
  "big_automata_sqlite",
