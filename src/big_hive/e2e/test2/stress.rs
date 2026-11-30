@@ -1521,16 +1521,6 @@ impl Cluster {
     }
 
     async fn shutdown(mut self) {
-        // In the simulation the connections end one at a time, in the script's order, before the
-        // nodes stop: a node that stops with several connections up ends them in an order the
-        // replay does not hold (two runs of a seed diverge at the first end: subduction's own
-        // iteration order, reported, not fixed).
-        if self.sim.is_some() {
-            let held: Vec<(usize, usize)> = self.links.keys().copied().collect();
-            for (a, b) in held {
-                self.hang_up(a, b).await;
-            }
-        }
         for node in self.nodes {
             node.shutdown().await;
         }
@@ -1675,14 +1665,16 @@ mod sim {
     }
 
     /// Two runs of a seed of the whole generator (the nodes, the script, the network and its faults)
-    /// are one run: the same trace of the hives' inputs, commands and outcomes.
+    /// are one run: the same trace of the hives' inputs, commands and outcomes. Seed 2 is a calm
+    /// network and seed 4 a hostile one; each was a flake until the sources of unseeded order were
+    /// fixed (a hash order in keyhive's event ingest and in sedimentree_core and subduction's maps,
+    /// which `disconnect_all` and the commit DAG walks iterate), and a run that does not replay now
+    /// is one of those again: dump both traces with `SIM_TRACE_DIR` and diff them.
     #[test]
     fn a_seed_of_the_generator_replays() {
-        // 2 is a calm network. Seed 4 (a hostile one, with faults applied) does not replay yet: its
-        // runs part at the 14009th event, where the keyhive driver's `Eligible` answer for one session
-        // is {1, 3} in one run and {1, 2} in the other (an unseeded order inside keyhive or the
-        // driver's maps, design section 7 blocker 2; reported, not fixed).
-        sim_rs::assert_replays(2, |world| scenario(2, world));
+        for seed in [2, 4] {
+            sim_rs::assert_replays(seed, |world| scenario(seed, world));
+        }
     }
 
     #[test]
