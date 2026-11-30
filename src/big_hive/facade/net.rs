@@ -483,15 +483,39 @@ impl Handshake<Sendable> for Hand {
     }
 }
 
-/// Spawns what the node runs in the background (message dispatch, requests in flight).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct NodeSpawn;
+/// Spawns what the node runs in the background (message dispatch, requests in flight). Every task
+/// is kept in one set that the clones share, so that a node that is killed ends them all
+/// (`abort_all`) and not only the ones their holders can still reach.
+#[derive(Clone, Default)]
+pub(crate) struct NodeSpawn {
+    tasks: Arc<std::sync::Mutex<n0_future::task::JoinSet<()>>>,
+}
+
+impl NodeSpawn {
+    /// End every task spawned through this spawner or a clone of it.
+    #[cfg(test)]
+    fn abort_all(&self) {
+        self.tasks
+            .lock()
+            .expect("never held across a panic")
+            .abort_all();
+    }
+}
 
 impl Spawn<Sendable> for NodeSpawn {
     fn spawn(&self, fut: BoxFuture<'static, ()>) -> AbortHandle {
         let (task, abort) = futures::future::abortable(fut);
+        let mut tasks = self.tasks.lock().expect("never held across a panic");
+        // a task that ended is reaped as the next starts, so the set does not grow with every
+        // request; one that panicked is reported here
+        let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
+        while let std::task::Poll::Ready(Some(ended)) = tasks.poll_join_next(&mut cx) {
+            ended.expect("a node task ended cleanly");
+        }
         // aborting is how the node cancels a task, and it ends the task
-        n0_future::task::spawn(async move { task.await.ok() });
+        tasks.spawn(async move {
+            task.await.ok();
+        });
         abort
     }
 }
@@ -1053,6 +1077,9 @@ pub(super) struct NodeTasks {
     /// The ephemeral router, which is not ended by the node's shutdown: a [`Subscription`] a caller
     /// still holds keeps its command channel open, so it is aborted.
     router: Option<AbortHandle>,
+    /// Every task the node's subduction and ephemeral handler spawned.
+    #[cfg(test)]
+    spawner: NodeSpawn,
 }
 
 impl NodeTasks {
@@ -1064,6 +1091,18 @@ impl NodeTasks {
         self.tasks.push(n0_future::task::spawn(async move {
             router.await.ok();
         }));
+    }
+
+    /// Abort every task the node runs, the router and the ones its subduction spawned among them.
+    #[cfg(test)]
+    fn crash(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+        if let Some(router) = self.router {
+            router.abort();
+        }
+        self.spawner.abort_all();
     }
 
     /// End the ephemeral router, which a node's shutdown does before its connections go.
@@ -1136,6 +1175,7 @@ impl<D: SqliteDb> Peers<D> {
             directory.clone(),
             Identifier::from(me),
         );
+        let spawner = NodeSpawn::default();
         let (node, listener, manager, (handler, ephemeral, ephemeral_events)) =
             SubductionBuilder::new()
                 .signer(signer.clone())
@@ -1153,7 +1193,7 @@ impl<D: SqliteDb> Peers<D> {
                     messages: 256,
                     responses: 256,
                 })
-                .spawner(NodeSpawn)
+                .spawner(spawner.clone())
                 .timer(Timer)
                 .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
                     let keyhive_handler: KeyhiveStack =
@@ -1166,7 +1206,7 @@ impl<D: SqliteDb> Peers<D> {
                             ..EphemeralConfig::default()
                         },
                         wall.clone(),
-                        NodeSpawn,
+                        spawner.clone(),
                     );
                     (
                         Arc::new(Hooked {
@@ -1190,6 +1230,8 @@ impl<D: SqliteDb> Peers<D> {
         let mut tasks = NodeTasks {
             tasks: Vec::new(),
             router: None,
+            #[cfg(test)]
+            spawner,
         };
         tasks.spawn(listener, manager);
         tasks.route(router);
@@ -2199,6 +2241,18 @@ impl<D: SqliteDb> ServingNode<D> {
         // handed back, held until they have
         peers.stop(tasks, drivers).await;
         drop((events, commands));
+    }
+
+    /// The node is killed: its tasks end where they stand, with nothing told and nothing awaited,
+    /// as a process that dies does. Its connections are not disconnected, and the transports it
+    /// held are dropped with it, which is how a peer sees them go. What a task had in flight
+    /// (a statement not yet committed, a frame half sent) is lost; what committed is in the
+    /// database. The hive stays open: [`BigHive::crash`] ends it.
+    #[cfg(test)]
+    pub(crate) fn crash(self) {
+        let Self { pump, tasks, .. } = self;
+        pump.abort();
+        tasks.crash();
     }
 
     /// How many commands wait for the node's loop, which runs only when the caller yields on a

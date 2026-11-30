@@ -1145,6 +1145,26 @@ impl<D: SqliteDb> BigHive<D> {
         self.backend.tree_head_set(doc).await
     }
 
+    /// The hive is killed: every loop it runs ends where it stands, with nothing drained and
+    /// nothing awaited, as a process that dies does. Only what committed is in the database, and
+    /// a transaction that was open is rolled back when its task is dropped. The aborted tasks are
+    /// dropped the next time the runtime schedules them, so the caller yields before it opens the
+    /// database again.
+    #[cfg(test)]
+    pub(crate) fn crash(&self) {
+        self.loops.group_parts.abort();
+        self.loops.pump.abort();
+        self.loops.plans.abort();
+        self.loops.hub.abort();
+        self.loops.keyhive.abort();
+        self.loops
+            .documents
+            .loops
+            .lock()
+            .expect("never held across a panic")
+            .abort_all();
+    }
+
     /// Stop the hive in the reverse of the order it was started, and wait for every loop to end.
     /// A loop that trapped or panicked, and a storage fault that was never reported, is a panic
     /// here.
@@ -1421,8 +1441,11 @@ impl<D: SqliteDb> BigHive<D> {
             return Ok(id);
         };
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
-        n0_future::task::spawn(async move {
-            match keyhive
+        let (answer, founded) = oneshot::channel();
+        // in the hive's set of spawned loops and not a task of its own, so that a hive that is
+        // stopped waits for the founding and one that is killed ends it with the rest
+        self.loops.documents.spawn(async move {
+            let result = match keyhive
                 .found_document(
                     by,
                     doc,
@@ -1452,10 +1475,13 @@ impl<D: SqliteDb> BigHive<D> {
                     directory.release(doc);
                     Err(error.into())
                 }
-            }
-        })
-        .await
-        .expect("the founding task does not panic")
+            };
+            // the caller may have given up, which the founding does not wait for
+            answer.send(result).ok();
+        });
+        founded
+            .await
+            .expect("the founding ends with its answer unless the hive is killed")
     }
 
     /// The documents this hive holds: every one registered, founded here or sent by a peer, in

@@ -370,6 +370,28 @@ impl Node {
         self.node = Some(node);
     }
 
+    /// Kill the node and open another hive on the same database: no `shutdown`, nothing drained
+    /// and no connection disconnected, every task ended where it stood ([`BigHive::crash`],
+    /// [`ServingNode::crash`]). What committed is what the new hive finds; the transports the old
+    /// one held are dropped with it, and its peers learn they are gone from the network or not at
+    /// all. The caller must have ended every task of its own that held a handle on the hive (an
+    /// operation it spawned), or this waits for them.
+    pub(super) async fn kill(&mut self) {
+        self.node.take().expect("the node is running").crash();
+        let hive = self.hive.take().expect("the node is running");
+        hive.crash();
+        // the aborted tasks are dropped when the runtime next schedules them, and the hive's
+        // last reference goes with the last of them
+        let gone = Arc::downgrade(&hive.hive);
+        drop(hive);
+        while gone.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let (hive, node) = Self::boot(&self.embedder, self.seed, self.config.clone()).await;
+        self.hive = Some(hive);
+        self.node = Some(node);
+    }
+
     pub(super) async fn shutdown(mut self) {
         self.stop().await;
     }
