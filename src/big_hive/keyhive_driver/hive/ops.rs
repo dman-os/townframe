@@ -129,6 +129,8 @@ where
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
+    let instr_start = std::time::Instant::now(); // INSTR
+    let instr_events = events.len(); // INSTR
     let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
     let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
     for event in &events {
@@ -172,6 +174,7 @@ where
     for doc in docs {
         keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
     }
+    let instr_hydrated = instr_start.elapsed(); // INSTR
     let handed: Vec<(Digest<StaticEvent<Ref>>, StaticEvent<Ref>)> = events
         .iter()
         .map(|event| (event.digest(), event.clone()))
@@ -179,6 +182,7 @@ where
     let digests = handed.iter().map(|(digest, _)| digest.coerce()).collect();
     keyhive.ingest_unsorted_static_events(events).await;
     let waiting = keyhive.pending_event_hashes().await;
+    tracing::info!(events = instr_events, waiting = waiting.len(), ?instr_hydrated, total = ?instr_start.elapsed(), "INSTR keyhive ingest timing"); // INSTR
     let mut applied = Vec::new();
     for (digest, event) in handed {
         if waiting.contains(&digest) {
@@ -238,7 +242,20 @@ where
     let agent = |id: [u8; 32]| {
         Identifier::from_bytes(id).expect("a served agent is an identifier the protocol decoded")
     };
-    Ok(match request {
+    let instr_start = std::time::Instant::now(); // INSTR
+    let instr_kind = match &request {
+        // INSTR
+        ServeRequest::TotalOps => "total_ops", // INSTR
+        ServeRequest::PendingEventHashes => "pending_event_hashes", // INSTR
+        ServeRequest::IsKnownAgent(_) => "is_known_agent", // INSTR
+        ServeRequest::IsKnownIndividual(_) => "is_known_individual", // INSTR
+        ServeRequest::EventsForAgent { .. } => "events_for_agent", // INSTR
+        ServeRequest::EventHashesForAgent(_) => "event_hashes_for_agent", // INSTR
+        ServeRequest::AllAgentEvents { .. } => "all_agent_events", // INSTR
+        ServeRequest::SignBytes(_) => "sign_bytes", // INSTR
+        ServeRequest::ContactCard => "contact_card", // INSTR
+    }; // INSTR
+    let served = match request {
         ServeRequest::TotalOps => Served::TotalOps(
             KeyhiveAccess::<Sendable>::total_ops(keyhive)
                 .await
@@ -304,7 +321,9 @@ where
         ServeRequest::ContactCard => {
             Served::ContactCard(keyhive.get_existing_contact_card().await.to_bytes())
         }
-    })
+    };
+    tracing::info!(kind = instr_kind, total = ?instr_start.elapsed(), "INSTR keyhive serve timing"); // INSTR
+    Ok(served)
 }
 
 /// The documents of the CGKA operations among `events`: the ones whose key epoch the inserts

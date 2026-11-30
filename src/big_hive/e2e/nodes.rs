@@ -312,10 +312,17 @@ impl Node {
     }
 
     pub(super) fn config() -> Config {
+        // INSTR: `BIG_HIVE_COSTS_BACKOFF_MS=min,max` runs a census with a deployment's backoff
+        let (min, max) = std::env::var("BIG_HIVE_COSTS_BACKOFF_MS") // INSTR
+            .ok() // INSTR
+            .map_or((20, 200), |value| { // INSTR
+                let (min, max) = value.split_once(',').expect("min,max"); // INSTR
+                (min.parse().expect("ms"), max.parse().expect("ms")) // INSTR
+            }); // INSTR
         Config {
             backoff: crate::Backoff {
-                min: Duration::from_millis(20),
-                max: Duration::from_millis(200),
+                min: Duration::from_millis(min),
+                max: Duration::from_millis(max),
             },
             ..Config::default()
         }
