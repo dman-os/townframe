@@ -158,6 +158,15 @@ impl Sim {
                         self.conns.remove(&p);
                         self.connected.remove(&p);
                         self.asks.remove(&p);
+                    } else if held.contains(&ended)
+                        && self
+                            .round_flights
+                            .values()
+                            .any(|(peer, live)| *peer == p && *live)
+                    {
+                        // the round in flight may have ridden the connection that ended: the Hub
+                        // runs it again, as a notice
+                        self.asks.entry(p).or_default().insert(RoundAsk::Notify);
                     }
                 }
                 self.hub.peer_disconnected(&p, &0, ended);

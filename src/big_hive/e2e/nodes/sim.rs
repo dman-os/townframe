@@ -522,13 +522,10 @@ mod tests {
         });
     }
 
-    /// KNOWN BUG, reported not fixed: the older connection is closed while its first round is in
-    /// flight, and the survivor never carries a round again, so a later grant is never learned
-    /// (the round machinery: a failed round restarts only for a waiter, `hub/rounds.rs`
-    /// `finish_round`; what keeps the survivor from starting one on the later notice is not yet
-    /// found). `should_panic` so the test turns red, and is to be removed, when it is fixed.
+    /// The older connection is closed while its first round is in flight: the round rode the
+    /// closed connection and nothing answers it, so the Hub stops and runs it again over the
+    /// survivor (law 14), and a later grant is learned. Before, the round hung for good.
     #[test]
-    #[should_panic(expected = "never held: b holds every event a would send it")]
     fn the_survivor_of_two_connections_carries_the_rounds_older_closed_in_flight() {
         sim_rs::run(7, |world| {
             the_survivor_of_two_connections_carries_the_rounds(world, Some(false), false)

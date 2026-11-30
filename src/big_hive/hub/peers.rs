@@ -72,9 +72,13 @@ where
         let Some(round) = self.peers.get_mut(&key) else {
             return;
         };
+        let held = round.holds(connection);
         let gone = round.end(connection);
         // (planted: the end of a replaced connection takes the peer down too)
         if !gone && !self.planted(Plant::StaleLoss) {
+            if held {
+                self.restart_round(&key);
+            }
             return;
         }
         if self.life == super::Life::Open {

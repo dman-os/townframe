@@ -1141,3 +1141,97 @@ fn p9_a_peer_connected_as_two_principals_has_independent_rounds_and_sessions() {
         "the other connection's waiter is not resolved: {out:?}"
     );
 }
+
+/// A connection of a peer ends while another stands and a round is in flight: the round may have
+/// gone out over the connection that ended, where nothing answers it or fails it, so it is
+/// stopped and run again once the stop is reported, with the waiters it held and the demand
+/// queued behind it. Before this the round hung for good and the peer ran no round again (the
+/// notice of the next grant only set the queued flag of a round that never ended).
+#[test]
+fn law_14_a_round_in_flight_is_run_again_when_one_of_two_connections_ends() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.peer_connected(1, 0, 2);
+    h.keyhive_wanted(&1, &0, Some(10));
+    let out = flush(&mut h, now);
+    let first = out
+        .iter()
+        .find_map(|c| match c {
+            Command::StartRound { call, .. } => Some(*call),
+            _ => None,
+        })
+        .expect("the want starts a round");
+    h.keyhive_wanted(&1, &0, Some(11));
+    h.keyhive_wanted(&1, &0, None);
+
+    // the older connection ends: the round is told to stop, and no second one starts beside it
+    h.peer_disconnected(&1, &0, 1);
+    let out = flush(&mut h, now);
+    assert!(
+        out.contains(&Command::CancelRound { call: first }),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter().any(|c| matches!(c, Command::StartRound { .. })),
+        "one round of a peer at a time: {out:?}"
+    );
+
+    // the stop is reported: a round runs in its place for everyone who waited, nobody resolved
+    h.round_done(first, RoundResult::Cancelled);
+    let out = flush(&mut h, now);
+    let second = out
+        .iter()
+        .find_map(|c| match c {
+            Command::StartRound { call, .. } => Some(*call),
+            _ => None,
+        })
+        .expect("a round replaces the stopped one");
+    assert!(
+        !out.iter()
+            .any(|c| matches!(c, Command::RoundResolved { .. })),
+        "{out:?}"
+    );
+    h.round_done(second, RoundResult::Done(0));
+    let out = flush(&mut h, now);
+    for waiter in [10, 11] {
+        assert!(
+            out.contains(&Command::RoundResolved {
+                waiter,
+                end: RoundEnd::Reconciled
+            }),
+            "waiter {waiter}: {out:?}"
+        );
+    }
+}
+
+/// The end of a connection the Hub never held, or of the peer's last, restarts nothing: the first
+/// changes nothing, and the second takes the peer and its round down.
+#[test]
+fn law_14_a_round_is_not_run_again_for_a_connection_that_was_not_standing_or_was_the_last() {
+    let now = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.keyhive_wanted(&1, &0, Some(10));
+    let out = flush(&mut h, now);
+    assert!(out.iter().any(|c| matches!(c, Command::StartRound { .. })));
+    h.peer_disconnected(&1, &0, 99);
+    assert!(
+        !flush(&mut h, now)
+            .iter()
+            .any(|c| matches!(c, Command::CancelRound { .. }))
+    );
+    h.peer_disconnected(&1, &0, 1);
+    let out = flush(&mut h, now);
+    assert!(
+        out.iter().any(|c| matches!(
+            c,
+            Command::RoundResolved {
+                waiter: 10,
+                end: RoundEnd::PeerLost
+            }
+        )),
+        "{out:?}"
+    );
+    assert!(!out.iter().any(|c| matches!(c, Command::StartRound { .. })));
+}
