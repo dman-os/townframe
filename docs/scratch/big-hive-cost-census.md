@@ -1,8 +1,9 @@
 # big_hive cost census (item C12)
 
 Status: measurement report (lane 124), not a decision; the design questions at the end are open.
+Section 6 was reworked by lane 129, which fixed what it found there.
 Owner: the automata lane (prod-readiness).
-Updated: 2026-11-29
+Updated: 2026-11-30 (section 6 re-measured by lane 129)
 Scope: big_hive cost census: per individual, writes, group parts, re-grant, two-hive sync.
 
 Taken in release on the stack at `aa20ea35` plus the census commits, on a shared host (other lanes
@@ -32,6 +33,10 @@ nix develop --command cargo nextest run --release -p big_hive -j 1 --no-capture 
 BIG_HIVE_COSTS_PART_DOCS=200 BIG_HIVE_COSTS_PART_COUNT=100 (same command)    # max_declared
 # who takes the SQLite leases of the part sync (slow: a backtrace per 16th lease)
 BIG_HIVE_COSTS_CALLERS=1 BIG_HIVE_COSTS_CHANGES=10 BIG_HIVE_COSTS_PART_DOCS=500 (the e2e command)
+# section 6 knobs (instrumentation): BIG_HIVE_COSTS_POLL_MS (readiness poll, default 1),
+# BIG_HIVE_COSTS_BACKOFF_MS=min,max (the content path's retry backoff, test default 20,200),
+# BIG_HIVE_COSTS_WORKERS (the test SQLite runtime's workers, default 2); INSTR lines: part sync
+# begin / member added / arrived, keyhive serve timing and keyhive ingest timing
 # fsync / pwrite / futex counts of the write test (counts, not times)
 strace -f -c -e trace=fsync,fdatasync,pwrite64,pread64,write,futex <test binary> \
   --exact e2e::costs::census_a_write_and_a_burst_on_one_document --nocapture
@@ -165,44 +170,100 @@ the verdict is flat at 0.65 ms (4 read leases). **G.**
 
 ## 6. Two-hive sync (time from the grant to readable on the other hive; the link is before it)
 
-| case | time to ready | CPU | allocations | write leases / read leases | longest hold |
-|---|---|---|---|---|---|
-| one document, 1000 changes | 375 ms | 450 ms | 359 k | 14 / 341 | 69 ms |
-| one document, 10 changes | 122 ms | 180 ms | 33 k | 14 / 295 | 19 ms |
-| 500 documents in a part (one group grant) | **24 s** (half at 22 to 24 s) | 42 to 43 s | 14.6 to 15 M | 3.5 k / 142 k | **5.9 to 6.1 s** |
-| founding those 500 on the source | 8.0 s (16 ms each) | 7.9 s | 2.2 M | 756 / 5.3 k | 33 to 118 ms |
+Lane 129 re-measured this section in release, before and after its fixes, one process at a time
+on the same host (the before runs are the stack top `adcc7de6` plus the census commits, so the
+two columns differ by the fixes only). The host was shared, so wall numbers move run to run
+(a 500-document part took 23 to 31 s before and 13.6 to 15.6 s after); counts do not.
 
-- The 1000-change document is **G**: sync cost is flat in changes (375 ms against a 120 ms floor
-  of the link, grant and keyhive membership).
-- **The 500-document part is the bad one (W, report):** 24 s is 48 ms per document against 3.6 ms
-  per document at 5 documents, so it is superlinear, and costs 283 read leases, 1.35 k worker jobs and
-  7 write leases per document. Lease callers (`BIG_HIVE_COSTS_CALLERS=1`, share of the sampled
-  sampled leases, x16): the subduction pull's `PeerBackend` (2.0 k sampled leases at x16, the largest caller), keyhive reading prekey
-  ops and heads on each call (the `Keyhive` methods, 0.9 k + 0.6 k + 0.3 k + 0.6 k via `load_prekey_ops`),
-  `KeylinePolicy::power`/`require` per operation (0.7 k), and the sedimentree store's
-  `contains_sedimentree_id`, `MinimizedTreeStore::get`, `load_loose_commit_metas` and
-  `load_fragment_metas` (0.5 k to 0.6 k each, once per document). Each is a lease (a connection
-  checkout and a worker round trip) for one small statement. With 2 workers and 673 k jobs the
-  statements of one write transaction queue behind reads, which is why the **longest hold is 6 s with no
-  single long statement**: the writer is held while its next statement waits in the worker queue.
-  That is the "lock across awaits" class applied to the writer gate, produced by the number of
-  small leases and not by one of them. Whether to batch reads per document, cache the policy
-  verdict for the duration of a pull, or give writers a worker of their own is a design call.
-- Summed write-gate wait is 31 s over 24 s wall (many waiters), so the single writer is a queue,
-  not idle.
+| case | | time to ready | CPU | allocations | write / read leases | worker jobs | longest hold |
+|---|---|---|---|---|---|---|---|
+| one document, 10 changes | before | 111 ms | 160 ms | 32 k | 15 / 279 | 1.5 k | 17 ms |
+| | after | 112 ms | 120 ms | 28 k | 13 / 192 | 1.2 k | 19 ms |
+| one document, 1000 changes (3 runs) | before | 192 to 308 ms | 180 to 360 ms | 187 to 274 k | 14 to 15 / 287 to 348 | 1.9 to 4.5 k | 16 to 40 ms |
+| | after | 121 to 371 ms | 120 to 330 ms | 163 to 265 k | 14 to 16 / 156 to 268 | 1.3 to 3.7 k | 15 to 48 ms |
+| 5 documents in a part | before | 264 ms | 370 ms | 98 k | 42 / 909 (8.4 / 182 per doc) | 4.9 k | 63 ms |
+| | after | 252 ms | 310 ms | 90 k | 44 / 530 (8.8 / 106 per doc) | 3.8 k | 51 ms |
+| 500 documents in a part (one group grant) | before | **25.7 s** (23.3 to 31.4 s) | 42.8 s (44.8 s) | 14.5 to 16.6 M | 3.6 k / 141 to 148 k (7.2 / 282 to 296 per doc) | 671 to 698 k | **5.8 to 6.0 s** |
+| | after | **13.6 s** (13.6 to 15.6 s) | 18.4 s (18.6 to 23.6 s) | 6.1 to 9.0 M | 3.5 k / 32 k (7.0 / 64 per doc) | 271 k | 4.9 to 5.3 s |
+| founding those 500 on the source | | 8.0 s (16 ms each) | 7.9 s | 2.2 M | 756 / 5.3 k | | 33 to 118 ms |
+
+(The one-document rows are a handful of keyhive rounds whose number depends on timing, which is
+the spread; the fixes do not touch them beyond the reads each round makes. The founding row was
+not re-measured: nothing here changes it.)
+
+### What the 500-document row is
+
+- **It is linear, with a high constant, not superlinear.** Lane 124 compared 48 ms per document
+  at 500 with 3.6 ms at 5; that 3.6 ms is a different row (a document of its own, not a part of
+  documents). Measured the same way, before the fixes, per document (wall, read leases): 51 ms and
+  182 at D=5, 45 ms and 164 at 20, 91 ms and 264 at 50, 100 ms and 241 at 150, 94 ms and 313 at 300,
+  51 to 63 ms and 282 at 500. Flat from 20 up. The cost is the same at every size, and large.
+- **Not a probe artifact.** The census polls readiness with a read per document per millisecond; at
+  a 200 ms poll the leases were the same (142.8 k against 141.2 k). The test's backoff
+  (20 to 200 ms, `Config::backoff`) is far shorter than the default (1 s to 60 s): with the default
+  it retried 4.0 k times instead of 8.4 k and the part took 22.4 s instead of 25.7 s. Two hives
+  share the test's 2-worker SQLite runtime where a deployment runs one hive per process on 4:
+  running the test with 4 and 8 workers (`BIG_HIVE_COSTS_WORKERS`) did not move it (17.6 s and
+  15.6 s against 14.0 s after the fixes). It is the real join path.
+- **Where it went (before), in phases of one 500-document join:** the grant's own write 1.3 to 2.3 s;
+  then B asks A's keyhive for what it may see, in 3 to 5 rounds, each of which made A compute
+  the whole event set of the asking agent three or four times, at about 3 k leases each (one
+  Keyline read per subject for its power and one for its closure, one store read per document
+  for its CGKA operations, one per referenced individual for its prekey operations), 1.3 to
+  4.7 s a call under load: about 12 s; B applies the 2511 events it got in one transaction: 4 s;
+  then 500 pulls and materializations: 7 s. Under all of it, the fetches that were scheduled
+  before B's Keyline had the grant were denied by B's own policy and retried: 8.4 k attempts
+  (17 per document). Each attempt cost about 10 read leases (sampled): a tree load subduction made
+  for an inventory it then never sent (4), the policy's read (1 to 2), the 4 of the log line's
+  description of what our Keyline holds, and the registration. That is 57 % of the 141 k leases,
+  and it queued ahead of the keyhive reads that were the critical path.
+  Those retries are the intended big_sync / keyhive race, not a bug; their price was the bug.
+- **Fixed (lane 129):**
+  1. `Keyline::standing_over` and `closures`, `KeyhiveStore::load_prekey_ops_of` and
+     `load_cgka_ops_of`: serving an agent is a snapshot and a statement per chunk (keyhive fork
+     `keyline/sync-chatter-heal`, `keyline_sqlite` and `keyhive_sqlite`). Read leases 141 k to 46 k,
+     serve of one agent 1.3 s to 0.3 s unloaded.
+  2. Subduction asks the policy before it reads a tree (fork `keyline/sync-chatter`), and the
+     local-state description and the entitlement check are one snapshot each: a denied attempt
+     is about 2 leases where it was about 10 (pinned by `a_fetch_our_own_keyline_withholds_...` and by
+     subduction's `a_denied_explicit_sync_does_not_hydrate_the_tree`).
+  3. A serve of an individual's own events no longer computes them twice.
+- **What is left (after), in phases:** the grant's write 1.3 s; keyhive rounds 3.5 s (each still
+  computes the event set 300 to 700 ms: it decodes, verifies and encodes 2.5 k events, and every
+  round recomputes it from scratch); B's ingest 4.0 s (2511 events in one transaction, mostly
+  CGKA operations and certificates: **G**, and it holds the single writer for 4 s, the 4.9 s
+  longest hold); 500 pulls 6.6 s (**W?**: 7 write transactions per document, 3.5 k in all, 14 s of
+  write-lease hold in a 14 s run, so the writer is the bottleneck: `Executor::execute` commits 2.75
+  per document, `Hive::decrypt` 1.15 for the content key it keeps, the pull's `save_batch` 1, the
+  fetch's registration 1, the group-part worker 0.6).
+- Writer with a worker of its own: not landed, and the measurement says it would not help. 2, 4 and 8
+  workers gave 14.0, 17.6 and 15.6 s after the fixes, and the write-gate wait is 55 s over 14 s
+  of wall (about 4 waiters at a time) behind a writer that is busy for the whole pull phase: the
+  statements of a write transaction are not queuing behind reads any more (reads are 32 k leases
+  instead of 141 k); the writer's own transactions are what take the time.
+- Not measured, and the next place to look if the floor matters: a content-addressed verification
+  memo in `keyhive_sqlite` (every load of a CGKA or prekey operation re-verifies its signature, once
+  per op per round), and a keyhive round's event set cached by (Keyline version, operation
+  count). Both are caches of a pure function of monotone state and neither was needed to take the
+  census row from 25.7 s to 13.6 s.
 
 ## Dumb things found
 
 None that are local and obvious: no sleeps or timers on a critical path in any case above (the
 test's own 1 ms poll is the readiness resolution), fsync is checkpoint-only, and `restarts` is 0.
-Nothing was fixed.
+Nothing in sections 1 to 5 was fixed. Section 6 was: see its "Fixed" list.
 
 ## Open design questions (reported, not decided)
 
 1. Revocation re-judges every declared part's documents, not only the revoked principal's part
    (section 4). The cost is k-fold.
-2. Part sync of many documents does one lease per small read, and the writer hold absorbs worker
-   queueing (section 6). Per-document read batching or a verdict cache would change the lease count.
+2. Part sync of many documents: the reads were batched per keyhive serve and the denied retries
+   made cheap (section 6). What remains is the writer: 7 write transactions per synced document,
+   14 s of write-lease hold in a 14 s run. Whether they can be fewer (the decrypt's content-key
+   write, the executor's second commit for the frontier payload, the registration) is a design
+   call, and so is a keyhive round's event set cached by Keyline version and operation count.
+   A writer with a worker of its own was measured to change nothing (2, 4, 8 workers: 14.0,
+   17.6, 15.6 s).
 3. A write's cost rises with the document's history (section 2): where, was not isolated.
 4. Concurrent writes to one document are not batched (200 commits for 100 writes).
 5. Settled by lane 130 (section 1): the 2.2 MB was subduction's preallocated queues, now 176 KB. Open: is 256 slots the right bound for a node with many peers, and should subduction allocate its rings lazily instead?
