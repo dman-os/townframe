@@ -38,6 +38,11 @@
 //!   script's model of who has lost access is exact.
 //! - **A restart loses nothing.** What a node held before it was restarted (the tokens it could
 //!   read, the revision of each tree it stored) it holds after.
+//! - **A crash leaves an unanswered burst whole or absent** (simulation only). A node is killed
+//!   with no shutdown while a burst it is writing is in flight, at a crash point drawn from the
+//!   seed ([`Cluster::crash`]). A burst answered first is acknowledged like any write; one that was
+//!   not has an unknown outcome (it may have committed before the reply), is owed to no reader, and
+//!   is held by each reader entirely or not at all once they are quiet ([`Ledger::unknown`]).
 //! - **The script's model of access is the keyhive's.** The owner's keyhive reports the effective
 //!   power of every node over every document as the model computes it.
 //! - **A closed connection is only itself.** Closing one connection of a peer that holds two (the
@@ -105,6 +110,7 @@ use model::AclOp;
 use model::DocAcl;
 use model::GroupAcl;
 use model::Ledger;
+use model::Unknown;
 
 /// One connection between two nodes: the transports the script can cut, and the connection each
 /// node made of them.
@@ -239,6 +245,8 @@ enum Move {
     /// Close one of the two connections of a peer, the older or the newer.
     Retire,
     Restart,
+    /// Kill a node (no shutdown) while a burst it was writing is in flight.
+    Crash,
     Breathe,
 }
 
@@ -660,6 +668,8 @@ impl Cluster {
             (churn(4), Move::Retire),
             // about 8% of the steps of a churning phase, as the old stress restarted
             (churn(9), Move::Restart),
+            // only in the simulation, where the tasks of a node can be ended without its help
+            (if self.sim.is_some() { churn(4) } else { 0 }, Move::Crash),
             (8, Move::Breathe),
         ];
         let total: u32 = weighted.iter().map(|(weight, _)| weight).sum();
@@ -723,6 +733,10 @@ impl Cluster {
                 let node = self.rng.gen_range(0..self.nodes.len());
                 self.restart(node).await;
             }
+            Move::Crash => {
+                let node = self.rng.gen_range(0..self.nodes.len());
+                self.crash(node).await;
+            }
             Move::Breathe => {
                 let millis = self.rng.gen_range(1..40);
                 tokio::time::sleep(Duration::from_millis(millis)).await;
@@ -784,6 +798,7 @@ impl Cluster {
             poison: BTreeMap::new(),
             pre: BTreeMap::new(),
             retained: BTreeMap::new(),
+            unknown: Vec::new(),
         });
         self.acl.docs.push(DocAcl {
             owner,
@@ -937,26 +952,80 @@ impl Cluster {
 
     // ## Writes
 
+    /// Whether `node` can write `doc` now: the tree holds the document and the live copy has caught
+    /// up to it (a document parked on keys that have not arrived makes a write wait for them), and
+    /// the node knows it is an editor.
+    async fn writable(&self, node: usize, doc: usize) -> bool {
+        if !self.acl.may_edit(doc, node) {
+            return false;
+        }
+        let held = self.nodes[node]
+            .doc_head_state(&self.ledgers[doc].id)
+            .await
+            .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev);
+        let knows = self.nodes[node]
+            .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))
+            .await
+            .is_some_and(Power::is_editor);
+        held && knows
+    }
+
+    /// The nodes that lost `doc` and that `node` already knows lost it: what `node` writes now is
+    /// encrypted past their access.
+    async fn blind_readers(&self, node: usize, doc: usize) -> Vec<usize> {
+        let id = self.ledgers[doc].id;
+        let mut blind = Vec::new();
+        for reader in 0..self.nodes.len() {
+            if self.acl.lost(doc, reader)
+                && self.nodes[node]
+                    .agent_access_on(self.id(reader), Identifier::from(id))
+                    .await
+                    .is_none()
+            {
+                blind.push(reader);
+            }
+        }
+        blind
+    }
+
+    /// What `node`'s copy of `doc` holds, which is the ancestry of what it writes next. A copy that
+    /// cannot be read now (the probe gave up) is taken to hold nothing, which only ever makes the
+    /// model expect more, never less.
+    async fn ancestry(&self, node: usize, doc: usize) -> BTreeSet<String> {
+        observe(&self.nodes[node], self.ledgers[doc].id, true)
+            .await
+            .map(|obs| obs.tokens)
+            .unwrap_or_default()
+    }
+
+    /// The writes `tokens` of `node` to `doc` were acknowledged: the readers are owed them, and
+    /// the nodes in `blind` must never hold them.
+    fn acknowledge(
+        &mut self,
+        node: usize,
+        doc: usize,
+        tokens: &[String],
+        pre: &BTreeSet<String>,
+        blind: &[usize],
+    ) {
+        for token in tokens {
+            for &reader in blind {
+                self.ledgers[doc]
+                    .poison
+                    .entry(reader)
+                    .or_default()
+                    .insert(token.clone());
+            }
+            self.ledgers[doc].tokens.insert(token.clone(), node);
+            self.ledgers[doc].pre.insert(token.clone(), pre.clone());
+        }
+    }
+
     async fn write(&mut self, mask: &Mask) {
         let mut candidates = Vec::new();
         for &node in &mask.actors {
             for doc in 0..self.ledgers.len() {
-                if !self.acl.may_edit(doc, node) {
-                    continue;
-                }
-                // writable now: the tree holds the document and the live copy has caught up to it (a
-                // document parked on keys that have not arrived makes a write wait for them)
-                let held = self.nodes[node]
-                    .doc_head_state(&self.ledgers[doc].id)
-                    .await
-                    .is_some_and(|state| {
-                        state.tree_rev > 0 && state.frontier_rev == state.tree_rev
-                    });
-                let knows = self.nodes[node]
-                    .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))
-                    .await
-                    .is_some_and(Power::is_editor);
-                if held && knows {
+                if self.writable(node, doc).await {
                     candidates.push((node, doc));
                 }
             }
@@ -971,28 +1040,9 @@ impl Cluster {
             6..=7 => WriteKind::Splice,
             _ => WriteKind::Burst,
         };
-        // the nodes that lost this document and that this writer already knows lost it: what is
-        // written now is encrypted past their access
-        let id = self.ledgers[doc].id;
-        let mut blind = Vec::new();
-        for reader in 0..self.nodes.len() {
-            if self.acl.lost(doc, reader)
-                && self.nodes[node]
-                    .agent_access_on(self.id(reader), Identifier::from(id))
-                    .await
-                    .is_none()
-            {
-                blind.push(reader);
-            }
-        }
+        let blind = self.blind_readers(node, doc).await;
         self.note(format!("node {node} is writing d{doc} ({kind:?})"));
-        // what the writer's copy holds is the new write's ancestry. A copy that cannot be read
-        // now (the probe gave up) is taken to hold nothing, which only ever makes the model
-        // expect more, never less.
-        let pre = observe(&self.nodes[node], id, true)
-            .await
-            .map(|obs| obs.tokens)
-            .unwrap_or_default();
+        let pre = self.ancestry(node, doc).await;
         let tokens = match kind {
             WriteKind::Burst => {
                 let count = self.rng.gen_range(2..6);
@@ -1000,17 +1050,7 @@ impl Cluster {
             }
             other => vec![self.single(node, doc, other).await],
         };
-        for token in &tokens {
-            for &reader in &blind {
-                self.ledgers[doc]
-                    .poison
-                    .entry(reader)
-                    .or_default()
-                    .insert(token.clone());
-            }
-            self.ledgers[doc].tokens.insert(token.clone(), node);
-            self.ledgers[doc].pre.insert(token.clone(), pre.clone());
-        }
+        self.acknowledge(node, doc, &tokens, &pre, &blind);
         self.note(format!(
             "node {node} writes d{doc} {kind:?} {tokens:?} (blind to {blind:?})"
         ));
@@ -1055,6 +1095,26 @@ impl Cluster {
     /// `count` changes an external author makes on a copy of the node's document, handed in as one
     /// burst.
     async fn burst(&mut self, node: usize, doc: usize, count: usize) -> Vec<String> {
+        let (handle, changes, tokens) = self.burst_changes(node, doc, count).await;
+        handle
+            .ingest(changes)
+            .await
+            .unwrap_or_else(|error| self.fail(format!("node {node} burst to d{doc}: {error:?}")));
+        tokens
+    }
+
+    /// The burst of `burst`, built and not yet handed in: the node's handle on the document, the
+    /// changes, and their tokens.
+    async fn burst_changes(
+        &mut self,
+        node: usize,
+        doc: usize,
+        count: usize,
+    ) -> (
+        crate::BigDocHandle<sqlite_rs::Database>,
+        Vec<automerge::Change>,
+        Vec<String>,
+    ) {
         let handle = self.handle(node, doc).await;
         let bytes = handle
             .export()
@@ -1079,11 +1139,7 @@ impl Cluster {
             tokens.push(token);
         }
         let changes = external.get_changes(&base);
-        handle
-            .ingest(changes)
-            .await
-            .unwrap_or_else(|error| self.fail(format!("node {node} burst to d{doc}: {error:?}")));
-        tokens
+        (handle, changes, tokens)
     }
 
     // ## Restarts
@@ -1112,6 +1168,90 @@ impl Cluster {
     /// old).
     async fn restart(&mut self, node: usize) {
         let before = self.held_by(node).await;
+        self.cut_links_of(node);
+        self.note(format!(
+            "restart node {node}, which holds trees {:?} and reads tokens {:?}",
+            before.trees, before.tokens
+        ));
+        self.nodes[node].restart().await;
+        self.reopened(node, before).await;
+    }
+
+    /// Kill a node while a burst it is writing is in flight, and open it again on its database: no
+    /// shutdown, so nothing is drained and nothing is told, every task of the hive and its node
+    /// ends where it stands ([`Node::kill`]), and the transports go with it. The crash point is the
+    /// number of scheduler turns the burst has run when the node dies (a draw from the seed, from
+    /// before the burst is handed in to after it was answered).
+    ///
+    /// A burst that was answered before the node died was acknowledged and is owed like any
+    /// write. One that was not has an outcome nobody learned: it is in [`Ledger::unknown`], owed
+    /// to no reader, and the law is that at the next quiet it is in the document entirely or not at
+    /// all ([`judge_doc`](Self::judge_doc)).
+    async fn crash(&mut self, node: usize) {
+        let before = self.held_by(node).await;
+        let mut writable = Vec::new();
+        for doc in 0..self.ledgers.len() {
+            if self.writable(node, doc).await {
+                writable.push(doc);
+            }
+        }
+        let mut inflight = None;
+        if !writable.is_empty() {
+            let doc = writable[self.rng.gen_range(0..writable.len())];
+            // a write past a revoked reader's access is poison for it and a revoked author's
+            // changes are withheld by design, which would make a partly withheld burst look half
+            // applied: the script only crashes a burst that has neither question
+            if self.blind_readers(node, doc).await.is_empty() && !self.acl.lost(doc, node) {
+                let pre = self.ancestry(node, doc).await;
+                let count = self.rng.gen_range(2..6);
+                let (handle, changes, tokens) = self.burst_changes(node, doc, count).await;
+                let task = tokio::spawn(async move { handle.ingest(changes).await.map(drop) });
+                inflight = Some((doc, tokens, pre, task));
+            }
+        }
+        // The crash point, in turns of the runtime's run queue ([`sim_rs::turn`]) after the burst
+        // was handed in, log-uniform: how many it takes is not known, so the points are spread over
+        // its orders of magnitude.
+        for _ in 0..1u32 << self.rng.gen_range(0..12) {
+            sim_rs::turn().await;
+        }
+        // the operation dies with the process: its caller is gone
+        let answered = match inflight {
+            Some((doc, tokens, pre, task)) => {
+                task.abort();
+                match task.await {
+                    Ok(Ok(())) => Some((doc, tokens, pre, true)),
+                    Ok(Err(error)) => self.fail(format!(
+                        "node {node} burst to d{doc} before its crash: {error:?}"
+                    )),
+                    Err(_) => Some((doc, tokens, pre, false)),
+                }
+            }
+            None => None,
+        };
+        self.cut_links_of(node);
+        self.note(format!(
+            "crash node {node}, which holds trees {:?} and reads tokens {:?}; in flight: {:?}",
+            before.trees,
+            before.tokens,
+            answered
+                .as_ref()
+                .map(|(doc, tokens, _, acked)| (doc, tokens, acked))
+        ));
+        self.nodes[node].kill().await;
+        match answered {
+            Some((doc, tokens, pre, true)) => self.acknowledge(node, doc, &tokens, &pre, &[]),
+            Some((doc, tokens, _, false)) => self.ledgers[doc].unknown.push(Unknown {
+                writer: node,
+                tokens: tokens.into_iter().collect(),
+            }),
+            None => {}
+        }
+        self.reopened(node, before).await;
+    }
+
+    /// Cut every transport of every connection of `node`.
+    fn cut_links_of(&mut self, node: usize) {
         let linked: Vec<(usize, usize)> = self
             .links
             .keys()
@@ -1125,12 +1265,11 @@ impl Cluster {
                 .iter()
                 .for_each(Wire::cut);
         }
-        self.note(format!(
-            "restart node {node}, which holds trees {:?} and reads tokens {:?}",
-            before.trees, before.tokens
-        ));
-        self.nodes[node].restart().await;
-        // what is stored is what was stored, with no peer to ask: no tree went back
+    }
+
+    /// `node` is open again on its database: what is stored is what was stored, with no peer to
+    /// ask, so no tree went back; and what it could read it owes at the next quiet.
+    async fn reopened(&mut self, node: usize, before: Held) {
         for (&doc, &rev) in &before.trees {
             let now = self.nodes[node].doc_head_state(&self.ledgers[doc].id).await;
             if now.is_none_or(|state| state.tree_rev < rev) {
@@ -1369,6 +1508,7 @@ impl Cluster {
         fingerprint: &mut String,
     ) {
         let ledger = &self.ledgers[doc];
+        let mark = pending.len();
         let id = ledger.id;
         // Only the component of the owner is owed the document: the owner holds every grant and
         // revocation of it, and a standing node it is not joined to has nothing that tells it of
@@ -1479,6 +1619,29 @@ impl Cluster {
                 }
                 *fingerprint += &format!("d{doc}:{:?};", reference.heads);
             }
+            // A burst whose writer was killed before its answer is owed to no one, but it is one
+            // write: with this document's readers in agreement and caught up (nothing of it pending
+            // above), each holds all of its tokens or none.
+            if pending.len() == mark {
+                for unknown in &ledger.unknown {
+                    // the hive withholds a revoked author's changes by design, which is not a
+                    // burst half applied
+                    if self.acl.lost(doc, unknown.writer) {
+                        continue;
+                    }
+                    for (node, obs) in &readers {
+                        let held = unknown.tokens.intersection(&obs.tokens).count();
+                        if held != 0 && held != unknown.tokens.len() {
+                            self.fail(format!(
+                                "d{doc}: node {node} holds {held} of the {} changes of the burst node {} was writing when it was killed ({:?}): half applied",
+                                unknown.tokens.len(),
+                                unknown.writer,
+                                unknown.tokens
+                            ));
+                        }
+                    }
+                }
+            }
             // every node of a component that holds a reader holds the same tree, ciphertext
             // included: the relay's is the editors'
             if !group.iter().any(|&node| self.acl.may_read(doc, node)) {
@@ -1520,7 +1683,7 @@ impl Cluster {
         }
     }
 
-    async fn shutdown(mut self) {
+    async fn shutdown(self) {
         for node in self.nodes {
             node.shutdown().await;
         }
@@ -1670,11 +1833,15 @@ mod sim {
     /// fixed (a hash order in keyhive's event ingest and in sedimentree_core and subduction's maps,
     /// which `disconnect_all` and the commit DAG walks iterate), and a run that does not replay now
     /// is one of those again: dump both traces with `SIM_TRACE_DIR` and diff them.
+    /// (Each seed is a test of its own, sized for the kill of its prefix: a replay is two runs.)
     #[test]
-    fn a_seed_of_the_generator_replays() {
-        for seed in [2, 4] {
-            sim_rs::assert_replays(seed, |world| scenario(seed, world));
-        }
+    fn long_test_seed_2_replays() {
+        sim_rs::assert_replays(2, |world| scenario(2, world));
+    }
+
+    #[test]
+    fn long_af_test_seed_4_replays() {
+        sim_rs::assert_replays(4, |world| scenario(4, world));
     }
 
     #[test]
