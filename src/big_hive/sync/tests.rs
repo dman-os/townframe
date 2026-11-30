@@ -978,6 +978,22 @@ async fn a_fetch_our_own_keyline_withholds_stores_nothing_and_is_retried() {
         0,
         "and asked no keyhive round: it was our own policy that denied it"
     );
+    // A denied attempt costs our policy's read, not a load of the tree it would have asked
+    // about: the retries of a part of many documents (every one of them denied until our Keyline
+    // hears of the grant) were over half the leases of a sync while each took four more for the
+    // tree (the policy is asked ahead of it now, in subduction's `sync_peer`).
+    let (attempts, reads) = (
+        b.asked.load(Ordering::SeqCst),
+        sqlite_rs::INSTR_SQL[1].load(Ordering::Relaxed),
+    );
+    b.until(async || b.asked.load(Ordering::SeqCst) >= attempts + 10)
+        .await;
+    let attempted = b.asked.load(Ordering::SeqCst) - attempts;
+    let spent = sqlite_rs::INSTR_SQL[1].load(Ordering::Relaxed) - reads;
+    assert!(
+        spent <= 4 * attempted as u64,
+        "{spent} read leases for {attempted} denied attempts"
+    );
     assert_eq!(b.trees.latest_rev().await.unwrap(), 0, "nothing was stored");
     assert_eq!(b.cursor(&a).await, None, "the cursor waits for B's Keyline");
     assert!(b.heads(1).await.is_empty());

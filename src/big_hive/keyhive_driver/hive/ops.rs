@@ -283,12 +283,17 @@ where
             Served::IsKnownIndividual(keyhive.has_individual(id).await)
         }
         ServeRequest::EventsForAgent { agent: id, within } => {
+            let agent = agent(id);
             let mut events =
-                KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent(id), within.as_ref())
+                KeyhiveAccess::<Sendable>::events_for_agent(keyhive, agent, within.as_ref())
                     .await
                     .map_err(read_fault)?;
-            let ours = own_events(keyhive).await?;
-            events.retain(|hash, _| ours.contains(hash));
+            // `own_events` is the events of the individual itself, so a request for those is
+            // already restricted to them, and need not compute them a second time.
+            if agent != Identifier::from(keyhive.id()) {
+                let ours = own_events(keyhive).await?;
+                events.retain(|hash, _| ours.contains(hash));
+            }
             Served::EventsForAgent(events)
         }
         ServeRequest::EventHashesForAgent(id) => {
