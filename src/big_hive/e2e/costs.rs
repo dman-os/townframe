@@ -841,7 +841,7 @@ async fn arrivals(
             "{} documents never arrived",
             waiting.len()
         );
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::sleep(Duration::from_millis(sizes("BIG_HIVE_COSTS_POLL_MS", &[1])[0] as u64)).await; // INSTR
     }
     let mut times: Vec<Duration> = at.into_values().collect();
     times.sort();
@@ -914,12 +914,15 @@ async fn census_time_to_ready_between_two_hives() {
     founded.instr(&format!("found {docs} documents under a group"), docs);
     link(&a, 0, &b, 0).await;
     callers_reset();
+    tracing::info!("INSTR part sync begin"); // INSTR
     let probe = Probe::start();
     a.hive
         .add_member_to_group(a.who[0], b.id(0), group, Power::Read)
         .await
         .expect("adds b");
+    tracing::info!("INSTR part sync member added"); // INSTR
     let (half, all) = arrivals(&b, 0, &members, "k0").await;
+    tracing::info!("INSTR part sync arrived"); // INSTR
     let many = probe.stop();
     many.instr(
         &format!("add a member and sync {docs} documents of a part"),
