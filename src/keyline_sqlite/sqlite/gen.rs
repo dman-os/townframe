@@ -63,6 +63,12 @@ pub async fn bump_version(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResu
     db.execute(BUMP_VERSION_SQL, &[]).await
 }
 
+pub const CERTIFICATE_COUNT_SQL: &str = include_str!("queries/certificate_count.sql");
+pub async fn certificate_count(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(CERTIFICATE_COUNT_SQL, &[]).await?;
+    set.one()
+}
+
 pub const CERTIFICATE_EXISTS_SQL: &str = include_str!("queries/certificate_exists.sql");
 pub async fn certificate_exists(db: &impl crate::sqlite_rs_alias::QueryExecutor, kind: i64, digest: Vec<u8>) -> SqlResult<bool> {
     let set = db.query(CERTIFICATE_EXISTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await?;
@@ -289,6 +295,11 @@ pub async fn dsubject_of_revocations(db: &impl crate::sqlite_rs_alias::Executor,
     db.execute(DSUBJECT_OF_REVOCATIONS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(epoch)]).await
 }
 
+pub const FLIP_SIGNATURE_BYTE_SQL: &str = include_str!("queries/flip_signature_byte.sql");
+pub async fn flip_signature_byte(db: &impl crate::sqlite_rs_alias::Executor, audience: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FLIP_SIGNATURE_BYTE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(audience)]).await
+}
+
 pub const HAS_AFFECTED_SQL: &str = include_str!("queries/has_affected.sql");
 pub async fn has_affected(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<bool> {
     let set = db.query(HAS_AFFECTED_SQL, &[]).await?;
@@ -441,6 +452,12 @@ pub async fn set_epoch(db: &impl crate::sqlite_rs_alias::Executor, epoch: i64) -
 pub const SET_NEXT_SEQ_SQL: &str = include_str!("queries/set_next_seq.sql");
 pub async fn set_next_seq(db: &impl crate::sqlite_rs_alias::Executor, next_seq: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_NEXT_SEQ_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(next_seq)]).await
+}
+
+pub const STORED_VERSION_SQL: &str = include_str!("queries/stored_version.sql");
+pub async fn stored_version(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(STORED_VERSION_SQL, &[]).await?;
+    set.one()
 }
 
 pub const SUBJECTS_SQL: &str = include_str!("queries/subjects.sql");
