@@ -202,6 +202,38 @@ under a parent where it holds Relay. One content role per drawer; partitions are
 Open: Keyhive/Keyline has no individual-key rotation beyond "fresh-key discipline" (re-add under a new key, explicitly
 revoke the old key's certificates); confirm there is nothing more upstream.
 
+### Rotation costs, precisely (2026-12-01, later)
+
+- Rotation never touches documents. Docs are rooted or supplied at Edit and nobody holds Admin over a doc or over the
+  Drawer node, so no rotation re-roots or re-supplies a doc. Only rosters are re-issued.
+- Only Admin members cost a rotation. **Curators are transit (Edit) members of Curators**: the listing checks standing
+  in Curators, which Edit gives; removing a curator is one revocation (their attestations and de-listings lapse and
+  survivors re-sign the ones worth keeping).
+- Removing a member manager rotates the rosters in their reach: MemberManagers (if a role), Members, Curators:
+  O(managers + members + curators) certificates, all signed by the rotator. Members need not act: everything they
+  issued re-grounds by late binding once they are re-added.
+- CGKA (per-document encryption) is outside Keyline and only moves for people who lose read: their devices' leaves are
+  removed from each doc they could read, O(docs × log n). A role rotation that keeps the same readers changes no CGKA.
+- Cheaper option if a drawer has many members and churning managers: partition management (each manager administers
+  their own cohort role, an Edit member of Members); removing a manager rotates only their cohort, at the cost that only
+  owners can act across cohorts. Not proposed as the default.
+
+### Owner compromise and multi-drawer docs (operator reasoning, for the ADR; building it is later)
+
+- Owner compromise ends the drawer (mutual assured destruction is open to the attacker). The playbook is a new drawer:
+  owned docs are **branched** into it (new ids, fresh CGKA), shared docs are re-supplied by those with their own route.
+- A doc in two drawers: the supply into the second drawer rides the adder's own realm proxy group. When the first
+  drawer is abandoned for owner compromise, the adder cuts their supply into the second drawer (they issued it, so the
+  revocation is total): the attacker stops receiving updates (and nobody can update the old doc), then the adder adds
+  the branch to the second drawer. Messy but complete.
+- Relays keep serving the old drawer's ciphertext; secrecy of new content comes from CGKA removal, not from relays.
+- Compaction (and rotating de-listings as part of it) is a later discussion, with a few lines in the ADR.
+
+### Keyring, offline realms
+
+- A local-first keyring (built on Keyline itself) is still wanted: a realm minted offline can be copied to another
+  device before the first one dies. Default stays the relay keyring under a recovery key.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |
