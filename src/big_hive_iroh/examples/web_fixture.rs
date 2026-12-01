@@ -152,12 +152,14 @@ async fn pull_part(
 /// Objects published in the part, in two commits so the page pulls more than one rev.
 const OBJECTS: u8 = 7;
 
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) {
+/// Commits `writes`, answering the rev that stamped their rows: `None` for a commit that changed no
+/// row, as a grant (policy) is.
+async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write).await.unwrap();
     }
-    tx.commit().expect("the writes change a row");
+    tx.commit()
 }
 
 #[tokio::main]
@@ -178,14 +180,19 @@ async fn main() {
     node.online().await;
 
     let store = MemoryPartStore::default();
-    commit(&store, vec![grant(&[(1, 0)])]).await;
+    assert_eq!(
+        commit(&store, vec![grant(&[(1, 0)])]).await,
+        None,
+        "a grant is policy and stamps no row"
+    );
     for obj in 1..=OBJECTS {
         let part_member = [(obj, 1)];
         commit(
             &store,
             vec![LwwPayload::set(&[(obj, obj * 10)]), add(&part_member)],
         )
-        .await;
+        .await
+        .expect("the writes change a row");
     }
 
     let principal_of = |_: &RequestContext,
