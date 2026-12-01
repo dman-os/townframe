@@ -76,7 +76,6 @@ pub(super) fn plan(
     change: &Prepared,
 ) -> CommitPlan<Ref, ContentHeads<Ref>> {
     CommitPlan {
-        individual: who,
         docs: vec![DocCommit {
             doc: DOC,
             tree: SedimentreeId::new([9; 32]),
@@ -84,10 +83,11 @@ pub(super) fn plan(
             fragments: vec![],
             frontier: None,
             keyhive_doc: doc,
+            individual: who,
             if_epoch: Some(change.epoch),
         }],
         certificates: vec![],
-        keyhive: change.rows.clone(),
+        keyhive: std::collections::BTreeMap::from([(who, change.rows.clone())]),
         parts: Default::default(),
     }
 }
@@ -630,7 +630,7 @@ async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydra
             .await
             .unwrap();
         let mut commit = plan(handle.us, scene.doc, &prepared);
-        commit.keyhive.content_heads = vec![(scene.doc, vec![[1; 32]])];
+        commit.keyhive_of(handle.us).content_heads = vec![(scene.doc, vec![[1; 32]])];
         let verdict = exec.execute(commit).await.unwrap();
         assert!(matches!(verdict, Verdict::Committed(_)));
         handle.settle(prepared.token, true);

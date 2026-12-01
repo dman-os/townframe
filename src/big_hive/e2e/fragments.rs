@@ -109,6 +109,7 @@ pub(super) async fn arrive(
         fragments,
         frontier: None,
         keyhive_doc: doc_key(doc),
+        individual: crate::executor::suite::fixture_individual(),
         if_epoch: None,
     });
     committed(rig.exec.execute(arriving).await.unwrap());
