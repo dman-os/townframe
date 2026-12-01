@@ -1,0 +1,65 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title A parent reaches a child at min(its level, the link level)
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, Frank, ChildRelay, ChildRelayDoc, ChildRelayLinks, ChildRead, ChildReadDoc, ChildReadLinks, ChildEdit, ChildEditDoc, ChildEditLinks, ChildAdmin, ChildAdminDoc, ChildAdminLinks
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(ChildRelayDoc)-[edit(ChildRelayDoc)]->(ChildRelay) : root edge: the child owns its doc
+(ChildRelay)-[edit(ChildRelay)]->(ChildRelayLinks) : creation: Links transits the child's Drawer node
+(ChildRelayLinks)-[admin(ChildRelayLinks)]->(Frank) : creation: the child's admin runs Links
+(Frank)-[relay(ChildRelayLinks)]->(Drawer) : the child's admin includes the parent
+(Bob)=[[relay]]=>(ChildRelayDoc) : an Edit member of the parent
+(Carol)=[[relay]]=>(ChildRelayDoc) : a Read member of the parent
+(Olivia)=[[relay]]=>(ChildRelayDoc) : an owner of the parent
+(HomeRelay)=[[relay]]=>(ChildRelayDoc) : the parent's relay
+(Alice)=[[relay]]=>(ChildRelayLinks) : a parent manager holds the transit level over Links, never Admin
+(Olivia)=[[relay]]=>(ChildRelayLinks) : and so does an owner
+(ChildReadDoc)-[edit(ChildReadDoc)]->(ChildRead) : root edge: the child owns its doc
+(ChildRead)-[edit(ChildRead)]->(ChildReadLinks) : creation: Links transits the child's Drawer node
+(ChildReadLinks)-[admin(ChildReadLinks)]->(Frank) : creation: the child's admin runs Links
+(Frank)-[read(ChildReadLinks)]->(Drawer) : the child's admin includes the parent
+(Bob)=[[read]]=>(ChildReadDoc) : an Edit member of the parent
+(Carol)=[[read]]=>(ChildReadDoc) : a Read member of the parent
+(Olivia)=[[read]]=>(ChildReadDoc) : an owner of the parent
+(HomeRelay)=[[relay]]=>(ChildReadDoc) : the parent's relay
+(Alice)=[[read]]=>(ChildReadLinks) : a parent manager holds the transit level over Links, never Admin
+(Olivia)=[[read]]=>(ChildReadLinks) : and so does an owner
+(ChildEditDoc)-[edit(ChildEditDoc)]->(ChildEdit) : root edge: the child owns its doc
+(ChildEdit)-[edit(ChildEdit)]->(ChildEditLinks) : creation: Links transits the child's Drawer node
+(ChildEditLinks)-[admin(ChildEditLinks)]->(Frank) : creation: the child's admin runs Links
+(Frank)-[edit(ChildEditLinks)]->(Drawer) : the child's admin includes the parent
+(Bob)=[[edit]]=>(ChildEditDoc) : an Edit member of the parent
+(Carol)=[[read]]=>(ChildEditDoc) : a Read member of the parent
+(Olivia)=[[edit]]=>(ChildEditDoc) : an owner of the parent
+(HomeRelay)=[[relay]]=>(ChildEditDoc) : the parent's relay
+(Alice)=[[edit]]=>(ChildEditLinks) : a parent manager holds the transit level over Links, never Admin
+(Olivia)=[[edit]]=>(ChildEditLinks) : and so does an owner
+(ChildAdminDoc)-[edit(ChildAdminDoc)]->(ChildAdmin) : root edge: the child owns its doc
+(ChildAdmin)-[edit(ChildAdmin)]->(ChildAdminLinks) : creation: Links transits the child's Drawer node
+(ChildAdminLinks)-[admin(ChildAdminLinks)]->(Frank) : creation: the child's admin runs Links
+(Frank)-[admin(ChildAdminLinks)]->(Drawer) : the child's admin includes the parent
+(Bob)=[[edit]]=>(ChildAdminDoc) : an Edit member of the parent
+(Carol)=[[read]]=>(ChildAdminDoc) : a Read member of the parent
+(Olivia)=[[edit]]=>(ChildAdminDoc) : an owner of the parent
+(HomeRelay)=[[relay]]=>(ChildAdminDoc) : the parent's relay
+(Alice)=[[edit]]=>(ChildAdminLinks) : a parent manager holds the transit level over Links, never Admin
+(Olivia)=[[edit]]=>(ChildAdminLinks) : and so does an owner

@@ -1,0 +1,20 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Offline drawer creation
+principals: AliceGroup, Laptop, Bob, Drawer, Owners, Members, OwnedDoc
+g0: (AliceGroup)-[edit(AliceGroup)]->(Laptop) : earlier: the group key added the laptop
+(Drawer)-[edit(Drawer)]->(Owners) : offline, creation: the device mints the Drawer and Owners keys
+(Owners)-[admin(Owners)]->(AliceGroup) : creation: the owner seat is the realm proxy group
+(Members)-[admin(Members)]->(Owners) : creation: owners administer Members
+(Members)-[edit(Members)]->(Bob) : creation: Bob is Members' first member
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: a doc rooted in the Drawer
+(Laptop)=[[edit]]=>(Drawer) : the laptop reaches the drawer through the group, up to Edit
+(AliceGroup)=[[edit]]=>(Drawer) : the group owns the drawer
+(Laptop)-[edit(Drawer)]->(Members) : the device adds Members to the Drawer
+(Bob)=[[edit]]=>(OwnedDoc) : Bob reaches the doc
+(AliceGroup)-<revoke>-x[g0] : the laptop is lost before the group key re-signed
+(AliceGroup)-[edit(Drawer)]->(Members) : the group key re-signs the grant
+(Bob)=[[edit]]=>(OwnedDoc) : Bob is back, and durably

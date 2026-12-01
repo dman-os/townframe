@@ -1,0 +1,31 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Add a role
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, OwnedDoc, Auditors, Audrey
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+(Auditors)-[admin(Auditors)]->(Owners) : creation: owners administer Auditors
+(Olivia)-[read(Drawer)]->(Auditors) : an owner grants Auditors Read over the Drawer
+(Olivia)-[read(Auditors)]->(Audrey) : and admits Audrey
+(Audrey)=[[read]]=>(OwnedDoc) : Audrey reads the owned docs
+(Bob)=[[edit]]=>(OwnedDoc) : nothing existing rotated

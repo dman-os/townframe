@@ -1,0 +1,40 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Rotate Links
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, Frank, Gina, Child, ChildDoc, ChildLinks, ChildLinks2, ChildOwners, Chloe
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(Child)-[edit(Child)]->(ChildOwners) : creation: the child's Owners, its root role
+(ChildOwners)-[admin(ChildOwners)]->(Chloe) : creation: Chloe owns the child
+(ChildDoc)-[edit(ChildDoc)]->(Child) : root edge: the child owns its doc
+(Child)-[edit(Child)]->(ChildLinks) : creation: Links transits the child's Drawer node
+(ChildLinks)-[admin(ChildLinks)]->(Frank) : creation: the child's admin Frank runs Links
+g23: (Frank)-[admin(ChildLinks)]->(Gina) : Frank adds a co-admin, Gina
+g24: (Frank)-[edit(ChildLinks)]->(Drawer) : the child includes the parent
+(Bob)=[[edit]]=>(ChildDoc) : parent members reach the child
+(Frank)-<revoke>-x[g23] : Frank removes Gina
+(Gina)-<revoke>-x[g24] : the ex-admin keeps reach over Links and cuts the inclusion
+(Chloe)-[edit(Child)]->(ChildLinks2) : the child's owner adds Links2 to its Drawer node, durably
+(ChildLinks2)-[admin(ChildLinks2)]->(Frank) : creation: Frank runs Links2
+g27: (Frank)-[edit(ChildLinks2)]->(Drawer) : re-include the parent
+(Bob)=[[edit]]=>(ChildDoc) : parent members are back
+(Gina)-<revoke>-x[g27] : the ex-admin tries again

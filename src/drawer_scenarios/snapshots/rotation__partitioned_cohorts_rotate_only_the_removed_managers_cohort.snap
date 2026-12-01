@@ -1,0 +1,50 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Partitioned managers: rotate one cohort
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, OwnedDoc, Frank, CohortA, CohortB, CohortB2, Ann, Ben, Cleo, Dev
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+g12: (Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+(CohortA)-[admin(CohortA)]->(Alice) : creation: Alice administers her own cohort
+(CohortB)-[admin(CohortB)]->(Frank) : creation: Frank administers his own cohort
+(Olivia)-[edit(Members)]->(CohortA) : an owner adds CohortA as a transit member of Members
+g22: (Olivia)-[edit(Members)]->(CohortB) : and CohortB
+(Alice)-[edit(CohortA)]->(Ann) : Alice's cohort: Ann at Edit
+(Alice)-[read(CohortA)]->(Ben) : and Ben at Read
+g25: (Frank)-[edit(CohortB)]->(Cleo) : Frank's cohort: Cleo at Edit
+g26: (Frank)-[read(CohortB)]->(Dev) : and Dev at Read
+(Ann)=[[edit]]=>(OwnedDoc) : cohort members reach the drawer
+(Dev)=[[read]]=>(OwnedDoc) : at their level
+(Frank)=[[edit]]=>(Members) : a cohort manager holds only Edit over Members
+(Olivia)-<revoke>-x[g22] : Frank is removed: an owner retires his cohort from Members
+(Frank)-<revoke>-x[g25] : the ex-manager keeps reach over his cohort and removes Cleo from it
+(CohortB2)-[admin(CohortB2)]->(Olivia) : creation: an owner administers CohortB2
+(Olivia)-[edit(Members)]->(CohortB2) : an owner adds CohortB2 to Members
+g29: (Olivia)-[edit(CohortB2)]->(Cleo) : Cleo is re-added
+(Olivia)-[read(CohortB2)]->(Dev) : and Dev
+(Cleo)=[[edit]]=>(OwnedDoc) : the cohort is back
+(Dev)=[[read]]=>(OwnedDoc) : at its levels
+(Ann)=[[edit]]=>(OwnedDoc) : CohortA was never touched
+(Frank)-<revoke>-x[g29] : the ex-manager tries again
+(Frank)-<revoke>-x[g26] : he also tries to remove Dev's old membership
+(Frank)-<revoke>-x[g12] : and a member of the shared Members role
+(Bob)=[[edit]]=>(OwnedDoc) : Members itself was never in his reach

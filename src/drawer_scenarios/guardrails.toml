@@ -1,0 +1,10 @@
+version = 1
+role = "tooling"
+dependency_reason = "Test-only scenario suite that pins the drawer redesign (docs/scratch/drawers-on-keyline-ledger.md) on Keyline's own evaluator. It depends on no product crate and exposes no API; keyline and keyline_memory are dev-dependencies at the workspace rev."
+allowed_dependencies = []
+allow_external_api_types = true
+
+[builds.native]
+features = []
+required_features = []
+default_features = true

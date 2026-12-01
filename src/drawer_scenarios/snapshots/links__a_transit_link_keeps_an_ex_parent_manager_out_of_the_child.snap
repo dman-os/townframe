@@ -1,0 +1,35 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title A transit link keeps an ex-parent-manager out of the child
+principals: Olivia, Alice, Bob, Carol, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, Frank, Child, ChildDoc, ChildLinks, ChildMembers, Gina
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+g6: (MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(ChildDoc)-[edit(ChildDoc)]->(Child) : root edge: the child owns its doc
+(Child)-[edit(Child)]->(ChildLinks) : creation: Links transits the child's Drawer node
+(ChildLinks)-[admin(ChildLinks)]->(Frank) : creation: the child's admin runs Links
+(Child)-[edit(Child)]->(ChildMembers) : creation: the child's Members transit it
+(ChildMembers)-[admin(ChildMembers)]->(Frank) : creation: Frank manages the child's members
+(Frank)-[edit(ChildLinks)]->(Drawer) : the child includes the parent at Edit
+g24: (Frank)-[edit(ChildMembers)]->(Gina) : Frank admits Gina to the child directly
+(Olivia)-<revoke>-x[g6] : the parent's owner removes its member manager
+(Alice)-<revoke>-x[g24] : the ex-manager tries to remove the child's member
+(Gina)=[[edit]]=>(ChildDoc) : Gina keeps the child's doc
