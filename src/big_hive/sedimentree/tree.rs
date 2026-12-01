@@ -32,6 +32,7 @@
 //! through [`SedimentreeStore::committed`], the new cache entry).
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -42,6 +43,8 @@ use future_form::Local;
 use future_form::Sendable;
 use future_form::future_form;
 use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::fragment::Fragment;
+use sedimentree_core::fragment::checkpoint::Checkpoint;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::sedimentree::Sedimentree;
 use sedimentree_core::sedimentree::minimized::MinimizedSedimentree;
@@ -246,15 +249,18 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         let Some(tree) = read?.1 else {
             return Ok(false);
         };
+        // what the fragments hold, in one pass, so each ancestor is a lookup and not a scan of
+        // every fragment and its checkpoints
+        let fragment_heads: BTreeSet<_> = tree.fragments().map(Fragment::head).collect();
+        let checkpoints: BTreeSet<_> = tree
+            .fragments()
+            .flat_map(|fragment| fragment.checkpoints().iter().copied())
+            .collect();
         let roots = heads.iter().copied().collect();
         Ok(tree.ancestors_of(&roots).into_iter().all(|commit| {
             tree.has_loose_commit(commit)
-                || tree.fragments().any(|fragment| {
-                    fragment.head() == commit
-                        || fragment.checkpoints().contains(
-                            &sedimentree_core::fragment::checkpoint::Checkpoint::new(commit),
-                        )
-                })
+                || fragment_heads.contains(&commit)
+                || checkpoints.contains(&Checkpoint::new(commit))
         }))
     }
 
