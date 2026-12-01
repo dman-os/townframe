@@ -813,8 +813,57 @@ fn apply_found(
         }
     }
     let changes = std::mem::take(&mut stuck.changes);
-    doc.apply_changes(changes.iter().cloned())
-        .expect("committed changes apply");
+    for change in &changes {
+        // INSTR
+        tracing::info!(
+            machine_actor = %actor,
+            actor = %change.actor_id(),
+            seq = change.seq(),
+            message = ?change.message(),
+            hash = %change.hash(),
+            "INSTR apply committed change"
+        );
+    }
+    if let Err(error) = doc.apply_changes(changes.iter().cloned()) {
+        // INSTR: which two changes share the (actor, seq): hashes, messages, times, dependencies
+        let seen = |change: &Change| {
+            format!(
+                "{} actor {} seq {} msg {:?} time {} deps {:?}",
+                change.hash(),
+                change.actor_id(),
+                change.seq(),
+                change.message(),
+                change.timestamp(),
+                change.deps()
+            )
+        };
+        let culprit = match &error {
+            automerge::AutomergeError::DuplicateSeqNumber(_, culprit) => Some(culprit.clone()),
+            _ => None,
+        };
+        let held: Vec<String> = doc
+            .get_changes(&[])
+            .iter()
+            .filter(|held| {
+                culprit
+                    .as_ref()
+                    .is_none_or(|culprit| held.actor_id() == culprit)
+            })
+            .map(seen)
+            .collect();
+        let incoming: Vec<String> = changes
+            .iter()
+            .filter(|incoming| {
+                culprit
+                    .as_ref()
+                    .is_none_or(|culprit| incoming.actor_id() == culprit)
+            })
+            .map(seen)
+            .collect();
+        panic!(
+            "committed changes apply: {error:?}; this machine writes as {actor}; the document holds {held:#?}; incoming {incoming:#?}"
+        );
+    }
     if doc.get_heads().is_empty() {
         // still nothing to stand on: keep it all, and drop the half-applied queue
         stuck.bundles = waiting;

@@ -952,6 +952,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 skipped,
             } => {
                 self.aborts.finish(&call);
+                tracing::info!(
+                    doc = self.doc,
+                    hydrate,
+                    done = matches!(outcome, Outcome::Done(_)),
+                    delivered = delivered.len(),
+                    skipped = skipped.len(),
+                    "INSTR document read"
+                ); // INSTR
                 for id in skipped {
                     if self.skipped.insert(id) {
                         tracing::warn!(
