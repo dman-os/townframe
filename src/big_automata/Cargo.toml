@@ -16,11 +16,15 @@ automerge = ["dep:autosurgeon", "big_automata_rpc_core/automerge"]
 test-support = ["dep:proptest"]
 
 [dependencies]
+#
+# internal
 utils_rs = { workspace = true, features = ["hash"] }
 method_core.workspace = true
-big_automata_rpc_core = { path = "../big_automata_rpc_core" }
+big_automata_rpc_core = { workspace = true }
 service_core_rs.workspace = true
 
+#
+# misc
 structstruck.workspace = true
 
 #

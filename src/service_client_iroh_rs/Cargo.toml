@@ -10,12 +10,18 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
+#
+# internal
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
+
+#
+# misc
 futures.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["http1", "client"] }
+http-body = "1"
 http-body-util = "0.1"
 # No default features: they pick a native TLS crypto provider and portmapping, neither of which
 # exists in a browser. Whoever builds the `Endpoint` this client is handed picks its provider.

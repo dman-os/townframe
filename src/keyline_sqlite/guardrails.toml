@@ -25,3 +25,93 @@ default_features = true
 "src/keyline_sqlite/sqlite/migrations/001_init.sql" = "d0e5da6763dc5cdefc7dec6cd48375ec550f171972639adca54d315aa42aec1b"
 "src/keyline_sqlite/sqlite/migrations/002_materialized_evaluation.sql" = "ea622a1e13587fb6a754359384a4d95ba03a0436e768d0b7c6c415f22ac99dc3"
 "src/keyline_sqlite/sqlite/migrations/003_certificate_seq.sql" = "0176bbac9e9598117a56968554727ac6f4befc000b2889468aabf2aac07552d4"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/closure.rs"
+symbol = "module::load_ids"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/engine.rs"
+symbol = "module::extend"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/store.rs"
+symbol = "module::SqliteKeyline < W , D > as Keyline < F >::closures"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/stratum2.rs"
+symbol = "module::compute"
+ceiling = 2
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/suite/plans.rs"
+symbol = "module::every_statement_is_served_by_an_index"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/suite/transactions.rs"
+symbol = "module::a_grant_commits_and_rolls_back_with_the_rows_of_other_stores"
+ceiling = 4
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/suite/transactions.rs"
+symbol = "module::a_row_modified_outside_the_backend_fails_the_query_that_reads_it"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/suite/transactions.rs"
+symbol = "module::count"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/suite/transactions.rs"
+symbol = "module::stored_version"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/keyline_sqlite/write.rs"
+symbol = "module::insert_in"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"

@@ -112,7 +112,7 @@ impl<H: Send + Sync + 'static> Host<H> {
         else {
             return Err(ContextError::Cancelled.into());
         };
-        match tokio_util::task::AbortOnDropHandle::new(task).await {
+        match n0_future::task::AbortOnDropHandle::new(task).await {
             Ok(result) => result,
             Err(error) => match error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
@@ -555,11 +555,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_result_ready_in_the_same_poll_as_a_cancel_wins() {
-        // The request's own cancellation, which every call watches.
+        // The request's own cancellation, which every call watches. The call is a nested hop
+        // (inside `SERVING`), which runs inline: a fresh call runs on a task of the host's own,
+        // whose first poll comes after the cancel and is refused by `validate`, as it should be.
         let ready = Arc::new(AtomicBool::new(false));
         let (host, stop) = Host::new(Racer(Arc::clone(&ready)));
         let context = RequestContext::root();
-        let mut call = std::pin::pin!(host.invoke(Envelope::new(context.clone(), Race)));
+        let mut call =
+            std::pin::pin!(SERVING.scope((), host.invoke(Envelope::new(context.clone(), Race))));
         assert!(futures::poll!(&mut call).is_pending());
         ready.store(true, Ordering::Release);
         context.cancel();

@@ -250,7 +250,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "am_utils_rs"
 version = "0.1.0"
 dependencies = [
- "automerge",
+ "automerge 0.11.0",
  "autosurgeon",
  "camino",
  "data-encoding",
@@ -574,6 +574,9 @@ name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
 
 [[package]]
 name = "arboard"
@@ -629,6 +632,9 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -1114,13 +1120,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "automerge"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fb849130973a7808a167887f56b1e8bdc36b9b541542602dcb337f34aecf47b"
+dependencies = [
+ "cfg-if",
+ "flate2",
+ "getrandom 0.4.3",
+ "hex",
+ "hexane",
+ "itertools 0.15.0",
+ "leb128",
+ "rand 0.10.3",
+ "rustc-hash 2.1.3",
+ "serde",
+ "sha2 0.11.1",
+ "smol_str",
+ "thiserror 2.0.21",
+ "tinyvec",
+ "tracing",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "autosurgeon"
 version = "0.13.0"
 source = "git+https://github.com/dman-os/autosurgeon?rev=6a1df66f667667f1d14bc2272c4d426815de66b8#6a1df66f667667f1d14bc2272c4d426815de66b8"
 dependencies = [
- "automerge",
+ "automerge 0.11.0",
  "autosurgeon-derive",
- "pastey",
+ "pastey 0.1.1",
  "similar 2.7.0",
  "thiserror 2.0.21",
  "uuid",
@@ -1150,7 +1180,7 @@ dependencies = [
  "log",
  "num-rational",
  "num-traits",
- "pastey",
+ "pastey 0.1.1",
  "rayon",
  "thiserror 2.0.21",
  "v_frame",
@@ -1231,7 +1261,6 @@ dependencies = [
  "serde_path_to_error",
  "serde_urlencoded",
  "sync_wrapper",
- "tokio",
  "tower",
  "tower-layer",
  "tower-service",
@@ -1365,7 +1394,7 @@ dependencies = [
  "dupe",
  "ed25519-dalek 2.2.0",
  "future_form",
- "keyhive_crypto",
+ "keyhive_crypto 0.2.1",
  "nonempty",
  "rand 0.8.8",
  "serde",
@@ -1374,12 +1403,141 @@ dependencies = [
 ]
 
 [[package]]
+name = "beekem"
+version = "0.9.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "arbitrary",
+ "blake3",
+ "chacha20poly1305",
+ "dupe",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "keyhive_codec",
+ "keyhive_crypto 0.6.0",
+ "nonempty",
+ "rand 0.8.8",
+ "thiserror 2.0.21",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "big_automata"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-trait",
+ "autosurgeon",
+ "big_automata_rpc_core",
+ "blake3",
+ "bs58",
+ "ciborium",
+ "divan",
+ "futures",
+ "getrandom 0.3.4",
+ "gungraun",
+ "json-canon",
+ "method_core",
+ "n0-future",
+ "postcard",
+ "proptest",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "service_core_rs",
+ "siphasher",
+ "structstruck",
+ "surelock",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utils_rs",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "big_automata_rpc"
+version = "0.1.0"
+dependencies = [
+ "big_automata",
+ "big_automata_rpc_core",
+ "method_core",
+ "n0-future",
+ "service_client_core_rs",
+ "service_client_native_rs",
+ "service_core_rs",
+ "service_utils_rs",
+ "web-time",
+]
+
+[[package]]
+name = "big_automata_rpc_core"
+version = "0.1.0"
+dependencies = [
+ "autosurgeon",
+ "blake3",
+ "bs58",
+ "irpc",
+ "json-canon",
+ "method_core",
+ "schemars",
+ "serde",
+ "service_core_rs",
+ "siphasher",
+ "structstruck",
+ "thiserror 2.0.21",
+ "tracing",
+ "utils_rs",
+]
+
+[[package]]
+name = "big_automata_sqlite"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "big_automata",
+ "big_automata_rpc_core",
+ "futures",
+ "proptest",
+ "rand 0.9.5",
+ "serde_json",
+ "sqlite_rs",
+ "tempfile",
+ "tokio",
+ "utils_rs",
+ "web-time",
+]
+
+[[package]]
+name = "big_automata_web"
+version = "0.1.0"
+dependencies = [
+ "big_automata",
+ "big_automata_rpc",
+ "big_automata_rpc_core",
+ "console_error_panic_hook",
+ "iroh",
+ "method_core",
+ "serde",
+ "serde_json",
+ "service_client_iroh_rs",
+ "service_utils_rs",
+ "utils_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "big_blobs"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
- "automerge",
+ "automerge 0.11.0",
  "bao-tree",
  "big_blobs_core",
  "big_cabinet",
@@ -1407,7 +1565,7 @@ dependencies = [
  "service_utils_rs",
  "sha2 0.10.9",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "surelock",
  "tempfile",
  "thiserror 2.0.21",
@@ -1422,7 +1580,7 @@ dependencies = [
 name = "big_blobs_core"
 version = "0.1.0"
 dependencies = [
- "automerge",
+ "automerge 0.11.0",
  "big_cabinet_core",
  "big_sync_core",
  "bs58",
@@ -1443,7 +1601,7 @@ name = "big_cabinet"
 version = "0.1.0"
 dependencies = [
  "atproto-dasl",
- "automerge",
+ "automerge 0.11.0",
  "big_cabinet_core",
  "big_repo",
  "big_sync",
@@ -1467,7 +1625,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1482,7 +1640,7 @@ dependencies = [
 name = "big_cabinet_core"
 version = "0.1.0"
 dependencies = [
- "automerge",
+ "automerge 0.11.0",
  "autosurgeon",
  "big_sync_core",
  "blake3",
@@ -1602,6 +1760,132 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_hive"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "async-channel",
+ "async-lock",
+ "async-trait",
+ "automerge 0.12.0",
+ "backtrace",
+ "beekem 0.9.0",
+ "big_automata",
+ "big_automata_rpc_core",
+ "big_automata_sqlite",
+ "blake3",
+ "displaydoc",
+ "dupe",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "irpc",
+ "keyhive_codec",
+ "keyhive_content",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
+ "keyline_memory",
+ "keyline_sqlite",
+ "method_core",
+ "n0-future",
+ "nonempty",
+ "proptest",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "sedimentree_core 0.17.0",
+ "serde",
+ "serde_json",
+ "service_core_rs",
+ "sim_rs",
+ "sqlite_rs",
+ "subduction_composed",
+ "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
+ "subduction_ephemeral 0.11.0",
+ "subduction_keyhive 0.13.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utils_rs",
+ "web-time",
+ "zeroize",
+]
+
+[[package]]
+name = "big_hive_iroh"
+version = "0.1.0"
+dependencies = [
+ "automerge 0.12.0",
+ "big_automata",
+ "big_automata_rpc",
+ "big_automata_rpc_core",
+ "big_automata_sqlite",
+ "big_hive",
+ "ed25519-dalek 2.2.0",
+ "futures",
+ "iroh",
+ "iroh-relay",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
+ "method_core",
+ "n0-future",
+ "rand 0.8.8",
+ "serde_json",
+ "service_client_core_rs",
+ "service_client_iroh_rs",
+ "service_client_native_rs",
+ "service_utils_rs",
+ "sqlite_rs",
+ "subduction_core 0.21.0",
+ "subduction_iroh 0.13.0",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utils_rs",
+ "web-time",
+]
+
+[[package]]
+name = "big_hive_web"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "automerge 0.12.0",
+ "big_automata",
+ "big_automata_rpc_core",
+ "big_automata_sqlite",
+ "big_hive",
+ "big_hive_iroh",
+ "console_error_panic_hook",
+ "ed25519-dalek 2.2.0",
+ "futures",
+ "getrandom 0.4.3",
+ "iroh",
+ "js-sys",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
+ "keyline_sqlite",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sqlite_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "big_ndk"
 version = "0.1.0"
 dependencies = [
@@ -1690,7 +1974,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh",
+ "subduction_iroh 0.10.2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1704,7 +1988,7 @@ name = "big_nodule"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "automerge",
+ "automerge 0.11.0",
  "big_blobs",
  "big_blobs_core",
  "big_cabinet",
@@ -1805,9 +2089,9 @@ dependencies = [
  "async-lock",
  "async-trait",
  "atproto-dasl",
- "automerge",
+ "automerge 0.11.0",
  "autosurgeon",
- "beekem",
+ "beekem 0.4.0",
  "big_sync",
  "big_sync_core",
  "bincode",
@@ -1819,22 +2103,22 @@ dependencies = [
  "iroh",
  "irpc",
  "irpc-iroh",
- "keyhive_core",
- "keyhive_crypto",
+ "keyhive_core 0.6.0",
+ "keyhive_crypto 0.2.1",
  "nonempty",
  "pretty_assertions",
  "rand 0.8.8",
  "rand 0.9.5",
  "secrets_rs",
- "sedimentree_core",
+ "sedimentree_core 0.14.2",
  "serde",
  "serde_json",
  "sqlite_rs",
- "subduction_core",
- "subduction_crypto",
- "subduction_ephemeral",
- "subduction_iroh",
- "subduction_keyhive",
+ "subduction_core 0.18.2",
+ "subduction_crypto 0.9.2",
+ "subduction_ephemeral 0.8.2",
+ "subduction_iroh 0.10.2",
+ "subduction_keyhive 0.9.0",
  "subduction_websocket",
  "surelock",
  "tempfile",
@@ -1856,7 +2140,7 @@ dependencies = [
  "iroh",
  "irpc",
  "irpc-iroh",
- "keyhive_core",
+ "keyhive_core 0.6.0",
  "rand 0.9.5",
  "serde",
  "sqlite_rs",
@@ -1917,6 +2201,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "bincode-next"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e289ae0e3dfb546a0670c572b5001be7a8691044731d666f9187e98124285565"
+dependencies = [
+ "pastey 0.2.3",
+ "rapidhash",
+ "serde",
+ "unty-next",
 ]
 
 [[package]]
@@ -2041,6 +2337,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -2239,6 +2536,99 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "bolero"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "449a08ce58d0325f2a1df902aa326a84ab49c6aa2844f1a88fe5e0fc23c75010"
+dependencies = [
+ "bolero-afl",
+ "bolero-engine",
+ "bolero-generator",
+ "bolero-honggfuzz",
+ "bolero-kani",
+ "bolero-libfuzzer",
+ "cfg-if",
+ "rand 0.8.8",
+]
+
+[[package]]
+name = "bolero-afl"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73c04ea97df540ec2224453cb006f4ab6cacc99636f9f6660b381970448bbaac"
+dependencies = [
+ "bolero-engine",
+ "cc",
+]
+
+[[package]]
+name = "bolero-engine"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2558810916445396d4fa12415183c96cfeac7c9e84ef230dc33e2e1f8beca41e"
+dependencies = [
+ "anyhow",
+ "backtrace",
+ "bolero-generator",
+ "lazy_static",
+ "pretty-hex",
+ "rand 0.8.8",
+ "rand_xoshiro 0.6.0",
+]
+
+[[package]]
+name = "bolero-generator"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c6b00e768523c6e13397f1e5e6cef7f8dbd01621ffd7aa6dec74b5ba3e1cf94"
+dependencies = [
+ "arbitrary",
+ "bolero-generator-derive",
+ "either",
+ "rand_core 0.6.4",
+]
+
+[[package]]
+name = "bolero-generator-derive"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bea8182a94fa5c6d0db1666969d0094e79d6b93eb68689325a375b1d8804a12b"
+dependencies = [
+ "proc-macro-crate 2.0.2",
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "bolero-honggfuzz"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b744c6bda3711a1c88ab7cbd5053b53daca1c7380d05cfa3af39c99d0ec52c0"
+dependencies = [
+ "bolero-engine",
+]
+
+[[package]]
+name = "bolero-kani"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aee97a8044096c7b4a6fb4f5f5003544ad98277ebc7a65567a6c4ea912393388"
+dependencies = [
+ "bolero-engine",
+]
+
+[[package]]
+name = "bolero-libfuzzer"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aae3b3751a4b0dc94696063eace32fd9d3ddea904ae9e18d87c81de787023508"
+dependencies = [
+ "bolero-engine",
+ "cc",
 ]
 
 [[package]]
@@ -2720,6 +3110,7 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+ "terminal_size",
 ]
 
 [[package]]
@@ -2954,7 +3345,7 @@ dependencies = [
  "dioxus-core",
  "dioxus-html",
  "insta",
- "pastey",
+ "pastey 0.1.1",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
@@ -3104,6 +3495,12 @@ checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "condtype"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baf0a07a401f374238ab8e2f11a104d2851bf9ce711ec69804834de8af45c7af"
 
 [[package]]
 name = "console"
@@ -3906,7 +4303,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 name = "datum_core"
 version = "0.1.0"
 dependencies = [
- "automerge",
+ "automerge 0.11.0",
  "const_format",
  "displaydoc",
  "indexmap",
@@ -4252,6 +4649,17 @@ name = "derive-where"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e2b94854e8576378ccda7c8de8a66ed8b4e8acbd2c50ec3418ea6c8aaf4b567"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4968,6 +5376,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "divan"
+version = "0.1.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a405457ec78b8fe08b0e32b4a3570ab5dff6dd16eb9e76a5ee0a9d9cbd898933"
+dependencies = [
+ "cfg-if",
+ "clap",
+ "condtype",
+ "divan-macros",
+ "libc",
+ "regex-lite",
+]
+
+[[package]]
+name = "divan-macros"
+version = "0.1.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9556bc800956545d6420a640173e5ba7dfa82f38d3ea5a167eb555bc69ac3323"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5159,6 +5592,16 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "either-or-both"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6717164c227120ba9ddf3e2b32305fc0122741d3ee41a54968eae7573ee01933"
+dependencies = [
+ "indexmap",
+ "serde",
+]
 
 [[package]]
 name = "email_address"
@@ -6523,6 +6966,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "gungraun"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "567eb0538f181f11abc51c5f57ade9e14cfbb1177443da39ac8eafb4e66e4cab"
+dependencies = [
+ "bincode-next",
+ "derive_more 2.1.1",
+ "gungraun-common",
+ "gungraun-macros",
+ "gungraun-runner",
+ "nix",
+]
+
+[[package]]
+name = "gungraun-common"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc270ba55639babb5806b62d4bfbc35e15ca15791e3ec00c7b92b39c62a9d8eb"
+
+[[package]]
+name = "gungraun-macros"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92fff1f80eb96bbc641fcc020ebb2dcd8b646ea1583e5356535ca8779621d854"
+dependencies = [
+ "derive_more 2.1.1",
+ "proc-macro-error3",
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "serde",
+ "serde_json",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "gungraun-runner"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddce5549f1001ba4682a8cb0ae27e49d61327c746db6934f3386a03154cd125f"
+dependencies = [
+ "either-or-both",
+ "serde",
+]
+
+[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6637,7 +7126,7 @@ dependencies = [
  "http",
  "httpdate",
  "mime",
- "sha1",
+ "sha1 0.10.7",
 ]
 
 [[package]]
@@ -6859,8 +7348,7 @@ dependencies = [
 [[package]]
 name = "hyper"
 version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+source = "git+https://github.com/dman-os/hyper?rev=388ad2634fe3a61d350690e02826ef021ced7458#388ad2634fe3a61d350690e02826ef021ced7458"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -7235,7 +7723,7 @@ dependencies = [
  "equivalent",
  "imbl-sized-chunks",
  "rand_core 0.9.5",
- "rand_xoshiro",
+ "rand_xoshiro 0.7.0",
  "version_check",
  "wide",
 ]
@@ -7533,12 +8021,20 @@ version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ede55536349842337f7cdc63012ec33dc637945f3259c98a0763aac364cdf09"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iroh-metrics-derive",
  "itoa",
  "n0-error",
  "portable-atomic",
+ "reqwest 0.13.5",
+ "rustls",
+ "rustls-platform-verifier",
  "ryu",
  "serde",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -7563,6 +8059,8 @@ dependencies = [
  "blake3",
  "bytes",
  "cfg_aliases",
+ "clap",
+ "dashmap",
  "data-encoding",
  "derive_more 2.1.1",
  "getrandom 0.4.3",
@@ -7583,17 +8081,28 @@ dependencies = [
  "pin-project",
  "postcard",
  "rand 0.10.3",
+ "rcgen",
+ "reloadable-state",
  "reqwest 0.13.5",
  "rustls",
+ "rustls-cert-file-reader",
+ "rustls-cert-reloadable-resolver",
  "rustls-pki-types",
  "serde",
  "serde_bytes",
+ "serde_json",
+ "sha1 0.11.0",
+ "simdutf8",
  "strum",
+ "time",
  "tokio",
  "tokio-rustls",
+ "tokio-rustls-acme",
  "tokio-util",
  "tokio-websockets 0.13.3",
+ "toml 1.1.8+spec-1.1.0",
  "tracing",
+ "tracing-subscriber",
  "url",
  "webpki-roots 1.0.11",
  "ws_stream_wasm",
@@ -7906,9 +8415,9 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.104"
+version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e0c1080212aad755ea003d18543e8768dd432c48819efd73a7bf1e39b7a5a3a"
+checksum = "ce57d20d1ea864ce2ac172ab472d409214f4fd359f0b2a2775abdf522e2af99e"
 dependencies = [
  "cfg-if",
  "futures-util",
@@ -7973,11 +8482,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyhive_codec"
+version = "0.1.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "bijoux",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "keyhive_content"
+version = "0.4.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "blake3",
+ "chacha20poly1305",
+ "dupe",
+ "future_form",
+ "futures",
+ "keyhive_codec",
+ "keyhive_crypto 0.6.0",
+ "thiserror 2.0.21",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "keyhive_core"
 version = "0.6.0"
 source = "git+https://github.com/dman-os/keyhive?rev=a84137d1f2bdd81cc6c883253a534cc3f0380b5e#a84137d1f2bdd81cc6c883253a534cc3f0380b5e"
 dependencies = [
- "beekem",
+ "beekem 0.4.0",
  "bincode",
  "blake3",
  "chacha20poly1305",
@@ -7988,7 +8523,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "future_form",
  "futures",
- "keyhive_crypto",
+ "keyhive_crypto 0.2.1",
  "nonempty",
  "rand 0.8.8",
  "serde",
@@ -7996,6 +8531,35 @@ dependencies = [
  "thiserror 1.0.69",
  "tracing",
  "x25519-dalek",
+]
+
+[[package]]
+name = "keyhive_core"
+version = "0.12.3"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "arbitrary",
+ "async-lock",
+ "beekem 0.9.0",
+ "blake3",
+ "chacha20poly1305",
+ "derive_more 1.0.0",
+ "dupe",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "imbl",
+ "keyhive_codec",
+ "keyhive_content",
+ "keyhive_crypto 0.6.0",
+ "keyline",
+ "nonempty",
+ "rand 0.8.8",
+ "signature 2.2.0",
+ "thiserror 2.0.21",
+ "tracing",
+ "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -8017,6 +8581,107 @@ dependencies = [
  "thiserror 1.0.69",
  "tracing",
  "x25519-dalek",
+]
+
+[[package]]
+name = "keyhive_crypto"
+version = "0.6.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "arbitrary",
+ "blake3",
+ "chacha20 0.9.1",
+ "chacha20poly1305",
+ "derive_more 1.0.0",
+ "dupe",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "keyhive_codec",
+ "poly1305",
+ "rand 0.8.8",
+ "signature 2.2.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "tracing",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "keyhive_sqlite"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "beekem 0.9.0",
+ "chacha20poly1305",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "getrandom 0.2.17",
+ "keyhive_codec",
+ "keyhive_content",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "proptest",
+ "rand 0.8.8",
+ "sqlite_rs",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "keyline"
+version = "0.4.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "arbitrary",
+ "bijoux",
+ "bolero",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "keyhive_codec",
+ "keyhive_crypto 0.6.0",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "keyline_memory"
+version = "0.4.0"
+source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+dependencies = [
+ "async-lock",
+ "future_form",
+ "futures",
+ "keyhive_codec",
+ "keyhive_crypto 0.6.0",
+ "keyline",
+ "once_cell",
+ "tracing",
+]
+
+[[package]]
+name = "keyline_sqlite"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "getrandom 0.2.17",
+ "gungraun",
+ "keyhive_codec",
+ "keyhive_crypto 0.6.0",
+ "keyline",
+ "keyline_memory",
+ "proptest",
+ "serde_json",
+ "sqlite_rs",
+ "thiserror 2.0.21",
+ "tokio",
+ "utils_rs",
 ]
 
 [[package]]
@@ -9368,6 +10033,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nkeys"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10421,6 +11098,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
 name = "pauperfuse"
 version = "0.1.0"
 dependencies = [
@@ -10467,6 +11150,16 @@ dependencies = [
  "prost",
  "prost-build",
  "serde",
+]
+
+[[package]]
+name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
 ]
 
 [[package]]
@@ -10827,6 +11520,7 @@ dependencies = [
  "cpufeatures 0.2.17",
  "opaque-debug",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -10971,6 +11665,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "pretty-hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4f0ef5907a6369b0ab657be63621a651e2c2c9d2eb4f0ea43b4b91bab4c9c58"
+
+[[package]]
 name = "pretty_assertions"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11077,6 +11777,28 @@ dependencies = [
  "proc-macro2",
  "quote",
  "version_check",
+]
+
+[[package]]
+name = "proc-macro-error-attr3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
+name = "proc-macro-error3"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
+dependencies = [
+ "proc-macro-error-attr3",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -11485,6 +12207,15 @@ dependencies = [
 
 [[package]]
 name = "rand_xoshiro"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f97cdb2a36ed4183de61b2f824cc45c9f1037f28afe0a322e9fff4c108b5aaa"
+dependencies = [
+ "rand_core 0.6.4",
+]
+
+[[package]]
+name = "rand_xoshiro"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f703f4665700daf5512dcca5f43afa6af89f09db47fb56be587f80636bda2d41"
@@ -11509,6 +12240,15 @@ dependencies = [
  "ref-cast",
  "serde",
  "smallvec",
+]
+
+[[package]]
+name = "rapidhash"
+version = "4.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -11632,7 +12372,7 @@ version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
- "pem",
+ "pem 4.0.0",
  "ring",
  "rustls-pki-types",
  "time",
@@ -11823,10 +12563,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "reloadable-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dc20ac1418988b60072d783c9f68e28a173fb63493c127952f6face3b40c6e0"
+
+[[package]]
+name = "reloadable-state"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3853ef78d45b50f8b989896304a85239539d39b7f866a000e8846b9b72d74ce8"
+dependencies = [
+ "arc-swap",
+ "reloadable-core",
+ "tokio",
+]
 
 [[package]]
 name = "renderdoc-sys"
@@ -11992,6 +12755,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12078,6 +12850,40 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rustls-cert-file-reader"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bb47c2a50fdfdaf95b0ac8b12620fc327da1fd4adbb30d0c56d866b005873ff"
+dependencies = [
+ "rustls-cert-read",
+ "rustls-pki-types",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "rustls-cert-read"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd46e8c5ae4de3345c4786a83f99ec7aff287209b9e26fa883c473aeb28f19d5"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "rustls-cert-reloadable-resolver"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe1baa8a3a1f05eaa9fc55aed4342867f70e5c170ea3bfed1b38c51a4857c0c8"
+dependencies = [
+ "futures-util",
+ "reloadable-state",
+ "rustls",
+ "rustls-cert-read",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -12353,6 +13159,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sedimentree_core"
+version = "0.17.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "arbitrary",
+ "async-lock",
+ "bijoux",
+ "blake3",
+ "future_form",
+ "futures",
+ "futures-util",
+ "getrandom 0.2.17",
+ "nonempty",
+ "num-bigint",
+ "rand 0.8.8",
+ "serde",
+ "siphasher",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "seize"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12596,26 +13424,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "service_client_iroh_rs"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "iroh",
+ "method_core",
+ "n0-future",
+ "serde",
+ "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
+ "tokio",
+]
+
+[[package]]
 name = "service_client_native_rs"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
  "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "iroh",
  "irpc",
  "method_core",
+ "n0-future",
+ "rand 0.9.5",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "service_client_core_rs",
+ "service_client_iroh_rs",
  "service_core_rs",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -12632,6 +13477,7 @@ dependencies = [
  "http",
  "irpc",
  "method_core",
+ "n0-future",
  "opentelemetry",
  "opentelemetry_sdk",
  "rustix",
@@ -12649,6 +13495,7 @@ dependencies = [
 name = "service_utils_rs"
 version = "0.1.0"
 dependencies = [
+ "async-lock",
  "axum",
  "futures",
  "hyper",
@@ -12657,6 +13504,7 @@ dependencies = [
  "irpc",
  "method_core",
  "mime",
+ "n0-future",
  "opentelemetry",
  "opentelemetry_sdk",
  "reqwest 0.12.28",
@@ -12664,8 +13512,10 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "service_client_core_rs",
+ "service_client_iroh_rs",
  "service_client_native_rs",
  "service_core_rs",
+ "service_utils_rs",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -12705,6 +13555,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -12826,6 +13687,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "sim_rs"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "blake3",
+ "rand_chacha 0.3.1",
+ "tokio",
 ]
 
 [[package]]
@@ -13178,15 +14049,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-wasm-rs"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+dependencies = [
+ "cc",
+ "js-sys",
+ "rsqlite-vfs",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "sqlite-wasm-vfs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11859fbd5ce417c37e9e8c1993b55b9dc21ea7dd6452ba9097115f06e54a7e4a"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "rsqlite-vfs",
+ "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "sqlite_rs"
 version = "0.1.0"
 dependencies = [
  "color-eyre",
  "libsqlite3-sys",
  "rusqlite",
+ "send_wrapper",
  "serde",
  "serde_json",
  "sqlite-vec",
+ "sqlite-wasm-rs",
+ "sqlite-wasm-vfs",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -13484,6 +14384,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "subduction_composed"
+version = "0.1.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "future_form",
+ "futures",
+ "sedimentree_core 0.17.0",
+ "subduction_core 0.21.0",
+ "subduction_ephemeral 0.11.0",
+ "subduction_keyhive 0.13.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "subduction_core"
 version = "0.18.2"
 source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
@@ -13497,10 +14411,35 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "nonempty",
- "sedimentree_core",
+ "sedimentree_core 0.14.2",
  "siphasher",
- "subduction_crypto",
+ "subduction_crypto 0.9.2",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_core"
+version = "0.21.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "arbitrary",
+ "async-channel",
+ "async-lock",
+ "bijoux",
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "event-listener",
+ "future_form",
+ "futures",
+ "getrandom 0.2.17",
+ "nonempty",
+ "sedimentree_core 0.17.0",
+ "siphasher",
+ "spin 0.10.1",
+ "subduction_crypto 0.12.0",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
@@ -13513,7 +14452,22 @@ dependencies = [
  "future_form",
  "futures",
  "getrandom 0.2.17",
- "sedimentree_core",
+ "sedimentree_core 0.14.2",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "subduction_crypto"
+version = "0.12.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "arbitrary",
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "getrandom 0.2.17",
+ "sedimentree_core 0.17.0",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -13529,9 +14483,27 @@ dependencies = [
  "future_form",
  "futures",
  "nonempty",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.14.2",
+ "subduction_core 0.18.2",
+ "subduction_crypto 0.9.2",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_ephemeral"
+version = "0.11.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "async-channel",
+ "async-lock",
+ "bijoux",
+ "future_form",
+ "futures",
+ "nonempty",
+ "sedimentree_core 0.17.0",
+ "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -13547,11 +14519,29 @@ dependencies = [
  "futures",
  "iroh",
  "rand 0.8.8",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.14.2",
+ "subduction_core 0.18.2",
+ "subduction_crypto 0.9.2",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_iroh"
+version = "0.13.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "async-channel",
+ "async-lock",
+ "future_form",
+ "futures",
+ "iroh",
+ "rand 0.8.8",
+ "sedimentree_core 0.17.0",
+ "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -13570,18 +14560,45 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "future_form",
  "futures",
- "keyhive_core",
- "keyhive_crypto",
+ "keyhive_core 0.6.0",
+ "keyhive_crypto 0.2.1",
  "rand 0.8.8",
- "sedimentree_core",
+ "sedimentree_core 0.14.2",
  "serde",
  "serde_bytes",
  "serde_json",
- "subduction_core",
- "subduction_crypto",
+ "subduction_core 0.18.2",
+ "subduction_crypto 0.9.2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_keyhive"
+version = "0.13.0"
+source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+dependencies = [
+ "async-lock",
+ "base64 0.22.1",
+ "bijoux",
+ "blake3",
+ "dupe",
+ "future_form",
+ "futures",
+ "keyhive_codec",
+ "keyhive_content",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyline",
+ "keyline_memory",
+ "nonempty",
+ "rand 0.8.8",
+ "sedimentree_core 0.17.0",
+ "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -13599,9 +14616,9 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "rand 0.8.8",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.14.2",
+ "subduction_core 0.18.2",
+ "subduction_crypto 0.9.2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -13932,6 +14949,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "test_nodule_handlers"
 version = "0.1.0"
 dependencies = [
@@ -14172,6 +15199,34 @@ checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
  "tokio",
+]
+
+[[package]]
+name = "tokio-rustls-acme"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1af8573b15fdad8d66da116198cd8fd8d87ff62a67c1c6c3df7f62da1170793f"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "log",
+ "num-bigint",
+ "pem 3.0.6",
+ "proc-macro2",
+ "rcgen",
+ "reqwest 0.13.5",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.11",
+ "x509-parser",
 ]
 
 [[package]]
@@ -14678,7 +15733,7 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
  "utf-8",
 ]
@@ -14697,7 +15752,7 @@ dependencies = [
  "native-tls",
  "rand 0.9.5",
  "rustls",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
 ]
 
@@ -14960,6 +16015,12 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "unty-next"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16062d030850f35054e37746427b9febb74a2f24c9c6dd6fa2d0c13c5f53221e"
 
 [[package]]
 name = "url"
@@ -15479,9 +16540,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.127"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b70935747edd64d89de3efa29d73789b806c15798f8e7dca4d8ac356b50ce70"
+checksum = "aecb87a33d3b0c5e3b7aa46336eaf486cffafbd281b195e4c8b80d50df2351bf"
 dependencies = [
  "cfg-if",
  "once_cell",
@@ -15492,9 +16553,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.77"
+version = "0.4.78"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b7777d5cc23d0e91404e53ce2d5e8ec7acae3026b16233dba62cd3246457950"
+checksum = "6ef4c5d3d2cdf5c54f4231181768f5510842e350db025faf1f7163b1030ed928"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -15502,9 +16563,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.127"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77775f8f3f7217702089053b94958f8f54061a3f663417df76e19cbdcca29bc1"
+checksum = "a690d511e3c1a8b3a55e33511e3c2c00c78415cd23650f32b808627f5696b9ed"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -15512,22 +16573,22 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.127"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e11d33f857dc2fb11b8bc75aee111aa9cbeb12cd9f25efd3d4c2a3dd4e235284"
+checksum = "411e4887f0071ef2d2164a9d5fdf2d20efbef78fccd3a78b0c10a1dc5295e48a"
 dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.9",
  "wasm-bindgen-shared",
 ]
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.127"
+version = "0.2.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ef64dbcc55df09c7e5a46182d181c2cfa3e925f3da937ea764728b4bbb9dcbf"
+checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
 dependencies = [
  "unicode-ident",
 ]
@@ -16262,7 +17323,7 @@ dependencies = [
 [[package]]
 name = "wcmp"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -16281,7 +17342,7 @@ dependencies = [
 [[package]]
 name = "wcmp-bindgen"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "anyhow",
  "heck 0.5.0",
@@ -16294,7 +17355,7 @@ dependencies = [
 [[package]]
 name = "wcmp-macros"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -16305,7 +17366,7 @@ dependencies = [
 [[package]]
 name = "wcmp-wasm-core"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
@@ -16316,7 +17377,7 @@ dependencies = [
 [[package]]
 name = "wcmp-wasm-core-wasmi"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "anyhow",
  "wasmi",
@@ -16327,7 +17388,7 @@ dependencies = [
 [[package]]
 name = "wcmp-wasm-core-web"
 version = "0.1.1"
-source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=da35a9b4e4cc71dacb57323b906093f9e18e78b6#da35a9b4e4cc71dacb57323b906093f9e18e78b6"
+source = "git+https://github.com/dman-os/wasm-component-model-polyfill?rev=27b34b5a5569f925db8ce65027d8317e94015eae#27b34b5a5569f925db8ce65027d8317e94015eae"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -16341,9 +17402,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.104"
+version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c435338968042f4f59a557f690a253676d47ce13ceb55d70100e7facf6620a30"
+checksum = "9fbddc4a036f00ec4f18c83445bd3115cb306a91da554919a099d9222fe4a7f8"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

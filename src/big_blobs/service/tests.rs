@@ -74,7 +74,10 @@ async fn a_put_is_authoritative_idempotent_and_refuses_an_item_over_the_limit() 
         upload_hold_grace: None,
         storage: Storage::memory().unwrap(),
         sql: runtime.ephemeral(&[])?,
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),
@@ -648,7 +651,10 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
         upload_hold_grace: None,
         storage: Storage::memory().unwrap(),
         sql: sql.clone(),
-        authority: Client::new(Transport::direct(Arc::new(UnusedAuthority))),
+        authority: Client::new(Transport::direct(
+            Arc::new(UnusedAuthority),
+            CallOrigin::LocalNode,
+        )),
         namespace: Namespace {
             namespace_id: Uuid7::new(),
             capability: CapId::from_bytes([7; 16]),

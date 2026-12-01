@@ -132,6 +132,7 @@ where
             && match self {
                 Self::Direct(..) => false,
                 Self::Irpc(client, _) => client.as_local().is_none(),
+                #[cfg(feature = "xrpc")]
                 Self::Xrpc(_) => true,
                 #[cfg(feature = "iroh")]
                 Self::Iroh(_) => true,

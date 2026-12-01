@@ -10,16 +10,25 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
-big_automata = { path = "../big_automata", default-features = false }
-big_automata_rpc_core = { path = "../big_automata_rpc_core" }
+#
+# internal
+big_automata = { workspace = true }
+big_automata_rpc_core = { workspace = true }
 utils_rs.workspace = true
 sqlite_rs.workspace = true
 
+#
+# misc
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
+#
+# internal
+big_automata = { workspace = true, features = ["test-support"] }
+
+#
+# misc
 async-trait.workspace = true
 futures.workspace = true
 proptest.workspace = true

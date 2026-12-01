@@ -139,6 +139,14 @@ service_client_core_rs = { path = "./src/service_client_core_rs", default-featur
 service_client_native_rs = { path = "./src/service_client_native_rs", default-features = false }
 service_client_iroh_rs = { path = "./src/service_client_iroh_rs", default-features = false }
 service_utils_rs = { path = "./src/service_utils_rs", default-features = false }
+big_automata = { path = "./src/big_automata", default-features = false }
+big_automata_rpc = { path = "./src/big_automata_rpc", default-features = false }
+big_automata_rpc_core = { path = "./src/big_automata_rpc_core", default-features = false }
+big_automata_sqlite = { path = "./src/big_automata_sqlite", default-features = false }
+big_hive = { path = "./src/big_hive", default-features = false }
+big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
+keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
+keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }

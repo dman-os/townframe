@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use serde_json::json;
 use service_client_native_rs::InlineRoute;
 use service_client_native_rs::Transport;
+use service_utils_rs::CallOrigin;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -79,7 +80,7 @@ fn pinned_docs(
         requests: Arc::new(Mutex::new(Vec::new())),
         heads: Arc::new(Mutex::new(heads)),
     });
-    let client = Client::new(Transport::direct(Arc::clone(&stub)));
+    let client = Client::new(Transport::direct(Arc::clone(&stub), CallOrigin::LocalNode));
     (client, capability, stub)
 }
 

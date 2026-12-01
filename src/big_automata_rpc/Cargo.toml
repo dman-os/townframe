@@ -10,15 +10,20 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
-big_automata = { path = "../big_automata" }
-big_automata_rpc_core = { path = "../big_automata_rpc_core" }
+#
+# internal
+big_automata = { workspace = true, features = ["automerge"] }
+big_automata_rpc_core = { workspace = true }
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
-
 # The serving half (`serve`) sits on `service_utils_rs`'s portable core and the client's portable
-# transports, so a browser node serves too; its timer is n0-future's and its clock web-time's.
+# transports, so a browser node serves too.
 service_client_native_rs.workspace = true
 service_utils_rs.workspace = true
+
+#
+# misc
+# The serving half's timer is n0-future's and its clock web-time's.
 n0-future.workspace = true
 web-time.workspace = true
