@@ -51,6 +51,16 @@
 //! plan may be committed again after a key epoch moved; and it touches the caller's tables only,
 //! in the same database. The method's docs state each of these where the caller reads them.
 //!
+//! # A document the hive does not hold
+//!
+//! A handle may be opened before its document arrives ([`BigHive::get_doc`]). Naming one in a
+//! plan is not an error of the caller's but a state of the world, so the plan is refused with
+//! [`PlanError::Absent`] (naming the document), before it takes any lock or prepares anything,
+//! and nothing is stored. The plan does not wait for the arrival: it would wait holding the other
+//! documents it names. A caller that wants the document in its plan waits for it first
+//! ([`BigDocHandle::ready`]) and builds the plan after. A handle whose document arrived and that
+//! has not been used since needs no such wait: the plan finds the document when it is written.
+//!
 //! # What a plan may not name
 //!
 //! A document once: two entries for one document, or for two views of one document (they share
@@ -101,7 +111,7 @@ pub struct Slot<R> {
 pub struct Plan<D: SqliteDb, E = Infallible> {
     hive: Arc<BigHive<D>>,
     /// The entries, in the order they were added.
-    writes: Vec<(DocId, Work<Output>)>,
+    writes: Vec<(Target, Work<Output>)>,
     /// The document each entry is of, to refuse a second entry for it.
     documents: Vec<DocumentId>,
     /// The document the plan founds in its transaction, if any.
@@ -176,7 +186,9 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     }
 
     /// An entry that makes `edit` on the live document of `handle` as its individual, and answers
-    /// with the closure's output in the returned slot.
+    /// with the closure's output in the returned slot. A handle whose document the hive does not
+    /// hold makes [`BigHive::write_docs`] answer [`PlanError::Absent`] (see the
+    /// [module docs](self)).
     pub fn edit<R: Send + 'static>(
         &mut self,
         handle: &BigDocHandle<D>,
@@ -186,7 +198,8 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     }
 
     /// An entry that commits changes an external author built on a document of their own, as
-    /// [`BigDocHandle::ingest`] does for one document.
+    /// [`BigDocHandle::ingest`] does for one document. A handle whose document the hive does not
+    /// hold makes [`BigHive::write_docs`] answer [`PlanError::Absent`].
     pub fn ingest(&mut self, handle: &BigDocHandle<D>, changes: Vec<automerge::Change>) {
         self.push::<()>(handle, Work::Changes(changes));
     }
@@ -236,20 +249,32 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             Arc::ptr_eq(&self.hive, &handle.hive),
             "a plan holds documents of one hive"
         );
-        let doc = handle.bound_doc().expect(
-            "a plan names a document the hive holds: wait for the handle (`ready`) before it",
-        );
+        // a handle that has not been used since its document arrived is unbound, and is resolved
+        // when the plan is written
+        let target = match handle.bound_doc() {
+            Some(doc) => Target::Bound(doc),
+            None => Target::Unbound(handle.document_id, handle.individual),
+        };
         assert!(
             !self.documents.contains(&handle.document_id),
             "a plan names a document once, whichever individual's view it is"
         );
         self.documents.push(handle.document_id);
-        self.writes.push((doc, work));
+        self.writes.push((target, work));
         Slot {
             at: self.writes.len() - 1,
             answers: PhantomData,
         }
     }
+}
+
+/// Which of the hive's views an entry of a plan writes.
+enum Target {
+    /// The view the handle already holds.
+    Bound(DocId),
+    /// The view of `individual` in `document`, which the handle had not bound when the entry was
+    /// added: found when the plan is written, or the document is absent.
+    Unbound(DocumentId, IndividualId),
 }
 
 /// What a committed plan's entries answered with.
@@ -298,6 +323,19 @@ impl<D: SqliteDb> BigHive<D> {
             None => (None, None),
         };
         assert!(!writes.is_empty(), "a plan writes something");
+        // before anything is locked or prepared: a document not held is refused, not waited for
+        let mut resolved = Vec::with_capacity(writes.len());
+        for (target, work) in writes {
+            let doc = match target {
+                Target::Bound(doc) => doc,
+                Target::Unbound(document, individual) => self
+                    .view_of(document, individual)
+                    .await
+                    .ok_or(PlanError::Absent(document))?,
+            };
+            resolved.push((doc, work));
+        }
+        let writes = resolved;
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
         let answered = match founding {
             None => self
