@@ -1,0 +1,236 @@
+# Drawers on Keyline: design ledger
+
+Status: working ledger for the drawer redesign on Keyline (nodules lane, operator sessions of 2026-12-01). It records
+every decision, every open point and every alternative dropped, with the reason. The ADR is written from it.
+Companion: `drawers-on-keyline-explainer.md`. Evidence: the probes in `~/scratch/nodules-drawer-design/drawer_probe.rs`
+(16 scenarios on Keyline's own evaluator, the conformance harness of `dman-os/keyhive` at `25a3de4`); the diagrams in
+the "Keyline Vocabulary" artifact (`https://claude.ai/artifact/PdXxHwfF8b74D2j8bLY2n8`), sources in
+`~/scratch/nodules-drawer-design/rain/`.
+
+## 1. Vocabulary (strict; use these words)
+
+Keyline's own terms (`design/keyline/README.md`, `patterns.md`):
+
+- **Node**: any key. Documents, people, devices and roles are all nodes; nothing marks a key's kind.
+- **Delegation**: `{issuer, audience, subject, power}`, signed by the issuer. Drawn issuer → audience; the subject is
+  what the power is about. Powers: `relay < read < edit < admin`.
+- **Standing**: a key's effective power over a subject, computed from every live route.
+- **Root edge**: the subject's own key granting power over itself, once, at creation, to its **root role**.
+- **Role**: a node others hold memberships in. **Creation edge**: a new role's key making its first admins; the key is
+  then discarded and the role never signs again.
+- **Supply**: a delegation to a role about another subject (`{issuer: Dan, audience: Members, subject: Doc}`). How a
+  doc gets into a role.
+- **Membership**: a delegation whose subject is the role (`{audience: Alice, subject: Members}`). After the creation
+  edges, a membership is signed by an existing Admin member with their own key. A membership carries a level.
+- **Transit member**: an Edit/Read/Relay member; uses what the role reaches, never manages it. **Admin member**:
+  manages the role's roster.
+- **Late binding**: a delegation is live only while its issuer has standing over its subject; it dies implicitly
+  when the issuer loses standing and revives if they regain it.
+- **Admin reach**: every node a key ever held Admin over (directly or through roles), computed ignoring revocations.
+  Only grows. An ex-admin keeps deny-only revocation power over it (**the ex-admin sharp edge**).
+- **Rotation**: mint a successor role, re-supply it, re-add the survivors, retire the old one. Escapes an ex-admin
+  only if the role held at most Edit over what it reaches.
+- **Flat / nested**: a role is flat when its Admin members are individuals, nested when one is a role.
+- **Closure(S)**: S, every key that ever had standing over S, every certificate about those keys, revocations naming
+  them. What a replica of S holds and a relay of S learns.
+- **Steward (Keyline pattern)**: a permanent key many docs root in, kept cold; **Officers** are a role the steward
+  makes an Edit member and replaces by rotation.
+- **Pinning**, **caretaker**: see patterns.md.
+
+Ours:
+
+- **Drawer node**: the drawer's identity is this node's key. Docs the drawer owns are rooted in it at Edit.
+- **Owned doc**: rooted in the Drawer node at creation (the operator's "root supply"). An existing doc enters an
+  owned-only drawer by **branching into the drawer** (a new doc id rooted there).
+- **Shared doc**: supplied into the drawer's **Shared** node from outside: *shared by its owner* (supply from the
+  owner's own realm) or *re-shared* (supply riding the sharer's standing in another drawer; "From Family, shared by
+  Bob", like Slack shared channels).
+- **Included drawer** (child): reached through a parent/child link (section 6).
+- **Owners**: the root role of a drawer. Append-only.
+- **Members**: the one participant role; each membership carries its level (Read, Edit).
+- **Relays**: the relay role (Relay over content, Read over metadata).
+- **Links**: a child drawer's role through which parents include it.
+- **Delisted**: a node current admins delegate a doc to, to hide it from the listing.
+- **Meta**: metadata docs are supplied/rooted for relay-readable metadata; **Sensitive** for metadata relays must not
+  read.
+- **Realm proxy group**: a person's identity in one realm (metadata privacy: separate keys per realm). **Realm proxy
+  device**: a device key used in that realm (devices are per realm too). Name chosen by the operator; "persona" and
+  "realm individual" were rejected ("individual" is Keyhive's word for device-like keys).
+- **Keyring**: where the realm proxy group's private key lives (section 7).
+- **Listing**: which docs count as the drawer's entries (section 4).
+
+## 2. Keyline facts that constrain every design (probed)
+
+| Probe | Fact |
+|---|---|
+| Q1 | A supply of a doc the adder owns survives the adder's removal from the drawer (it rides their standing over the doc, not the drawer). Only the adder can pull it; once pulled, nobody can re-add it unless they have their own route. |
+| Q2 / Q2b | A supply of a doc the adder reaches through another drawer dies with that standing; a re-supply by someone whose only route was that supply dies too (least fixed point). It survives only if the re-signer has independent standing. |
+| Q4 | A doc rooted in the Drawer node at Edit outlives its creator; nobody holds Admin over it; nobody (not the drawer's admin, not the creator) can revoke its root edge. |
+| Q6 | A child linked at Admin conveys only the parent's transit level (Edit). |
+| Q7 | A stranger can root a brand-new doc into our Drawer node and our members reach it: "who may add" must be a listing rule, not graph liveness. |
+| Q8 / Q8b | Nested (a parent's admin role is Admin inside the child): an ex-parent-admin keeps the child in reach even after the parent rotates. Flat (transit link): the ex-parent-admin's revocations are inert. |
+| Q9 | A child-side Links role lets the child's admin include a parent and cut the link alone; parent members get min(their level, link level). |
+| Q10 / Q10b / Q11 | A regular admin cannot rotate a role alone (their grant to the successor rides the old role). A kept Drawer key makes rotation durable and allows compaction (real removal of a de-listed owned doc). The kept key was rejected (section 9). |
+| Q12 | The standard drawer with an append-only Owners role: an owner rotates a participant role alone, durably. |
+| Q13 | If devices are Admin members of a realm proxy group that administers drawer roles, a lost device keeps the group (and every role it administers) in reach; rotating the roles with the same group does not help; only a new group escapes. |
+| Q14 | One Members role carries each member's level; Relays read Meta at Read while holding only Relay on content. |
+| Q15 | Steward-style realm proxy (key kept in the keyring, devices are Edit members): losing a device rotates nothing; the lost device can revoke nothing; devices alone act at Edit; Admin acts are signed with the proxy key. |
+
+Keyline's own documentation for the top of a hierarchy (README "The Root Role is Append-Only", "Mutual Assured
+Destruction in the Root Role"): rotation works at every layer except the root role; keep the root role minimal (one
+key per human owner, or just the creator); do all churn in second-layer roles; a retained (threshold-split) subject key
+is the only way to rotate the top.
+
+## 3. The standard drawer (proposal v2, decided shape unless noted)
+
+- **Drawer node**: identity; owned docs rooted in it at Edit. Its creation edges: `Drawer → Owners` (Edit, the root
+  role) and a reverse edge marking the descriptor (section 5).
+- **Owners**: root role, Edit member of Drawer, append-only. Owners add and rotate every role below; because Owners
+  never rotates, their grants stay grounded (Q12).
+- **Members**: one role, added by an owner into Drawer (Edit) and Meta (Read). Levels per membership (Q14). Admin
+  members of Members are the **member managers**.
+- **Relays**: own role (Relay on Drawer, Read on Meta). Admin: an owner.
+- **Shared**: made on demand when the drawer first accepts docs it does not own; Shared's creation edge makes the
+  Drawer node a member, so everyone in the drawer reaches shared docs.
+- **Meta / Sensitive**: metadata docs (all metadata docs are supplied/rooted to the drawer's metadata node; sharing
+  metadata docs across drawers is not supported until a use case appears). Owners write metadata for now.
+- **Links**: made on demand when the drawer is first included somewhere (section 6).
+- **Delisted**: section 4.
+- Roles appear only when a drawer needs them ("roles as needed"); the mapping "this key is the Members role" lives in
+  the drawer's metadata (roles are not typed in Keyline).
+
+### Admin classes (open: naming and the exact hierarchy)
+
+Operator: classes nest, so a drawer creates only the top class it needs and gets the ones below by encapsulation:
+
+- **Owners** (root role) ⊇ **member managers** (Admin members of Members: invite and remove people) ⊇ **content
+  managers / curators** (whose additions and de-listings count in the listing) ⊇ Members (Read/Edit).
+- A content-only drawer (e.g. a DM chat where removal is not offered) creates a curator class but no member managers.
+- **Metadata managers**: deferred until metadata docs are defined beyond the descriptor; if metadata becomes a
+  programmable layer, a class separate from Owners may be needed.
+- Open: how curators are expressed in the graph (a Curators role whose membership the listing rule checks, versus
+  "member managers and owners curate").
+
+## 4. The listing (replaces the Automerge roster)
+
+Decided direction: the roster is derived from the graph using the **current standing of the signer**, not stored in
+Automerge. ADR 019's rejection ("a grant is not an entry", wiki: non-participants can write delegations to the
+collection group) covered only the naive graph-as-roster; the signer-standing filter answers it. Rotation after admin
+removal is what makes it sound (without rotation an ex-admin could grief the roster by revoking current
+contributors' memberships).
+
+- **Entries** = shared docs supplied into Shared by a signer who currently stands as a contributor/curator, plus owned
+  docs (rooted in Drawer) attested by a current contributor (Q7: anyone can root a doc into the Drawer node), minus docs
+  with a live de-listing by a current curator.
+- **De-listing**: a current curator delegates the doc to the **Delisted** node (operator's idea; keeps Keyline the only
+  roster store). De-listing hides; access remains (members still reach an owned doc). Real removal of an owned doc
+  needs compaction, which needs a kept key (dropped), so for owned docs de-listing is final unless the doc is deleted
+  at the content layer.
+- **When a curator is removed**: their de-listings and attestations lapse; survivors re-sign the ones worth keeping
+  (Keyline's succession discipline). Operator: when an admin is removed, re-supply every delegation they supplied
+  (works for owned docs: every member has an independent route; for shared docs only where the re-signer has one).
+- **What a removed admin sees**: the Drawer node never rotates (only participant roles do), so their node still
+  recognises its own supplies into that drawer from its cached descriptor and can offer "you still share N docs into
+  Work, which you left; withdraw?". It cannot read new metadata.
+- **Privacy**: a doc's closure includes every key with standing over it, so a doc shared into a drawer exposes the
+  drawer's role and member keys (not names) to everyone holding the doc's closure.
+- **Open**: the full list of properties the Automerge roster had (ADR 019, FDR 001: ordering, requested access,
+  pending vs effective, interrupted-operation visibility, public indices, sharding) and how each is kept or dropped.
+  The ADR must not lose any.
+
+## 5. Metadata discovery
+
+The drawer id is the Drawer node's key; metadata lives in separate docs (relays read them, content they do not). To
+find the descriptor from the drawer id: a **reverse delegation** for semantic marking (operator), e.g. a creation edge
+`{Drawer → Descriptor, subject: Drawer, power: Relay}`: harmless (conveys ciphertext only) and it puts the descriptor in
+the drawer's closure. Not yet probed.
+
+Relay-readable metadata after the roster is gone: the descriptor (policy, roles map, links), anchors (ADR 056), the
+ciphertext blob inventory meta doc. Sensitive metadata: its own node, Members read, Relays do not.
+
+Relay-indexable content (an app wants a relay to index some docs in clear): a child drawer where the relay holds Read,
+under a parent where it holds Relay. One content role per drawer; partitions are child drawers.
+
+## 6. Parents and children
+
+- Links are transit (Edit or lower): then rotating a parent's managers never rotates any child (Q8b). Nesting across
+  drawers is not required.
+- Mechanism: the child's **Links** role (made on demand) is an Edit member of the child's Drawer node; the child's
+  admin adds the parent's node as a member of Links at the link level. Parent members reach child docs at
+  min(their level, link level); the child's admin can cut the link alone (Q9). Inclusion is authorised from the child's
+  side; the parent's listing records it. A Links rotation costs O(inclusions).
+- Managers of many drawers: either per-drawer admin memberships (flat) or a nested Managers role. Removal costs the
+  same (every drawer's role rotates); adding is cheaper nested; nested requires rotating Managers on every removal.
+  Operator leaning: no nesting for cross-role relationships.
+- Sharing membership lists across drawers: through parent/child (the child admits the parent's members via Links).
+- The sponsorship "drawer of drawers" is not an authority edge (it would link a user's realms in every closure);
+  each drawer grants its relays directly.
+
+## 7. People, devices, keyring
+
+- **Grant the person, never a device.** Every grant names the realm proxy group.
+- **Realm proxy group = Keyline Steward** (this is the original operator design: a realm key in a shared keyring that
+  signs device additions only; the persona diagram that made devices Admin members was a wrong turn). Devices are Edit
+  members of the group. Losing a device: the group's key revokes it; nothing in any drawer rotates (Q15).
+- Devices act alone, offline, up to Edit. Admin acts (admitting members, rotating, de-listing, durable device
+  additions) are signed with the group's key, so the keyring is in the critical path for admin acts only. A separate
+  admin key buys nothing (same keyring).
+- **Keyring**: default on the relay, encrypted under a recovery key the user keeps in their password manager
+  (AT Proto / Matrix-like: lose every device, recover from the key). Local-first keyring is an opt-in path; whoever uses
+  it is responsible for it. Web nodes keep no keyring. "Admin-capable device" (a device that caches the keyring for
+  offline admin) is a later option. Keyring design stays separate from drawer design.
+- **Offline**: a device can add a device alone (the new one hangs off it at Edit, provisional) and upgrade it when the
+  keyring is reachable. Creating a drawer offline works: minting the Drawer and Owners keys needs no keyring; grants a
+  device signs are provisional (ride the device) until the group's key re-signs them. Open: confirm by probe.
+- **Rotating the realm proxy group** is needed only when the keyring is compromised. It requires other people to
+  re-admit the new group in every drawer (O(drawers)); owner seats cannot be moved (append-only root role).
+
+## 8. Rotation catalogue
+
+| Event | Changes | Rotates | Cost |
+|---|---|---|---|
+| Add a member | one membership by a member manager | nothing | 1 cert |
+| Remove a plain member | one revocation | nothing; their attestations lapse | 1 cert |
+| Remove a member manager | owner mints Members′, adds it to Drawer and Meta; a remaining manager re-adds every member at their level; owner revokes her grants of the old Members | Members | O(members + their de-listings) |
+| Remove an owner | revoked, not durable | nothing can | escape = new drawer |
+| Add a role | owner mints and grants | nothing | few certs |
+| Add a doc | owned: root edge + attestation; shared: supply | nothing | 1-2 certs |
+| Lose a device | group key revokes it | nothing | 1 cert |
+| Keyring compromised | new realm proxy group | everything that group administered; owner seats impossible | O(drawers); owner seats: new drawer |
+| Owner compromise | other owners revoke the seat (deny-only power remains) | escape = new drawer | owned docs must be branched; shared docs re-supplied by those with their own route |
+
+Open: Keyhive/Keyline has no individual-key rotation beyond "fresh-key discipline" (re-add under a new key, explicitly
+revoke the old key's certificates); confirm there is nothing more upstream.
+
+## 9. Alternatives considered and dropped
+
+| Alternative | Why dropped |
+|---|---|
+| Naive graph-as-roster | strangers can supply/root docs into the drawer (ADR 019, Q7) |
+| Automerge roster as the source of truth | two stores, non-atomic writes (ADR 019's grant-first/entry-first ordering); replaced by signer-standing listing |
+| Kept Drawer private key (Keyline Steward at drawer level) | keys that move between users must be rotatable and an identity key cannot be; operator rejected |
+| Threshold (FROST Ed25519) drawer key with share refresh | keeps the public key while removing a shareholder; deferred: needs threshold signing in big_hive; a later option for drawers that need durable owner removal |
+| Removal list in an Automerge datum | replaced by the Delisted node (Keyline stays the only roster store) |
+| Readers/Writers/Relays as separate content roles | one Members role with per-membership levels (Q14); Relays stays separate (different portfolio) |
+| Per-entry caretaker nodes for admin removal of single entries | O(entries) rotation on admin removal |
+| Nested managers across drawers | rotation cascades into every child (Q8) |
+| Devices as Admin members of the realm proxy group | a lost device forces a new group (Q13) |
+| Granting devices directly / admin to devices only | the operator does not want users granting devices; identity is the person |
+| "Drawer of drawers" sponsorship authority edge | links a user's realms in every closure |
+| Adoption certificate, durable delegations (Keyline alternatives.md) | rejected upstream; persistence comes from re-granting by live authority |
+
+## 10. Open items
+
+1. Admin class names and how curators are expressed (section 3).
+2. Every property of the Automerge roster accounted for (section 4).
+3. Descriptor discovery edge: probe it (section 5).
+4. Offline drawer creation and provisional grants: probe them (section 7).
+5. Owner compromise and realm-proxy rotation flows end to end.
+6. Invites (operator's design): a ticket carries where to connect, drawer metadata pointers and a fresh **front key**;
+   redeeming = the invitee uses the front key to add their realm proxy group to the front node; admitting = a member
+   manager grants that group directly into Members (front has no standing in the drawer, so a leaked front key lets
+   someone ask, never enter). Front keys may be kept in an admin-only doc. Extra gates (signed DID claims) fit between
+   redeem and admit. Supersedes the "public front group" of `identity-drawer-grants.md`.
+7. big_hive: can a rotation commit as one transaction (operator requirement: whoever revokes does the whole rotation)?
+   Ask automata (C41 facade).
+8. Scenario suite on big_hive (every row of sections 2, 4, 6, 7, 8 as a test) and the ADR amending 019, 022, 005, 026.
