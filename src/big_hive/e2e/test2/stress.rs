@@ -96,6 +96,7 @@ use super::super::nodes::introduce;
 use super::super::nodes::link_over;
 use super::super::nodes::sim::PLAINTEXT_MARKER;
 use super::super::nodes::sim::Sim;
+use super::super::nodes::sim::with_statement_delay;
 use super::super::rounds::Cuttable;
 use crate::Connection;
 use crate::DocEdit;
@@ -1842,6 +1843,26 @@ mod sim {
     #[test]
     fn long_af_test_seed_4_replays() {
         sim_rs::assert_replays(4, |world| scenario(4, world));
+    }
+
+    /// The trace of a seed is a function of the seed and not of how long the machine takes to do
+    /// anything: every SQLite statement is slowed by real milliseconds in one of two runs. Two runs
+    /// back to back on one machine share its load, so a dependence on real time is invisible to
+    /// [`sim_rs::assert_replays`]; this is the check that makes it visible, and fails when
+    /// virtual time (idle auto-advance, a timer bound, an idle close) follows the wall.
+    fn assert_slow_machine_replays(seed: u64) {
+        let fast = sim_rs::run(seed, |world| scenario(seed, world)).1;
+        let slow = with_statement_delay(Duration::from_millis(1), || {
+            sim_rs::run(seed, |world| scenario(seed, world)).1
+        });
+        if let Some(divergence) = fast.first_divergence(&slow) {
+            panic!("seed {seed}: a slow machine is not the same run\n{divergence}");
+        }
+    }
+
+    #[test]
+    fn long_af_test_seed_1_is_the_same_run_on_a_slow_machine() {
+        assert_slow_machine_replays(1);
     }
 
     #[test]
