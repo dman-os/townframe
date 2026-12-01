@@ -295,8 +295,12 @@ impl Backend for Turned {
         self.0.read(doc, seen).await
     }
 
-    async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
-        self.0.commit(writes).await
+    async fn commit(
+        &self,
+        writes: Vec<Write>,
+        rows: Option<crate::executor::Rows>,
+    ) -> Result<Verdict, CommitFailed> {
+        self.0.commit(writes, rows).await
     }
 }
 

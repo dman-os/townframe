@@ -417,14 +417,18 @@ impl Backend for Faulty {
         self.inner.retracted(doc, seen).await
     }
 
-    async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
+    async fn commit(
+        &self,
+        writes: Vec<Write>,
+        rows: Option<crate::executor::Rows>,
+    ) -> Result<Verdict, CommitFailed> {
         self.commits.fetch_add(1, Ordering::SeqCst);
         let fail = self.failures.lock().unwrap().pop_front();
         match fail {
-            None => self.inner.commit(writes).await,
+            None => self.inner.commit(writes, rows).await,
             Some(Fail::Before) => Err(CommitFailed),
             Some(Fail::After) => {
-                self.inner.commit(writes).await?;
+                self.inner.commit(writes, rows).await?;
                 Err(CommitFailed)
             }
         }
@@ -862,6 +866,7 @@ impl Cipher for FakeCipher {
         &self,
         _op: &crate::cipher::PlanOp,
         _writes: Vec<crate::translate::Write>,
+        _rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
         unimplemented!("a plan with a founding runs on the real keyhive")
     }
