@@ -103,6 +103,9 @@ struct State {
     /// [`FaultyDb::disarm`].
     writes: usize,
     statement: Option<(usize, Statement)>,
+    /// Every statement, read or write, that ran through the database since the last
+    /// [`FaultyDb::reset_statements`]: what a round of a server costs in round trips.
+    statements: u64,
     /// A [`Statement::Hang`] was reached and nobody has waited for it yet.
     reached: bool,
     reached_wakers: Vec<std::task::Waker>,
@@ -211,6 +214,17 @@ impl<D: SqliteDb> FaultyDb<D> {
         state.statement = None;
     }
 
+    /// How many statements of any kind ran through the database since the last
+    /// [`reset_statements`](Self::reset_statements): the cost of an operation in statements.
+    pub fn statements(&self) -> u64 {
+        self.state.lock().expect("the fault state").statements
+    }
+
+    /// Count statements from zero.
+    pub fn reset_statements(&self) {
+        self.state.lock().expect("the fault state").statements = 0;
+    }
+
     /// How many write statements ran since the last [`arm_statement`](Self::arm_statement) or
     /// [`disarm`](Self::disarm).
     pub fn writes(&self) -> usize {
@@ -236,6 +250,7 @@ impl<D: SqliteDb> FaultyDb<D> {
         if self.crashed() {
             never().await
         }
+        self.state.lock().expect("the fault state").statements += 1;
         let head = sql.split_whitespace().next().unwrap_or("");
         if !["INSERT", "UPDATE", "DELETE", "REPLACE"]
             .iter()
