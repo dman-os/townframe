@@ -343,6 +343,13 @@ impl Net {
                 hive.receive_keyhive_contact_card(me, &card)
                     .await
                     .expect("a hive takes a card");
+                // A node pulls the part of its own principal from a peer, which serves it only if it
+                // declared it, and once the group-part worker has derived it: introducing a peer
+                // declares its part, as `big_hive_iroh`'s two-hive e2e does. Without it the peer
+                // never learns the grants made to it, and its pulls are refused for want of a
+                // delegation.
+                hive.declare(&[Identifier::from(card.id())]).await;
+                hive.group_parts_ready().await;
                 Reply::Value { id, value: None }
             }
             NetworkOp::Dial { peer } => {
