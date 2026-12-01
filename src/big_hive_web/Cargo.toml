@@ -37,8 +37,10 @@ async-channel.workspace = true
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "WorkerNavigator", "Response"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "DedicatedWorkerGlobalScope", "MessageEvent", "WorkerNavigator", "Response", "console"] }
 console_error_panic_hook = "0.1.7"
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [[bin]]
 name = "big_hive_web"

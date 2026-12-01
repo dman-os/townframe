@@ -1923,6 +1923,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite_rs",
+ "tracing",
+ "tracing-subscriber",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
