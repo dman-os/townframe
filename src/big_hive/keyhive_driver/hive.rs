@@ -104,7 +104,7 @@ use crate::translate::Genesis;
 use crate::translate::Write;
 
 pub(super) mod ops;
-pub(super) mod sibling;
+pub(crate) mod sibling;
 use ops::Applied;
 use ops::Operation;
 
@@ -481,6 +481,18 @@ struct Preparation {
 }
 
 /// What a locked run reports to the loop.
+/// What a locked run is given ([`Hive::run`]): the op (or only a refill), every view the machines
+/// know, the ones that are the runner's, the transaction it writes into, and what the driver's
+/// sibling index holds. One value, so the loop's `Call` carries it boxed and stays small.
+pub(crate) struct RunInputs {
+    pub op: Option<LockedOp>,
+    pub refill: bool,
+    pub named: BTreeMap<DocId, DocumentId>,
+    pub mine: BTreeSet<DocId>,
+    pub attached: Attached,
+    pub index: sibling::Index,
+}
+
 pub(crate) struct Ran {
     pub report: Report,
     /// The documents whose epoch or readers the run moved (see [`Notice::EpochMoved`]).
@@ -1640,16 +1652,16 @@ where
     /// transaction. `named` is every view the machines know (what the run's epoch and reader
     /// bookkeeping is over), and `mine` the ones that are `who`'s, which are the ones whose
     /// loaded-ness the report is about.
-    pub(crate) async fn run(
-        &self,
-        who: IndividualId,
-        op: Option<LockedOp>,
-        refill: bool,
-        named: &BTreeMap<DocId, DocumentId>,
-        mine: &BTreeSet<DocId>,
-        mut attached: Attached,
-        index: &sibling::Index,
-    ) -> Result<Ran, Fail> {
+    pub(crate) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
+        let RunInputs {
+            op,
+            refill,
+            named,
+            mine,
+            mut attached,
+            index,
+        } = inputs;
+        let (named, mine, index) = (&named, &mine, &index);
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);

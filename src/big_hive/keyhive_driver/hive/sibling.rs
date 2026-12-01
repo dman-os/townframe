@@ -19,7 +19,7 @@ use future_form::Sendable;
 
 /// What a locked run is told of the driver's sibling index: the individuals of ours, whether the
 /// index covers them, and (in a test world) what it holds, for the law that it equals a rebuild.
-pub(in crate::keyhive_driver) struct Index {
+pub(crate) struct Index {
     pub ours: Vec<IndividualId>,
     pub known: bool,
     pub believed: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
@@ -139,7 +139,7 @@ where
 
 /// What a locked run leaves for the sibling index when its commit lands: the index it rebuilt (if
 /// the Keyline moved), whether the instance holds waiting events, and whether it applied events.
-pub(in crate::keyhive_driver) struct Landed {
+pub(crate) struct Landed {
     pub reach: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
     pub waiting: bool,
     pub applied: bool,

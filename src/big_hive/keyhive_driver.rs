@@ -1325,13 +1325,8 @@ enum Call {
     Begin(IndividualId),
     Run {
         who: IndividualId,
-        op: Option<LockedOp>,
-        refill: bool,
-        named: BTreeMap<DocId, DocumentId>,
-        mine: BTreeSet<DocId>,
-        attached: Attached,
-        /// What the driver's sibling index holds, for the run to rebuild and check.
-        index: hive::sibling::Index,
+        /// Boxed: by far the largest call, which every other call would otherwise carry the size of.
+        inputs: Box<hive::RunInputs>,
     },
     /// The reach of each of `ours`, for the sibling index (see [`Siblings`]).
     Reach(Vec<IndividualId>),
@@ -1514,18 +1509,7 @@ where
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Prekeys(who) => Answer::Prekeys(hive.prekeys(who).await),
         Call::Begin(who) => Answer::Begin(hive.begin(who).await),
-        Call::Run {
-            who,
-            op,
-            refill,
-            named,
-            mine,
-            attached,
-            index,
-        } => Answer::Run(
-            hive.run(who, op, refill, &named, &mine, attached, &index)
-                .await,
-        ),
+        Call::Run { who, inputs } => Answer::Run(hive.run(who, *inputs).await),
         Call::Reach(ours) => Answer::Reach(hive::sibling::reach(&hive, &ours).await),
         Call::Commit => Answer::Commit(hive.commit().await),
         Call::Rollback => Answer::Rollback(hive.rollback().await),
@@ -2659,16 +2643,18 @@ where
                     call,
                     Call::Run {
                         who,
-                        op,
-                        refill,
-                        named: self.names.documents(),
-                        mine: self.names.of(who),
-                        attached,
-                        index: hive::sibling::Index {
-                            ours: self.lanes.keys().copied().collect(),
-                            known: self.reach_known(),
-                            believed: self.believed(),
-                        },
+                        inputs: Box::new(hive::RunInputs {
+                            op,
+                            refill,
+                            named: self.names.documents(),
+                            mine: self.names.of(who),
+                            attached,
+                            index: hive::sibling::Index {
+                                ours: self.lanes.keys().copied().collect(),
+                                known: self.reach_known(),
+                                believed: self.believed(),
+                            },
+                        }),
                     },
                     false,
                 )
