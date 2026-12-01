@@ -246,6 +246,7 @@ impl Sim {
             | Command::EpochKeyed { .. }
             | Command::Served { .. }
             | Command::Evict { .. }
+            | Command::Told { .. }
             | Command::ReleaseLock
             | Command::Trap { .. } => {}
         }

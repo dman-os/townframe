@@ -22,7 +22,7 @@
 //! machines know by a number is a *view*: a keyhive document as one individual reads and writes
 //! it ([`Handle::name_doc`]).
 //!
-//! What spans the machines is the loop's, and is three things:
+//! What spans the machines is the loop's, and is four things:
 //!
 //! - **One writer.** A locked operation of any machine starts only with no keyhive call of any
 //!   machine out, and while one waits or runs no other machine issues a command, so there is
@@ -38,6 +38,12 @@
 //!   instance holds), and the next use loads it from the rows (a preparation made on the old
 //!   state is stale at its commit, as after another process's change).
 //!   after another process's change).
+//! - **Liveness across individuals.** Events that committed through one machine are in the one
+//!   store every instance reads, but only that machine queued them for its own sessions. The
+//!   loop hands them on ([`Command::Told`], [`KeyhiveBoundary::told_by_sibling`]) to every other
+//!   machine, so a sibling that is some peer's only path runs its round too; Keyline's
+//!   eligibility check (the peer's and the serving individual's standing) still decides what
+//!   each sends.
 //!
 //! An instance is opened when it is first asked for and closed when its machine has been
 //! [quiescent](KeyhiveBoundary::is_quiescent) for [`Config::idle`]; nothing is closed that has a
@@ -2117,6 +2123,22 @@ where
         }
     }
 
+    /// Hand events that committed through `who`'s machine on to every other machine.
+    /// The machines share one store, so what one individual learned the others
+    /// learned with it, and an individual that is a peer's only path owes it those
+    /// events though none came through its own sessions. Each sibling queues them
+    /// like its own, and Keyline's `Eligible` still filters by the peer's and that
+    /// individual's standing, so a sibling only sends what it was entitled to send
+    /// anyway. A machine with no sessions has nothing to tell, and a machine's
+    /// pending set is a set, so this is one notification per session per commit.
+    fn tell_siblings(&mut self, who: IndividualId, events: &[EventId]) {
+        for (other, lane) in &mut self.lanes {
+            if *other != who {
+                lane.machine.told_by_sibling(events);
+            }
+        }
+    }
+
     fn ended<T>(&mut self, result: Result<T, Fail>) -> Ended<T> {
         match result {
             Ok(value) => Ended::Done(value),
@@ -2464,6 +2486,10 @@ where
                 self.notices
                     .try_send(Notice::Notify { session, events })
                     .expect("the hub outlives the keyhive driver");
+                return None;
+            }
+            Command::Told { events } => {
+                self.tell_siblings(who, &events);
                 return None;
             }
             Command::Cancel { call } => {

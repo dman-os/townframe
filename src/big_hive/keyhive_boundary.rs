@@ -467,6 +467,11 @@ pub enum Command {
         session: SessionId,
         events: Vec<EventId>,
     },
+    /// These events committed through this machine: the driver tells every *other* individual of
+    /// the hive ([`KeyhiveBoundary::told_by_sibling`]), because the machines share one store and
+    /// an event this individual learned is one every sibling with sessions may owe its peers. No
+    /// answer.
+    Told { events: Vec<EventId> },
     /// Abort a call in flight. Its outcome is still reported.
     Cancel { call: CallId },
     /// The answer to a [`KeyhiveBoundary::prepare_encrypt`].
@@ -829,6 +834,23 @@ impl KeyhiveBoundary {
     /// this holds (see the module docs).
     pub fn has_card(&self, session: SessionId) -> bool {
         self.cards.contains(&session)
+    }
+
+    /// Events committed through a sibling individual's machine (its [`Command::Told`]): they are
+    /// in the one store this machine's instance reads too, so its sessions may owe them to their
+    /// peers. Nothing is sent from here: they join each session's pending set and go through
+    /// the same debounce and [`Command::Eligible`] question as our own, which is what keeps the
+    /// private ones from sessions whose principal or our individual has no standing. Not
+    /// republished (no [`Command::Told`]), so a commit is told once per sibling and never
+    /// echoes back.
+    pub fn told_by_sibling(&mut self, events: &[EventId]) {
+        if self.trapped {
+            return;
+        }
+        for peer in self.peers.values_mut() {
+            peer.pending.extend(events.iter().copied());
+            peer.dirty = true;
+        }
     }
 
     /// The hub saw another process move the document's version row: whatever keyhive holds of it
