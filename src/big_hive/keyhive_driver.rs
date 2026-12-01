@@ -1301,6 +1301,29 @@ impl std::fmt::Debug for Done {
         }
         let answer = match &self.answer {
             Answer::Hydrate(result) => format!("Hydrate {}", ok(result)),
+            // an encryption names what it made (digests, no bytes or keys), so that two runs whose
+            // ciphertexts differ diverge at the encryption and not at the far side's decrypt
+            Answer::Encrypt(Ok((prepared, held))) => format!(
+                "Encrypt Ok {} epoch {:?} events {:?} pcs {:?} fragments {:?} ciphertexts {:?}",
+                prepared.ciphertexts.len(),
+                prepared.epoch,
+                prepared.events,
+                held.pcs_update_hashes
+                    .iter()
+                    .map(|hash| hash[..4].to_vec())
+                    .collect::<Vec<_>>(),
+                held.fragments
+                    .iter()
+                    .map(|bytes| bytes
+                        .as_ref()
+                        .map(|bytes| blake3::hash(bytes).as_bytes()[..4].to_vec()))
+                    .collect::<Vec<_>>(),
+                prepared
+                    .ciphertexts
+                    .iter()
+                    .map(|bytes| blake3::hash(bytes).as_bytes()[..4].to_vec())
+                    .collect::<Vec<_>>(),
+            ),
             Answer::Encrypt(result) => format!("Encrypt {}", ok(result)),
             Answer::Decrypt(result) => format!("Decrypt {}", ok(result)),
             Answer::EpochKey(result) => format!("EpochKey {}", ok(result)),

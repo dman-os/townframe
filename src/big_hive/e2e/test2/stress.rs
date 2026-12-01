@@ -394,6 +394,9 @@ impl Cluster {
     }
 
     fn fail(&self, what: impl Display) -> ! {
+        if let Some(sim) = &self.sim {
+            sim.world.dump_trace("failed");
+        }
         panic!(
             "hive stress `{}` FAILED, replay with {}={}: {what}\n--- journal ({} entries) ---\n{}",
             self.name,
