@@ -1191,9 +1191,9 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn shutdown(self: Arc<Self>) {
         // Every field is named and none is dropped by a `..`: a field a pattern leaves out is
         // dropped at the end of this statement, before any loop is stopped, and the group-part
-        // worker reads the closing of its wake channel (`group_parts` below) as a stop of its
-        // own, so it would end before the stop is sent. Each is dropped where its place in the
-        // reverse of construction order is.
+        // worker panics on a closed wake channel (`group_parts` below), which means the hive
+        // dropped its wakers before the stop. Each is dropped where its place in the reverse of
+        // construction order is.
         let Self {
             hub,
             keyhive,
