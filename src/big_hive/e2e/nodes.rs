@@ -430,6 +430,52 @@ impl Seat<'_> {
             .as_ref()
             .expect("the node is running")
     }
+
+    /// Whether the individual is serving now.
+    pub(super) fn serving(&self) -> bool {
+        self.host.nodes[self.slot].is_some()
+    }
+
+    /// The documents this individual's endpoint lists to `peer` as the members of `peer`'s own
+    /// part: all the replay of the part tells `peer`. The node must be serving.
+    pub(super) async fn listed_to(&self, peer: Identifier) -> Vec<DocumentId> {
+        use big_automata::part_store::AuthorizedPage;
+        use big_automata::part_store::LogKey;
+        use big_automata::part_store::LogRoutes;
+        use big_automata::part_store::PartStoreServe;
+        use big_automata::rev::Limits;
+        let parts = self.node().part_store();
+        let head = PartStoreServe::latest_rev(&parts).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        parts
+            .read_authorized(
+                &PeerKey::new(&peer.to_bytes()),
+                &LogRoutes {
+                    parts: [(crate::scope::group_part(peer), 0)].into(),
+                    objects: Default::default(),
+                },
+                0,
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        page.rows
+            .entries
+            .iter()
+            .filter(|entry| entry.value.is_some())
+            .map(|entry| match &entry.key {
+                LogKey::Member { obj, .. } => DocumentId::from(
+                    Identifier::from_bytes(obj.as_bytes().try_into().expect("32 bytes"))
+                        .expect("a document id"),
+                ),
+            })
+            .collect()
+    }
 }
 
 impl std::ops::Deref for Seat<'_> {

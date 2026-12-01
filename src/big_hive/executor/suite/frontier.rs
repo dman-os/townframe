@@ -148,7 +148,7 @@ fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy,
+            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();

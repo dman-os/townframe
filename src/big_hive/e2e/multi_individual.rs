@@ -816,3 +816,45 @@ async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
         .await
         .expect("writes");
 }
+
+/// F1 of the multi-individual audit (lane 142): the replay of a part is two-sided like a tree's.
+/// A is connected to P1 and B to P2, two individuals of one hive; B founds D and grants A and P2
+/// only. The hive holds D (P2 pulled it) and A has standing over it, so the hive-wide part of A
+/// lists D, but P1 has no standing over D: its endpoint must not show A a document it would then
+/// refuse to serve (which would also leave A retrying the fetch forever), and showing it is what
+/// links P1 to P2 for A.
+#[tokio::test]
+async fn an_endpoint_lists_a_peer_only_what_it_can_serve_it() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hb) = (host(&[1]).await, host(&[2, 3]).await, host(&[4]).await);
+    let (a, p1, p2, b) = (ha.seat(0), hp.seat(0), hp.seat(1), hb.seat(0));
+    link(&a, &p1).await;
+    link(&b, &p2).await;
+    introduce(&b, &a).await;
+    let doc = b.create_doc().await.expect("B founds a document");
+    for who in [&a, &p2] {
+        b.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("B grants");
+    }
+    write_as(&b, doc, "k").await;
+    until("P2 reads what B wrote", async || reads(&p2, doc).await).await;
+    let a_id = a.local_peer_id();
+    // the control: the hive lists D to A on the endpoint that has standing over it
+    until("P2's endpoint lists D to A", async || {
+        p2.listed_to(a_id).await == [doc]
+    })
+    .await;
+    assert_eq!(
+        p1.listed_to(a_id).await,
+        Vec::<DocumentId>::new(),
+        "P1 holds no standing over D, so it does not list D to A"
+    );
+    for host in [ha, hp, hb] {
+        host.shutdown().await;
+    }
+}

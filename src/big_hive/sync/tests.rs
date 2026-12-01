@@ -344,7 +344,7 @@ impl Hive {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy,
+            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();
