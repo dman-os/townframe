@@ -287,13 +287,13 @@ async fn a_history_that_cannot_be_stored_is_refused_before_anything_is_founded()
 
 /// A node's storage whose writes can be made to fail at the n-th statement of a transaction: the
 /// embedder of the crash test, over a database that outlives the hives opened on it.
-struct Shaky {
-    db: crate::executor::suite::flaky::Flaky,
+pub(super) struct Shaky {
+    pub(super) db: crate::executor::suite::flaky::Flaky,
     seed: [u8; 32],
 }
 
 impl Shaky {
-    async fn new() -> std::sync::Arc<Self> {
+    pub(super) async fn new() -> std::sync::Arc<Self> {
         static SQLITE: std::sync::LazyLock<sqlite_rs::SqliteRuntime> =
             std::sync::LazyLock::new(|| {
                 sqlite_rs::SqliteRuntime::new(sqlite_rs::RuntimeConfig {
@@ -311,7 +311,7 @@ impl Shaky {
         })
     }
 
-    fn individual(&self) -> keyhive_core::principal::individual::id::IndividualId {
+    pub(super) fn individual(&self) -> keyhive_core::principal::individual::id::IndividualId {
         keyhive_core::principal::individual::id::IndividualId::try_from(
             ed25519_dalek::SigningKey::from_bytes(&self.seed).verifying_key(),
         )
@@ -360,7 +360,7 @@ impl crate::Embedder for Shaky {
 
 /// A hive on `embedder`, past the start-up locked operation (the prekey refill), so that what it
 /// writes afterwards is what the test asks of it.
-async fn settled(
+pub(super) async fn settled(
     embedder: &std::sync::Arc<Shaky>,
 ) -> std::sync::Arc<crate::BigHive<crate::executor::suite::flaky::Flaky>> {
     let me = embedder.individual();

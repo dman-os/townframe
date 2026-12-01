@@ -22,6 +22,7 @@ mod keyline_source;
 mod ladder;
 mod mesh;
 mod notifications;
+mod plan_atomic;
 mod restart;
 mod revocation;
 mod stress;
