@@ -33,6 +33,7 @@ use big_nodule::executor::RoutineCapabilities;
 use big_nodule::wire::delivery_headers;
 use big_nodule::wire::gateway_error;
 use big_nodule::wire::provider_result;
+use big_nodule_wasm::WasmExecutor;
 use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
@@ -273,7 +274,15 @@ impl Running {
     }
 }
 
+/// The cartridge every node carries whose nodule is the production wasm one (the micros runtime),
+/// and the production executor that hosts it. The authors' nodules are the native ones.
+pub(crate) struct CoreHost {
+    pub(crate) cartridge_id: CartridgeId,
+    pub(crate) wasm: Arc<WasmExecutor>,
+}
+
 pub(crate) struct NativeExecutor {
+    core: CoreHost,
     nodules: BTreeMap<CartridgeId, Box<dyn Registered>>,
     dispatch: Client<DispatchProtocol>,
     hosted: Mutex<BTreeMap<CartridgeId, Running>>,
@@ -306,10 +315,12 @@ impl NativeExecutor {
     }
 
     pub(crate) fn new(
+        core: CoreHost,
         nodules: BTreeMap<CartridgeId, Box<dyn Registered>>,
         dispatch: Client<DispatchProtocol>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            core,
             nodules,
             dispatch,
             hosted: Mutex::default(),
@@ -333,6 +344,9 @@ impl NoduleExecutor for NativeExecutor {
     }
 
     async fn ensure(&self, spec: &HandlerSpec) -> Hosted {
+        if spec.cartridge_id == self.core.cartridge_id {
+            return self.core.wasm.ensure(spec).await;
+        }
         let components = spec
             .components
             .iter()
@@ -410,6 +424,9 @@ impl NoduleExecutor for NativeExecutor {
     }
 
     fn hosts(&self, cartridge_id: &CartridgeId) -> bool {
+        if *cartridge_id == self.core.cartridge_id {
+            return self.core.wasm.hosts(cartridge_id);
+        }
         self.hosted
             .lock()
             .expect("hosted lock")
@@ -417,6 +434,9 @@ impl NoduleExecutor for NativeExecutor {
     }
 
     async fn retire(&self, cartridge_id: &CartridgeId) {
+        if *cartridge_id == self.core.cartridge_id {
+            return self.core.wasm.retire(cartridge_id).await;
+        }
         let running = self
             .hosted
             .lock()

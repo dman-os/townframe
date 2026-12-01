@@ -36,6 +36,7 @@ mod harness;
 mod ladder;
 mod listeners;
 mod many_nodes;
+mod micros;
 mod network;
 mod nodule_wasm;
 mod peers;
@@ -123,6 +124,7 @@ async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope)
             RequestContext::root(),
             minter.metadata(),
             MintDocCapability {
+                capability: None,
                 scope,
                 rights: Rights::USE,
                 subject: None,
@@ -270,21 +272,36 @@ async fn memory_boot_owns_and_joins_every_component() {
     drop(sql);
 }
 
+/// A node config over the on-disk layout under `directory`. The database records the blob pairs of
+/// the core cartridge's handler artifact, so the blob store they point into has to outlive the node
+/// as well, as it does in production.
+async fn disk_config(
+    secrets: &Arc<SecretStore>,
+    sql: &Database,
+    runtime: &Arc<SqliteRuntime>,
+    directory: &Path,
+) -> Config {
+    let mut config = config(
+        Arc::clone(secrets),
+        sql.clone(),
+        big_repo::Storage::in_directory(runtime, &directory.join("repo"), None).unwrap(),
+    );
+    config.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
+        .await
+        .unwrap();
+    config
+}
+
 #[tokio::test]
 async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_cursor() {
     let directory = tempfile::tempdir().unwrap();
-    let repo_path = directory.path().join("repo");
     let sql_path = directory.path().join("cabinet.sqlite");
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let secrets = secrets().await;
     let sql = runtime.database(&sql_path, &[], "_sqlite_rs_migrations");
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-        big_repo::Storage::in_directory(&runtime, &repo_path.clone(), None).unwrap(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+        .await
+        .unwrap();
     let identity = (
         node.repo.local_peer_id(),
         node.authority.node_issuer.clone(),
@@ -331,13 +348,9 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         records
     );
     drop(persisted);
-    let (node, stop) = BigNode::boot(config(
-        Arc::clone(&secrets),
-        sql.clone(),
-        big_repo::Storage::in_directory(&runtime, &repo_path, None).unwrap(),
-    ))
-    .await
-    .unwrap();
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+        .await
+        .unwrap();
     assert_eq!(
         (
             node.repo.local_peer_id(),

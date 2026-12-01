@@ -55,6 +55,7 @@ use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesProtocol;
 pub use executor::CartridgeHandles;
+use executor::CoreHost;
 use executor::Hosting;
 use executor::NativeExecutor;
 use executor::Registered;
@@ -126,7 +127,18 @@ impl TestNodeBuilder {
         let (node, stop) = BigNode::boot_with(config, {
             let hosting = Arc::clone(&hosting);
             move |deps| async move {
-                let executor = NativeExecutor::new(registered, deps.dispatch);
+                // The core cartridge's nodule is the production wasm one, hosted by the production
+                // executor; only the authors' nodules are native.
+                let (wasm, wasm_stop) =
+                    big_nodule_wasm::boot(deps.blobs, deps.dispatch.clone(), false).await?;
+                let executor = NativeExecutor::new(
+                    CoreHost {
+                        cartridge_id: deps.core_cartridge,
+                        wasm,
+                    },
+                    registered,
+                    deps.dispatch,
+                );
                 hosting
                     .set(Arc::clone(&executor))
                     .unwrap_or_else(|_| unreachable!("the node boots once"));
@@ -143,7 +155,7 @@ impl TestNodeBuilder {
                         }
                     })
                     .expect("a fresh stop token accepts tasks");
-                Ok((executor as Arc<dyn NoduleExecutor>, stop))
+                Ok((executor as Arc<dyn NoduleExecutor>, stop.then(wasm_stop)))
             }
         })
         .await
