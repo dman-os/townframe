@@ -77,12 +77,7 @@ impl Oracle {
         if self.lane_of(&route).is_some() {
             return;
         }
-        let lane = if matches!(route, Route::Object { .. }) {
-            Lane::Live
-        } else {
-            Lane::Bulk
-        };
-        self.members.push((route, lane));
+        self.members.push((route, Lane::Bulk));
     }
 
     pub fn dropped(&mut self, route: &Route) {
@@ -118,12 +113,10 @@ impl Oracle {
             match outcome {
                 TargetOutcome::Refused | TargetOutcome::GenerationChanged => self.dropped(route),
                 TargetOutcome::Advance { drained, .. } => {
-                    if matches!(route, Route::Part { .. }) {
-                        let to = if *drained { Lane::Live } else { Lane::Bulk };
-                        for (member, lane) in &mut self.members {
-                            if member == route {
-                                *lane = to;
-                            }
+                    let to = if *drained { Lane::Live } else { Lane::Bulk };
+                    for (member, lane) in &mut self.members {
+                        if member == route {
+                            *lane = to;
                         }
                     }
                 }

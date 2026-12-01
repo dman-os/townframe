@@ -82,6 +82,13 @@ impl Rig {
         self.lanes.acked(route);
     }
 
+    /// [`ack`](Self::ack), then the route is placed in `Live`, as an answer that says it is drained
+    /// would: for the tests of what `Live` does, which are not about how a route gets there.
+    fn ack_live(&mut self, route: Route) {
+        self.ack(route.clone());
+        self.lanes.place(&route, Lane::Live);
+    }
+
     fn drop_route(&mut self, route: &Route) {
         self.client.unwant(route);
         self.lanes.dropped(route);
@@ -140,15 +147,38 @@ fn set<const N: usize>(routes: [Route; N]) -> BTreeSet<Route> {
 }
 
 #[test]
-fn law_1_an_object_route_is_live() {
+fn law_1_an_object_route_enters_bulk_and_moves_with_its_answers() {
     let mut rig = Rig::new();
     rig.ack(obj_route(1));
+    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Bulk));
+    let out = rig.flush();
+    let call = rig.call_of(&out, Lane::Bulk);
+    rig.lanes.answered(call, &[advance(obj_route(1), true)]);
     assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Live));
-    // and stays there whatever an answer says
     let out = rig.flush();
     let call = rig.call_of(&out, Lane::Live);
     rig.lanes.answered(call, &[advance(obj_route(1), false)]);
-    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Live));
+    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Bulk));
+}
+
+/// A `Live` round waits for rows for up to the hold. A route acknowledged while one is in flight
+/// is read by a `Bulk` round at once and does not wait the hold out for its first read.
+#[test]
+fn law_1_a_route_acknowledged_during_a_held_live_round_is_read_without_waiting_for_it() {
+    let mut rig = Rig::new();
+    rig.ack_live(obj_route(1));
+    let out = rig.flush();
+    let held = rig.call_of(&out, Lane::Live);
+    assert_eq!(rig.routes_of(&out, Lane::Live), set([obj_route(1)]));
+    rig.ack(obj_route(2));
+    let out = rig.flush();
+    assert_eq!(rig.routes_of(&out, Lane::Bulk), set([obj_route(2)]));
+    assert_eq!(rig.round_of(&out, Lane::Bulk).unwrap().2.hold_ms, 0);
+    assert!(
+        rig.round_of(&out, Lane::Live).is_none(),
+        "the held round is still the lane's one"
+    );
+    rig.lanes.answered(held, &[advance(obj_route(1), true)]);
 }
 
 #[test]
@@ -234,7 +264,7 @@ fn law_2_a_round_names_only_its_lanes_routes() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
     rig.ack(part_route(2));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     rig.lanes.answered(
         rig.call_of(&out, Lane::Bulk),
@@ -329,11 +359,11 @@ fn law_2_a_failed_round_frees_its_routes_for_the_other_lane() {
 fn law_3_a_lane_has_one_round_in_flight() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     assert_eq!(rig.flush().len(), 2);
     assert!(rig.flush().is_empty());
     rig.ack(part_route(2));
-    rig.ack(obj_route(2));
+    rig.ack_live(obj_route(2));
     assert!(rig.flush().is_empty());
 }
 
@@ -365,7 +395,7 @@ fn law_3_a_lost_round_frees_the_lane_once_its_backoff_runs_out() {
 fn law_3_the_lanes_fly_independently() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     rig.lanes.answered(
         rig.call_of(&out, Lane::Bulk),
@@ -396,7 +426,7 @@ fn law_3_an_answer_for_a_call_not_in_flight_changes_nothing() {
 #[test]
 fn law_4_a_live_round_may_hold() {
     let mut rig = Rig::new();
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     assert_eq!(rig.round_of(&out, Lane::Live).unwrap().2.hold_ms, 300);
 }
@@ -404,7 +434,7 @@ fn law_4_a_live_round_may_hold() {
 #[test]
 fn law_4_a_live_round_sends_the_live_linger_hint() {
     let mut rig = Rig::new();
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     assert_eq!(
         rig.round_of(&out, Lane::Live).unwrap().2.linger_ms,
@@ -497,7 +527,7 @@ fn law_5_a_move_takes_effect_at_the_next_round_not_inside_the_one_in_flight() {
 fn law_6_no_round_goes_out_without_a_window() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     assert!(rig.flush_with(0).is_empty());
     // nothing was consumed: the same routes go out once there is room for both
     assert_eq!(rig.flush_with(3).len(), 2);
@@ -507,7 +537,7 @@ fn law_6_no_round_goes_out_without_a_window() {
 fn law_6_live_takes_its_share_and_bulk_the_rest() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush_with(5);
     let limit = |lane| rig.round_of(&out, lane).unwrap().2.limit;
     assert_eq!((limit(Lane::Live), limit(Lane::Bulk)), (2, 3));
@@ -517,7 +547,7 @@ fn law_6_live_takes_its_share_and_bulk_the_rest() {
 fn law_6_a_window_smaller_than_the_share_goes_to_live() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush_with(1);
     assert_eq!(rig.round_of(&out, Lane::Live).unwrap().2.limit, 1);
     assert!(
@@ -532,7 +562,7 @@ fn law_6_a_window_smaller_than_the_share_goes_to_live() {
 fn law_6_rounds_in_flight_hold_their_limits_against_the_window() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush_with(4);
     rig.lanes.answered(
         rig.call_of(&out, Lane::Bulk),
@@ -588,7 +618,7 @@ fn law_7_a_stale_round_keeps_the_backoff_it_had() {
 fn law_6_live_is_served_first() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let lanes: Vec<_> = rig
         .flush()
         .iter()
@@ -604,7 +634,7 @@ fn law_6_live_is_served_first() {
 fn law_6_a_backed_off_live_lane_does_not_hold_bulk_back() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     rig.lanes.failed(rig.call_of(&out, Lane::Live));
     rig.lanes.answered(
@@ -678,7 +708,7 @@ fn law_7_a_failure_before_the_clock_is_read_blocks_the_lane() {
 fn law_7_a_failure_delays_only_its_own_lane() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush();
     rig.lanes.failed(rig.call_of(&out, Lane::Live));
     rig.lanes.answered(
@@ -695,7 +725,7 @@ fn law_7_a_failure_delays_only_its_own_lane() {
 fn law_7_a_failure_leaves_the_other_lanes_ladder_alone() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     rig.flush();
     // Bulk fails twice, so its next wait is 4s
     for _ in 0..2 {
@@ -718,7 +748,7 @@ fn law_7_a_failure_leaves_the_other_lanes_ladder_alone() {
 fn law_8_a_reset_clears_both_lanes() {
     let mut rig = Rig::new();
     rig.ack(part_route(1));
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     rig.flush();
     rig.lanes.reset();
     assert_eq!(rig.lanes.lane_of(&part_route(1)), None);
@@ -752,7 +782,7 @@ fn law_8_routes_re_enter_by_law_1_once_acknowledged_again() {
     rig.lanes.acked(part_route(1));
     rig.lanes.acked(obj_route(1));
     assert_eq!(rig.lanes.lane_of(&part_route(1)), Some(Lane::Bulk));
-    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Live));
+    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Bulk));
 }
 
 #[test]
@@ -819,7 +849,7 @@ fn law_9_bulk_goes_at_once_with_its_batch() {
 #[test]
 fn law_9_live_never_waits_for_a_batch() {
     let mut rig = batching();
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     let out = rig.flush_with(1);
     assert_eq!(rig.round_of(&out, Lane::Live).unwrap().2.limit, 1);
 }
@@ -827,7 +857,7 @@ fn law_9_live_never_waits_for_a_batch() {
 #[test]
 fn law_9_a_lane_with_nothing_to_send_does_not_linger() {
     let mut rig = batching();
-    rig.ack(obj_route(1));
+    rig.ack_live(obj_route(1));
     rig.flush_with(1);
     assert_eq!(
         rig.lanes.next_due(),

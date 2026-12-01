@@ -260,13 +260,6 @@ impl Harness {
                 }
                 if lane == Lane::Bulk {
                     assert_eq!(round.hold_ms, 0, "a Bulk round holds");
-                    assert!(
-                        round
-                            .targets
-                            .iter()
-                            .all(|(route, _)| matches!(route, Route::Part { .. })),
-                        "an object route in Bulk"
-                    );
                 } else {
                     assert_eq!(round.hold_ms, sim_config().hold_ms);
                 }
@@ -290,9 +283,6 @@ impl Harness {
             let route = route(index);
             let lane = self.lanes.lane_of(&route);
             assert_eq!(lane, self.oracle.lane_of(&route), "lane of {route:?}");
-            if matches!(route, Route::Object { .. }) {
-                assert_ne!(lane, Some(Lane::Bulk), "an object route in Bulk");
-            }
         }
         let oracle_flights = self.oracle.flights();
         for lane in [Lane::Live, Lane::Bulk] {

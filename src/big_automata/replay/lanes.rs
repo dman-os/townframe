@@ -13,9 +13,13 @@
 //!
 //! # Laws
 //!
-//! 1. **Every acknowledged route is in exactly one lane.** An object route is always `Live`. A
-//!    part route enters `Bulk`, moves to `Live` when an answer says it is drained, and back
-//!    to `Bulk` when an answer advances it without draining it (it fell behind again).
+//! 1. **Every acknowledged route is in exactly one lane.** A route, part or object, enters
+//!    `Bulk`, moves to `Live` when an answer says it is drained, and back to `Bulk` when an
+//!    answer advances it without draining it (it fell behind again). It enters `Bulk` and not
+//!    `Live` because `Bulk` never holds: a `Live` round in flight may wait for rows for the whole
+//!    of `Config::hold_ms`, and a route acknowledged meanwhile would wait that out before its
+//!    first read (law 3 allows one round per lane). Its first round, in `Bulk`, answers at once
+//!    and says whether it is caught up.
 //! 2. **A round names only its lane's routes**, and every one of them that the parent has a
 //!    cursor for. A route never appears in both lanes' rounds in flight at once.
 //! 3. **At most one round per lane in flight.** A lane's next round goes out only after its
@@ -221,14 +225,11 @@ impl Lanes {
         }
     }
 
-    /// The server acknowledged `route`: an object route joins `Live`, a part route `Bulk`.
-    /// A route already acknowledged keeps its lane.
+    /// The server acknowledged `route`: it joins `Bulk`, whose rounds never hold, so its first
+    /// read is not queued behind a `Live` round waiting for rows (law 1). A route already
+    /// acknowledged keeps its lane.
     pub fn acked(&mut self, route: Route) {
-        let lane = match route {
-            Route::Object { .. } => Lane::Live,
-            Route::Part { .. } => Lane::Bulk,
-        };
-        self.routes.entry(route).or_insert(lane);
+        self.routes.entry(route).or_insert(Lane::Bulk);
     }
 
     /// `route` is no longer acknowledged (unwanted, or refused). A round already naming it
@@ -261,8 +262,7 @@ impl Lanes {
                 (_, TargetOutcome::Refused | TargetOutcome::GenerationChanged) => {
                     self.routes.remove(route);
                 }
-                (Route::Object { .. }, TargetOutcome::Advance { .. }) => {}
-                (Route::Part { .. }, TargetOutcome::Advance { drained, .. }) => {
+                (_, TargetOutcome::Advance { drained, .. }) => {
                     if let Some(current) = self.routes.get_mut(route) {
                         *current = if *drained { Lane::Live } else { Lane::Bulk };
                     }
@@ -422,6 +422,15 @@ impl Lanes {
             .filter_map(|lane| lane.flight.as_ref())
             .map(|flight| flight.limit)
             .sum()
+    }
+
+    /// Put an acknowledged route in `lane`, as the answers that move routes would.
+    #[cfg(test)]
+    pub(crate) fn place(&mut self, route: &Route, lane: Lane) {
+        *self
+            .routes
+            .get_mut(route)
+            .expect("the route is acknowledged") = lane;
     }
 
     #[cfg(test)]
