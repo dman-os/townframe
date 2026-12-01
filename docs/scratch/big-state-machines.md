@@ -1,20 +1,29 @@
 # big_* state machine catalogue
 
-Status: Research input (round 1 of N: big_blobs and big_cabinet). Read-only mapping from `git show`
+Status: Research input (rounds 1-2: big_blobs, big_cabinet, big_node, big_nodule (+ big_nodule_wasm),
+big_cartridges, big_sync (+ big_sync_core), and a boot-path walk). Read-only mapping from `git show`
 of the refs below; nothing was built, run or committed. Items marked (inferred) were not read
 directly from code.
 Scope: every actor, worker, singleton task, phased ledger, retry/park loop, lease, cache that must
-match disk, reconcile loop and multi-step protocol across await points in `src/big_blobs` and
-`src/big_cabinet`. Other big crates (big_repo, big_sync, big_node, big_cartridges, ...) come in
-later rounds. Test-only machines are skipped.
-Refs: T = `origin/stack/node-108-dpath` @ f2bc1ba8b (read target). A = `origin/stack/automata-125-sim-step2`
+match disk, reconcile loop and multi-step protocol across await points in the crates above.
+big_repo, big_dispatch and the remaining crates come in later rounds (A's inventory covers big_repo).
+Test-only machines are skipped.
+Refs: T = `origin/stack/node-108-dpath` (round 1 read f2bc1ba8b; round 2 read b5abe67a6, which only
+adds this file, so every line number below holds in both). A = `origin/stack/automata-125-sim-step2`
 @ 7ed247091 (format reference: `docs/scratch/big-hive-runtime-inventory.md`). W = `origin/feat/native-wflow`
 @ b3b614d30 (wflow, #117; skimmed `docs/scratch/wflow-replacement-ledger.md` only).
-Updated: 2026-12-01.
+Updated: 2026-12-01 (round 2).
 
 Conventions: [D] = durable state that must match the machine. Verdicts: SQL (plain SQL would do),
 WALKER (a ConcurrentDeltaWalker + TokioKeyedScheduler would do), MACHINE (genuine machine, keep),
-WFLOW (should be a wflow job), SUSPICIOUS (explained). Line numbers are in T.
+WFLOW (should be a wflow job), WFLOW-CLEANUP (a wflow job whose restart behaviour is to clean up and
+re-key rather than resume), SUSPICIOUS (explained). Line numbers are in T.
+
+Operator framing (round 2): boot speed is critical, on the web above all; workers move onto wflow
+(an interrupted job cleans up rather than continuing; idempotency keys are minted deterministically
+from the work); reuse the walker/keyed scheduler and big_automata's machinery where it fits.
+Precedent already in tree for deterministic keys: `drawer/create.rs:18-25` derives the sensitive-root
+DocsRepo command from the drawer's own command so a replay lands on the same doc.
 
 ## What a walker gives for free (the yardstick)
 
@@ -411,10 +420,397 @@ serialisation, `park`/`wake`/`retry` with capped backoff and `tick` deadlines. U
 `authority/{mint,attenuate,retract,sign,resolve*}.rs` (thin wrappers over C5), `peer_net.rs` and
 `test_poll.rs` (`#[cfg(test)]`). `big_blobs/sync.rs` (176 lines) is the download adapter (B22), no state.
 
-## Not yet read (round 2 targets)
 
-`big_blobs/encrypt/download.rs` (a spawn at `:518` and bounded channels at `:386-391`),
-`big_blobs/encrypt/store.rs:204` (`add_progress_to_tag` loop, trivial), `big_blobs/service/mount.rs`
-`WorkingMounts` lifecycle, `drawer/add_doc.rs:126` (`enter`) and `drawer/create.rs` resume bodies,
-`doc/availability.rs:300-364` tail, `big_cabinet/doc/e2e` (tests). Other crates: big_repo, big_sync,
-big_node (`peers/access.rs`), big_cartridges, big_nodules.
+---
+
+# Round 2
+
+## Round-1 leftovers, now read
+
+- B22 / download (`big_blobs/encrypt/download.rs`, `sync.rs:19-70`): two download shapes. (1) The
+  mirror runtime's `DownloadPeers::fetch` is a one-shot future with a TempTag guard and a
+  length check; no retry of its own (see S-6). (2) `download_encrypted` (`:282`): a resumable
+  encrypted pull with `FsDownloadLedger` (`:160`). [D] a spill file per ciphertext hash whose
+  *length is the watermark* (plaintext arrives in whole records, so no separate counter); states
+  fresh -> partial (spill prefix on disk) -> complete (import the spill into the store, `clear`
+  the ledger) with a bounded 64-item bao channel -> decrypt `consume_decrypted` -> 16-item
+  plaintext channel -> `spill_writer`. Crash: the next attempt resumes from the spill length and
+  requests only the missing record suffix; completion re-encrypts the whole plaintext once to
+  re-install the virtual entry (`:12-22`). Verdict: WFLOW-CLEANUP candidate on a platform where
+  disk spill is cheap to drop; MACHINE as written (the resume trick is the point). `FsDownloadLedger`
+  has no GC of abandoned spills (inferred from `clear` being the only remover).
+- `WorkingMounts` lifecycle (`service/mount.rs:36-80`): `open` at every boot `remove_dir_all`s every
+  leftover mount under `<store root>/mounts` before anything starts (cost grows with the files a
+  crashed run had placed; hard links make it metadata-only); `create` makes one directory per
+  workload (`mount-<u128>`); `remove` cancels `closed` (ends the `follow` tasks) then deletes the
+  dir; the wasm executor also removes the mounts of workloads the host stopped for it at shutdown
+  (`big_nodule_wasm/lib.rs:322-332`). A crash leaves directories nobody references; the boot wipe
+  is the whole repair. Verdict: WFLOW-CLEANUP exactly (an interrupted workload's mount is deleted,
+  never resumed; the directory name could be derived from the workload id so cleanup is keyed).
+- `drawer/add_doc.rs:126-200` `enter`: the ordering protocol the ledger resumes. Per drawer compare
+  Keyhive level to the wanted one: equal -> nothing; higher (narrowing) -> publish roster entry,
+  then revoke, then re-grant; lower or none (widening) -> grant (concurrently across drawers, all
+  reconciled) THEN publish entries concurrently, then the projection row. "Widen: grant before
+  publish; narrow: publish before re-grant" so an interruption leaves the entry at or below its
+  authority. `resume_add_doc` (`:200-232`) simply re-runs `enter` and `ledger.finish`. INSTR at
+  `:~156-196` times issue/reconcile/publish (the only keyhive-wait timings in cabinet). Verdict:
+  WFLOW (idempotent re-run is the resume; no cleanup needed).
+- `drawer/create.rs` resume bodies (`:148-583`): three. `resume_create_self_doc` (`:148`): if the
+  descriptor landed, finish the projection record + Admin grant, else `forget` the row (`:213`).
+  `resume_create` / `resume_create_meta_doc` (`:439`, `:575`): groups and sensitive root are
+  recorded in the `Op` as they come into being; before the groups are recorded a replay makes them
+  again and the first two are leaked (Keyhive has no group deletion; `:219-221`). Crash points
+  at `MetadataDocCreated/Granted/Recorded/Published` (`:425`, `:435`, `:529-564`). Deterministic keys:
+  the sensitive root is created under a command derived from the drawer's command (`:18-25`).
+  Verdict: WFLOW; the leaked-groups window is a WFLOW-CLEANUP case if groups became deletable or
+  were parented to the op.
+- `doc/availability.rs:300-364` tail: `next()` (delivery side) selects over cancel/expiry/pump
+  completion/queued snapshot and re-authorizes before handing a snapshot out; the two handlers
+  race the same cancellation sources. No new state (C14).
+
+## big_node
+
+| # | Machine | Where (T) | Kind | Verdict |
+|---|---|---|---|---|
+| N1 | Boot sequence + stop-stage stack | `big_node/lib.rs:366-557`, `Stage` enum `:~1170`, `stop` `:1205-1260` | one-shot saga with reverse-order stack | MACHINE (see "Boot path") |
+| N2 | `ensure_core_cartridge` | `core_cartridge.rs:185-230` | one-shot reconcile (publish + install) | SQL/compare-then-act; WFLOW if kept |
+| N3 | Peers actor | `peers.rs:588-680`, state `Slot` `:517-550` | actor over per-peer slots + redial backoff | MACHINE |
+| N4 | Access feed | `peers/access.rs:20-108` | walker, serial, ack-after-handoff | WALKER (correct) |
+| N5 | Listeners | `listeners.rs:60-300`, `:598-640` | accept loops + per-connection tasks + drain counters | MACHINE (small) |
+| N6 | Policy hook | `peers/policy.rs` | stateless trait + change watch | not a machine |
+| N7 | Node info provider | `info.rs` | stateless | not a machine |
+| N8 | Built-in provider registrations | `lib.rs:559-630` | register/unbind bracket (stage) | MACHINE (lifecycle only) |
+
+### N1: boot and stop
+
+- One `boot_with` future, every step awaited in sequence (nothing is joined or spawned in the
+  background by the composition root; the spawned workers are inside the services). A failure runs
+  `stop.stop()` over the stages pushed so far (`:545-556`), so each step pushes its stage
+  immediately. Stage order = reverse of construction (`Stage::Service|Indexes|Repo|DrawerWorker|
+  Listener|Peers|BuiltIns`). Crash mid-boot leaves whatever each service left durable; every
+  service's boot repairs its own rows (see "Boot path").
+- Capability handles minted at boot are in memory only (C5), so a restart re-mints all of them:
+  blob_boot (`blob_boot.rs:45-72`), `boot_nodules` (4 delegators `:~930-1000`), `boot_dispatch`
+  (2), cartridges (1). That is the constant-size part of boot; the per-nodule part is in B/Q below.
+
+### N3: Peers actor (`peers.rs`)
+
+- States per peer [in-memory only]: absent -> `Connecting{closed: None|Some}` -> `Connected{conn,
+  rpc, addr}` -> teardown -> absent (+ redial backoff `Redial{failures, due}` doubling to a cap,
+  reset on registration). Inputs: commands (connect), incoming connections, connection end
+  signals, internal messages, stats broadcast, policy change watch (`reapply` all), access deltas
+  (batched with `try_recv`, recomputed once per burst), `sweep` (policy dial targets, every 15 s
+  and at `next_due`). Unbounded mpsc for commands/incoming/ends/internal/access.
+- Hidden: `watched_docs` set (docs whose descriptor arrival re-applies parts); stale end signals
+  ignored by an end flag.
+- Crash: nothing durable except the two big_sync workers' cursors and the access walker cursor.
+  A restart re-dials from policy and recomputes parts from live keyhive state (`access.rs:27-31`).
+- Verdict: MACHINE, and the cleanest actor in these crates (state enum documented at `:19-45`).
+  `sweep` calls `policy.dial` (an `await`) on every tick and event, so a slow policy stalls the
+  actor (inferred; policy is the embedder's).
+
+### N4: access feed (`peers/access.rs`)
+
+Walker over `KeyhiveAccessRevisionStore` (namespaced cursor `{scope_key}:big-node-peers-v1`),
+batch 32, serial, acks after `send` to an unbounded channel (the actor's state is in memory, so
+acking handoff is enough). Gap repair identical to B17 (`resume = max(durable, archived_through)`).
+This is the same machine as B17 written twice; both want a `TokioKeyedScheduler` only if per-subject
+work becomes slow. Verdict WALKER (as is).
+
+### N5: listeners (`listeners.rs`)
+
+TCP / unix / fd-passing accept loops (`:183-250`), a `Counted` stream wrapper that maintains a
+`watch<usize>` of live connections (`:542-560`) for `wait_until_idle`/`drain`, owner-uid admission
+(`:522`). State: listening -> closed (`close_listener`) -> idle (count 0). Stop stage: listeners
+stop first. Verdict MACHINE (small); no durable state.
+
+## big_nodule and big_nodule_wasm
+
+| # | Machine | Where (T) | Kind | Verdict |
+|---|---|---|---|---|
+| Q1 | Nodule state actor + reconcile | `big_nodule/state.rs:999-1360`, `:1859-2025` | actor owning inventory; reconcile loop | MACHINE (+ WALKER shape for triggers) |
+| Q2 | Per-nodule reconcile (`reconcile_admitted`, `serve`) | `state.rs:2644-2816`, `:2197-2356` | per-cartridge saga across authority/dispatch/executor | WFLOW (job per (cartridge, revision)) |
+| Q3 | Initializer runs | `state.rs:329-368`, `:2356-2563` | per-cartridge run with `epoch`, `done`, `Once` ledger | WFLOW-CLEANUP |
+| Q4 | Applied capability bookkeeping | `state.rs:821-980`, `store.rs`, `holds.rs` | ledger + in-memory caches that must match authority | MACHINE; SUSPICIOUS (mint per start) |
+| Q5 | `CartridgeDocs` | `cartridge_docs.rs:93-420` | per-install loaded DatumStore + wake | MACHINE |
+| Q6 | `GrantRequests` | `requests.rs:44-470` | in-memory request queue, per boot | MACHINE (volatile by design) |
+| Q7 | `ReensureQueue` | `executor.rs:105-140` | set + Notify | MACHINE (small) |
+| Q8 | Service long-polls | `big_nodule/lib.rs:406-545` | watch-driven holds | MACHINE (small) |
+| Q9 | `WasmExecutor` | `big_nodule_wasm/lib.rs:235-680` | executor: hosted map + workload start/stop | MACHINE; SUSPICIOUS (compile inline) |
+| Q10 | Blob arrival feed | `big_nodule_wasm/lib.rs:337-368` | one task over availability frontier from `head` | MACHINE (small) |
+| Q11 | stdio pipes, net clients, egress | `stdio.rs`, `net.rs`, `egress.rs` | bounded per-workload buffers | not machines (bounded state) |
+
+### Q1: state actor (`state.rs`)
+
+- One task, mpsc(64) commands, owns `State` (`:390-451`): `persisted_actors`, `actors`,
+  `applied_grants`, `service_drawers`, `applied_operations`, `routine_capabilities` (in-memory),
+  `applied_settings`, `locks`, `applied_heads`, `records`, `observed_heads`, `admission_cache`,
+  `hosted`, `registered_schemas`, `inits`, `init_done`, `next_epoch`, `docs`. `select!` arms
+  (`:1100-1160`): cancel, `reensure.requested()`, `finished_inits`, command inbox, node-config
+  watch, `docs_changed` Notify. Each wake that may have changed config re-reads the whole
+  snapshot (`config()`: node doc + every installed cartridge doc + every pin) and, if heads moved,
+  runs `reconcile` over EVERY nodule (`:1859`): that is a reconcile loop with no per-key
+  granularity, O(nodules) per config change, each iteration doing RPCs per nodule
+  (`is_cap_live`, mints, `executor.ensure` lookup).
+- Triggers (`Boot|Change|InitResult`, `:329`) decide what re-runs; a failed initializer is retried
+  by every trigger but its own result, "no backoff yet" (`:2356` doc).
+- [D]: sqlite tables from `store.rs` migrations 001-010 (actors, applied grants/operations/settings,
+  service drawers, init_done, resolution locks, config docs, shared config drawer id). Desired
+  state is in config documents (portable), SQL is host-local application records.
+- Crash: partially applied reconcile leaves caps minted but rows unwritten or vice versa
+  (`apply_grant` `:3108`, `grant_with_cap` `:3008`); the next boot reconcile re-derives desired and
+  reapplies (`Trigger::Boot` regrants applied grants, checks `is_cap_live`, `:2720-2790`), and
+  capabilities lost on restart are re-minted. Repair = full re-reconcile at boot.
+- Verdict: MACHINE as the single owner, but the reconcile body should be keyed (walker semantics:
+  per-cartridge dirty + generation, cursor = config heads) so a change to one cartridge does not
+  touch the rest and boot becomes "enqueue every nodule" instead of "reconcile every nodule
+  inline" (see Boot path step 12).
+
+### Q2 / Q3 / Q4 detail
+
+- Q2 per cartridge: ensure actor -> apply capabilities (revoke or mint) -> resolve requests ->
+  `serve_nodule` (disabled -> withdraw; unmet requests -> retire + NeedsConfiguration; missing
+  providers -> ProviderMissing; no handler -> nothing; else retire-if-revision-moved, build
+  `HandlerSpec`, `executor.ensure(&spec).await`, advance inits, register claims in dispatch) ->
+  collect apply errors -> grant statuses. Readiness states `Disabled | NeedsConfiguration |
+  ProviderMissing | ArtifactsUnavailable | ExecutorUnavailable | Initializing | InitFailed |
+  Refused | Ready` (from `Readiness`). This is a durable-ish saga whose desired state is the
+  config and whose steps are idempotent; a wflow job keyed `(cartridge_id, revision)` fits, with
+  `executor.ensure` as an effect step that may complete later.
+- Q3 (`InitRun`, `:340-358`): per (cartridge, revision, start) `epoch` names the run; results from a
+  superseded epoch are dropped (`:343-347`); `done` set; initializers run one at a time in
+  declaration order as spawned tasks (`spawn_init` `:2476`) whose results return as messages;
+  `Once` initializers persist `(cartridge, init key) -> revision` in `init_done`. Crash: an
+  initializer in flight is lost; at boot `done` is rebuilt from `init_done` (Once) and the rest
+  re-run. Failed = `failed` flag, retried only by a non-InitResult trigger, no backoff. This is
+  precisely a wflow job: key `(cartridge, revision, init key)` (deterministic from the work),
+  `Once` = idempotency receipt, `Always` = per-start key including a boot epoch. The shape fits
+  WFLOW-CLEANUP only if an initializer is safe to abandon; an interrupted `Once` init today is
+  re-run (continue), not cleaned up, so cleanup semantics would be a behaviour change (open question).
+- Q4: three kinds of capability state. Durable rows (applied grants/ops/settings) must match
+  caps in the C5 ledger, which is volatile; boot reconcile checks `is_cap_live` per row and
+  re-mints dead ones. `routine_capabilities` is explicitly not persisted: "a start mints afresh"
+  (`:~581`), so every boot mints docs/drawers/blobs handles for every routine of every
+  enabled nodule. `service_drawers` mirrors holds (`holds.rs`) with an origin (`Granted` given back
+  vs `Created` kept).
+
+### Q5-Q8 small machines
+
+- Q5 `CartridgeDocs`: `known` map (cartridge -> config doc, mirrored to sql `upsert_config_doc`),
+  `loaded` per-cartridge `DatumStoreHandle<CartridgeConfig>` + a watch task that rings `wake`
+  (`handle`, `:332-374`), `sync(wanted)` brings the loaded set to the install set (`:376`),
+  `find`/`scan` (`:164-250`) pages the shared drawer's identity datums from cursor 0 to find an
+  existing doc, `read_pins` memoizes pin admission in `AdmissionCache` (in-memory). Each loaded
+  handle costs: replay-to-end paging + one read + 2 tasks (C13). Boot: O(installs) handles.
+- Q6 volatile by design (`requests.rs:1-7`): "only this time" and declined requests live until
+  the next node start; a routine refiles after restart. Not a boot cost.
+- Q7: `ReensureQueue` (`executor.rs:105-140`) is a `Mutex<BTreeSet>` + `Notify` permit; coalesces,
+  never loses a wake. It is the correct re-arm seam for "slow executor work finished".
+- Q8: `awaitCartridgeGrants`, subscriptions, request long-polls follow the state actor's three
+  `watch` channels (`Handle::installs/requests/grants`) with a hold deadline; stateless per call.
+
+### Q9 + Q10: WasmExecutor
+
+- `hosted: Mutex<BTreeMap<CartridgeId, Running{revision, components, provider}>>`, never held
+  across an await (`:239-243`). `ensure(spec)` (`:529`): a fast path returns the running provider
+  when revision and every component digest match (refreshing capabilities and config doc); else
+  stop the stale workload; register arrival waiters BEFORE the store check (so an announcement racing
+  the check wakes the reconcile); `stat` + `read_all` each component (cap `MAX_HANDLER_OCTETS`) +
+  blake3 verify; `start_component` per component = create a working mount + register signer and
+  stdio pipes + `host.workload_start` (wasmtime compile + instantiate); on any failure stop the
+  started ones and return `ExecutorUnavailable`. `retire` removes and stops workloads and arrival
+  waiters.
+- Compile cost is inline in `ensure`, which the state actor awaits during reconcile, in a loop over
+  all nodules at boot. The trait comment says `ensure` "must not block on slow work: a not-yet-ready
+  workload returns `Hosted::NotReady` and calls `Reensure::request` when that changes"
+  (`executor.rs:~95`), but this implementation does the slow work inline and returns only `Ready` or
+  `ExecutorUnavailable` for hard failures. That is the largest single boot cost in these crates
+  that grows with nodules (see Boot path 12).
+- Q10 (`:337-368`): a task follows blob announcements from `head` read before any `ensure` so boot
+  does not replay history (`:~331-336` comment); on an announced blob it fires `Reensure::request`
+  for waiting cartridges. No durable cursor (starts at head each boot, by design: `ensure` registers
+  before it checks).
+- WFLOW fit: an `ensure` is `(cartridge, revision, component digests)`-keyed, idempotent, cleanup =
+  stop workload + remove mount. A restart already cleans up (the host dies with the process); the
+  job's useful output is a compiled module, i.e. a cache entry keyed by component digest.
+
+## big_cartridges
+
+| # | Machine | Where (T) | Kind | Verdict |
+|---|---|---|---|---|
+| R1 | Registry state task + follower | `registry.rs:139-153`, `:596-672`, `:1590-1684`, `lib.rs:675-756` | in-memory fold of drawer docs, cursor 0 each boot | SUSPICIOUS (full scan on boot) |
+| R2 | Stage -> publish protocol | `registry.rs:866-1350`, `lib.rs:430-465` | two-phase write under a `Semaphore(1)` gate | WFLOW-CLEANUP |
+| R3 | First-seen record | `store.rs`, `registry.rs:117-175` | durable ledger (first seen envelope per (id, version)) | SQL |
+| R4 | Resolution cache | `registry.rs:149`, `:357-425` | in-memory cache keyed (doc, revision) -> heads + outcome | MACHINE (cache; no disk match needed) |
+| R5 | `watch` long-poll | `lib.rs:573-640`, `registry.rs:500-537` | `changes_after` over in-memory `seq` + `epoch` | MACHINE (small) |
+| R6 | Registry drawer ensure | `lib.rs:197-310` | one-shot create-or-find under fixed command | WFLOW (already ledger-backed) |
+| R7 | Import | `import.rs` | stateless library | not a machine |
+| R8 | Domain stop task | `capability.rs:70` via `lib.rs:700` | one-shot at shutdown | one-shot |
+
+- R1: [D] only `first_seen` rows persist. `Registry::load` (`:602`) reads them, spawns a task
+  that owns `State` (mpsc 64: `Run` closures and `Fold{touched,left}`), then `follow`
+  (`:1594`) polls the registry drawer's `PollDatums` from cursor 0 with `hold_ms 0` until
+  `caught_up`, signalling `ready`; `boot` blocks on that signal (`lib.rs:~730-736`). Each polled
+  doc is re-read and folded (`fold_doc_resolved`: signature verification, envelope check against
+  first-seen, resolution) so a restart re-verifies every published version. After catch-up the
+  loop holds 15 s per poll (`WATCH_MAX_HOLD_MS`). `epoch = Uuid7::new()` per boot makes
+  `CartridgesCursor`s from earlier boots restart their watchers (R5).
+  Crash: nothing to repair (rebuilt). Verdict: SUSPICIOUS for boot: O(cartridge docs x versions) with
+  crypto, blocking. Incremental: persist per-doc `(heads, folded view)` or at least the resolved
+  outcome keyed by heads (R4 already has the key) and resume the poll from a stored cursor, and let
+  boot proceed with "scanning" readiness (serve `NotReady` for ids not yet folded).
+- R2: `stage` (create/pick the registry doc, check component blobs exist, stage payload datums) then
+  `publish` (verify, write the envelope, insert first-seen) both behind one `gate` semaphore, so
+  publishes are serialised per node. A crash between stage and publish leaves a staged registry
+  doc without a published envelope: unreferenced, harmless, and re-staged by the retry
+  (`stage` is idempotent by content). Interrupted publish cleans up by not being visible
+  (first-seen is written last). WFLOW-CLEANUP: key = `(cartridge id, version)`, which is already how
+  `first_seen` keys it; cleanup = drop unpublished staging docs.
+- R3/R6 as annotated; `ensure_registry_drawer` replays the drawer create ledger under a fixed command.
+
+## big_sync and big_sync_core
+
+big_sync already has the explicit-machine shape the automata lane wants: `BigSyncMachine`
+(`big_sync_core/lib.rs:853+`) is a pure event/command/tick state machine with a `Scheduler<TaskSeed>`
+(`scheduler.rs`), and `big_sync/worker.rs` is its driver.
+
+| # | Machine | Where (T) | Kind | Verdict |
+|---|---|---|---|---|
+| S1 | `BigSyncMachine` + worker driver | `big_sync_core/lib.rs:853-3500`, `big_sync/worker.rs:488-1420` | pure machine + driver loop | MACHINE (the model to copy) |
+| S2 | `Scheduler` / `KeyedScheduler` (retry, backoff, delayed, spawn/stop queues) | `big_sync_core/scheduler.rs` | pure scheduler | MACHINE (library) |
+| S3 | Decide-strategy / bucket diff tasks | `tasks/decide_peer_strat.rs`, `list_bucket.rs`, `leaf_buckets.rs`, `bucket.rs` | per-(peer, part) protocol | MACHINE |
+| S4 | Replay lanes (`ReplayPageTask`) | `tasks/replay_page.rs`, `rpc.rs:613-1000` | long-poll subscription rounds with credit | MACHINE |
+| S5 | RPC responder state | `big_sync/rpc.rs:652-1000`, `spawn_big_sync_rpc` `:394` | per-peer subscription table + held requests | MACHINE (in-memory) |
+| S6 | `SubscriptionSource` + routes | `worker.rs:31-150`, `:928-1130` | subscription deltas -> effective routes | MACHINE (small) |
+| S7 | Stat machine / full-sync waiters | `big_sync_core/lib.rs:457-850` | derived flags + waiters | MACHINE |
+| S8 | Part store write path (frontier revision log in tx) | `part_store/sqlite_write.rs`, `sqlite_frontier.rs`, `keyed_frontier/*` | revision-stamped log inside the data tx | MACHINE (library) |
+| S9 | Peer-part cursors | `part_store.rs:424-431` | durable per (peer, part) | SQL |
+| S10 | Delta walker state | `delta_walker_state.rs`, `big_sync_core/delta_walker_state.rs` | durable cursor + sparse memory + retention reader id | MACHINE (library) |
+| S11 | Walker / watermark / scheduler | `concurrent_delta_walker.rs`, `watermark.rs`, `serial_delta_walker.rs`, `tokio_keyed_scheduler.rs` | libraries | the yardstick |
+
+- S1: [D] only the part store (membership, payload, per-part bucket summaries `part_dirty_count`
+  `part_store.rs:61`, peer cursors) is durable; every task, retry and lane is in memory and is
+  rebuilt from `set_peer` after boot. Driver (`machine_loop`, `worker.rs:771`): wake on host msg,
+  subscription msg, sync/task completion, `next_wake()` timer (idle sleep bounded, `:737-760`);
+  drains machine spawn queue (uncapped) and sync spawn queue (capped, `:840-855`), zombie reaping
+  for aborted tasks. Crash behaviour: a crash mid-sync loses in-flight tasks only; replay lanes
+  resume from `get_peer_part_cursor`; objects re-sync idempotently via `SyncBackend::sync_obj`
+  (`backend.rs:9-23`, "idempotent"). The retry storm on `Policy(DocumentNotFound)` is intended
+  (AGENTS.md "big_sync <-> keyhive racing").
+- S3/S4: `DecidePeerStrategy` -> `SetPeerStrategy` (`CursorOnly` vs `Bucket`), `ListBuckets` /
+  `LeafBuckets` descent for diffs, `ReplayPage` rounds: at most one `Update` then one page per
+  round, `request_id`/`supersede` to replace an in-flight round, `hold_ms` long-poll only for an
+  established live lane, `LIMIT` 1024 events per page (measured, `replay_page.rs:~85`). Per-lane
+  state in `PeerState.replay_pages` (`task_id`, `request_id`, `lane`, `caught_up`,
+  `waiting_for_credit`).
+- S5: responder keeps per-subscription state (`ReplaySubscriptionState` with `changed: Notify`,
+  generation + refused entries `:613-640`), a registry of held page requests with a `supersede`
+  flag, `sweep_replay_subscriptions`, and a permit pool for handlers (`spawn_rpc_handler`).
+  Everything in memory, so a restart makes every client re-`Update`.
+- S8: the part store's write path stamps each change with a global revision in the same SQLite
+  transaction (`StagedFrontierWrite::commit` `sqlite_write.rs:278`), which is what every
+  `KeyedFrontierRevisionReader` consumer (datum_set, availability, projection, access) reads. This
+  is the substrate that makes walker consumers crash-safe.
+- S10: `SqliteDeltaWalkerStateRepo` = (namespace, consumer) -> `upstream_revision` progress, a
+  retention reader id so the producer can prune its log only past the slowest consumer
+  (`note_retention`), plus sparse `get/put/delete` memory keyed per consumer. A consumer whose cursor
+  falls below the pruned floor must repair a gap (B17, N4 both do, by hand: `resume = max(durable,
+  archived_through)` + fast-forward).
+- Verdicts: nothing here to move onto wflow; S1 is itself the "pure machine + driver" the
+  automata lane wants, and the two consumers in big_node/big_blobs show the right way to attach.
+
+## Suspicious list, round 2
+
+- S-10 Boot is a straight line of awaits with no concurrency and no timing (see Boot path). Costs
+  that grow with the corpus are on the line at steps 4, 8, 9, 10, 12.
+- S-11 `WasmExecutor::ensure` compiles inline while the trait forbids slow work (Q9).
+- S-12 Reconcile in Q1 re-reads and re-reconciles every nodule on every config change (no per-key
+  dirty).
+- S-13 Registry (R1) re-verifies every published version on every boot and blocks on it.
+- S-14 `DatumStoreHandle::load` replays the document's whole frontier from 0 to find the cursor
+  (`datum_store.rs:737-757`); boot loads one per installed cartridge config doc plus the node config
+  doc (Q5, Q1). Cost grows with each document's edit history.
+- S-15 Gap repair for archived walker logs is written twice by hand (B17, N4: `resume = max(durable,
+  archived_through)` + fast-forward + `note_retention`).
+- S-16 Per-boot capability minting (N1, Q4): O(routines x 3 + constants) authority round trips.
+- S-17 `ensure_core_cartridge` runs a list RPC on every boot and, on first boot or upgrade, the whole
+  publish pipeline inline before listeners attach.
+
+## Boot path
+
+Order is `big_node::BigNode::boot_with`, `big_node/lib.rs:381-557`. Every step is awaited in
+sequence; nothing is joined or backgrounded by the composition root. "Blocks" = boot does not
+return until the step's await completes. "Grows with" names the corpus dimension.
+
+Probes (existing): none of the steps below is timed by an `INSTR` probe or a tracing span. A grep of
+`#[tracing::instrument]`, `info_span!`, `debug_span!`, `Instant::now` over `big_node/lib.rs`,
+`big_nodule/{lib,state}.rs`, `big_cartridges/{lib,registry}.rs`, `big_blobs/{workers,service,lib}.rs`,
+`big_cabinet/{index,drawer,authority}.rs`, `big_cabinet/index/datum_set.rs`, `big_nodule_wasm/lib.rs` and
+`big_node/peers.rs` returned only request-hold deadlines (`Instant::now()` for long-poll holds and
+peer redial backoff). What does exist, and it is not per-step:
+(a) the test-only whole-restart measurement `big_node/e2e/costs.rs:639-646`
+(`INSTR phase reboot begin/end` around `table.run("reboot node holding {count} notes", cluster.restart(1))`)
+and `:697` (`"boot one node"`), i.e. one wall-clock number against note count;
+(b) `big_cabinet/drawer.rs:1103` `tracing::info!("resuming drawer op")` per resumed ledger row (no
+duration);
+(c) first-iteration INSTR in the blob worker loop after boot (`big_blobs/workers.rs:347` "INSTR blob worker
+next", plus 8 more), which time documents, not boot steps.
+No probe exists for any step's duration, for what the corpus-sized steps did (rows scanned), or for how
+long the process spent before listeners attached.
+
+| # | Step (T file:line) | What it does at boot | Cost vs corpus | Blocks boot? | Make it incremental / lazy | Timed today? |
+|---|---|---|---|---|---|---|
+| 0 | schemas `lib.rs:393-395` | merge the node's schema groups into the registry | constant (groups are static; cartridge Lexicons join later at reconcile) | yes | none needed | none |
+| 1 | `boot_authority` `:397`, `:631` | migrate, read keyring wrapping key, unseal node key, build C5 ledger with node namespace + operator root | constant | yes | none | none |
+| 2 | 6x `open_actor` `:398-404`, `:833` | OpenActor + open_namespace for documents, drawers, nodules, cartridges, dispatch, blobs | constant (6 RPCs); (`micros` opens later, step 11) | yes | mint lazily per subsystem (low value) | none |
+| 3 | `boot_repo` `:405`, `big_repo/lib.rs:353-` | 3 scoped SQLite stores, keyhive storage, `restore_from_storage_archive` + `import/save_prekey_state`, `spawn_native_runtime2` (workers, dispatcher) | keyhive archive size: grows with groups, members and documents known to keyhive (inferred; not measured); runtime2 workers start their own walkers (replay in background) | yes (archive load) | upstream keyhive/subduction rewrite owns this; local lever = lazy load per doc; nothing in our crates | none (big_repo has INSTR for pcs, not boot) |
+| 4 | `big_blobs::boot` `:406`, `service.rs:297-` | WorkingMounts wipe; PairRoots migrate; `provider.restore`; availability frontier; `ByteOwnership::boot` -> `recover` (re-mark ALL digests + replay) | mounts: leftover files from a crash (usually 0); restore: grows with virtual pairs, and with bytes of any pair whose ciphertext is missing (full re-encrypt pass, sequential); ownership recover: grows with owned digests (`mark_effects.sql` unions owners, dependencies, pin roots; `apply_pending` is ~7 queries + 1 tx per digest) | yes, all of it | ownership: mark effects only where a tx left one (it already does, `dirty()`); boot mark-all is a safety net for tag/SQL divergence, so replace by "replay rows already in `byte_effects`" + a clean-shutdown marker. restore: register pairs lazily on first `reader_for` miss (row lookup) and re-encrypt only on demand; mounts: delete keyed by workload id in the background (WFLOW-CLEANUP) | none |
+| 5 | `Indexes::boot` `:415`, `index.rs:28-70` | datum_set migrations + keyed frontier; spawn worker; await `ready` | constant, plus `backfill_reference_tags` (`datum_set.rs:888`) only when a reference tag is new to the schema registry (compare of `ref_tags` set otherwise, O(tags)); the frontier REPLAY since the durable cursor happens after `ready`, in the background | yes (backfill) | backfill is already incremental by tag; move it behind readiness (serve a not-extracted flag per tag) | none |
+| 6 | `open_drawer_access` `:423`, `access.rs:309` | resolve issuer, `State::open`, `Grants::open` (spawns actor), `Ledger::open` (migrations) | constant | yes | none | none |
+| 7 | `docs::prepare` `:433` | commands ledger open, services, mint spawner | constant | yes | none | none |
+| 8 | `start_drawers` `:447`, `:736`, `drawer.rs:1098-1160` | start policy worker; `docs.recover()` (unfinished command rows); `boot_drawers`: drawer ledger `unfinished` resume, `purge_done`, `rescan` EVERY known drawer, `ensure_local_drawers`, `sync_discovered` | grows with unfinished ledger rows (normally ~0) + drawers (a rescan is `observe_metadata`: a handful of docs reads per drawer) + drawer-tagged docs not yet projected | yes | `rescan` only drawers whose roster/descriptor doc heads moved since last scan: persist heads per projection row, or consume a durable cursor over the datum_set `Drawer`/roster tags (a walker); `sync_discovered` as a walker over the same cursor; resume of unfinished rows stays at boot (it is the repair) | `drawer.rs:1103` log only |
+| 9 | `blob_boot::boot` `:450`, `blob_boot.rs:17-110`, `workers.rs:163-310` | ensure registry drawer (create-or-find + grant), mint doc capability, part store; `workers::boot`: `queue.rearm` (UPDATE all work rows), enqueue unresolved pair roots, `Retention::new` (`refresh_effects` re-marks every retained digest and `reconcile`s each in ONE ownership tx, then `expire_uploads`), `InventoryMirrors::boot` (`Admission::recover`: UPDATE every pair dirty + every inventory unreadable; `initialize_discovery` rearm; per inventory `refresh_authorization` = 2 keyhive reads + 1 `set_part_members`, and enqueue), spawn discovery, permissions, 4 drawer polls, projection, worker | grows with retained digests (Retention::new; ~4 queries + a store `stat` each), inventories (keyhive per inventory), pairs (single UPDATE, cheap); AFTER boot returns, every pair is dirty so the mirror runtime re-decides the whole corpus (per pair `refresh_authorization`, `local_bytes`) and discovery re-observes every drawer | the synchronous part yes; the re-decide storm runs in the background but competes with everything | Retention::new: drive from `byte_retention_effects` rows left by a crash instead of re-marking everything. Admission recover: do not mark all dirty; mark only pairs whose `attempt` is non-null or whose inventory authorization moved (a keyed generation bump per policy change, which B17 already does per delta). Replace "enqueue every inventory" with the walker cursor on pins. Defer per-inventory `refresh_authorization` to first use | `workers.rs` INSTR is post-boot per doc; none for these |
+| 10 | `boot_cartridges` `:464`, `big_cartridges/lib.rs:675-756` | migrate, mint cap, `Registry::load` (first_seen rows), spawn follower, AWAIT first scan to `caught_up` | grows with registry docs x versions: each doc is re-read and re-verified (signature, envelope, resolution) every boot | yes (`scanned.await`) | persist resolved outcome keyed by doc heads + a poll cursor, or serve per-id on demand and let the follower finish in the background (readiness `Scanning`) | none |
+| 11 | `boot_dispatch` `:476`, `:1078` | open `micros` actor, boot dispatch (in-memory router), mint 2 dispatch delegators, spawn retract task | constant | yes | none | none |
+| 12 | `boot_nodules` `:483`, `:878-1070` + `big_nodule::boot` `lib.rs:1013`, `State::recover` `state.rs:999`, `WasmExecutor::ensure` `big_nodule_wasm/lib.rs:529` | register built-ins; wash host start (engine + loopback ingress socket); grant drawers x2; `ensure_shared_config_drawer`; mint 4 delegators; `DatumStoreHandle::load` of the node config doc; 6 SQL loads; `CartridgeDocs::new`; `config()` = load each installed cartridge's config doc (replay to end + read + 2 tasks) and read each pin; `reopen_actors` (1 RPC per nodule); `reconcile(Boot)` SERIALLY per nodule: ensure actor, mint/regrant capabilities (`is_cap_live` per applied grant; routine handles re-minted: ~3 per routine), `executor.ensure` (read component bytes, blake3, wasmtime compile per component), advance inits (spawn), register claims | grows with nodules (every sub-step), routines (mints), component bytes (read + hash), and each document's edit history (S-14); wasmtime compile is the dominant term (unmeasured) | yes: `State::recover` awaits the boot reconcile (`state.rs:1061-1090`), and `ensure` compiles inline | (a) make `ensure` return `NotReady(ExecutorUnavailable|Initializing)` at once and compile in a spawned job that calls `Reensure::request` (the seam and the trait doc already say so); (b) persist/pre-compile modules by component digest; (c) reconcile keyed per nodule with the cursor = config heads, boot only enqueues; (d) persist routine capabilities or mint on first call; (e) load cartridge config docs lazily on first reconcile touching them; (f) run independent nodules concurrently (the actor serialises state, not RPC waits) | none |
+| 13 | `ensure_core_cartridge` `:532`, `core_cartridge.rs:185` | `ListCartridgeInstalls`; compare the pinned version key; if absent/older: `publish_version` (stage, put component blobs, sign, publish) + `InstallCartridge` | steady state: one list RPC, O(installs) to filter; first boot or upgrade: the whole publish pipeline | yes | compare a build-time content digest with a persisted marker and skip the RPC; do publish-on-upgrade as a job after listeners attach (the core cartridge hosts micros, so ordering matters: open question) | none |
+| 14 | `attach` `:533`, `:342`: `attach_peers` `peers.rs:361` | bind iroh endpoint; repo/big_sync RPC servers + router; `BigRepoSyncBackend::boot`; two big_sync workers; spawn demand driver, subscription driver, access feed (walker open at durable cursor); spawn Actor whose first `sweep` asks the policy for dial targets and dials | constant; the access feed replays only unseen deltas; dial work grows with policy targets (peers), not documents | yes for the bind and spawns; dials and syncs are background | none for boot; the later sync is where corpus cost lands | none |
+| 15 | `register_late_built_ins`, `attach_listeners` `:762` | register `builtin:nodules` and `builtin:node`; bind unix/fd/tcp sockets, spawn accept loops | constant | yes | none | none |
+
+### Where the corpus grows boot, in descending order of risk (my reading, unmeasured)
+
+1. Step 12: nodules, routines, component bytes, wasmtime compile, per-document frontier replay (S-14).
+2. Step 9: retained digests, pairs, inventories (a synchronous O(blobs) reconcile plus a background
+   re-decide of everything).
+3. Step 4: ownership recover over all owned digests; provider restore with possible re-encrypts.
+4. Step 10: re-verifying every registry version.
+5. Step 8: rescan of every drawer.
+6. Step 3: keyhive archive load (not ours).
+
+### Shapes that make them incremental
+
+- Durable cursor instead of rebuild: steps 8 (datum_set `Drawer`/roster tags), 9 (pins), 10 (registry
+  drawer folded view), 12 (config heads per nodule). These are walker-shaped (keyed, cursor,
+  ack-after-effect) and `TokioKeyedScheduler`-shaped for the per-key work.
+- Replay only pending rows: steps 4 (`byte_effects`), 9 (`retention_effects`, `admission pairs` with
+  non-null `attempt`), 8 (non-`done` ledger rows, already so).
+- Defer to first use: step 12 `ensure`/compile, step 4 `restore`, step 9 per-inventory authorization,
+  step 12 routine handle minting.
+- Run independent steps concurrently: steps 1-2 are tiny, but 4 (blobs), 5 (indexes) and 3 (repo)
+  have no mutual dependency other than the repo handle; 10 and 12 depend on 8/9 only through the
+  registry drawer and docs. Today none is joined.
+- WFLOW-CLEANUP fits: step 4 mounts wipe (keyed by workload id), step 12 a failed or interrupted
+  `ensure` (stop the workload, remove the mount, retry under the same `(cartridge, revision, digest)`
+  key), the cartridge publish (R2), the encrypt/download spill (B22), blob transfer attempts (B12).
+  WFLOW (resume) fits: drawer ledger ops (C9), docs command ledger (C8), per-nodule reconcile as a job
+  keyed `(cartridge, revision)` (Q2), initializers keyed `(cartridge, revision, init key)` (Q3).
+- On the web: steps 14-15 (iroh endpoint, unix/tcp/fd listeners) and the wasmtime executor (12) do not
+  exist as written; the first six constant steps plus 4, 8, 9, 10 are the whole boot there, which is
+  why the walker-cursor changes (8-10) matter more than the compile deferral.
+
+## Not yet read (round 3 targets)
+
+`big_repo` (A's inventory covers runtime2; boot step 3 is only skimmed), `big_dispatch` (router,
+provider registration, routes), `big_nodule_wasm/{net,stdio}.rs` bodies (only headers read),
+`big_cartridges/import.rs`, `big_cabinet/doc/e2e` (tests), `big_sync/part_store/*` bodies beyond
+the write adapter, `big_sync_core/{bucket,cursor,watermark}.rs` internals.
