@@ -858,19 +858,10 @@ where
     }
 
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
-        // a plan is one individual's: the sealed keyhive rows it carries are written as it, and a
-        // handle (the only way to write) is of one
-        let mut individuals = writes
-            .iter()
-            .map(|write| self.translator.names(write.doc).individual);
-        let individual = individuals.next().expect("a commit has a write");
-        assert!(
-            individuals.all(|other| other == individual),
-            "the writes of a commit are of one individual"
-        );
+        // a plan may span views of several individuals: each one's sealed keyhive rows are
+        // written under its own keys (the translator keeps them apart)
         let (docs, keyhive) = self.translator.plan(writes).await;
         let plan = CommitPlan {
-            individual,
             docs,
             certificates: Vec::new(),
             keyhive,
@@ -899,13 +890,11 @@ where
         prepared: crate::cipher::Prepared,
     ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>> {
         Box::pin(async move {
-            let individual = self.translator.names(doc).individual;
             let (docs, keyhive) = self
                 .translator
                 .plan(vec![genesis.write(doc, prepared)])
                 .await;
             let plan = CommitPlan {
-                individual,
                 docs,
                 certificates: Vec::new(),
                 keyhive,

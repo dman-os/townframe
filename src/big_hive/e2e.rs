@@ -32,6 +32,7 @@ pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod multi_individual;
+mod multi_write;
 mod nodes;
 mod plans;
 mod real;
@@ -571,8 +572,9 @@ impl FakeCipher {
             *strict.memory.entry(doc).or_insert(before) += 1;
         }
         let mut change = plan(vec![]).await;
-        change.keyhive.cgka_ops =
-            vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
+        change
+            .keyhive_of(crate::executor::suite::fixture_individual())
+            .cgka_ops = vec![(doc_key(doc), cgka_chain(doc, self.rig.epoch(doc).await + 1))];
         committed(self.rig.exec.execute(change).await.unwrap());
     }
 

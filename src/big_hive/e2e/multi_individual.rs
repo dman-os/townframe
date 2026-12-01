@@ -545,7 +545,9 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
 }
 
 /// A hive that holds the individuals of `seeds`, each registered, over one database.
-async fn hive_of(seeds: &[u8]) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
+pub(super) async fn hive_of(
+    seeds: &[u8],
+) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
     let embedder = super::hub_keyhive::TestEmbedder::new().await;
     let hive = crate::BigHive::open(std::sync::Arc::clone(&embedder), Node::config()).await;
     let mut who = Vec::new();
@@ -560,13 +562,13 @@ async fn hive_of(seeds: &[u8]) -> (std::sync::Arc<crate::BigHive<Database>>, Vec
 }
 
 /// `by` takes `of`'s card, as a peer would be handed it out of band.
-async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
+pub(super) async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
     hive.receive_keyhive_contact_card(by, &hive.local_keyhive_contact_card(of).await)
         .await
         .expect("an individual takes another's card");
 }
 
-async fn read(
+pub(super) async fn read(
     hive: &std::sync::Arc<crate::BigHive<Database>>,
     by: IndividualId,
     doc: DocumentId,

@@ -124,6 +124,7 @@
 //!
 //! Generic over [`SqliteDb`], like the stores it drives; no timers or threads of its own.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
@@ -230,6 +231,9 @@ pub struct DocCommit {
     pub frontier: Option<FrontierWrite>,
     /// The keyhive document whose key epoch [`DocCommit::if_epoch`] is checked against.
     pub keyhive_doc: DocumentId,
+    /// The individual of ours whose view the document is: its epoch is read through that
+    /// individual's store.
+    pub individual: IndividualId,
     /// The key epoch the content was encrypted under (the coordinator's
     /// [`DocRows::if_epoch`](crate::coordinator::DocRows::if_epoch)), if the plan expects one.
     pub if_epoch: Option<Epoch>,
@@ -271,29 +275,39 @@ impl<T: ContentRef> Default for KeyhiveRows<T> {
 
 /// Everything one transaction writes.
 pub struct CommitPlan<T: ContentRef, W> {
-    /// The individual of ours the plan is made as: the sealed keyhive rows (key pairs, content
-    /// keys, waiting events) are its, written under its key-encryption keys. A plan is one
-    /// individual's, whatever the documents it covers.
-    pub individual: IndividualId,
     pub docs: Vec<DocCommit>,
     pub certificates: Vec<VerifiedCertificate<W>>,
-    pub keyhive: KeyhiveRows<T>,
+    /// The sealed keyhive rows (key pairs, content keys, waiting events) by the individual of ours
+    /// they belong to, each written under that individual's key-encryption keys. A plan may cover
+    /// views of several individuals (a write of several documents, each as its own view's
+    /// individual), so the rows are kept apart: a row sealed under one individual's keys is never
+    /// written through another's store.
+    pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
     pub parts: PartRows,
 }
 
 impl<T: ContentRef, W> CommitPlan<T, W> {
-    /// A plan of `individual` that writes nothing yet.
-    pub fn new(individual: IndividualId) -> Self {
+    /// A plan that writes nothing yet.
+    pub fn new() -> Self {
         Self {
-            individual,
             docs: Vec::new(),
             certificates: Vec::new(),
-            keyhive: KeyhiveRows::default(),
+            keyhive: BTreeMap::new(),
             parts: PartRows::default(),
         }
     }
+
+    /// The keyhive rows of `who`, to add to.
+    pub fn keyhive_of(&mut self, who: IndividualId) -> &mut KeyhiveRows<T> {
+        self.keyhive.entry(who).or_default()
+    }
 }
 
+impl<T: ContentRef, W> Default for CommitPlan<T, W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 /// The payload of a frontier object in the part store: the heads, the tree revision they
 /// reflect (`frontier_rev`), and the key epoch the document was materialized at. A row whose
 /// epoch differs is a different payload, so an epoch move with unchanged heads still draws a new
@@ -712,22 +726,20 @@ where
         plan: CommitPlan<T, W>,
     ) -> Result<Written<W>, Stop> {
         let CommitPlan {
-            individual,
             docs,
             certificates,
             keyhive,
             mut parts,
         } = plan;
         let x = tx.executor();
-        let store = (self.stores)(individual);
-        let session = store.session(x);
 
         // Validation first, over the plan's own documents only.
         for doc in &docs {
             let Some(if_epoch) = doc.if_epoch else {
                 continue;
             };
-            let now = session
+            let now = (self.stores)(doc.individual)
+                .session(x)
                 .doc_epoch(doc.keyhive_doc)
                 .await
                 .map_err(at(Stage::Epoch))?;
@@ -747,42 +759,47 @@ where
             )
         };
 
-        session
-            .put_key_pairs(&keyhive.key_pairs)
-            .await
-            .map_err(at(Stage::Keyhive))?;
-        for (who, ops) in &keyhive.prekey_ops {
+        // each individual's rows through its own store, which seals them under its keys
+        for (individual, keyhive) in &keyhive {
+            let store = (self.stores)(*individual);
+            let session = store.session(x);
             session
-                .append_prekey_ops(*who, ops)
+                .put_key_pairs(&keyhive.key_pairs)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+            for (who, ops) in &keyhive.prekey_ops {
+                session
+                    .append_prekey_ops(*who, ops)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, ops) in &keyhive.cgka_ops {
+                session
+                    .append_cgka_ops(*doc, ops)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, heads) in &keyhive.content_heads {
+                session
+                    .put_content_heads(*doc, heads)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            for (doc, content_ref, key) in &keyhive.content_keys {
+                session
+                    .cache_content_key(*doc, content_ref, key)
+                    .await
+                    .map_err(at(Stage::Keyhive))?;
+            }
+            session
+                .drop_pending_events(&keyhive.pending_drop)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+            session
+                .put_pending_events(&keyhive.pending_put)
                 .await
                 .map_err(at(Stage::Keyhive))?;
         }
-        for (doc, ops) in &keyhive.cgka_ops {
-            session
-                .append_cgka_ops(*doc, ops)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        for (doc, heads) in &keyhive.content_heads {
-            session
-                .put_content_heads(*doc, heads)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        for (doc, content_ref, key) in &keyhive.content_keys {
-            session
-                .cache_content_key(*doc, content_ref, key)
-                .await
-                .map_err(at(Stage::Keyhive))?;
-        }
-        session
-            .drop_pending_events(&keyhive.pending_drop)
-            .await
-            .map_err(at(Stage::Keyhive))?;
-        session
-            .put_pending_events(&keyhive.pending_put)
-            .await
-            .map_err(at(Stage::Keyhive))?;
 
         // The trees, all in one batch: one revision for the plan.
         let mut batch = self.trees.batch();

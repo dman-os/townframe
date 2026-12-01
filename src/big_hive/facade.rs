@@ -86,9 +86,10 @@
 //!   [`OpError::Typed`](crate::document::OpError::Typed) and [`BigDocHandle::edit`] hands it back,
 //!   as the caller's `E`, in the error ([`Rejected::Aborted`]).
 //!   of `big_repo`, so it cannot pin a transaction to older heads.
-//! - Writes of several documents at once are held by a handle-level lock over N documents in a
-//!   consistent order, over the same path (`HubHandle::submit`) that every single-document write
-//!   takes with N = 1.
+//! - Writes of several documents at once ([`Plan`], [`BigHive::write_docs`]) commit all or nothing,
+//!   over the same path (`HubHandle::submit`) that every single-document write
+//!   takes with N = 1. There is no lock on the caller's side: the Write coordinator's admission is
+//!   the exclusion, and it cannot deadlock (see [`plan`]'s docs).
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -176,6 +177,7 @@ mod content;
 pub(crate) mod directory;
 mod interest;
 mod net;
+mod plan;
 mod sync;
 
 use directory::DocDirectory;
@@ -196,6 +198,9 @@ pub(crate) use net::NodeSpawn;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
+pub use plan::Plan;
+pub use plan::PlanOutputs;
+pub use plan::Slot;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
 pub use sync::SyncKeyhiveError;

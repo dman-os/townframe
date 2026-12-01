@@ -222,7 +222,9 @@ impl<D: SqliteDb> Rig<D> {
     /// A plan of just these documents, as the rig's individual.
     pub(crate) async fn plan(&self, docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
         let mut plan = plan(docs).await;
-        plan.individual = self.who;
+        for doc in &mut plan.docs {
+            doc.individual = self.who;
+        }
         plan
     }
 
@@ -433,6 +435,7 @@ impl Doc {
                     epoch: self.frontier_epoch,
                 }),
             keyhive_doc: doc_key(self.id),
+            individual: fixture_individual(),
             if_epoch: self.if_epoch,
         }
     }
@@ -440,7 +443,7 @@ impl Doc {
 
 /// A plan of just these documents.
 pub(crate) async fn plan(docs: Vec<Doc>) -> CommitPlan<Ref, ()> {
-    let mut plan = CommitPlan::new(fixture_individual());
+    let mut plan = CommitPlan::new();
     for doc in docs {
         // every document's object is in the group, which its frontier then joins
         plan.parts.add.push((doc_obj(doc.id), group()));
@@ -458,10 +461,11 @@ pub(crate) async fn rich_plan() -> CommitPlan<Ref, ()> {
     ])
     .await;
     plan.certificates = vec![certificate(3), certificate(4)];
-    plan.keyhive.key_pairs = vec![secret(1)];
-    plan.keyhive.cgka_ops = vec![(doc_key(0), cgka_chain(0, 2))];
-    plan.keyhive.content_heads = vec![(doc_key(0), vec![content_ref(1)])];
-    plan.keyhive.content_keys = vec![(doc_key(0), content_ref(1), content_key(0, 1))];
+    plan.keyhive_of(fixture_individual()).key_pairs = vec![secret(1)];
+    plan.keyhive_of(fixture_individual()).cgka_ops = vec![(doc_key(0), cgka_chain(0, 2))];
+    plan.keyhive_of(fixture_individual()).content_heads = vec![(doc_key(0), vec![content_ref(1)])];
+    plan.keyhive_of(fixture_individual()).content_keys =
+        vec![(doc_key(0), content_ref(1), content_key(0, 1))];
     plan.parts.add = vec![(ObjKey::new(b"extra-object"), extra_part())];
     plan
 }
