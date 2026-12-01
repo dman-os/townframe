@@ -66,12 +66,6 @@ pub async fn command_doc_id(db: &impl crate::sqlite_rs_alias::QueryExecutor, com
     set.one()
 }
 
-pub const DOC_ENTRY_SQL: &str = include_str!("queries/doc_entry.sql");
-pub async fn doc_entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String, doc_id: String) -> SqlResult<Option<String>> {
-    let set = db.query(DOC_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
-    set.optional()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocsOfRow {
     pub doc_id: String,

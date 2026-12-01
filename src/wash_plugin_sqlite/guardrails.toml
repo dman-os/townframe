@@ -24,3 +24,21 @@ ceiling = 1
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "transaction resources are concurrently callable async WIT resources; one tokio mutex serializes each transaction's SQLite state without blocking the component task"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/wash_plugin_sqlite/lib.rs"
+symbol = "module::tests::a_finished_transaction_reports_it_and_cannot_be_finished_twice"
+ceiling = 1
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/wash_plugin_sqlite/lib.rs"
+symbol = "module::tests::a_guest_gets_a_sqlite_db_over_the_interface"
+ceiling = 7
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"
