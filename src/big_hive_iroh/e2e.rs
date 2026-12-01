@@ -34,6 +34,7 @@ use iroh::Endpoint;
 use iroh::EndpointAddr;
 use iroh::RelayMode;
 use iroh::SecretKey;
+use iroh::endpoint::ConnectionError;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use keyhive_core::principal::document::id::DocumentId;
@@ -146,9 +147,14 @@ struct Core {
 
 impl Core {
     async fn open(seed: u8) -> Self {
+        Self::open_with(seed, big_hive::AcceptLimits::default()).await
+    }
+
+    async fn open_with(seed: u8, accept: big_hive::AcceptLimits) -> Self {
         let storage = Storage::new(seed).await;
         let who = storage.who;
         let config = Config {
+            accept,
             backoff: big_hive::Backoff {
                 min: Duration::from_millis(20),
                 max: Duration::from_millis(200),
@@ -184,7 +190,11 @@ struct Site {
 
 impl Site {
     async fn open(seed: u8) -> Self {
-        let core = Core::open(seed).await;
+        Self::open_with(seed, big_hive::AcceptLimits::default()).await
+    }
+
+    async fn open_with(seed: u8, accept: big_hive::AcceptLimits) -> Self {
+        let core = Core::open_with(seed, accept).await;
         let endpoint = endpoint(seed).await;
         let accepted = Arc::<Mutex<Vec<IrohConnection>>>::default();
         let sink = Arc::clone(&accepted);
@@ -550,6 +560,88 @@ async fn a_peer_that_signs_as_a_key_other_than_its_endpoints_is_refused() {
         "b never made the stranger a session"
     );
     stranger.close().await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A node at its total turns the next connection away before reading a byte of it, with the
+/// application code a dialer can tell from a hang-up, and the connection it holds is untouched.
+#[tokio::test]
+async fn a_node_at_its_total_closes_the_next_connection_with_the_accept_limit_code() {
+    let limits = big_hive::AcceptLimits {
+        total: 1,
+        per_peer: 1,
+    };
+    let (a, b, c) = (
+        Site::open(1).await,
+        Site::open_with(2, limits).await,
+        Site::open(3).await,
+    );
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let held = a.iroh.dial(b.addr()).await.expect("b has a place");
+
+    // c opens only the QUIC connection: b refuses it at the admission, no stream is read
+    let quic = c
+        .endpoint
+        .connect(b.addr(), subduction_iroh::ALPN)
+        .await
+        .expect("QUIC connects before the handler refuses");
+    let ConnectionError::ApplicationClosed(closed) = quic.closed().await else {
+        panic!("b closes the connection with an application code");
+    };
+    assert_eq!(closed.error_code, crate::ACCEPT_LIMIT_CODE.into());
+    assert_eq!(b.accepted.lock().unwrap().len(), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), held.ended())
+            .await
+            .is_err(),
+        "a's connection stands"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+/// A peer that holds its per-peer limit and dials again is closed with the same code once its
+/// handshake names it (a node cannot know the peer before), and its first connection stands.
+#[tokio::test]
+async fn a_peer_over_its_limit_is_closed_after_its_handshake_and_its_first_connection_stands() {
+    let limits = big_hive::AcceptLimits {
+        total: 8,
+        per_peer: 1,
+    };
+    let (a, b) = (Site::open(1).await, Site::open_with(2, limits).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let held = a
+        .iroh
+        .dial(b.addr())
+        .await
+        .expect("the first is within the limit");
+
+    let refused = a.iroh.dial(b.addr()).await;
+    assert!(
+        matches!(
+            refused,
+            Err(DialError::Net(_) | DialError::Closed(_) | DialError::Connect(_))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(b.accepted.lock().unwrap().len(), 1);
+    assert_eq!(
+        b.core.node.connections(a.id()).await.len(),
+        1,
+        "b holds the one connection"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), held.ended())
+            .await
+            .is_err(),
+        "the first connection stands"
+    );
+
     a.shutdown().await;
     b.shutdown().await;
 }

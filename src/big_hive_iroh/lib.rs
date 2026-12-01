@@ -171,6 +171,12 @@ const MAX_RPC_RESPONSE: usize = 16 << 20;
 const MAX_RPC_CONNECTIONS: usize = 256;
 const MAX_RPC_STREAMS: usize = 64;
 
+/// The application code a QUIC connection is closed with when the node is at its accept limit
+/// ([`big_hive::AcceptLimits`]): its total, refused before a stream is read, or the peer's own, refused
+/// after its handshake named it. The reason bytes say which. Another code than the `0` of a session
+/// that ended, so a dialer can tell a node that is full from one that hung up.
+pub const ACCEPT_LIMIT_CODE: u32 = 0xACC;
+
 /// Why a dial did not make a connection.
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
@@ -433,14 +439,24 @@ impl<D: SqliteDb> std::fmt::Debug for SubductionHandler<D> {
 impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
     async fn accept(&self, quic: Connection) -> Result<(), AcceptError> {
         let remote = quic.remote_id();
+        // The first point a peer can be refused: nothing of it has been read, no stream accepted
+        // and no handshake run, so a node at its total spends only this check on the connection.
+        let admission = match self.serving.admit() {
+            Ok(admission) => admission,
+            Err(refused) => return Err(refuse(&quic, refused)),
+        };
         let (send, recv) = quic.accept_bi().await.map_err(AcceptError::from_err)?;
         let transport = wire_up(quic.clone(), send, recv);
         let rpc = IrohRpc::to(&self.endpoint, EndpointAddr::new(remote));
         let hive = self
             .serving
-            .accept(transport, rpc)
+            .accept(admission, transport, rpc)
             .await
-            .map_err(AcceptError::from_err)?;
+            .map_err(|error| match error {
+                // the peer is named by its handshake and holds its limit already
+                big_hive::NetError::AcceptLimit(_) => refuse(&quic, error),
+                error => AcceptError::from_err(error),
+            })?;
         if hive.peer.to_bytes() != *remote.as_bytes() {
             // One identity per endpoint: a peer that signed as a key other than its endpoint's
             // is not a peer of this node. Closing the connection ends the session at once.
@@ -454,6 +470,14 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
         }
         Ok(())
     }
+}
+
+/// Turn the peer away: close its QUIC connection with [`ACCEPT_LIMIT_CODE`] and the reason, which is
+/// what the dialer sees (`ConnectionError::ApplicationClosed`). The connections the peer already has
+/// are other QUIC connections and stand.
+fn refuse(quic: &Connection, refused: big_hive::NetError) -> AcceptError {
+    quic.close(ACCEPT_LIMIT_CODE.into(), refused.to_string().as_bytes());
+    AcceptError::from_err(refused)
 }
 
 #[derive(Debug, thiserror::Error)]
