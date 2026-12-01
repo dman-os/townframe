@@ -39,7 +39,12 @@ mod plans;
 mod rev;
 mod writers;
 
-pub(crate) type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
+/// The browser backend's exclusion rules over the native database: a store call that opens a snapshot
+/// under its own writer (or the reverse) panics naming both, as it would hang on the browser
+/// ([`crate::executor::suite::exclusive`]).
+pub(crate) type TestDb = crate::executor::suite::exclusive::Exclusive<Database>;
+
+pub(crate) type Store = SedimentreeStore<TestDb, CountLeadingZeroBytes>;
 
 pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
@@ -49,13 +54,15 @@ pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
 });
 
 /// A new, empty database on its own ephemeral file, migrated.
-pub(crate) fn fresh_db() -> Database {
-    RUNTIME
-        .ephemeral(MIGRATIONS)
-        .expect("an ephemeral database opens")
+pub(crate) fn fresh_db() -> TestDb {
+    TestDb::new(
+        RUNTIME
+            .ephemeral(MIGRATIONS)
+            .expect("an ephemeral database opens"),
+    )
 }
 
-pub(crate) fn store_on(db: &Database) -> Store {
+pub(crate) fn store_on(db: &TestDb) -> Store {
     SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
 }
 

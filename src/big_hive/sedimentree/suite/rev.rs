@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use super::TestDb;
 use async_trait::async_trait;
 use big_automata::okv::Mutation as Okv;
 use big_automata::okv::Selector;
@@ -28,7 +29,6 @@ use futures::executor::block_on;
 use proptest::prelude::*;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
-use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
@@ -50,7 +50,7 @@ struct Trees;
 /// The database, the store over it, and the counter that makes every put's commit new.
 #[derive(Clone)]
 struct Writer {
-    db: Database,
+    db: TestDb,
     store: Store,
     puts: Arc<AtomicU64>,
 }
@@ -61,7 +61,7 @@ impl Writer {
         &self,
         batches: Vec<Vec<Okv<Bytes, Bytes>>>,
     ) -> Res<(
-        <Database as SqliteDb>::Write,
+        <TestDb as sqlite_rs::SqliteDb>::Write,
         Vec<crate::sedimentree::Batch>,
     )> {
         let tx = self.db.begin_write().await?;
@@ -119,7 +119,7 @@ impl StreamBackend for Trees {
 
     async fn commit(&self, writer: &Writer, batches: Vec<Vec<Okv<Bytes, Bytes>>>) -> Res<()> {
         let (tx, staged) = writer.stage(batches).await?;
-        Database::commit(tx).await?;
+        TestDb::commit(tx).await?;
         for batch in staged {
             writer.store.committed(batch);
         }
@@ -128,7 +128,7 @@ impl StreamBackend for Trees {
 
     async fn rollback(&self, writer: &Writer, batches: Vec<Vec<Okv<Bytes, Bytes>>>) -> Res<()> {
         let (tx, _staged) = writer.stage(batches).await?;
-        Database::rollback(tx).await?;
+        TestDb::rollback(tx).await?;
         Ok(())
     }
 
@@ -222,7 +222,7 @@ fn a_revision_over_the_bound_is_one_page_and_a_foreign_commit_is_read_by_latest_
             ..writer.clone()
         };
         let (tx, _unreported) = foreign.stage(batch).await.unwrap();
-        Database::commit(tx).await.unwrap();
+        TestDb::commit(tx).await.unwrap();
 
         assert_eq!(reader.watch().latest(), 0);
         let latest = reader.latest_rev().await.unwrap();
