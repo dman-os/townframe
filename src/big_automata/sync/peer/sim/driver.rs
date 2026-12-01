@@ -183,7 +183,7 @@ impl Sim {
         let object_target = request
             .targets
             .iter()
-            .map(|(id, _)| *id)
+            .map(|cursor| cursor.target)
             .find(|id| matches!(self.sync.client.route_of(*id), Some(Route::Object { .. })));
         let hostile = tamper(request, page, kind, object_target, obj(0));
         self.net[at].hostile = hostile;

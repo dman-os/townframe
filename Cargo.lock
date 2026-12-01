@@ -10255,6 +10255,7 @@ dependencies = [
 name = "method_lexicon"
 version = "0.1.0"
 dependencies = [
+ "big_automata_rpc_core",
  "big_blobs_core",
  "big_cabinet_core",
  "big_cartridges_core",

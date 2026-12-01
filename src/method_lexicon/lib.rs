@@ -206,6 +206,8 @@ pub fn builtin_methods() -> impl Iterator<Item = (&'static str, Assemble)> {
             macro_rules! group {
                 ($($method:path),* $(,)?) => { vec![$((<$method as Method>::XRPC.nsid, lexicon::<$method> as Assemble)),*] };
             }
+            use big_automata_rpc_core::replay;
+            use big_automata_rpc_core::sync_rpc;
             use big_blobs_core::protocol as blobs;
             use big_cabinet_core::authority;
             use big_cabinet_core::doc as docs;
@@ -282,6 +284,12 @@ pub fn builtin_methods() -> impl Iterator<Item = (&'static str, Assemble)> {
                 cartridges::GetCartridge,
                 cartridges::GetCartridgeVersion,
                 cartridges::WatchCartridges,
+                replay::UpdateSession,
+                replay::PageSession,
+                replay::CloseSession,
+                sync_rpc::summary::PartSummariesRequest,
+                sync_rpc::bucket::GetChangedBucketsRequest,
+                sync_rpc::bucket::LeafBucketsRequest,
             ]
         },
     );

@@ -40,7 +40,13 @@ fn update(
     UpdateSession {
         session_id,
         seq,
-        additions: additions.to_vec(),
+        additions: additions
+            .iter()
+            .map(|(target, route)| TargetAddition {
+                target: *target,
+                route: route.clone(),
+            })
+            .collect(),
         generations: vec![],
         removals: removals.to_vec(),
     }
@@ -51,7 +57,10 @@ fn round(session_id: SessionId, targets: &[(TargetId, Rev)]) -> PageSession {
         session_id,
         targets: targets
             .iter()
-            .map(|(id, rev)| (*id, Cursor::whole(*rev)))
+            .map(|&(target, rev)| TargetCursor {
+                target,
+                cursor: Cursor::whole(rev),
+            })
             .collect(),
         limit: 100,
         hold_ms: 0,

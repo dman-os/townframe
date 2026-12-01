@@ -27,6 +27,7 @@ use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::TargetAddition;
 use big_automata_rpc_core::replay::UpdateSession;
 
 #[cfg(test)]
@@ -202,7 +203,7 @@ where
         } = self;
         admit_parts.clear();
         admit_objects.clear();
-        for (_, route) in &update.additions {
+        for TargetAddition { route, .. } in &update.additions {
             match route {
                 // Only whether a summary comes back matters here, and a `since` past every row
                 // asks for no dirt.

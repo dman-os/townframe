@@ -17,8 +17,8 @@ fn law_1_an_object_route_is_added_and_removed_incrementally() {
     let mut rig = Rig::new();
     let (call, update) = rig.add_object(5).sessions().remove(0);
     assert_eq!(update.additions.len(), 1);
-    assert_eq!(update.additions[0].1, obj_route(5));
-    let id = update.additions[0].0;
+    assert_eq!(update.additions[0].route, obj_route(5));
+    let id = update.additions[0].target;
     assert!(rig.add_object(5).is_empty(), "wanted already");
     rig.sync.update_replied(call, updated(&update));
     rig.flush();
@@ -47,11 +47,11 @@ fn law_4_a_part_route_is_wanted_exactly_while_the_part_catches_up() {
         update
             .additions
             .iter()
-            .map(|(_, route)| route.clone())
+            .map(|addition| addition.route.clone())
             .collect::<Vec<_>>(),
         [part_route(1)]
     );
-    let id = update.additions[0].0;
+    let id = update.additions[0].target;
     rig.sync.update_replied(call, updated(&update));
     rig.flush();
     let gone = rig.remove_part(1);
@@ -103,7 +103,7 @@ fn law_5_an_object_route_event_becomes_a_content_job_with_no_part() {
     assert!(
         next.targets
             .iter()
-            .all(|(_, cursor)| *cursor == Cursor::whole(5))
+            .all(|cursor| cursor.cursor == Cursor::whole(5))
     );
 }
 
@@ -115,14 +115,12 @@ fn law_5_an_event_naming_both_kinds_of_route_is_split() {
     let verdicts = page
         .targets
         .iter()
-        .map(|(id, _)| {
-            (
-                *id,
-                Verdict::Events {
-                    resume: Cursor::whole(5),
-                    drained: false,
-                },
-            )
+        .map(|cursor| TargetVerdict {
+            target: cursor.target,
+            verdict: Verdict::Events {
+                resume: Cursor::whole(5),
+                drained: false,
+            },
         })
         .collect();
     let answer = SessionPage {
@@ -159,7 +157,7 @@ fn law_6_cursor_machine_commands_become_wants_and_persisted_cursors() {
     );
     let (next_call, _, next) = cmds.only_round();
     assert_eq!(
-        next.targets[0].1,
+        next.targets[0].cursor,
         Cursor::whole(5),
         "the next round resumes where the page stopped"
     );
@@ -219,7 +217,7 @@ impl Rig {
         PageEvent::Changed {
             rev,
             obj_key: obj(o),
-            targets: vec![page.targets[0].0],
+            targets: vec![page.targets[0].target],
             payload: serde_json::json!(rev),
         }
     }

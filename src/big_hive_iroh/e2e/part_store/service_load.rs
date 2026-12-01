@@ -265,7 +265,7 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
         )
         .await
         .expect("summaries");
-    assert!(summaries.contains_key(&part(1)));
+    assert!(summaries.summaries.contains_key(&part(1)));
     assert!(!held.is_finished(), "a summary waited for the held round");
 
     // a write to the part it holds releases it, with that write

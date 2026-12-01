@@ -40,7 +40,9 @@ use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
 
@@ -286,7 +288,7 @@ impl Sim {
             None,
         );
         if let Some(request) = request {
-            for (id, _) in &request.targets {
+            for TargetCursor { target: id, .. } in &request.targets {
                 assert!(
                     self.client.route_of(*id).is_some(),
                     "a round names only acknowledged ids"
@@ -381,7 +383,7 @@ impl Sim {
         // still that cursor. An answer to an older round, overtaken in the network, is dropped:
         // applying its rows next to a newer round's could keep a member the newer one removed.
         self.fresh.clear();
-        for (id, cursor) in &request.targets {
+        for TargetCursor { target: id, cursor } in &request.targets {
             let current = self
                 .client
                 .route_of(*id)
@@ -402,7 +404,7 @@ impl Sim {
                 matches!(outcome, TargetOutcome::Advance { resume, .. } if resume.is_past(head))
             });
         if self.last_round_drained {
-            self.drained_ids = request.targets.iter().map(|(id, _)| *id).collect();
+            self.drained_ids = request.targets.iter().map(|cursor| cursor.target).collect();
         }
         if outcome != RoundOutcome::Answered {
             return;
@@ -448,16 +450,21 @@ impl Sim {
             let cursor = request
                 .targets
                 .iter()
-                .find(|(id, _)| id == target)
-                .map(|(_, cursor)| cursor.clone())
+                .find(|cursor| cursor.target == *target)
+                .map(|cursor| cursor.cursor.clone())
                 .expect("an event names a target of its round");
             let resume = page
                 .verdicts
                 .iter()
-                .find_map(|(id, verdict)| match verdict {
-                    Verdict::Events { resume, .. } if id == target => Some(resume.clone()),
-                    _ => None,
-                })
+                .find_map(
+                    |TargetVerdict {
+                         target: id,
+                         verdict,
+                     }| match verdict {
+                        Verdict::Events { resume, .. } if id == target => Some(resume.clone()),
+                        _ => None,
+                    },
+                )
                 .expect("an event names a target answered with events");
             assert!(
                 (rev > cursor.rev || (rev == cursor.rev && cursor.key.is_some()))

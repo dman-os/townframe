@@ -27,7 +27,11 @@ use big_automata_rpc_core::replay::PageEvent;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
+use big_automata_rpc_core::replay::TargetGeneration;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::Verdict;
 
 mod herd;
@@ -164,7 +168,13 @@ impl Fixture {
         let update = UpdateSession {
             session_id: session(),
             seq,
-            additions: additions.to_vec(),
+            additions: additions
+                .iter()
+                .map(|(target, route)| TargetAddition {
+                    target: *target,
+                    route: route.clone(),
+                })
+                .collect(),
             generations: vec![],
             removals: default(),
         };
@@ -192,7 +202,10 @@ impl Fixture {
             session_id: session(),
             targets: targets
                 .iter()
-                .map(|(id, rev)| (*id, big_automata_rpc_core::Cursor::whole(*rev)))
+                .map(|&(target, rev)| TargetCursor {
+                    target,
+                    cursor: big_automata_rpc_core::Cursor::whole(rev),
+                })
                 .collect(),
             limit: 100,
             hold_ms,
@@ -247,8 +260,26 @@ fn a_target_under_a_dropped_part_s_old_generation_is_answered_generation_changed
     let update = UpdateSession {
         session_id: session(),
         seq: 0,
-        additions: vec![(1, part_route(1)), (2, part_route(2))],
-        generations: vec![(1, old), (2, life(&fixture, 2))],
+        additions: vec![
+            TargetAddition {
+                target: 1,
+                route: part_route(1),
+            },
+            TargetAddition {
+                target: 2,
+                route: part_route(2),
+            },
+        ],
+        generations: vec![
+            TargetGeneration {
+                target: 1,
+                generation: old,
+            },
+            TargetGeneration {
+                target: 2,
+                generation: life(&fixture, 2),
+            },
+        ],
         removals: default(),
     };
     let admits = block_on(fixture.responder.admission(&principal(0), &update)).unwrap();
@@ -259,7 +290,16 @@ fn a_target_under_a_dropped_part_s_old_generation_is_answered_generation_changed
     let page = fixture.page(&[(1, 0), (2, 0)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(first, true)), (2, events(first, true))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(first, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(first, true)
+            },
+        ]
     );
 
     // part 1 is dropped and made again: object 2 is its only member now, at a rev above the
@@ -276,7 +316,16 @@ fn a_target_under_a_dropped_part_s_old_generation_is_answered_generation_changed
     );
     assert_eq!(
         page.verdicts,
-        [(1, Verdict::GenerationChanged), (2, events(second, true))],
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: Verdict::GenerationChanged
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(second, true)
+            },
+        ],
         "told at once, though the round held"
     );
 }
@@ -299,7 +348,16 @@ fn a_round_carries_rows_with_their_payloads() {
     );
     assert_eq!(
         page.verdicts,
-        [(1, events(second, true)), (2, events(second, true))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(second, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(second, true)
+            },
+        ]
     );
 
     let gone = fixture.commit(vec![remove(&[(1, 1)])]);
@@ -324,14 +382,32 @@ fn a_caught_up_round_answers_verdicts_only() {
     assert_eq!(page.events, []);
     assert_eq!(
         page.verdicts,
-        [(1, events(head, true)), (2, Verdict::Refused)]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(head, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: Verdict::Refused
+            },
+        ]
     );
 
     let page = fixture.page(&[(1, head + 5), (2, head + 5)]);
     assert_eq!(page.events, []);
     assert_eq!(
         page.verdicts,
-        [(1, events(head + 5, true)), (2, Verdict::Refused)]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(head + 5, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: Verdict::Refused
+            },
+        ]
     );
 }
 
@@ -344,7 +420,13 @@ fn an_empty_readable_part_is_drained_at_the_head() {
     fixture.open(&[(1, part_route(1))]);
     let page = fixture.page(&[(1, 0)]);
     assert_eq!(page.events, []);
-    assert_eq!(page.verdicts, [(1, events(head, true))]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: events(head, true)
+        }]
+    );
 }
 
 /// Law 13: a held round with nothing to carry waits. A commit on a route it does not name wakes
@@ -375,7 +457,13 @@ fn a_hold_is_answered_by_a_commit_on_its_routes() {
         let written = commit(&store, vec![set(&[(1, 10)]), add(&[(1, 1)])]).await;
         let page = held.await;
         assert_eq!(page.events, [changed(written, 1, &[1], 10)]);
-        assert_eq!(page.verdicts, [(1, events(written, true))]);
+        assert_eq!(
+            page.verdicts,
+            [TargetVerdict {
+                target: 1,
+                verdict: events(written, true)
+            }]
+        );
     });
     assert!(
         timer.outstanding().is_empty(),
@@ -404,7 +492,16 @@ fn a_hold_that_expires_answers_as_of_its_end() {
         assert_eq!(page.events, []);
         assert_eq!(
             page.verdicts,
-            [(1, events(revoked, true)), (2, Verdict::Refused)]
+            [
+                TargetVerdict {
+                    target: 1,
+                    verdict: events(revoked, true)
+                },
+                TargetVerdict {
+                    target: 2,
+                    verdict: Verdict::Refused
+                },
+            ]
         );
     });
 }
@@ -440,7 +537,13 @@ fn dropping_a_held_round_leaves_nothing_behind() {
     let written = fixture.commit(vec![set(&[(1, 10)]), add(&[(1, 1)])]);
     let page = fixture.page(&[(1, head)]);
     assert_eq!(page.events, [changed(written, 1, &[1], 10)]);
-    assert_eq!(page.verdicts, [(1, events(written, true))]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: events(written, true)
+        }]
+    );
 }
 
 /// Law 7: a revocation between two rounds refuses the target in the second, which carries none
@@ -456,7 +559,13 @@ fn a_revocation_between_rounds_refuses_the_unread_backlog() {
     fixture.commit(vec![revoke(&[(1, 0)])]);
     let page = fixture.page(&[(1, first)]);
     assert_eq!(page.events, []);
-    assert_eq!(page.verdicts, [(1, Verdict::Refused)]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: Verdict::Refused
+        }]
+    );
 }
 
 /// A refused target beside a served one: the served target's rows come through, and no event
@@ -475,7 +584,16 @@ fn a_refused_target_beside_a_served_one() {
     assert_eq!(page.events, [changed(rev, 1, &[1], 10)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(revoked, true)), (2, Verdict::Refused)]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(revoked, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: Verdict::Refused
+            },
+        ]
     );
 }
 
@@ -492,13 +610,25 @@ fn object_targets_carry_content_in_readable_parts() {
     fixture.open(&[(1, obj_route(1))]);
     let page = fixture.page(&[(1, 0)]);
     assert_eq!(page.events, [changed(rev, 1, &[1], 10)]);
-    assert_eq!(page.verdicts, [(1, events(rev, true))]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: events(rev, true)
+        }]
+    );
 
     // A change in a part the client may not read carries nothing, and is no news.
     let hidden = fixture.commit(vec![remove(&[(1, 2)])]);
     let page = fixture.page(&[(1, rev)]);
     assert_eq!(page.events, []);
-    assert_eq!(page.verdicts, [(1, events(hidden, true))]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: events(hidden, true)
+        }]
+    );
 
     let edited = fixture.commit(vec![set(&[(1, 11)])]);
     let page = fixture.page(&[(1, hidden)]);
@@ -507,7 +637,13 @@ fn object_targets_carry_content_in_readable_parts() {
     fixture.commit(vec![remove(&[(1, 1)])]);
     let page = fixture.page(&[(1, edited)]);
     assert_eq!(page.events, []);
-    assert_eq!(page.verdicts, [(1, Verdict::Refused)]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: Verdict::Refused
+        }]
+    );
 }
 
 /// Law 4 from the store: a known readable part and an object live in one are admitted; an
@@ -555,7 +691,10 @@ fn a_round_the_server_rejects_is_answered_with_its_error() {
     fixture.open(&[(1, part_route(1))]);
     let request = PageSession {
         session_id: session(),
-        targets: vec![(7, big_automata_rpc_core::Cursor::whole(0))],
+        targets: vec![TargetCursor {
+            target: 7,
+            cursor: big_automata_rpc_core::Cursor::whole(0),
+        }],
         limit: 100,
         hold_ms: 1_000,
         linger_ms: None,

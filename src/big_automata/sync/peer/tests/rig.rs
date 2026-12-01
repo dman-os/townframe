@@ -80,7 +80,8 @@ pub(super) fn root_bucket(changed_at: Rev, len: u32) -> BucketSummary {
         id: BuckId::ROOT,
         len,
         live_count: len,
-        fp: (BucketFingerprint::default(), BucketFingerprint::default()),
+        live_fp: BucketFingerprint::default(),
+        dead_fp: BucketFingerprint::default(),
         changed_at,
     }
 }
@@ -336,14 +337,12 @@ impl Rig {
         let verdicts = page
             .targets
             .iter()
-            .map(|(id, _)| {
-                (
-                    *id,
-                    Verdict::Events {
-                        resume: Cursor::whole(resume),
-                        drained,
-                    },
-                )
+            .map(|cursor| TargetVerdict {
+                target: cursor.target,
+                verdict: Verdict::Events {
+                    resume: Cursor::whole(resume),
+                    drained,
+                },
             })
             .collect();
         self.sync

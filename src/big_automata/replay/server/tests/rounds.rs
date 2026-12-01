@@ -58,7 +58,13 @@ impl Fixture {
     /// [`Fixture::serve`] from cursors, which may be inside a revision.
     fn serve_from(&mut self, targets: &[(TargetId, Cursor<LogKey>)], limit: u32) -> &SessionPage {
         let mut request = round(session(1), &[]);
-        request.targets = targets.to_vec();
+        request.targets = targets
+            .iter()
+            .map(|(target, cursor)| TargetCursor {
+                target: *target,
+                cursor: cursor.clone(),
+            })
+            .collect();
         request.limit = limit;
         self.serve_request(&request)
     }
@@ -122,9 +128,18 @@ fn law_7_verdicts_follow_current_access_and_refusals_carry_no_rows() {
     assert_eq!(
         page.verdicts,
         [
-            (1, events(rev, true)),
-            (2, Verdict::Refused),
-            (3, Verdict::Refused)
+            TargetVerdict {
+                target: 1,
+                verdict: events(rev, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: Verdict::Refused
+            },
+            TargetVerdict {
+                target: 3,
+                verdict: Verdict::Refused
+            }
         ]
     );
 
@@ -136,9 +151,18 @@ fn law_7_verdicts_follow_current_access_and_refusals_carry_no_rows() {
     assert_eq!(
         page.verdicts,
         [
-            (1, Verdict::Refused),
-            (2, events(revoked, true)),
-            (3, events(revoked, true))
+            TargetVerdict {
+                target: 1,
+                verdict: Verdict::Refused
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(revoked, true)
+            },
+            TargetVerdict {
+                target: 3,
+                verdict: events(revoked, true)
+            }
         ]
     );
 }
@@ -162,7 +186,16 @@ fn law_12_object_targets_carry_content_and_part_targets_carry_removals() {
     assert_eq!(page.events, [removed(gone, 1, 1)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(gone, true)), (2, events(gone, true))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(gone, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(gone, true)
+            },
+        ]
     );
 
     let edited = fixture.commit(vec![set(&[(1, 11)])]);
@@ -183,21 +216,48 @@ fn law_8_and_10_resume_is_progress_never_below_the_cursor() {
     assert_eq!(page.events, [changed(first, 1, &[1], 10)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(first, false)), (2, events(second, false))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(first, false)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(second, false)
+            },
+        ]
     );
 
     let page = fixture.serve(&[(1, first), (2, second)], 1);
     assert_eq!(page.events, [changed(second, 2, &[1], 20)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(second, false)), (2, events(second, false))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(second, false)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(second, false)
+            },
+        ]
     );
 
     let page = fixture.serve(&[(1, second), (2, second)], 100);
     assert_eq!(page.events, [changed(last, 3, &[2], 30)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(last, true)), (2, events(last, true))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(last, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(last, true)
+            },
+        ]
     );
 }
 
@@ -209,7 +269,13 @@ fn law_11_a_removal_of_a_membership_added_after_the_cursor_is_delivered() {
     let gone = fixture.commit(vec![remove(&[(1, 1)])]);
     let page = fixture.serve(&[(1, before)], 100);
     assert_eq!(page.events, [removed(gone, 1, 1)]);
-    assert_eq!(page.verdicts, [(1, events(gone, true))]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: events(gone, true)
+        }]
+    );
     let page = fixture.serve(&[(1, live)], 100);
     assert_eq!(page.events, [removed(gone, 1, 1)]);
 }
@@ -224,7 +290,16 @@ fn a_row_reaches_only_the_targets_whose_cursor_is_below_it() {
     assert_eq!(page.events, [changed(rev, 1, &[1], 10)]);
     assert_eq!(
         page.verdicts,
-        [(1, events(rev, true)), (2, events(rev, true))]
+        [
+            TargetVerdict {
+                target: 1,
+                verdict: events(rev, true)
+            },
+            TargetVerdict {
+                target: 2,
+                verdict: events(rev, true)
+            },
+        ]
     );
 }
 
@@ -259,7 +334,7 @@ fn law_14_a_revision_over_the_limit_continues_across_rounds() {
             assert!(seen.insert(obj_key.clone()), "{obj_key} delivered twice");
         }
         rounds += 1;
-        let Verdict::Events { resume, drained } = page.verdicts[0].1.clone() else {
+        let Verdict::Events { resume, drained } = page.verdicts[0].verdict.clone() else {
             panic!("a readable part answers events");
         };
         assert!(resume > cursor, "a round that makes no progress");

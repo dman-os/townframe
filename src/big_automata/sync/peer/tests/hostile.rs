@@ -9,14 +9,12 @@ fn page_of(page: &PageSession, events: Vec<PageEvent>) -> SessionPage {
         verdicts: page
             .targets
             .iter()
-            .map(|(id, _)| {
-                (
-                    *id,
-                    Verdict::Events {
-                        resume: Cursor::whole(5),
-                        drained: true,
-                    },
-                )
+            .map(|cursor| TargetVerdict {
+                target: cursor.target,
+                verdict: Verdict::Events {
+                    resume: Cursor::whole(5),
+                    drained: true,
+                },
             })
             .collect(),
     }
@@ -78,7 +76,10 @@ fn law_3_a_page_the_client_rejects_fails_the_round() {
     let mut rig = Rig::new();
     let (call, _, page) = rig.follow(1, 0).only_round();
     let mut answer = page_of(&page, vec![]);
-    answer.verdicts.push((999, Verdict::Refused));
+    answer.verdicts.push(TargetVerdict {
+        target: 999,
+        verdict: Verdict::Refused,
+    });
     rig.sync.round_replied(call, Reply::Answer(Ok(answer)));
     assert!(rig.flush().rounds().is_empty());
     rig.wait(1);
@@ -177,13 +178,13 @@ fn law_3_a_removal_on_an_object_route_fails_the_whole_page() {
     let removal = rig.removed(7, 5, &obj_route(5));
     let answer = SessionPage {
         events: vec![removal],
-        verdicts: vec![(
-            page.targets[0].0,
-            Verdict::Events {
+        verdicts: vec![TargetVerdict {
+            target: page.targets[0].target,
+            verdict: Verdict::Events {
                 resume: Cursor::whole(7),
                 drained: true,
             },
-        )],
+        }],
     };
     rig.sync.round_replied(round, Reply::Answer(Ok(answer)));
     let cmds = rig.flush();
@@ -225,7 +226,10 @@ fn law_3_a_row_for_a_target_without_an_events_verdict_fails_the_page() {
         let (call, _, page) = rig.follow(1, 0).only_round();
         let event = rig.changed(5, 1, &[part_route(1)]);
         let verdicts = match refused {
-            true => vec![(page.targets[0].0, Verdict::Refused)],
+            true => vec![TargetVerdict {
+                target: page.targets[0].target,
+                verdict: Verdict::Refused,
+            }],
             false => vec![],
         };
         let answer = SessionPage {

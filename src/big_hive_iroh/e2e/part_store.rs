@@ -29,6 +29,8 @@ use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::ReplayProtocol;
 use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::TargetId;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
@@ -361,7 +363,10 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
             RequestContext::root(),
             PageSession {
                 session_id,
-                targets: vec![(0, Cursor::whole(0))],
+                targets: vec![TargetCursor {
+            target: 0,
+            cursor: Cursor::whole(0),
+        }],
                 limit: 8,
                 hold_ms: 0,
                 linger_ms: None,
@@ -378,7 +383,10 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
             UpdateSession {
                 session_id,
                 seq: 1,
-                additions: vec![(0, part_route(1))],
+                additions: vec![TargetAddition {
+                target: 0,
+                route: part_route(1),
+            }],
                 generations: vec![],
                 removals: Vec::new(),
             },
@@ -519,8 +527,8 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(summaries.keys().collect::<Vec<_>>(), [&part(1)]);
-    let summary = summaries[&part(1)];
+    assert_eq!(summaries.summaries.keys().collect::<Vec<_>>(), [&part(1)]);
+    let summary = summaries.summaries[&part(1)];
     assert_eq!(summary.member_count, 2);
     assert_eq!(summary.latest_cursor, second);
     assert_eq!(summary.dirty.member_changes, 2);
@@ -529,7 +537,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(from_first[&part(1)].dirty.member_changes, 1);
+    assert_eq!(from_first.summaries[&part(1)].dirty.member_changes, 1);
 
     let over = PartSummariesRequest {
         parts: (0..=MAX_SUMMARY_PARTS)
@@ -556,9 +564,13 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.buckets.len(), 1);
     assert_eq!(
-        (listed[0].id, listed[0].live_count, listed[0].changed_at),
+        (
+            listed.buckets[0].id,
+            listed.buckets[0].live_count,
+            listed.buckets[0].changed_at
+        ),
         (BuckId::ROOT, 2, second)
     );
     assert_eq!(
@@ -589,7 +601,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
             .await
             .expect("transport")
             .expect("method");
-        let page = answer.remove(&BuckId::ROOT).expect("the asked bucket");
+        let page = answer.pages.remove(&BuckId::ROOT).expect("the asked bucket");
         assert_eq!(page.after, after);
         after = page.next_after.clone();
         let done = after.is_none();
@@ -628,7 +640,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .update_replay_session(UpdateSession {
             session_id,
             seq: 0,
-            additions: vec![(0, part_route(1))],
+            additions: vec![TargetAddition {
+                target: 0,
+                route: part_route(1),
+            }],
             generations: vec![],
             removals: Vec::new(),
         })
@@ -638,7 +653,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     assert_eq!(updated.refused, Vec::<u32>::new());
     let round = || PageSession {
         session_id,
-        targets: vec![(0, Cursor::whole(0))],
+        targets: vec![TargetCursor {
+            target: 0,
+            cursor: Cursor::whole(0),
+        }],
         limit: 8,
         hold_ms: 0,
         linger_ms: None,
