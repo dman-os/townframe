@@ -50,7 +50,6 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     .await
     .unwrap();
     let config_doc = DocId::from(node.drawers.local().config_id.clone());
-    assert!(retained(&sql, &config_doc).await.is_empty());
 
     let bytes = b"handler component bytes";
     let info = node
@@ -86,17 +85,22 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     let operator = Authorization::identity(node.authority.root);
     super::super::nodule_wasm::admit(&node, cartridge).await;
 
-    // The workers pick the config document up, encrypt the referenced bytes into it and
-    // retain both representations for it.
-    let retained_digests = loop {
-        let digests = retained(&sql, &config_doc).await;
-        if !digests.is_empty() {
-            break digests;
+    // The config document also carries the core cartridge's own handler artifact, which the
+    // workers retain on their own schedule (no ordering against this test), so the test follows
+    // its own artifact: the workers pick the config document up, encrypt the referenced bytes
+    // into it, and retain both representations for it.
+    let slot = artifact_key(&CARTRIDGE.parse().unwrap(), "handler");
+    let representation_key = |tag: &str| DatumKey::new(tag, slot.slot_bytes().to_vec()).unwrap();
+    let (datums, cipher) = loop {
+        let datums = all_datums(&node, &config_doc).await.datums;
+        if let Some(DatumRead::Accepted { value, .. }) =
+            datums.get(&representation_key(CipherBlob::ID))
+        {
+            let cipher: CipherBlob = serde_json::from_value(value.clone()).unwrap();
+            break (datums, cipher);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let slot = artifact_key(&CARTRIDGE.parse().unwrap(), "handler");
-    let datums = all_datums(&node, &config_doc).await.datums;
     let DatumRead::Accepted { value, .. } = &datums[&slot] else {
         panic!("the artifact reference is accepted: {:?}", datums[&slot]);
     };
@@ -106,26 +110,23 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
             .digest,
         info.blob_id.to_string()
     );
-    let representation = |tag: &str| {
-        let key = DatumKey::new(tag, slot.slot_bytes().to_vec()).unwrap();
-        datums[&key].clone()
-    };
     assert!(matches!(
-        representation(Jwk::ID),
+        &datums[&representation_key(Jwk::ID)],
         DatumRead::Accepted { .. }
     ));
-    let DatumRead::Accepted { value, .. } = representation(CipherBlob::ID) else {
-        panic!("the cipherBlob is accepted");
-    };
-    let cipher: CipherBlob = serde_json::from_value(value).unwrap();
     // The retention table spells ids in the multihash form, the datums in the bare one.
-    assert_eq!(
-        retained_digests
+    let ours = BTreeSet::from([cipher.representation.digest.parse().unwrap(), info.blob_id]);
+    let ours_retained = async || {
+        retained(&sql, &config_doc)
+            .await
             .iter()
             .map(|digest| digest.parse::<BlobId>().unwrap())
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([cipher.representation.digest.parse().unwrap(), info.blob_id])
-    );
+            .filter(|digest| ours.contains(digest))
+            .collect::<BTreeSet<_>>()
+    };
+    while ours_retained().await != ours {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     // Uninstalling removes the reference, and with it the document's retention.
     node.nodules
@@ -139,7 +140,7 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
         )
         .await
         .unwrap();
-    while !retained(&sql, &config_doc).await.is_empty() {
+    while !ours_retained().await.is_empty() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     shutdown(node, stop).await;
