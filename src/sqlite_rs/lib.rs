@@ -63,6 +63,13 @@ pub use native::test_support;
 #[cfg(test)]
 pub mod gen_tests;
 
+mod faulty;
+pub use faulty::Arm;
+pub use faulty::Fault;
+pub use faulty::FaultyDb;
+pub use faulty::FaultyRead;
+pub use faulty::FaultyWrite;
+
 mod handle;
 pub use handle::ScopedFuture;
 pub use handle::SqliteDb;

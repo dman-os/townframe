@@ -1,0 +1,446 @@
+//! A database that fails or dies where a test says: test support for deterministic simulation of
+//! a node's storage (`docs/scratch/big-hive-simulation-design.md`, 2.4 and 4.4). It wraps any
+//! [`SqliteDb`] and is a `SqliteDb` itself, so everything generic over the trait runs on it
+//! unchanged; code that names [`Database`](crate::Database) is out of its reach.
+//!
+//! A fault is armed on a *commit*: the transaction's own statements (recorded as they pass
+//! through it) say whether it is the commit a test means, so "the commit that writes the keyhive
+//! event log" is a predicate and not a count of commits that shifts whenever a store changes. The
+//! database underneath is real, and a real commit is atomic and durable, so each fault is exactly
+//! one of two states of the file:
+//!
+//! - *before commit*: the transaction was dropped and rolled back, the file does not hold it;
+//! - *after commit*: the file holds it.
+//!
+//! What differs is what the caller sees. A failure returns an error (the caller does not know
+//! whether the write landed: for [`Fault::FailAfterCommit`] it did). A crash is the process
+//! dying: this operation and every later one on the database never complete, which also leaves the
+//! writer held, as a dead process leaves nothing running. The harness then drops the node and
+//! calls [`FaultyDb::recover`] before opening a new one on the same file; futures of the dead
+//! process that are still pending are dropped with their tasks.
+//!
+//! It is deterministic: no clock, no randomness, faults fire by statement content and commit
+//! order, which on a single thread (`Execution::Inline`) is a function of the seed.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use crate::ExecuteResult;
+use crate::Executor;
+use crate::IntoParams;
+use crate::QueryExecutor;
+use crate::ResultSet;
+use crate::SqlError;
+use crate::SqlResult;
+use crate::SqliteDb;
+
+/// What happens to the commit an [`Arm`] selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The transaction rolls back and the commit returns an error.
+    FailBeforeCommit,
+    /// The transaction commits and the commit returns an error: the unknown outcome.
+    FailAfterCommit,
+    /// The process dies before the commit reaches the file: the file never holds the transaction.
+    CrashBeforeCommit,
+    /// The process dies after the commit reached the file and before the caller learns of it.
+    CrashAfterCommit,
+}
+
+/// Which commits an [`Arm`] selects, by the statements the transaction executed.
+type Matcher = Box<dyn Fn(&[String]) -> bool + Send + Sync>;
+
+/// A fault armed on the commits whose statements satisfy `when`.
+pub struct Arm {
+    when: Matcher,
+    pass: usize,
+    fault: Fault,
+}
+
+impl Arm {
+    /// `fault` on the first commit whose statements (in submission order) satisfy `when`.
+    pub fn on(when: impl Fn(&[String]) -> bool + Send + Sync + 'static, fault: Fault) -> Self {
+        Self {
+            when: Box::new(when),
+            pass: 0,
+            fault,
+        }
+    }
+
+    /// `fault` on the first commit that executed a statement containing `needle` (a table name,
+    /// say).
+    pub fn writing(needle: &'static str, fault: Fault) -> Self {
+        Self::on(
+            move |sqls| sqls.iter().any(|sql| sql.contains(needle)),
+            fault,
+        )
+    }
+
+    /// Let the first `n` matching commits through: the fault fires on the `n + 1`th.
+    pub fn after(mut self, n: usize) -> Self {
+        self.pass = n;
+        self
+    }
+}
+
+#[derive(Default)]
+struct State {
+    arms: Vec<Arm>,
+    crashed: bool,
+    commits: u64,
+    injected: u64,
+}
+
+/// A [`SqliteDb`] over `D` that fails or dies at the commits it is armed on.
+pub struct FaultyDb<D: SqliteDb> {
+    inner: D,
+    state: Arc<Mutex<State>>,
+}
+
+impl<D: SqliteDb> Clone for FaultyDb<D> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl<D: SqliteDb> FaultyDb<D> {
+    /// `inner`, with nothing armed: it behaves as `inner` does.
+    pub fn new(inner: D) -> Self {
+        Self {
+            inner,
+            state: Arc::default(),
+        }
+    }
+
+    /// The database underneath, which no fault touches: what a test reads to see what the file
+    /// holds.
+    pub fn inner(&self) -> &D {
+        &self.inner
+    }
+
+    /// Arm `arm`. Every clone of this database shares its arms.
+    pub fn arm(&self, arm: Arm) {
+        self.state.lock().expect("the fault state").arms.push(arm);
+    }
+
+    /// Whether a crash fault has fired and the database has not been recovered.
+    pub fn crashed(&self) -> bool {
+        self.state.lock().expect("the fault state").crashed
+    }
+
+    /// How many faults (failures and crashes) have fired.
+    pub fn injected(&self) -> u64 {
+        self.state.lock().expect("the fault state").injected
+    }
+
+    /// How many transactions have committed (a commit that fails before reaching the file is not
+    /// counted).
+    pub fn commits(&self) -> u64 {
+        self.state.lock().expect("the fault state").commits
+    }
+
+    /// The process that crashed is gone and a new one opens the file: operations complete again
+    /// and no fault is armed. The caller must have dropped every task of the dead process first,
+    /// or one of them could write.
+    pub fn recover(&self) {
+        let mut state = self.state.lock().expect("the fault state");
+        state.crashed = false;
+        state.arms.clear();
+    }
+
+    /// The fault, if any, armed for a commit of a transaction that executed `sqls`. Each arm that
+    /// matches counts the commit against its own `pass`; the first whose passes are used up fires
+    /// and is spent.
+    fn due(&self, sqls: &[String]) -> Option<Fault> {
+        let mut state = self.state.lock().expect("the fault state");
+        let mut fired = None;
+        for (at, arm) in state.arms.iter_mut().enumerate() {
+            if !(arm.when)(sqls) {
+                continue;
+            }
+            if arm.pass > 0 {
+                arm.pass -= 1;
+            } else if fired.is_none() {
+                fired = Some(at);
+            }
+        }
+        let fault = state.arms.remove(fired?).fault;
+        state.injected += 1;
+        Some(fault)
+    }
+
+    fn committed(&self) {
+        self.state.lock().expect("the fault state").commits += 1;
+    }
+
+    fn crash(&self) {
+        self.state.lock().expect("the fault state").crashed = true;
+    }
+}
+
+/// The caller of a dead process: never answered.
+async fn never<T>() -> T {
+    std::future::pending().await
+}
+
+/// A write transaction that remembers the statements it executed.
+pub struct FaultyWrite<D: SqliteDb> {
+    inner: D::Write,
+    /// The handle the transaction was opened on: `SqliteDb::commit` has no `self`, so this is how
+    /// a commit finds the faults.
+    db: FaultyDb<D>,
+    sqls: Mutex<Vec<String>>,
+}
+
+/// A read snapshot (reads are not faulted; a dead process answers none).
+pub struct FaultyRead<D: SqliteDb> {
+    inner: D::Read,
+}
+
+impl<D: SqliteDb> QueryExecutor for FaultyWrite<D> {
+    fn query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
+        // `INSERT .. RETURNING` writes through a query
+        let head = sql.split_whitespace().next().unwrap_or("");
+        if ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+            .iter()
+            .any(|write| head.eq_ignore_ascii_case(write))
+        {
+            self.sqls
+                .lock()
+                .expect("the statement log")
+                .push(sql.to_owned());
+        }
+        self.inner.query(sql, params)
+    }
+}
+
+impl<D: SqliteDb> Executor for FaultyWrite<D> {
+    fn execute(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ExecuteResult>> + Send {
+        self.sqls
+            .lock()
+            .expect("the statement log")
+            .push(sql.to_owned());
+        self.inner.execute(sql, params)
+    }
+}
+
+impl<D: SqliteDb> QueryExecutor for FaultyRead<D> {
+    fn query(
+        &self,
+        sql: &str,
+        params: impl IntoParams,
+    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
+        self.inner.query(sql, params)
+    }
+}
+
+impl<D: SqliteDb> SqliteDb for FaultyDb<D> {
+    type Write = FaultyWrite<D>;
+    type Read = FaultyRead<D>;
+
+    async fn begin_write(&self) -> SqlResult<Self::Write> {
+        if self.crashed() {
+            never().await
+        }
+        Ok(FaultyWrite {
+            inner: self.inner.begin_write().await?,
+            db: self.clone(),
+            sqls: Mutex::default(),
+        })
+    }
+
+    async fn begin_read(&self) -> SqlResult<Self::Read> {
+        if self.crashed() {
+            never().await
+        }
+        Ok(FaultyRead {
+            inner: self.inner.begin_read().await?,
+        })
+    }
+
+    async fn commit(tx: Self::Write) -> SqlResult<()> {
+        let FaultyWrite { inner, db, sqls } = tx;
+        if db.crashed() {
+            never().await
+        }
+        let sqls = sqls.into_inner().expect("the statement log");
+        match db.due(&sqls) {
+            None => {
+                D::commit(inner).await?;
+                db.committed();
+                Ok(())
+            }
+            Some(Fault::FailBeforeCommit) => {
+                D::rollback(inner).await?;
+                Err(SqlError::Unexpected(
+                    "injected: failed before commit".into(),
+                ))
+            }
+            Some(Fault::FailAfterCommit) => {
+                D::commit(inner).await?;
+                db.committed();
+                Err(SqlError::Unexpected("injected: failed after commit".into()))
+            }
+            Some(Fault::CrashBeforeCommit) => {
+                // the dead process leaves the writer held: the transaction is neither committed
+                // nor rolled back until the harness drops this future with its task
+                db.crash();
+                let _held = inner;
+                never().await
+            }
+            Some(Fault::CrashAfterCommit) => {
+                D::commit(inner).await?;
+                db.committed();
+                db.crash();
+                never().await
+            }
+        }
+    }
+
+    async fn rollback(tx: Self::Write) -> SqlResult<()> {
+        D::rollback(tx.inner).await
+    }
+
+    async fn end_read(tx: Self::Read) -> SqlResult<()> {
+        D::end_read(tx.inner).await
+    }
+
+    fn supports_concurrent_readers(&self) -> bool {
+        self.inner.supports_concurrent_readers()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::Database;
+    use crate::Execution;
+    use crate::RuntimeConfig;
+    use crate::SqliteRuntime;
+
+    const SCHEMA: &[crate::Migration] = &[];
+
+    async fn faulty() -> (FaultyDb<Database>, SqliteRuntime) {
+        let runtime = SqliteRuntime::new(RuntimeConfig {
+            execution: Execution::Inline,
+            ..RuntimeConfig::default()
+        });
+        let db = runtime.ephemeral(SCHEMA).expect("an ephemeral database");
+        db.execute("CREATE TABLE t (v INTEGER)", ())
+            .await
+            .expect("a table");
+        (FaultyDb::new(db), runtime)
+    }
+
+    async fn insert(db: &FaultyDb<Database>, v: i64) -> SqlResult<()> {
+        db.write(|tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "INSERT INTO t VALUES (?)",
+                    vec![crate::SqlValue::Integer(v)],
+                )
+                .await?;
+                Ok::<_, SqlError>(())
+            })
+        })
+        .await
+    }
+
+    async fn rows(db: &FaultyDb<Database>) -> Vec<i64> {
+        db.inner()
+            .query("SELECT v FROM t ORDER BY v", ())
+            .await
+            .expect("rows")
+            .rows
+            .iter()
+            .map(|row| row.get_at(0).expect("an integer"))
+            .collect()
+    }
+
+    async fn stalls(fut: impl Future<Output = SqlResult<()>>) -> bool {
+        tokio::time::timeout(Duration::from_millis(50), fut)
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn unarmed_it_is_the_database() {
+        let (db, _runtime) = faulty().await;
+        insert(&db, 1).await.expect("commits");
+        assert_eq!(rows(&db).await, [1]);
+        assert_eq!((db.commits(), db.injected()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_failure_before_commit_leaves_the_file_without_the_write() {
+        let (db, _runtime) = faulty().await;
+        db.arm(Arm::writing("INSERT INTO t", Fault::FailBeforeCommit));
+        insert(&db, 1).await.expect_err("the commit fails");
+        assert_eq!(rows(&db).await, Vec::<i64>::new());
+        insert(&db, 2).await.expect("the arm is spent");
+        assert_eq!(rows(&db).await, [2]);
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_commit_leaves_the_write_in_the_file() {
+        let (db, _runtime) = faulty().await;
+        db.arm(Arm::writing("INSERT INTO t", Fault::FailAfterCommit));
+        insert(&db, 1).await.expect_err("the caller sees an error");
+        assert_eq!(rows(&db).await, [1], "and the write landed");
+    }
+
+    #[tokio::test]
+    async fn an_arm_selects_by_statement_and_by_how_many_matched_before() {
+        let (db, _runtime) = faulty().await;
+        db.arm(Arm::writing("INSERT INTO t", Fault::FailAfterCommit).after(1));
+        db.write(|tx| {
+            Box::pin(async move {
+                tx.execute("UPDATE t SET v = v", ()).await?;
+                Ok::<_, SqlError>(())
+            })
+        })
+        .await
+        .expect("no insert in it: not selected");
+        insert(&db, 1).await.expect("the first match passes");
+        insert(&db, 2).await.expect_err("the second match fires");
+        assert_eq!(rows(&db).await, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_crash_before_commit_stalls_everything_and_loses_the_write() {
+        let (db, _runtime) = faulty().await;
+        db.arm(Arm::writing("INSERT INTO t", Fault::CrashBeforeCommit));
+        assert!(stalls(insert(&db, 1)).await, "the committer never hears");
+        assert!(db.crashed());
+        assert!(stalls(insert(&db, 2)).await, "nothing completes after it");
+        // the stalled transactions are dropped with the dead process's tasks
+        db.recover();
+        assert_eq!(rows(&db).await, Vec::<i64>::new());
+        insert(&db, 3).await.expect("a new process writes");
+        assert_eq!(rows(&db).await, [3]);
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_commit_stalls_the_caller_and_keeps_the_write() {
+        let (db, _runtime) = faulty().await;
+        db.arm(Arm::writing("INSERT INTO t", Fault::CrashAfterCommit));
+        assert!(stalls(insert(&db, 1)).await);
+        assert!(db.crashed());
+        db.recover();
+        assert_eq!(rows(&db).await, [1]);
+    }
+}
