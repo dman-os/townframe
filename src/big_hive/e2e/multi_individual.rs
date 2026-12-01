@@ -738,3 +738,81 @@ async fn an_individual_without_standing_does_not_read_the_document() {
     drop((through_a, through_c));
     hive.shutdown().await;
 }
+
+/// What one individual of a hive learns from its peer, a sibling of it passes on to the peers it
+/// is connected to: P1 and P2 are individuals of one hive, A is connected to P1 and Q to P2 (and
+/// A and Q to nobody else). A founds a document, grants P1, P2 and Q, and writes. Q learns of the
+/// grant, and reads, though the keyhive events reached the hive through P1's connection and Q's
+/// round with P2 ran before they did. Pinned from sim churn seeds 1, 2 and 9 of the
+/// multi-individual generator, where a reader stays unable to read for a minute of virtual time
+/// with the events its peer holds for it never sent.
+#[tokio::test]
+async fn events_a_hive_learned_through_one_individual_reach_the_peer_of_its_sibling() {
+    a_peer_of_a_sibling_reads(false).await;
+}
+
+/// The same with Q connected to P2 after the events reached the hive, so that Q's round with P2
+/// carries them: the control of the test above.
+#[tokio::test]
+async fn events_a_hive_learned_before_a_peer_of_its_sibling_connected_reach_it() {
+    a_peer_of_a_sibling_reads(true).await;
+}
+
+async fn a_peer_of_a_sibling_reads(link_late: bool) {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hq) = (host(&[1]).await, host(&[2, 3]).await, host(&[4]).await);
+    let (a, p1, p2, q) = (ha.seat(0), hp.seat(0), hp.seat(1), hq.seat(0));
+    link(&a, &p1).await;
+    if !link_late {
+        link(&p2, &q).await;
+    }
+    // the grants name P2 and Q, which A has the cards of
+    introduce(&a, &p2).await;
+    introduce(&a, &q).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&p1, &p2, &q] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+    if link_late {
+        until("P2 reads what A wrote", async || reads(&p2, doc).await).await;
+        link(&p2, &q).await;
+    }
+    until("Q reads what A wrote", async || reads(&q, doc).await).await;
+    for host in [ha, hp, hq] {
+        host.shutdown().await;
+    }
+}
+
+/// Whether the individual reads the document's key `k` now.
+async fn reads(who: &Acting, doc: DocumentId) -> bool {
+    let DocLookup::Ready(handle) = who.get_doc(&doc).await.unwrap() else {
+        return false;
+    };
+    handle
+        .with_document_read(|doc| {
+            use automerge::ReadDoc;
+            doc.get(ROOT, "k").unwrap().is_some()
+        })
+        .await
+        .unwrap_or(false)
+}
+
+async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
+    let handle = who
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("it holds the document");
+    handle
+        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .await
+        .expect("writes");
+}
