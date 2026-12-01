@@ -1415,3 +1415,46 @@ fn a_peer_connected_as_every_principal_of_a_hive_has_a_session_as_each() {
         "every default is dialed, past the total"
     );
 }
+
+/// **Card fan-out** (audit 142, F6): the contact card of a peer is the hive's, so taking it as one
+/// individual starts the round of every principal the peer is connected as that failed for want
+/// of it, and no round of one that did not.
+///
+/// Why the models missed it: a missing card made a round wait for the card only since the card was
+/// made the retry's replacement, and the test of that
+/// (`a_round_with_no_contact_card_waits_for_the_card_and_not_for_a_backoff`) has one principal; the
+/// stress introduces cards pairwise, so each individual takes its own copy and no sibling is left
+/// waiting on another's.
+#[test]
+fn a_card_taken_as_one_principal_starts_the_rounds_of_the_peer_that_wait_for_it() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    for principal in 0..3 {
+        h.peer_connected(1, principal, u64::from(principal) + 1);
+    }
+    h.keyhive_wanted(&1, &0, None);
+    h.keyhive_wanted(&1, &1, None);
+    let calls = rounds_started(&flush(&mut h, t0));
+    assert_eq!(calls.len(), 2, "a round for each of the two principals asked");
+    for call in calls {
+        h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    }
+    flush(&mut h, t0);
+
+    // the card is taken (as whichever individual)
+    h.card_received(&1);
+    let started = flush(&mut h, t0);
+    let mut principals: Vec<_> = started
+        .iter()
+        .filter_map(|c| match c {
+            Command::StartRound { principal, .. } => Some(*principal),
+            _ => None,
+        })
+        .collect();
+    principals.sort();
+    assert_eq!(
+        principals,
+        vec![0, 1],
+        "both rounds that waited start, and the one that never ran does not"
+    );
+}

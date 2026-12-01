@@ -1759,6 +1759,10 @@ impl<D: SqliteDb> BigHive<D> {
             PeerId::new(Identifier::from(card.id()).to_bytes()),
             PeerId::new(Identifier::from(by).to_bytes()),
         );
+        // The card is the hive's, not `by`'s: a sibling's round with the peer that failed for want
+        // of it waits for it just the same.
+        self.hub
+            .card_received(PeerId::new(Identifier::from(card.id()).to_bytes()));
         Ok(())
     }
 
