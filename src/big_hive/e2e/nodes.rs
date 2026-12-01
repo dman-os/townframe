@@ -520,9 +520,16 @@ impl std::ops::Deref for Seat<'_> {
 pub(super) trait Peer {
     fn acting(&self) -> &Acting;
     fn node(&self) -> &ServingNode<Db>;
+    /// The fault injector over the database the peer's hive stores in: a simulated network asks
+    /// it when the peer's process dies, to drop the peer's links and stop its calls.
+    fn faults(&self) -> Db;
 }
 
 impl Peer for Seat<'_> {
+    fn faults(&self) -> Db {
+        self.host.embedder().faults().clone()
+    }
+
     fn acting(&self) -> &Acting {
         self
     }
@@ -533,6 +540,10 @@ impl Peer for Seat<'_> {
 }
 
 impl Peer for Node {
+    fn faults(&self) -> Db {
+        self.host.embedder().faults().clone()
+    }
+
     fn acting(&self) -> &Acting {
         self
     }
