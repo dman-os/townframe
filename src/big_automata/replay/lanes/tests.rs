@@ -53,7 +53,7 @@ pub(super) fn refused(route: Route) -> (TargetId, Route, TargetOutcome) {
 pub(super) fn named(client: &ReplayClient, page: &PageSession) -> BTreeSet<Route> {
     page.targets
         .iter()
-        .map(|(id, _)| client.route_of(*id).unwrap().clone())
+        .map(|cursor| client.route_of(cursor.target).unwrap().clone())
         .collect()
 }
 
@@ -282,8 +282,8 @@ fn law_2_a_round_names_every_route_with_a_cursor_and_no_other() {
     let cursor_of_3 = page
         .targets
         .iter()
-        .find(|(id, _)| rig.client.route_of(*id) == Some(&part_route(3)))
-        .map(|(_, cursor)| cursor.clone());
+        .find(|cursor| rig.client.route_of(cursor.target) == Some(&part_route(3)))
+        .map(|cursor| cursor.cursor.clone());
     assert_eq!(cursor_of_3, Some(Cursor::whole(7)));
 }
 

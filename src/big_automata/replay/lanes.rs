@@ -382,7 +382,12 @@ impl Lanes {
             let routes = page
                 .targets
                 .iter()
-                .map(|(id, _)| client.route_of(*id).expect(ERROR_IMPOSSIBLE).clone())
+                .map(|cursor| {
+                    client
+                        .route_of(cursor.target)
+                        .expect(ERROR_IMPOSSIBLE)
+                        .clone()
+                })
                 .collect();
             available -= limit;
             self.state_mut(lane).flight = Some(Flight {

@@ -30,6 +30,7 @@ use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::TargetAddition;
 use big_automata_rpc_core::replay::UpdateSession;
 use futures::executor::block_on;
 use web_time::Instant;
@@ -171,13 +172,13 @@ pub fn part_store_page_the_log(store: MemoryPartStore) -> u64 {
 
 // # replay server
 
-fn route(row: usize) -> (u32, Route) {
-    (
-        u32::try_from(row).expect("rows fit u32"),
-        Route::Part {
+fn route(row: usize) -> TargetAddition {
+    TargetAddition {
+        target: u32::try_from(row).expect("rows fit u32"),
+        route: Route::Part {
             part_key: PartKey::new(&key(row)),
         },
-    )
+    }
 }
 
 /// A server holding one session of `targets` part targets.
@@ -204,7 +205,7 @@ pub fn replay_replace_every_target((targets, mut server): (usize, ReplayServer))
         seq: 1,
         additions: (targets..2 * targets).map(route).collect(),
         generations: vec![],
-        removals: (0..targets).map(|row| route(row).0).collect(),
+        removals: (0..targets).map(|row| route(row).target).collect(),
     };
     server
         .update(&reader(), &replace, Instant::now(), |_| true)

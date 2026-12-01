@@ -55,7 +55,7 @@ impl NaiveServer {
             self.held.remove(id);
         }
         let mut refused = Vec::new();
-        for (id, route) in &update.additions {
+        for TargetAddition { target: id, route } in &update.additions {
             if self.refusing.contains(route) {
                 refused.push(*id);
             } else {
@@ -214,7 +214,7 @@ impl Harness {
         // Each addition of the update in flight is still the route's InFlight id, or the
         // route was dropped since and the id is queued for removal: the server may hold it.
         if let Some(in_flight) = &client.in_flight {
-            for (id, route) in &in_flight.update.additions {
+            for TargetAddition { target: id, route } in &in_flight.update.additions {
                 assert!(
                     client.routes.get(route) == Some(&Standing::InFlight(*id))
                         || client.removals.contains(id),

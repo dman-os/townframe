@@ -14,6 +14,7 @@ use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketPage;
@@ -117,15 +118,22 @@ pub(super) fn tamper(
 ) -> Option<Hostile> {
     // `(target, asked cursor, resume)` of a target answered with events
     let window_of = |wanted: Option<TargetId>| {
-        page.verdicts
-            .iter()
-            .find_map(|(id, verdict)| match verdict {
+        page.verdicts.iter().find_map(
+            |TargetVerdict {
+                 target: id,
+                 verdict,
+             }| match verdict {
                 Verdict::Events { resume, .. } if wanted.is_none_or(|wanted| wanted == *id) => {
-                    let (_, asked) = request.targets.iter().find(|(target, _)| target == id)?;
+                    let asked = &request
+                        .targets
+                        .iter()
+                        .find(|cursor| cursor.target == *id)?
+                        .cursor;
                     Some((*id, asked.rev, resume.rev))
                 }
                 _ => None,
-            })
+            },
+        )
     };
     let low = kind & 4 == 0;
     let change = |rev, targets| PageEvent::Changed {
@@ -139,7 +147,7 @@ pub(super) fn tamper(
         0 => (change(1, vec![]), Hostile::Always),
         // names a target the round did not ask for
         1 => {
-            let unasked = request.targets.iter().map(|(id, _)| *id).max()? + 1000;
+            let unasked = request.targets.iter().map(|cursor| cursor.target).max()? + 1000;
             (change(1, vec![unasked]), Hostile::Always)
         }
         // a row outside its target's window: above `resume`, or at the asked cursor

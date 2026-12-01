@@ -659,7 +659,7 @@ where
                 .part_summaries(PartSummariesRequest { parts })
                 .await
             {
-                Ok(Ok(summaries)) => SummaryReply::Summaries(summaries),
+                Ok(Ok(summaries)) => SummaryReply::Summaries(summaries.summaries),
                 Ok(Err(PartSummariesError::TooManyParts { cap })) => {
                     SummaryReply::TooManyParts { cap }
                 }
@@ -696,7 +696,7 @@ where
             };
             Done::Leaf(match env.client.leaf_buckets(request).await {
                 Ok(Ok(pages)) => Reply::Answer(
-                    filter_objects(part_key, pages, seed, &*env.local)
+                    filter_objects(part_key, pages.pages, seed, &*env.local)
                         .await
                         .expect("the local part store failed a read"),
                 ),
@@ -751,7 +751,7 @@ where
             limit_hint: BucketMachine::GET_BUCKET_LIMIT_HINT,
         };
         let listed = match env.client.get_changed_buckets(request).await {
-            Ok(Ok(listed)) => listed,
+            Ok(Ok(listed)) => listed.buckets,
             Ok(Err(error)) => return lost(&error, Reply::Lost),
             Err(error) => return lost(&error, Reply::Lost),
         };

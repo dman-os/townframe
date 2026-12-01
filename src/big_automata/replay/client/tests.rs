@@ -54,7 +54,13 @@ fn id_of(client: &ReplayClient, route: &Route) -> TargetId {
 fn page(verdicts: &[(TargetId, Verdict)]) -> Result<SessionPage, SessionError> {
     Ok(SessionPage {
         events: default(),
-        verdicts: verdicts.to_vec(),
+        verdicts: verdicts
+            .iter()
+            .map(|(target, verdict)| TargetVerdict {
+                target: *target,
+                verdict: verdict.clone(),
+            })
+            .collect(),
     })
 }
 
@@ -71,11 +77,11 @@ fn law_1_the_first_update_opens_with_the_whole_wanted_set() {
     let mut routes: Vec<_> = open
         .additions
         .iter()
-        .map(|(_, route)| route.clone())
+        .map(|addition| addition.route.clone())
         .collect();
     routes.sort();
     assert_eq!(routes, [part_route(1), obj_route(1)]);
-    assert_ne!(open.additions[0].0, open.additions[1].0);
+    assert_ne!(open.additions[0].target, open.additions[1].target);
 }
 
 #[test]
@@ -96,7 +102,7 @@ fn law_2_one_update_flies_and_a_lost_one_is_resent_unchanged() {
     let next = send(&mut client);
     assert_eq!(next.seq, 1);
     assert_eq!(next.additions.len(), 1);
-    assert_eq!(next.additions[0].1, part_route(2));
+    assert_eq!(next.additions[0].route, part_route(2));
 }
 
 #[test]
@@ -146,7 +152,7 @@ fn law_3_dropped_routes_are_removed_and_never_acknowledged() {
     let next = send(&mut client);
     assert_eq!(next.removals, [one]);
     assert_eq!(next.additions.len(), 1);
-    let three = next.additions[0].0;
+    let three = next.additions[0].target;
     // Drop the route in flight, and re-want it at once: it goes back under a fresh id, after
     // the removal of the one in flight.
     client.unwant(&part_route(3));
@@ -158,8 +164,8 @@ fn law_3_dropped_routes_are_removed_and_never_acknowledged() {
     let after = send(&mut client);
     assert_eq!(after.removals, [three]);
     assert_eq!(after.additions.len(), 1);
-    assert_ne!(after.additions[0].0, three);
-    assert_eq!(after.additions[0].1, part_route(3));
+    assert_ne!(after.additions[0].target, three);
+    assert_eq!(after.additions[0].route, part_route(3));
 }
 
 #[test]
@@ -171,9 +177,9 @@ fn law_4_refused_routes_block_stay_wanted_and_return_under_fresh_ids() {
     let refused = open
         .additions
         .iter()
-        .find(|(_, route)| *route == part_route(2))
+        .find(|addition| addition.route == part_route(2))
         .unwrap()
-        .0;
+        .target;
     assert_eq!(
         client
             .update_answered(&open, &updated(0, &[refused]), &mut vec![])
@@ -190,7 +196,7 @@ fn law_4_refused_routes_block_stay_wanted_and_return_under_fresh_ids() {
     let retry = send(&mut client);
     assert!(retry.removals.is_empty(), "a refused id was never held");
     assert_eq!(retry.additions.len(), 1);
-    assert_ne!(retry.additions[0].0, refused);
+    assert_ne!(retry.additions[0].target, refused);
     assert_eq!(client.blocked().count(), 0);
 }
 
@@ -200,7 +206,7 @@ fn a_dropped_route_refused_in_flight_needs_no_removal() {
     client.want(part_route(1));
     let open = send(&mut client);
     client.unwant(&part_route(1));
-    let id = open.additions[0].0;
+    let id = open.additions[0].target;
     client
         .update_answered(&open, &updated(0, &[id]), &mut vec![])
         .unwrap();
@@ -232,7 +238,12 @@ fn law_5_unknown_session_reopens_with_the_whole_wanted_set() {
     assert_eq!(reopen.seq, 0);
     assert!(reopen.removals.is_empty());
     assert_eq!(reopen.additions.len(), 3);
-    assert!(reopen.additions.iter().all(|(id, _)| !old_ids.contains(id)));
+    assert!(
+        reopen
+            .additions
+            .iter()
+            .all(|addition| !old_ids.contains(&addition.target))
+    );
 }
 
 #[test]
@@ -304,7 +315,7 @@ fn law_14_a_limit_unwinds_the_update_as_maybe_applied() {
     client.want(part_route(2));
     let next = send(&mut client);
     assert_eq!(next.removals, [one]);
-    let two = next.additions[0].0;
+    let two = next.additions[0].target;
     assert_eq!(
         client
             .update_answered(&next, &Err(SessionError::Limit), &mut vec![])
@@ -315,8 +326,8 @@ fn law_14_a_limit_unwinds_the_update_as_maybe_applied() {
     assert_eq!(again.seq, next.seq + 1);
     assert_eq!(again.removals, [one, two]);
     assert_eq!(again.additions.len(), 1);
-    assert_ne!(again.additions[0].0, two);
-    assert_eq!(again.additions[0].1, part_route(2));
+    assert_ne!(again.additions[0].target, two);
+    assert_eq!(again.additions[0].route, part_route(2));
 }
 
 #[test]
@@ -334,7 +345,13 @@ fn law_6_rounds_name_acknowledged_targets_with_the_callers_cursors() {
         )
         .unwrap();
     // Route 3 is in flight, route 2 got no cursor.
-    assert_eq!(request.targets, [(one, Cursor::whole(7))]);
+    assert_eq!(
+        request.targets,
+        [TargetCursor {
+            target: one,
+            cursor: Cursor::whole(7),
+        }]
+    );
     assert_eq!((request.limit, request.hold_ms), (50, 100));
     assert!(client.round(|_| None, 50, 100, None).is_none());
 }
@@ -522,9 +539,9 @@ fn law_4_wanting_a_wanted_route_is_a_no_op_in_every_standing() {
     let refused = open
         .additions
         .iter()
-        .find(|(_, route)| *route == part_route(3))
+        .find(|addition| addition.route == part_route(3))
         .unwrap()
-        .0;
+        .target;
     client
         .update_answered(&open, &updated(0, &[refused]), &mut vec![])
         .unwrap();
@@ -566,7 +583,7 @@ fn law_4_unwanting_a_pending_or_blocked_route_leaves_without_a_removal() {
 
     client.want(part_route(2));
     let open = send(&mut client);
-    let refused = open.additions[0].0;
+    let refused = open.additions[0].target;
     client
         .update_answered(&open, &updated(0, &[refused]), &mut vec![])
         .unwrap();
@@ -582,7 +599,7 @@ fn law_4_unwanting_an_in_flight_route_removes_it_after_the_update_is_answered() 
     let mut client = ReplayClient::new(Uuid::from_u128(1));
     client.want(part_route(1));
     let open = send(&mut client);
-    let id = open.additions[0].0;
+    let id = open.additions[0].target;
     client.unwant(&part_route(1));
     // The update is still out, so nothing goes before its answer.
     assert!(client.next_update().is_none());
@@ -620,8 +637,8 @@ fn law_3_unwanting_then_wanting_a_route_gets_a_fresh_id() {
     let update = send(&mut client);
     assert_eq!(update.removals, [one]);
     assert_eq!(update.additions.len(), 1);
-    assert_ne!(update.additions[0].0, one);
-    assert_eq!(update.additions[0].1, part_route(1));
+    assert_ne!(update.additions[0].target, one);
+    assert_eq!(update.additions[0].route, part_route(1));
 }
 
 #[test]
@@ -631,7 +648,13 @@ fn an_update_answer_names_the_routes_it_acknowledged() {
     client.want(part_route(2));
     client.want(obj_route(3));
     let open = send(&mut client);
-    let id_of_route = |route: &Route| open.additions.iter().find(|(_, r)| r == route).unwrap().0;
+    let id_of_route = |route: &Route| {
+        open.additions
+            .iter()
+            .find(|addition| &addition.route == route)
+            .unwrap()
+            .target
+    };
     let refused = id_of_route(&part_route(2));
     let dropped = id_of_route(&obj_route(3));
     // dropped while the update flew: its removal is queued, and it is not acknowledged

@@ -3,6 +3,7 @@
 //! per-step properties checked on the way.
 
 use super::*;
+use big_automata_rpc_core::replay::TargetCursor;
 
 use crate::replay::lanes::oracle::ORound;
 use crate::replay::lanes::oracle::Oracle;
@@ -218,8 +219,8 @@ impl Harness {
                 let targets = page
                     .targets
                     .iter()
-                    .map(|(id, cursor)| {
-                        (self.client.route_of(*id).unwrap().clone(), cursor.clone())
+                    .map(|TargetCursor { target, cursor }| {
+                        (self.client.route_of(*target).unwrap().clone(), cursor.clone())
                     })
                     .collect();
                 ORound {

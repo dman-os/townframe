@@ -52,13 +52,13 @@ fn law_9_a_walking_part_persists_nothing_while_its_tail_applies() {
     let decided = rig.decide(&asked, &[(1, walk_summary(10))]);
     let (list, ..) = decided.lists().remove(0);
     assert_eq!(
-        decided.sessions()[0].1.additions[0].1,
+        decided.sessions()[0].1.additions[0].route,
         part_route(1),
         "law 4: a walking part's route is wanted"
     );
     let round = rig.ack(&decided).only_round();
     assert_eq!(
-        round.2.targets[0].1,
+        round.2.targets[0].cursor,
         Cursor::whole(10),
         "the tail starts at the handover"
     );

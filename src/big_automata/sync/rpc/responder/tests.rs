@@ -240,7 +240,8 @@ fn law_1_a_part_the_asker_may_not_read_answers_as_one_the_store_does_not_know() 
             .part_summaries(&asker, summaries_of(&[(1, 0), (2, 0), (9, 0)]))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .summaries;
         assert_eq!(summaries.keys().collect::<Vec<_>>(), [&part(1)]);
 
         // At every limit, since and level: the refusals of the two are the same value.
@@ -279,7 +280,7 @@ fn law_1_a_part_the_asker_may_not_read_answers_as_one_the_store_does_not_know() 
             .changed_buckets(&asker, list_request(part(1), 4, u64::MAX, 100))
             .await
             .unwrap();
-        assert_eq!(quiet, Ok(vec![]));
+        assert_eq!(quiet, Ok(GetChangedBucketsResponse { buckets: vec![] }));
     })
 }
 
@@ -296,7 +297,8 @@ fn law_1_a_revoked_part_answers_as_unknown_at_once() {
                     .part_summaries(&asker, summaries_of(&[(1, 0)]))
                     .await
                     .unwrap()
-                    .unwrap(),
+                    .unwrap()
+                    .summaries,
                 responder
                     .changed_buckets(&asker, list_request(part(1), 1, 0, 100))
                     .await
@@ -312,8 +314,8 @@ fn law_1_a_revoked_part_answers_as_unknown_at_once() {
         };
         let (summaries, listing, leaves) = answers().await;
         assert!(summaries.contains_key(&part(1)));
-        assert!(listing.is_ok_and(|listed| !listed.is_empty()));
-        assert!(leaves.is_ok_and(|pages| !pages[&BuckId::ROOT].entries.is_empty()));
+        assert!(listing.is_ok_and(|listed| !listed.buckets.is_empty()));
+        assert!(leaves.is_ok_and(|pages| !pages.pages[&BuckId::ROOT].entries.is_empty()));
 
         rig.commit(vec![revoke(&[(1, 0)])]).await;
         let (summaries, listing, leaves) = answers().await;
@@ -336,14 +338,16 @@ fn law_2_each_answer_is_one_store_call() {
             .part_summaries(&asker, summaries_of(&[(1, 0), (2, 0), (3, 0)]))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .summaries;
         assert_eq!(calls(), 1, "a summary of three parts is one store call");
 
         responder
             .changed_buckets(&asker, list_request(part(1), 2, 0, 100))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .buckets;
         assert_eq!(calls(), 2);
 
         let buckets = (0..5)
@@ -353,7 +357,8 @@ fn law_2_each_answer_is_one_store_call() {
             .leaf_buckets(&asker, leaf_request(part(1), buckets, 0, Some(10)))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .pages;
         assert_eq!(
             calls(),
             3,
@@ -405,7 +410,8 @@ fn law_3_a_summary_is_per_readable_part_and_from_the_asked_cursor() {
                 .part_summaries(&asker, asked.clone())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .summaries;
             let expected = asked
                 .parts
                 .iter()
@@ -421,7 +427,8 @@ fn law_3_a_summary_is_per_readable_part_and_from_the_asked_cursor() {
             .part_summaries(&asker, summaries_of(&[(1, first), (2, 0)]))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .summaries;
         assert_eq!(answer[&part(1)].dirty.member_changes, 0);
         assert_eq!(answer[&part(2)].dirty.member_changes, 3);
         assert_eq!(answer[&part(1)].member_count, 6);
@@ -447,7 +454,9 @@ fn law_3_a_request_over_the_cap_is_refused_whole_and_one_at_the_cap_is_answered(
             .unwrap();
         assert_eq!(
             at_cap,
-            Ok(Map::default()),
+            Ok(PartSummariesResponse {
+                summaries: Map::default(),
+            }),
             "none of these parts exists, and that is no error"
         );
         let calls = rig.store.calls();
@@ -506,7 +515,8 @@ fn law_4_a_listing_is_in_bucket_order_within_the_level_and_changed_after_since()
                     .changed_buckets(&asker, list_request(part(1), to_level, since, 10_000))
                     .await
                     .unwrap()
-                    .unwrap();
+                    .unwrap()
+                    .buckets;
                 let expected = rig
                     .oracle
                     .bucket_list(&asker, &part(1), BuckId::ROOT, to_level, since, usize::MAX)
@@ -522,13 +532,15 @@ fn law_4_a_listing_is_in_bucket_order_within_the_level_and_changed_after_since()
             .changed_buckets(&asker, list_request(part(1), 1, first, 100))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .buckets;
         assert!((1..=4).contains(&recent.len()), "{}", recent.len());
         let quiet = responder
             .changed_buckets(&asker, list_request(part(1), 3, second, 100))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .buckets;
         assert!(quiet.is_empty());
 
         // From an offset, the earlier buckets are not listed.
@@ -536,7 +548,8 @@ fn law_4_a_listing_is_in_bucket_order_within_the_level_and_changed_after_since()
             .changed_buckets(&asker, list_request(part(1), 1, 0, 100))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .buckets;
         let mut from_third = list_request(part(1), 1, 0, 100);
         from_third.offset = all[2].id;
         assert_eq!(
@@ -544,7 +557,8 @@ fn law_4_a_listing_is_in_bucket_order_within_the_level_and_changed_after_since()
                 .changed_buckets(&asker, from_third)
                 .await
                 .unwrap()
-                .unwrap(),
+                .unwrap()
+                .buckets,
             all[2..]
         );
     })
@@ -565,6 +579,7 @@ fn law_4_the_limit_keeps_the_siblings_of_the_last_bucket_and_is_capped() {
                     .await
                     .unwrap()
                     .unwrap()
+                    .buckets
             }
         };
 
@@ -640,7 +655,8 @@ fn law_5_leaf_pages_chain_through_next_after_and_echo_their_after() {
                     .leaf_buckets(&asker, request.clone())
                     .await
                     .unwrap()
-                    .unwrap();
+                    .unwrap()
+                    .pages;
                 let page = answer
                     .remove(&BuckId::ROOT)
                     .expect("a page for the asked bucket");
@@ -694,6 +710,7 @@ fn law_5_a_limit_above_the_cap_is_capped_and_no_hint_is_one_entry() {
                     .await
                     .unwrap()
                     .unwrap()
+                    .pages
                     .remove(&BuckId::ROOT)
                     .unwrap()
             }
@@ -752,7 +769,8 @@ fn law_5_each_asked_bucket_answers_from_its_own_after_and_an_unchanged_one_is_em
             )
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .pages;
         assert_eq!(answer.len(), 2);
         assert_eq!(answer[&wanted].after, None);
         assert_eq!(answer[&rest].after, Some(after.clone()));
@@ -784,7 +802,8 @@ fn law_5_each_asked_bucket_answers_from_its_own_after_and_an_unchanged_one_is_em
             )
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .pages;
         assert_eq!(
             quiet[&rest],
             LeafBucketPage {
@@ -804,6 +823,7 @@ fn law_5_each_asked_bucket_answers_from_its_own_after_and_an_unchanged_one_is_em
                 .await
                 .unwrap()
                 .unwrap()
+                .pages
                 .remove(&bucket)
                 .unwrap();
             assert_eq!(!page.entries.is_empty(), bucket == touched, "{bucket:?}");

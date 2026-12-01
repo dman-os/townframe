@@ -20,7 +20,8 @@ use crate::replay::server::ReplayServer;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::Route;
-use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::UpdateSession;
 
 const SMALL: usize = MAX_TARGETS_PER_SESSION / 10;
@@ -29,13 +30,13 @@ fn part_of(row: usize) -> PartKey {
     PartKey::new(&u32::try_from(row).expect("rows fit u32").to_be_bytes())
 }
 
-fn route(row: usize) -> (TargetId, Route) {
-    (
-        u32::try_from(row).expect("rows fit u32"),
-        Route::Part {
+fn route(row: usize) -> TargetAddition {
+    TargetAddition {
+        target: u32::try_from(row).expect("rows fit u32"),
+        route: Route::Part {
             part_key: part_of(row),
         },
-    )
+    }
 }
 
 fn session() -> Uuid {
@@ -120,7 +121,12 @@ fn replay_round_over_every_target_is_linear() {
         }
         let request = PageSession {
             session_id: session(),
-            targets: (0..n).map(|row| (route(row).0, Cursor::whole(0))).collect(),
+            targets: (0..n)
+                .map(|row| TargetCursor {
+                    target: route(row).target,
+                    cursor: Cursor::whole(0),
+                })
+                .collect(),
             limit: 1024,
             hold_ms: 0,
             linger_ms: None,

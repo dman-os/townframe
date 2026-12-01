@@ -91,6 +91,7 @@ use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
@@ -368,12 +369,12 @@ fn route_cursor(
 
 /// The cursor `request` asked target `id` from. A request lists its targets by id.
 fn asked_from(request: &PageSession, id: TargetId) -> Option<&Cursor<LogKey>> {
-    debug_assert!(request.targets.is_sorted_by_key(|(id, _)| *id));
+    debug_assert!(request.targets.is_sorted_by_key(|cursor| cursor.target));
     request
         .targets
-        .binary_search_by_key(&id, |(id, _)| *id)
+        .binary_search_by_key(&id, |cursor| cursor.target)
         .ok()
-        .map(|at| &request.targets[at].1)
+        .map(|at| &request.targets[at].cursor)
 }
 
 /// A bucket listing the walk's machine can take without asserting: in order from `offset`,
@@ -720,10 +721,17 @@ impl PeerSync {
         let windows: Map<TargetId, (&Cursor<LogKey>, &Cursor<LogKey>)> = page
             .verdicts
             .iter()
-            .filter_map(|(id, verdict)| match verdict {
-                Verdict::Events { resume, .. } => Some((*id, (asked_from(request, *id)?, resume))),
-                Verdict::Refused | Verdict::GenerationChanged => None,
-            })
+            .filter_map(
+                |TargetVerdict {
+                     target: id,
+                     verdict,
+                 }| match verdict {
+                    Verdict::Events { resume, .. } => {
+                        Some((*id, (asked_from(request, *id)?, resume)))
+                    }
+                    Verdict::Refused | Verdict::GenerationChanged => None,
+                },
+            )
             .collect();
         // An event carries its rev and not its row's key, so it is judged by rev: inside the
         // window when its revision is the asked cursor's own (which it is inside of) or later,

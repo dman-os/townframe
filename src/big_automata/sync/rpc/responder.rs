@@ -90,11 +90,13 @@ impl<S: PartStoreServe> RpcResponder<S> {
         }
         let asked = req.parts.into_iter().collect::<Vec<_>>();
         let summaries = self.store.part_summaries(principal, &asked).await?;
-        Ok(Ok(asked
-            .into_iter()
-            .zip(summaries)
-            .filter_map(|((part, _), summary)| Some((part, summary?)))
-            .collect()))
+        Ok(Ok(PartSummariesResponse {
+            summaries: asked
+                .into_iter()
+                .zip(summaries)
+                .filter_map(|((part, _), summary)| Some((part, summary?)))
+                .collect(),
+        }))
     }
 
     /// Law 4: the part's changed buckets from `offset` through `to_level`, in bucket order,
@@ -147,7 +149,7 @@ impl<S: PartStoreServe> RpcResponder<S> {
             }
             out.push(bucket);
         }
-        Ok(Ok(out))
+        Ok(Ok(GetChangedBucketsResponse { buckets: out }))
     }
 
     /// Law 5: per asked bucket, its members after `after`, at most the limit and the byte budget,
@@ -208,34 +210,37 @@ impl<S: PartStoreServe> RpcResponder<S> {
         else {
             return Ok(Err(BucketsError::UnknownPart));
         };
-        Ok(Ok(bucks
-            .into_iter()
-            .zip(leaves)
-            .map(|((buck_id, after), LeafPage { entries, more })| {
-                // The next page resumes after the last entry taken.
-                let next_after = more.then(|| {
-                    entries
-                        .last()
-                        .expect("a page of a bucket with more is not empty")
-                        .obj
-                        .clone()
-                });
-                let entries = entries
-                    .into_iter()
-                    .map(|LeafEntry { obj, live }| BucketObjPageEntry {
-                        fp: live.map(|digest| BucketObjPageEntry::fingerprint(&seed, &obj, digest)),
-                        obj_key: obj,
-                    })
-                    .collect();
-                (
-                    buck_id,
-                    LeafBucketPage {
-                        after,
-                        entries,
-                        next_after,
-                    },
-                )
-            })
-            .collect()))
+        Ok(Ok(LeafBucketsResponse {
+            pages: bucks
+                .into_iter()
+                .zip(leaves)
+                .map(|((buck_id, after), LeafPage { entries, more })| {
+                    // The next page resumes after the last entry taken.
+                    let next_after = more.then(|| {
+                        entries
+                            .last()
+                            .expect("a page of a bucket with more is not empty")
+                            .obj
+                            .clone()
+                    });
+                    let entries = entries
+                        .into_iter()
+                        .map(|LeafEntry { obj, live }| BucketObjPageEntry {
+                            fp: live
+                                .map(|digest| BucketObjPageEntry::fingerprint(&seed, &obj, digest)),
+                            obj_key: obj,
+                        })
+                        .collect();
+                    (
+                        buck_id,
+                        LeafBucketPage {
+                            after,
+                            entries,
+                            next_after,
+                        },
+                    )
+                })
+                .collect(),
+        }))
     }
 }

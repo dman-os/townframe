@@ -30,7 +30,11 @@ use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionId;
 use big_automata_rpc_core::replay::SessionPage;
 use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
+use big_automata_rpc_core::replay::TargetGeneration;
 use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
 use big_automata_rpc_core::replay::UpdateSeq;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::replay::Verdict;
@@ -118,7 +122,10 @@ impl ReplayServer {
         // The ids are the client's own, so naming one twice in a request is its bug, not a
         // target the server has to adjudicate. This is checked before idempotence: a request
         // that is malformed is malformed whether or not it is a repeat.
-        if has_duplicate(&mut self.id_buf, update.additions.iter().map(|(id, _)| *id)) {
+        if has_duplicate(
+            &mut self.id_buf,
+            update.additions.iter().map(|addition| addition.target),
+        ) {
             return Err(SessionError::Invalid("an update adds one id twice".into()));
         }
         if has_duplicate(&mut self.id_buf, update.removals.iter().copied()) {
@@ -153,7 +160,9 @@ impl ReplayServer {
         let reused = update
             .additions
             .iter()
-            .any(|(id, _)| session.targets.contains_key(id) && !removals.contains(id));
+            .any(|TargetAddition { target, .. }| {
+                session.targets.contains_key(target) && !removals.contains(target)
+            });
         if reused {
             return Err(SessionError::Invalid(
                 "an update adds an id the session holds".into(),
@@ -254,11 +263,14 @@ impl ReplayServer {
         if request.targets.is_empty() {
             return Err(SessionError::Invalid("a round names no target".into()));
         }
-        if has_duplicate(&mut self.id_buf, request.targets.iter().map(|(id, _)| *id)) {
+        if has_duplicate(
+            &mut self.id_buf,
+            request.targets.iter().map(|cursor| cursor.target),
+        ) {
             return Err(SessionError::Invalid("a round names one id twice".into()));
         }
         round.targets.clear();
-        for (id, cursor) in &request.targets {
+        for TargetCursor { target: id, cursor } in &request.targets {
             let id = *id;
             let route = session
                 .targets
@@ -292,11 +304,13 @@ fn admit_into(
     update: &UpdateSession,
     admits: &mut impl FnMut(&Route) -> bool,
 ) {
-    for (id, route) in &update.additions {
+    for TargetAddition { target: id, route } in &update.additions {
         if admits(route) {
             session.targets.insert(*id, route.clone());
             if matches!(route, Route::Part { .. })
-                && let Some((_, life)) = update.generations.iter().find(|(held, _)| held == id)
+                && let Some(TargetGeneration {
+                    generation: life, ..
+                }) = update.generations.iter().find(|held| held.target == *id)
             {
                 session.lives.insert(*id, *life);
             }
@@ -557,7 +571,10 @@ impl Round {
                 }
                 ReadVerdict::Denied | ReadVerdict::UnknownPart => Verdict::Refused,
             };
-            (target.id, verdict)
+            TargetVerdict {
+                target: target.id,
+                verdict,
+            }
         }));
     }
 

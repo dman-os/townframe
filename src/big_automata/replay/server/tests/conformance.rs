@@ -225,7 +225,10 @@ fn apply_counting(
                 seq: *seq,
                 additions: additions
                     .iter()
-                    .map(|(id, route)| (*id, part_route(*route)))
+                    .map(|(id, route)| TargetAddition {
+                        target: *id,
+                        route: part_route(*route),
+                    })
                     .collect(),
                 generations: vec![],
                 removals: removals.clone(),
