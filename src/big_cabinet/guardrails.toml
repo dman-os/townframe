@@ -251,12 +251,3 @@ ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/e2e/lifecycle.rs"
-symbol = "module::named_metadata_creation_replays_on_both_roots"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
