@@ -65,7 +65,7 @@ async fn refused_write(
     node: &Node,
     doc: DocumentId,
     key: &'static str,
-) -> PlanError<std::convert::Infallible> {
+) -> PlanError<std::convert::Infallible, std::convert::Infallible> {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     handle
         .with_document(move |tx| {

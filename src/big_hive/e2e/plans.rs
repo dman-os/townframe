@@ -325,7 +325,7 @@ fn a_plans_rows_that_fail_abort_the_whole_plan() {
             )
             .await;
 
-        assert_eq!(answer, Err(PlanError::Rows(None)));
+        assert_eq!(answer, Err(PlanError::Rows(())));
         assert_eq!(
             runs.load(Ordering::SeqCst),
             1,
