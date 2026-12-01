@@ -128,6 +128,7 @@ store_laws!(
     a_partless_object_is_listed_until_its_payload_is_dropped,
     dropping_is_atomic_with_its_transaction,
     a_dropped_part_is_gone,
+    a_revision_ten_times_the_page_pages_out_and_converges,
     a_part_made_again_is_a_new_generation,
     a_read_names_the_generation_of_each_part_it_reads,
     a_client_of_the_old_generation_ends_with_the_new_membership,

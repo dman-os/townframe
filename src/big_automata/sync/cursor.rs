@@ -36,7 +36,17 @@
 //!    settled, not on the order the completions arrived in.
 //! 9. **Replay cursors are scheduling state.** `part_replay_cursor` is the larger of the
 //!    applied cursor and the newest scanned one, and `advance_part_replay_cursor` only moves
-//!    it forward.
+//!    it forward. A scanned cursor may sit inside a revision (a revision bigger than a page
+//!    spans several).
+//! 10. **A part's cursor never passes a revision it has only partly received.** While the
+//!     part's scanned cursor is inside revision `r`, the part holds a slot at `r` that no job
+//!     owns, so the cursor stops below `r` however many of its jobs settle: a restart from
+//!     a persisted cursor at `r` would skip the rest of the revision. The hold is released
+//!     when the scanned cursor leaves `r`, by `advance_part_replay_cursor`. The price is that a
+//!     crash in the middle of a revision bigger than a page restarts that revision from its
+//!     first row: the persisted cursor is the revision before it. That is rare and correct (the
+//!     rows are read again and the jobs are idempotent), so the in-revision position is never
+//!     persisted.
 //!
 //! Contract with the layer above: every emitted `SyncObj` and `RemoveObjFromParts` comes back
 //! through [`CursorSyncMachine::on_obj_sync_job_evt`], or its part is retired with
@@ -46,6 +56,8 @@
 use crate::interlude::*;
 
 use crate::kit::watermark::WatermarkMachine;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::ObjPayload;
 
@@ -100,13 +112,17 @@ structstruck::strike! {
 pub enum JobKey {
     Sync(ObjKey),
     RemoveFromPart(ObjKey),
+    /// Never handed out: a part's hold on a revision it has only partly received (law 10).
+    RevisionOpen(PartKey),
 }
 
 #[derive(Debug, Default)]
 pub struct CursorSyncMachine {
     /// The newest cursor scanned for each part route. This is a scheduling cursor,
     /// distinct from the applied watermark owned by `jobs`.
-    part_replay_cursors: Map<PartKey, Rev>,
+    part_replay_cursors: Map<PartKey, Cursor<LogKey>>,
+    /// The revision each part's scanned cursor is inside, whose hold the part's slots carry.
+    open_revisions: Map<PartKey, Rev>,
     jobs: WatermarkMachine<JobKey, PartKey, Rev>,
 }
 
@@ -115,6 +131,7 @@ impl CursorSyncMachine {
         // Drops the part's slot book and every waiter that gated only it.
         self.jobs.retire_stream(&part_key);
         self.part_replay_cursors.remove(&part_key);
+        self.open_revisions.remove(&part_key);
     }
 
     /// Whether the part owes nothing: every slot it holds has passed.
@@ -122,17 +139,51 @@ impl CursorSyncMachine {
         self.jobs.is_settled(part_key)
     }
 
-    pub(crate) fn part_replay_cursor(&self, part_key: &PartKey, applied: Rev) -> Rev {
-        self.part_replay_cursors
-            .get(part_key)
-            .copied()
-            .unwrap_or(applied)
-            .max(applied)
+    pub(crate) fn part_replay_cursor(&self, part_key: &PartKey, applied: Rev) -> Cursor<LogKey> {
+        let applied = Cursor::whole(applied);
+        match self.part_replay_cursors.get(part_key) {
+            Some(scanned) if scanned.cmp(&applied).is_gt() => scanned.clone(),
+            _ => applied,
+        }
     }
 
-    pub(crate) fn advance_part_replay_cursor(&mut self, part_key: PartKey, cursor: Rev) {
-        let entry = self.part_replay_cursors.entry(part_key).or_default();
-        *entry = (*entry).max(cursor);
+    /// Move the part's scanned cursor forward, and with it the hold on a revision the cursor
+    /// is inside (law 10): the hold on the revision it left is released, which may let the
+    /// part's cursor pass it.
+    pub(crate) fn advance_part_replay_cursor(
+        &mut self,
+        part_key: PartKey,
+        cursor: Cursor<LogKey>,
+        out: &mut Vec<CursorMachineCommand>,
+    ) {
+        let entry = self
+            .part_replay_cursors
+            .entry(part_key.clone())
+            .or_default();
+        if cursor.cmp(entry).is_gt() {
+            *entry = cursor;
+        }
+        let open = entry.key.is_some().then_some(entry.rev);
+        let held = self.open_revisions.get(&part_key).copied();
+        if open == held {
+            return;
+        }
+        if let Some(open) = open {
+            self.jobs.add_job(
+                JobKey::RevisionOpen(part_key.clone()),
+                open,
+                [part_key.clone()],
+            );
+            self.open_revisions.insert(part_key.clone(), open);
+        } else {
+            self.open_revisions.remove(&part_key);
+        }
+        if let Some(held) = held {
+            let advances = self
+                .jobs
+                .settle_on_cursor(&JobKey::RevisionOpen(part_key.clone()), &held);
+            Self::emit_advances(advances, out);
+        }
     }
 
     /// Whether the job still waits on `cursor`. A completion can ask this first: a removal

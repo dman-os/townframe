@@ -57,7 +57,11 @@ fn law_9_a_walking_part_persists_nothing_while_its_tail_applies() {
         "law 4: a walking part's route is wanted"
     );
     let round = rig.ack(&decided).only_round();
-    assert_eq!(round.2.targets[0].1, 10, "the tail starts at the handover");
+    assert_eq!(
+        round.2.targets[0].1,
+        Cursor::whole(10),
+        "the tail starts at the handover"
+    );
     assert_eq!(
         round.2.limit, 2,
         "law 12: while a walk pulls, rounds leave it half the window"

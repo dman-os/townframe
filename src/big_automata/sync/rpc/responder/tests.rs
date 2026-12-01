@@ -119,7 +119,7 @@ impl PartStoreServe for CountingStore {
         &self,
         principal: &PeerKey,
         routes: &crate::part_store::LogRoutes,
-        after: Rev,
+        after: &big_automata_rpc_core::Cursor<crate::part_store::LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,

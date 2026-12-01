@@ -18,6 +18,7 @@ use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::ReadVerdict;
 use crate::rev::Limits;
+use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::ObjPayload;
@@ -257,7 +258,8 @@ impl ReplayServer {
             return Err(SessionError::Invalid("a round names one id twice".into()));
         }
         round.targets.clear();
-        for &(id, cursor) in &request.targets {
+        for (id, cursor) in &request.targets {
+            let id = *id;
             let route = session
                 .targets
                 .get(&id)
@@ -265,7 +267,7 @@ impl ReplayServer {
             round.targets.push(RoundTarget {
                 id,
                 route: route.clone(),
-                cursor,
+                cursor: cursor.clone(),
                 life: session.lives.get(&id).copied(),
                 slot: 0,
             });
@@ -330,7 +332,7 @@ strike! {
         targets: Vec<struct RoundTarget {
             id: TargetId,
             route: Route,
-            cursor: Rev,
+            cursor: Cursor<LogKey>,
             /// The generation the target was added under, for a part target that stated one.
             life: Option<Generation>,
             /// The route's index in `routes.parts` or `routes.objects`, which is also its
@@ -341,7 +343,7 @@ strike! {
         /// order, which is [`LogRoutes`]' own order.
         by_route: Vec<usize>,
         routes: LogRoutes,
-        after: Rev,
+        after: Cursor<LogKey>,
         limit: u32,
         hold: Duration,
         /// The client's linger hint, as asked (law 13); the responder caps it.
@@ -361,7 +363,7 @@ impl Default for Round {
                 parts: default(),
                 objects: default(),
             },
-            after: 0,
+            after: Cursor::whole(0),
             limit: 1,
             hold: Duration::ZERO,
             linger: Duration::ZERO,
@@ -390,7 +392,7 @@ impl RouteProbe<'_> {
 }
 
 impl Round {
-    /// The routes to read, each bounded by its target's cursor. Rows of a route at or below its
+    /// The routes to read, each bounded by its target's cursor. Rows of a route at or before its
     /// bound are not selected; removals above it are always delivered (law 11). A round may not
     /// name one route twice: the store keeps one bound per route.
     pub fn routes(&self) -> &LogRoutes {
@@ -398,8 +400,18 @@ impl Round {
     }
 
     /// The read's lower end: the lowest cursor of the round.
-    pub fn after(&self) -> Rev {
-        self.after
+    pub fn after(&self) -> &Cursor<LogKey> {
+        &self.after
+    }
+
+    /// [`Round::after`] capped at the end of `until`: a cursor past the store's head reads the
+    /// empty window.
+    pub fn after_within(&self, until: Rev) -> Cursor<LogKey> {
+        if self.after.rev > until {
+            Cursor::whole(until)
+        } else {
+            self.after.clone()
+        }
     }
 
     /// The page `limit`, capped (law 14). The page's bytes are not bounded here: a page is
@@ -443,18 +455,22 @@ impl Round {
         }
         routes.parts.clear();
         routes.objects.clear();
-        *after = Rev::MAX;
+        *after = Cursor::whole(Rev::MAX);
         for &ix in by_route.iter() {
             let target = &mut targets[ix];
-            *after = (*after).min(target.cursor);
+            if target.cursor.cmp(after).is_lt() {
+                *after = target.cursor.clone();
+            }
             match &target.route {
                 Route::Part { part_key } => {
                     target.slot = routes.parts.len();
-                    routes.parts.insert(part_key.clone(), target.cursor);
+                    routes.parts.insert(part_key.clone(), target.cursor.clone());
                 }
                 Route::Object { obj_key } => {
                     target.slot = routes.objects.len();
-                    routes.objects.insert(obj_key.clone(), target.cursor);
+                    routes
+                        .objects
+                        .insert(obj_key.clone(), target.cursor.clone());
                 }
             }
         }
@@ -504,8 +520,9 @@ impl Round {
     ///   except a permitted part target whose generation differs from the one it was added
     ///   under, which is `GenerationChanged` and carries nothing (law 15).
     /// - A live row goes to the permitted part target of its part and the permitted object
-    ///   target of its object whose cursor is below the row; one object's live rows at one rev
-    ///   are one [`PageEvent::Changed`]. A removal goes to part targets only (law 12).
+    ///   target of its object whose cursor is before the row; one object's live rows at one rev
+    ///   on one page are one [`PageEvent::Changed`] (a revision split across pages may carry the
+    ///   object's rows in two, one event on each page). A removal goes to part targets only (law 12).
     /// - `resume` is the read's progress, never below the target's cursor (law 8), and
     ///   `drained` says it reached `until` (law 10).
     ///
@@ -521,17 +538,21 @@ impl Round {
             self.map_revision(read, revision, out);
         }
         self.fill_payloads(read, out);
-        let through = read.rows.through;
+        let through = &read.rows.through;
         out.verdicts.extend(self.targets.iter().map(|target| {
             let verdict = match self.verdict(read, target) {
                 ReadVerdict::Permitted if self.generation_changed(read, target) => {
                     Verdict::GenerationChanged
                 }
                 ReadVerdict::Permitted => {
-                    let resume = target.cursor.max(through);
+                    let resume = if target.cursor.cmp(through).is_gt() {
+                        target.cursor.clone()
+                    } else {
+                        through.clone()
+                    };
                     Verdict::Events {
+                        drained: resume.is_past(until),
                         resume,
-                        drained: resume >= until,
                     }
                 }
                 ReadVerdict::Denied | ReadVerdict::UnknownPart => Verdict::Refused,
@@ -549,8 +570,10 @@ impl Round {
         out: &mut SessionPage,
     ) {
         let rev = revision[0].rev;
-        let carries = |target: &&RoundTarget| {
-            target.cursor < rev
+        // Whether `target` is owed the row of `key` at this revision: it is before the target's
+        // cursor, which may sit inside the revision.
+        let carries = |target: &&RoundTarget, key: &LogKey| {
+            target.cursor.precedes(rev, key)
                 && self.verdict(read, target) == ReadVerdict::Permitted
                 && !self.generation_changed(read, target)
         };
@@ -561,7 +584,9 @@ impl Round {
             let mut changed = Vec::new();
             for row in rows {
                 let LogKey::Member { part, .. } = &row.key;
-                let on_part = self.targets_on(RouteProbe::Part(part)).filter(carries);
+                let on_part = self
+                    .targets_on(RouteProbe::Part(part))
+                    .filter(|target| carries(target, &row.key));
                 match row.value {
                     Some(_) => changed.extend(on_part.map(|target| target.id)),
                     None => out.events.extend(on_part.map(|target| PageEvent::Removed {
@@ -571,13 +596,14 @@ impl Round {
                     })),
                 }
             }
-            if rows.iter().any(|row| row.value.is_some()) {
-                changed.extend(
-                    self.targets_on(RouteProbe::Object(obj))
-                        .filter(carries)
-                        .map(|target| target.id),
-                );
-            }
+            changed.extend(
+                self.targets_on(RouteProbe::Object(obj))
+                    .filter(|target| {
+                        rows.iter()
+                            .any(|row| row.value.is_some() && carries(target, &row.key))
+                    })
+                    .map(|target| target.id),
+            );
             if !changed.is_empty() {
                 out.events.push(PageEvent::Changed {
                     rev,

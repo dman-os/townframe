@@ -20,6 +20,7 @@ use sqlite_rs::SqliteRuntime;
 use subduction_crypto::signer::memory::MemorySigner;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -219,9 +220,9 @@ pub(crate) async fn entries_after(store: &Store, after: u64) -> Vec<Entry<Sedime
         max_bytes: None,
     };
     store
-        .read(&(), after, until, limits, &mut page)
+        .read(&(), &Cursor::whole(after), until, limits, &mut page)
         .await
         .unwrap();
-    assert_eq!(page.through, until);
+    assert_eq!(page.through, Cursor::whole(until));
     page.entries
 }

@@ -336,7 +336,15 @@ impl Rig {
         let verdicts = page
             .targets
             .iter()
-            .map(|(id, _)| (*id, Verdict::Events { resume, drained }))
+            .map(|(id, _)| {
+                (
+                    *id,
+                    Verdict::Events {
+                        resume: Cursor::whole(resume),
+                        drained,
+                    },
+                )
+            })
             .collect();
         self.sync
             .round_replied(call, Reply::Answer(Ok(SessionPage { events, verdicts })));

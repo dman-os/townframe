@@ -11,6 +11,7 @@ use crate::okv::laws::Bytes;
 use crate::okv::memory::MemoryDb;
 use crate::okv::memory::MemoryOkv;
 use crate::okv::oracle::Oracle;
+use crate::rev::Cursor;
 use crate::rev::laws::StreamBackend;
 use crate::rev::laws::WakeCount;
 use crate::rev::laws::limits;
@@ -52,7 +53,7 @@ fn revisions_are_the_pages_contiguous_rev_runs() {
             entry(4, 7, None),
             entry(5, 7, None),
         ],
-        through: 7,
+        through: Cursor::whole(7),
     };
     let revisions = page.revisions().collect::<Vec<_>>();
     assert_eq!(
@@ -83,7 +84,7 @@ fn the_snapshot_is_captured_on_the_first_read() -> Res<()> {
         page,
         Page {
             entries: vec![entry(1, 1, Some(b"a"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
     assert!(!stream.caught_up());
@@ -92,7 +93,7 @@ fn the_snapshot_is_captured_on_the_first_read() -> Res<()> {
         page,
         Page {
             entries: vec![entry(2, 2, Some(b"b"))],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     assert!(stream.caught_up());
@@ -113,7 +114,7 @@ fn skipped_revisions_come_back_as_progress_only_pages() -> Res<()> {
         page,
         Page {
             entries: vec![],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     assert!(stream.caught_up());
@@ -124,7 +125,7 @@ fn skipped_revisions_come_back_as_progress_only_pages() -> Res<()> {
         page,
         Page {
             entries: vec![],
-            through: 3,
+            through: Cursor::whole(3),
         }
     );
     Ok(())
@@ -158,7 +159,7 @@ fn a_caught_up_stream_waits_for_the_next_commit() -> Res<()> {
         page,
         Page {
             entries: vec![entry(2, 2, Some(b"b"))],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     Ok(())
@@ -181,7 +182,7 @@ fn map_projects_values_and_keeps_tombstones() -> Res<()> {
     block_on(RevSource::read(
         &lengths,
         &Selector::All,
-        0,
+        &Cursor::whole(0),
         2,
         limits(10, None),
         &mut page,
@@ -201,7 +202,7 @@ fn map_projects_values_and_keeps_tombstones() -> Res<()> {
                     value: None,
                 },
             ],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     Ok(())
@@ -224,7 +225,7 @@ fn filter_map_turns_a_refused_value_into_a_tombstone() -> Res<()> {
         page,
         Page {
             entries: vec![entry(1, 1, Some(b"keep"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
 
@@ -245,7 +246,7 @@ fn filter_map_turns_a_refused_value_into_a_tombstone() -> Res<()> {
                 entry(2, 2, None),
                 entry(3, 3, Some(b"keep"))
             ],
-            through: 3,
+            through: Cursor::whole(3),
         }
     );
     Ok(())
@@ -277,7 +278,7 @@ fn filter_keys_drops_entries_and_keeps_progress() -> Res<()> {
         page,
         Page {
             entries: vec![entry(1, 3, None)],
-            through: 3,
+            through: Cursor::whole(3),
         }
     );
     // Key 2's tombstone is dropped with its key; the page still reports its progress.
@@ -286,7 +287,7 @@ fn filter_keys_drops_entries_and_keeps_progress() -> Res<()> {
         page,
         Page {
             entries: vec![],
-            through: 4,
+            through: Cursor::whole(4),
         }
     );
     assert!(stream.caught_up());
@@ -318,7 +319,7 @@ impl RevSource for ProjectedSource {
     async fn read(
         &self,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<Bytes>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Bytes, Bytes>,
@@ -432,7 +433,7 @@ impl StreamBackend for Projection {
         &self,
         oracle: &Oracle<Bytes, Bytes>,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<Bytes>,
         until: Rev,
         limits: Limits,
     ) -> Page<Bytes, Bytes> {

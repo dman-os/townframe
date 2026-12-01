@@ -588,7 +588,7 @@ fn a_multi_object_commit_on_a_cursor_part_syncs_only_with_every_object() {
     let all: BTreeSet<ObjKey> = (0..4).map(obj).collect();
     for _ in 0..100 {
         sim.cycle();
-        if sim.sync.synced(&part(0)) == Some(true) && sim.sync.drained[&part(0)] > rev {
+        if sim.sync.synced(&part(0)) == Some(true) && sim.sync.drained[&part(0)].rev > rev {
             assert_eq!(sim.local_members(0), all, "Synced with an object missing");
             break;
         }

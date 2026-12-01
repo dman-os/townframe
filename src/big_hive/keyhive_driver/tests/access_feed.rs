@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -52,7 +53,13 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
     };
     world
         .parts
-        .read(&access_selector(), after, until, limits, &mut page)
+        .read(
+            &access_selector(),
+            &Cursor::whole(after),
+            until,
+            limits,
+            &mut page,
+        )
         .await
         .unwrap();
     let objects: Vec<_> = page
@@ -75,7 +82,7 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
             delta
         })
         .collect();
-    (deltas, page.through)
+    (deltas, page.through.settled_rev())
 }
 
 /// The deltas of `subject` among `deltas`, as principal -> power maps.

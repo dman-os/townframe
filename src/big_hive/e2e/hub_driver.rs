@@ -207,7 +207,7 @@ impl big_automata::rev::RevSource for TurnTrees {
     fn read(
         &self,
         selector: &(),
-        after: Rev,
+        after: &big_automata::rev::Cursor<SedimentreeId>,
         until: Rev,
         limits: big_automata::rev::Limits,
         page: &mut big_automata::rev::Page<SedimentreeId, ()>,

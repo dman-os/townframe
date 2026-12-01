@@ -30,6 +30,7 @@ use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::rev::Limits;
+use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::replay::PageEvent;
@@ -125,7 +126,7 @@ struct Sim {
     net: Vec<Msg>,
     wanted: BTreeSet<Route>,
     /// The cursor machine's cursors.
-    cursors: BTreeMap<Route, Rev>,
+    cursors: BTreeMap<Route, Cursor<LogKey>>,
     /// Every row the client was handed, by route: `(route, object, rev)` to the payload of a
     /// change, `None` for a removal.
     received: BTreeMap<(Route, ObjKey, Rev), Option<ObjPayload>>,
@@ -279,7 +280,7 @@ impl Sim {
     fn send_round(&mut self) {
         let cursors = &self.cursors;
         let request = self.client.round(
-            |route| Some(cursors.get(route).copied().unwrap_or(0)),
+            |route| Some(cursors.get(route).cloned().unwrap_or_default()),
             PAGE_LIMIT,
             HOLD_MS,
             None,
@@ -384,8 +385,8 @@ impl Sim {
             let current = self
                 .client
                 .route_of(*id)
-                .map(|route| self.cursors.get(route).copied().unwrap_or(0));
-            if current == Some(*cursor) {
+                .map(|route| self.cursors.get(route).cloned().unwrap_or_default());
+            if current.as_ref() == Some(cursor) {
                 self.fresh.insert(*id);
             }
         }
@@ -398,7 +399,7 @@ impl Sim {
             && self.outcomes.iter().all(|(_, _, outcome)| {
                 // `drained` is as of the round's snapshot; a page that waited in the network
                 // past a commit is behind the head, so quiet asks for the head itself.
-                matches!(outcome, TargetOutcome::Advance { resume, .. } if *resume >= head)
+                matches!(outcome, TargetOutcome::Advance { resume, .. } if resume.is_past(head))
             });
         if self.last_round_drained {
             self.drained_ids = request.targets.iter().map(|(id, _)| *id).collect();
@@ -416,7 +417,9 @@ impl Sim {
             }
             if let TargetOutcome::Advance { resume, .. } = outcome {
                 let cursor = self.cursors.entry(route.clone()).or_default();
-                *cursor = (*cursor).max(*resume);
+                if resume > cursor {
+                    *cursor = resume.clone();
+                }
             }
         }
     }
@@ -446,19 +449,20 @@ impl Sim {
                 .targets
                 .iter()
                 .find(|(id, _)| id == target)
-                .map(|(_, cursor)| *cursor)
+                .map(|(_, cursor)| cursor.clone())
                 .expect("an event names a target of its round");
             let resume = page
                 .verdicts
                 .iter()
                 .find_map(|(id, verdict)| match verdict {
-                    Verdict::Events { resume, .. } if id == target => Some(*resume),
+                    Verdict::Events { resume, .. } if id == target => Some(resume.clone()),
                     _ => None,
                 })
                 .expect("an event names a target answered with events");
             assert!(
-                cursor < rev && rev <= resume,
-                "{event:?} outside ({cursor}, {resume}]"
+                (rev > cursor.rev || (rev == cursor.rev && cursor.key.is_some()))
+                    && rev <= resume.rev,
+                "{event:?} outside ({cursor:?}, {resume:?}]"
             );
             // A target the client dropped since the round went out: its rows are dropped too.
             let Some(route) = self.client.route_of(*target) else {
@@ -555,27 +559,27 @@ impl Sim {
     fn check_replicated(&self, route: &Route) {
         let head = self.oracle.latest_rev();
         assert_eq!(
-            self.cursors.get(route).copied().unwrap_or(0),
-            head,
+            self.cursors.get(route).cloned().unwrap_or_default(),
+            Cursor::whole(head),
             "{route:?} is not at the head"
         );
         let routes = match route {
             Route::Part { part_key } => LogRoutes {
-                parts: [(part_key.clone(), 0)].into(),
+                parts: [(part_key.clone(), Cursor::whole(0))].into(),
                 objects: default(),
             },
             Route::Object { obj_key } => LogRoutes {
                 parts: default(),
-                objects: [(obj_key.clone(), 0)].into(),
+                objects: [(obj_key.clone(), Cursor::whole(0))].into(),
             },
         };
         let unlimited = Limits {
             max_entries: std::num::NonZeroUsize::MAX,
             max_bytes: None,
         };
-        let expected = self
-            .oracle
-            .read_authorized(&principal(0), &routes, 0, head, unlimited);
+        let expected =
+            self.oracle
+                .read_authorized(&principal(0), &routes, &Cursor::whole(0), head, unlimited);
         // Law 12: an object target carries content, not membership. A row of the object in a
         // part the client could not read when it paged is withheld, and the target moves past
         // it; what the client must end with is the object's current content.

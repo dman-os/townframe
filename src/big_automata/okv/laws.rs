@@ -9,10 +9,10 @@
 //! | Law | What it says | Where |
 //! | --- | --- | --- |
 //! | L1 collapse | a key's row is its last mutation, at that mutation's rev | [`collapse`], [`differential`] |
-//! | L2 order and bounds | `(rev, key)` order, entries in `(after, through]`, `after < through <= until` | every read |
-//! | L3 atomic revisions | a page holds all of a revision's matching rows or none | every read |
+//! | L2 order and bounds | `(rev, key)` order, entries in `(after, through]`, `after < through`, `through.rev <= until` | every read |
+//! | L3 split revisions | a page ends inside a revision only at a limit, and the next page continues it | every read, [`large_revision`] |
 //! | L4 completeness | pages swept from `after` to `latest` equal the oracle's window | [`differential`] (`Sweep`) |
-//! | L5 soft limits | a page exceeds a limit only as one whole revision | every read, [`soft_limits`] |
+//! | L5 hard limits | a page never exceeds a limit, except a first row alone over the byte limit | every read, [`hard_limits`] |
 //! | L6 tombstones | a delete reads as `None`; a later put comes back at a new rev | [`tombstones`] |
 //! | L7 revs | strictly increasing, one per batch; an empty batch panics | every commit, [`revs_strictly_increase`], [`empty_batch_panics`] |
 //! | L8 rollback | nothing visible, no rev consumed, no wakeup | every rollback, [`rollback_leaves_no_trace`] |
@@ -42,6 +42,7 @@ use crate::okv::Pruned;
 use crate::okv::Selector;
 use crate::okv::oracle::Oracle;
 use crate::okv::row_bytes;
+use crate::rev::Cursor;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
@@ -203,11 +204,23 @@ impl<B: Backend> Harness<B> {
         Ok(revs)
     }
 
-    /// One read, checked against L2, L3, L5 and the oracle's page.
+    /// One read from the end of revision `after`, checked as [`Harness::read_from`].
     async fn read(
         &self,
         selector: &Selector<Bytes>,
         after: Rev,
+        until: Rev,
+        limits: Limits,
+    ) -> Res<Page<Bytes, Bytes>> {
+        self.read_from(selector, &Cursor::whole(after), until, limits)
+            .await
+    }
+
+    /// One read, checked against L2, L3, L5 and the oracle's page.
+    async fn read_from(
+        &self,
+        selector: &Selector<Bytes>,
+        after: &Cursor<Bytes>,
         until: Rev,
         limits: Limits,
     ) -> Res<Page<Bytes, Bytes>> {
@@ -223,14 +236,14 @@ impl<B: Backend> Harness<B> {
         &self,
         page: &Page<Bytes, Bytes>,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<Bytes>,
         until: Rev,
         limits: Limits,
     ) {
         // L2: order and bounds.
         assert!(
-            after < page.through && page.through <= until,
-            "through {through} outside ({after}, {until}]",
+            page.through.cmp(after).is_gt() && page.through.rev <= until,
+            "through {through:?} outside ({after:?}, {until}]",
             through = page.through
         );
         assert!(
@@ -240,31 +253,31 @@ impl<B: Backend> Harness<B> {
             "entries not in (rev, key) order: {page:?}"
         );
         assert!(
-            page.entries
-                .iter()
-                .all(|entry| after < entry.rev && entry.rev <= page.through),
-            "entries outside ({after}, {through}]: {page:?}",
+            page.entries.iter().all(|entry| {
+                after.precedes(entry.rev, &entry.key)
+                    && Cursor::within(entry.rev, entry.key.clone())
+                        .cmp(&page.through)
+                        .is_le()
+            }),
+            "entries outside ({after:?}, {through:?}]: {page:?}",
             through = page.through
         );
-        // L3: each revision is whole.
-        for revision in page.revisions() {
-            let rev = revision[0].rev;
-            assert_eq!(
-                revision,
-                self.oracle.window(selector, rev - 1, rev).as_slice(),
-                "revision {rev} split"
-            );
-        }
-        // L5: a limit is exceeded only by a page that is one revision.
+        // L5: a limit is never exceeded, except by a first row that alone costs more than the
+        // byte limit.
         let bytes = page
             .entries
             .iter()
             .map(|entry| row_bytes(&entry.key, entry.value.as_ref()))
             .sum::<usize>();
         let max_bytes = limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
-        if page.entries.len() > limits.max_entries.get() || bytes > max_bytes {
-            assert_eq!(page.revisions().count(), 1, "limits exceeded: {page:?}");
-        }
+        assert!(
+            page.entries.len() <= limits.max_entries.get(),
+            "a page over its entry limit: {page:?}"
+        );
+        assert!(
+            bytes <= max_bytes || page.entries.len() == 1,
+            "a page over its byte limit: {page:?}"
+        );
         assert_eq!(*page, self.oracle.read(selector, after, until, limits));
     }
 
@@ -321,13 +334,16 @@ impl<B: Backend> Harness<B> {
     async fn sweep(&self, selector: &Selector<Bytes>, after: Rev, limits: Limits) -> Res<()> {
         let latest = self.oracle.latest_rev();
         let mut swept = Vec::new();
-        let mut at = after;
-        while at < latest {
-            let page = self.read(selector, at, latest, limits).await?;
-            at = page.through;
+        let mut at = Cursor::whole(after);
+        while !at.is_past(latest) {
+            let page = self.read_from(selector, &at, latest, limits).await?;
+            at = page.through.clone();
             swept.extend(page.entries);
         }
-        assert_eq!(swept, self.oracle.window(selector, after, latest));
+        assert_eq!(
+            swept,
+            self.oracle.window(selector, &Cursor::whole(after), latest)
+        );
         Ok(())
     }
 }
@@ -351,7 +367,7 @@ pub async fn collapse<B: Backend>(backend: &B) -> Res<()> {
                 entry(1, 2, Some(b"z")),
                 entry(3, 2, Some(b"y")),
             ],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     Ok(())
@@ -368,7 +384,7 @@ pub async fn tombstones<B: Backend>(backend: &B) -> Res<()> {
         page,
         Page {
             entries: vec![entry(1, 2, None), entry(2, 2, None)],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
     harness.commit(vec![vec![put(1, b"b")]]).await?;
@@ -377,7 +393,7 @@ pub async fn tombstones<B: Backend>(backend: &B) -> Res<()> {
         page,
         Page {
             entries: vec![entry(2, 2, None), entry(1, 3, Some(b"b"))],
-            through: 3,
+            through: Cursor::whole(3),
         }
     );
     Ok(())
@@ -457,15 +473,15 @@ pub async fn wakeups_follow_commit<B: Backend>(backend: &B) -> Res<()> {
         page,
         Page {
             entries: vec![entry(1, 1, Some(b"a"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
     Ok(())
 }
 
-/// L5: whole revisions fill a page up to each limit; a revision alone over a limit is a page of
-/// its own.
-pub async fn soft_limits<B: Backend>(backend: &B) -> Res<()> {
+/// L5: rows fill a page up to each limit, whole revisions or not: a revision that does not fit
+/// ends the page inside it, and the next page continues from there.
+pub async fn hard_limits<B: Backend>(backend: &B) -> Res<()> {
     let mut harness = Harness::open(backend).await?;
     harness
         .commit(vec![
@@ -475,18 +491,49 @@ pub async fn soft_limits<B: Backend>(backend: &B) -> Res<()> {
         ])
         .await?;
     let all = Selector::All;
+    // Two rows is the limit: the page ends after the second row of the first revision.
+    assert_eq!(
+        harness.read(&all, 0, 3, limits(2, None)).await?,
+        Page {
+            entries: vec![entry(1, 1, Some(b"aa")), entry(2, 1, Some(b"bb"))],
+            through: Cursor::within(1, vec![2]),
+        }
+    );
+    // The next page continues the revision where the last one left it, and ends it.
+    assert_eq!(
+        harness
+            .read_from(&all, &Cursor::within(1, vec![2]), 3, limits(2, None))
+            .await?,
+        Page {
+            entries: vec![entry(3, 1, Some(b"cc")), entry(4, 2, Some(b"d"))],
+            through: Cursor::whole(2),
+        }
+    );
+    // A byte limit counts the same way: 3 + 3 is over 5, so one row fits.
+    assert_eq!(
+        harness.read(&all, 0, 3, limits(10, Some(5))).await?,
+        Page {
+            entries: vec![entry(1, 1, Some(b"aa"))],
+            through: Cursor::within(1, vec![1]),
+        }
+    );
+    // A first row alone over the byte limit is the one overshoot: it is the whole page.
+    assert_eq!(
+        harness.read(&all, 0, 3, limits(10, Some(1))).await?,
+        Page {
+            entries: vec![entry(1, 1, Some(b"aa"))],
+            through: Cursor::within(1, vec![1]),
+        }
+    );
+    // A page that fills exactly with a revision ends at the revision's end, not inside it.
     let first = Page {
         entries: vec![
             entry(1, 1, Some(b"aa")),
             entry(2, 1, Some(b"bb")),
             entry(3, 1, Some(b"cc")),
         ],
-        through: 1,
+        through: Cursor::whole(1),
     };
-    // Three rows (9 bytes) is over both limits, but a page always takes its first revision.
-    assert_eq!(harness.read(&all, 0, 3, limits(2, None)).await?, first);
-    assert_eq!(harness.read(&all, 0, 3, limits(10, Some(4))).await?, first);
-    // The next revision would go over the limit, so the page stops before it.
     assert_eq!(harness.read(&all, 0, 3, limits(3, None)).await?, first);
     assert_eq!(harness.read(&all, 0, 3, limits(10, Some(9))).await?, first);
     assert_eq!(
@@ -498,10 +545,10 @@ pub async fn soft_limits<B: Backend>(backend: &B) -> Res<()> {
                 entry(3, 1, Some(b"cc")),
                 entry(4, 2, Some(b"d")),
             ],
-            through: 2,
+            through: Cursor::whole(2),
         }
     );
-    // A selector that skips the cut revision still stops at the last revision taken.
+    // A selector that skips the cut revision still ends the page at the last revision taken.
     assert_eq!(
         harness
             .read(
@@ -513,8 +560,40 @@ pub async fn soft_limits<B: Backend>(backend: &B) -> Res<()> {
             .await?,
         Page {
             entries: vec![entry(1, 1, Some(b"aa"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
+    );
+    Ok(())
+}
+
+/// L3: one revision ten times a page's entry limit pages out in ten pages, each within the
+/// limit, which together are the revision and end it; a stream over it converges on the same
+/// rows.
+pub async fn large_revision<B: Backend>(backend: &B) -> Res<()> {
+    const CAP: usize = 7;
+    let mut harness = Harness::open(backend).await?;
+    let batch: Vec<_> = (0..u8::try_from(10 * CAP).expect(ERROR_IMPOSSIBLE))
+        .map(|key| put(key, &[key]))
+        .collect();
+    harness.commit(vec![batch]).await?;
+    harness.commit(vec![vec![put(200, b"later")]]).await?;
+    let mut at = Cursor::whole(0);
+    let mut swept = Vec::new();
+    let mut pages = 0;
+    while !at.is_past(2) {
+        let page = harness
+            .read_from(&Selector::All, &at, 2, limits(CAP, None))
+            .await?;
+        assert!(page.entries.len() <= CAP, "a page over its cap");
+        pages += 1;
+        at = page.through.clone();
+        swept.extend(page.entries);
+    }
+    // ten pages of the big revision, and one for the revision after it
+    assert_eq!(pages, 11);
+    assert_eq!(
+        swept,
+        harness.oracle.window(&Selector::All, &Cursor::whole(0), 2)
     );
     Ok(())
 }
@@ -673,23 +752,35 @@ pub async fn tables_commit_together<B: Backend>(backend: &B) -> Res<()> {
     assert_eq!(right_wakes.poll(right_wait.as_mut()), Poll::Ready(1));
 
     let mut page = Page::default();
-    left.read(&Selector::All, 0, 1, limits(10, None), &mut page)
-        .await?;
+    left.read(
+        &Selector::All,
+        &Cursor::whole(0),
+        1,
+        limits(10, None),
+        &mut page,
+    )
+    .await?;
     assert_eq!(
         page,
         Page {
             entries: vec![entry(1, 1, Some(b"l"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
     right
-        .read(&Selector::All, 0, 1, limits(10, None), &mut page)
+        .read(
+            &Selector::All,
+            &Cursor::whole(0),
+            1,
+            limits(10, None),
+            &mut page,
+        )
         .await?;
     assert_eq!(
         page,
         Page {
             entries: vec![entry(1, 1, Some(b"r"))],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
     Ok(())
@@ -891,7 +982,7 @@ impl<B: Backend> StreamBackend for OkvStreams<B> {
         &self,
         oracle: &Oracle<Bytes, Bytes>,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<Bytes>,
         until: Rev,
         limits: Limits,
     ) -> Page<Bytes, Bytes> {

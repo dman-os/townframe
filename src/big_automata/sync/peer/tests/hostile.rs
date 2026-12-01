@@ -13,7 +13,7 @@ fn page_of(page: &PageSession, events: Vec<PageEvent>) -> SessionPage {
                 (
                     *id,
                     Verdict::Events {
-                        resume: 5,
+                        resume: Cursor::whole(5),
                         drained: true,
                     },
                 )
@@ -180,7 +180,7 @@ fn law_3_a_removal_on_an_object_route_fails_the_whole_page() {
         verdicts: vec![(
             page.targets[0].0,
             Verdict::Events {
-                resume: 7,
+                resume: Cursor::whole(7),
                 drained: true,
             },
         )],

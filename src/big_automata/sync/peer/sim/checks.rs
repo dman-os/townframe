@@ -139,7 +139,7 @@ impl Sim {
     /// may be ahead of it, so it is compared with every view from the cursor on, until it has
     /// matched the cursor's own once.
     pub(super) fn check_synced(&mut self, part: &PartKey) {
-        let at = self.sync.drained[part];
+        let at = self.sync.drained[part].rev;
         let local = self.local.members(part);
         let view = self.remote.view_at(at);
         // An answer served while the peer still granted the part can be delivered after a
@@ -248,7 +248,7 @@ impl Sim {
                 assert!(
                     !self.wanted_parts.contains(part)
                         || self.sync.walking(part)
-                        || self.sync.drained.get(part) != Some(&head)
+                        || self.sync.drained.get(part) != Some(&Cursor::whole(head))
                         || !self.remote.grants(part)
                         || view.members[part].contains(&job.obj),
                     "fetch {call} adds {} to {part}, which the peer removed it from: \
@@ -271,7 +271,7 @@ impl Sim {
         let parts_ok = self.wanted_parts.iter().all(|part| {
             if self.remote.readable(&part_route(part)) {
                 self.sync.parts.get(part) == Some(&true)
-                    && self.sync.drained.get(part) == Some(&head)
+                    && self.sync.drained.get(part) == Some(&Cursor::whole(head))
             } else {
                 self.sync.parts.get(part) == Some(&false)
             }
@@ -281,7 +281,8 @@ impl Sim {
                 obj_key: obj.clone(),
             };
             !self.remote.readable(&route)
-                || (self.sync.client.is_acked(&route) && self.sync.objects.get(obj) == Some(&head))
+                || (self.sync.client.is_acked(&route)
+                    && self.sync.objects.get(obj) == Some(&Cursor::whole(head)))
         });
         let readable_blocked = self
             .sync

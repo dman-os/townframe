@@ -24,6 +24,7 @@ use crate::part_store::log_row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
+use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketMemberKind;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
@@ -583,12 +584,12 @@ impl PartOracle {
         &self.access
     }
 
-    /// What a read of the log must return: the selected rows with a rev in `(after, until]` in
-    /// `(rev, key)` order, cut after the last whole revision that fits the limits.
+    /// What a read of the log must return: the selected rows after `after` and up to `until`, in
+    /// `(rev, key)` order, cut after the last row that fits the limits.
     pub fn read(
         &self,
         selector: &LogSelector,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
     ) -> Page<LogKey, LogEntry> {
@@ -598,12 +599,12 @@ impl PartOracle {
     /// What an authorized read must return, by brute force: the verdicts from current access,
     /// then the plain read of only the routes those verdicts permit, with every row of a part
     /// the principal cannot read now filtered out, and the current payload of each object with
-    /// a live row. An empty window (`after == until`) reads the verdicts and no row.
+    /// a live row. An empty window (`after` the end of `until`) reads the verdicts and no row.
     pub fn read_authorized(
         &self,
         principal: &PeerKey,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
     ) -> AuthorizedPage {
@@ -613,13 +614,13 @@ impl PartOracle {
                 .parts
                 .iter()
                 .filter(|(part, _)| self.permits(principal, part))
-                .map(|(part, bound)| (part.clone(), *bound))
+                .map(|(part, bound)| (part.clone(), bound.clone()))
                 .collect(),
             objects: routes
                 .objects
                 .iter()
                 .filter(|(obj, _)| object_permitted(obj))
-                .map(|(obj, bound)| (obj.clone(), *bound))
+                .map(|(obj, bound)| (obj.clone(), bound.clone()))
                 .collect(),
         });
         let rows = self.read_where(after, until, limits, |key, rev| {
@@ -667,11 +668,11 @@ impl PartOracle {
         }
     }
 
-    /// The rows `selects(key, rev)` keeps with a rev in `(after, until]`, in
-    /// `(rev, key)` order, cut after the last whole revision that fits the limits.
+    /// The rows `selects(key, rev)` keeps after `after` and up to `until`, in `(rev, key)` order,
+    /// cut after the last row that fits the limits.
     fn read_where(
         &self,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         selects: impl Fn(&LogKey, Rev) -> bool,
@@ -679,7 +680,9 @@ impl PartOracle {
         let mut window = self
             .log
             .iter()
-            .filter(|(key, (rev, _))| *rev > after && *rev <= until && selects(key, *rev))
+            .filter(|(key, (rev, _))| {
+                *rev <= until && after.precedes(*rev, key) && selects(key, *rev)
+            })
             .map(|(key, (rev, value))| Entry {
                 key: key.clone(),
                 rev: *rev,
@@ -690,22 +693,27 @@ impl PartOracle {
         let max_bytes = limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
         let mut taken = 0;
         let mut bytes = 0usize;
-        let mut through = until;
-        for revision in window.chunk_by(|left, right| left.rev == right.rev) {
-            let revision_bytes = revision
-                .iter()
-                .map(|entry| log_row_bytes(&entry.key, entry.value.as_ref()))
-                .fold(0usize, usize::saturating_add);
+        for entry in &window {
+            let cost = log_row_bytes(&entry.key, entry.value.as_ref());
             if taken > 0
-                && (taken + revision.len() > limits.max_entries.get()
-                    || bytes.saturating_add(revision_bytes) > max_bytes)
+                && (taken == limits.max_entries.get() || bytes.saturating_add(cost) > max_bytes)
             {
-                through = window[taken - 1].rev;
                 break;
             }
-            taken += revision.len();
-            bytes = bytes.saturating_add(revision_bytes);
+            taken += 1;
+            bytes = bytes.saturating_add(cost);
         }
+        let through = match window.get(taken) {
+            None => Cursor::whole(until),
+            Some(next) => {
+                let last = &window[taken - 1];
+                if next.rev == last.rev {
+                    Cursor::within(last.rev, last.key.clone())
+                } else {
+                    Cursor::whole(last.rev)
+                }
+            }
+        };
         window.truncate(taken);
         Page {
             entries: window,

@@ -149,14 +149,7 @@ impl Sim {
     }
 
     /// What a rejected page must leave alone: the cursors, the drained marks and the window.
-    fn signature(
-        &self,
-    ) -> (
-        BTreeMap<PartKey, Rev>,
-        BTreeMap<ObjKey, Rev>,
-        Vec<Rev>,
-        usize,
-    ) {
+    fn signature(&self) -> Signature {
         (
             self.sync.drained.clone(),
             self.sync.objects.clone(),
@@ -196,3 +189,12 @@ impl Sim {
         self.net[at].hostile = hostile;
     }
 }
+
+/// What a rejected page must leave alone: the drained marks, the object routes' cursors, the
+/// replay cursors and the room left (see `signature`).
+type Signature = (
+    BTreeMap<PartKey, Cursor<LogKey>>,
+    BTreeMap<ObjKey, Cursor<LogKey>>,
+    Vec<Cursor<LogKey>>,
+    usize,
+);
