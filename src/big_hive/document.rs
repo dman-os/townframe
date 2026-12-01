@@ -474,6 +474,7 @@ pub mod driver;
 mod edit;
 mod inputs;
 mod pump;
+mod read;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
@@ -501,6 +502,11 @@ pub use draft::Draft;
 pub use edit::Edit;
 pub use edit::OpError;
 pub(crate) use pump::drafts_of;
+use read::Asked;
+pub use read::NotYet;
+pub use read::Read;
+pub use read::ReadAtOp;
+pub use read::ReadOp;
 
 /// The id of a command that expects an answer, fresh per command, never reused.
 pub type CallId = u64;
@@ -511,9 +517,6 @@ pub type Ticket = u64;
 
 /// A multi-document plan, named by the Write coordinator.
 pub type PlanId = u64;
-
-/// A read's closure over the live document, which only ever holds committed state.
-pub type ReadOp<O> = Box<dyn FnOnce(&Automerge) -> O + Send>;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -724,6 +727,8 @@ pub enum Rejected<O> {
     /// Keyhive refused to encrypt the change: the writer may not write this document. Not a
     /// failure of the hive, and retrying does not help until membership changes.
     Denied,
+    /// A read that does not wait found the document not readable yet ([`Document::try_read`]).
+    NotYet(NotYet),
     /// Encrypting or committing failed.
     Failed,
     /// The document's key epoch kept moving between encryption and commit, past the retry limit.
@@ -743,6 +748,7 @@ impl<O> Rejected<O> {
             Rejected::UnknownHeads(heads) => Rejected::UnknownHeads(heads),
             Rejected::MissingDependencies(deps) => Rejected::MissingDependencies(deps),
             Rejected::Denied => Rejected::Denied,
+            Rejected::NotYet(why) => Rejected::NotYet(why),
             Rejected::Failed => Rejected::Failed,
             Rejected::Stale => Rejected::Stale,
         }
@@ -1047,8 +1053,10 @@ pub struct Document<O> {
     writes: Writes<O>,
     queue: VecDeque<Queued<O>>,
     /// Reads waiting for a live document, each with the handle that asked: a dropped handle's
-    /// reads are let go with it ([`Document::handle_dropped`]).
-    reads: VecDeque<(Ticket, Handle, ReadOp<O>)>,
+    /// reads are let go with it ([`Document::handle_dropped`]). A read that does not wait is
+    /// here only until the flush that asked for it ends, when what is left of it is refused
+    /// ([`NotYet`]).
+    reads: VecDeque<Asked<O>>,
     next_call: CallId,
     /// Cancelled calls the driver has yet to report; their outcomes change nothing.
     stopping: BTreeSet<CallId>,
