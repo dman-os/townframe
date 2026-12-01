@@ -273,17 +273,204 @@ impl std::ops::Deref for Acting {
     }
 }
 
-/// One hive on its own database, which outlives the hive: [`restart`](Self::restart) opens a
-/// new hive on it. Derefs to the running hive as its individual ([`Acting`]), and
-/// [`node`](Self::node) is the node that serves it (the hive opened, then served, as production
-/// does).
-pub(super) struct Node {
+/// One hive on its own database, which outlives the hive, with several individuals, each
+/// registered and served on an endpoint of its own ([`BigHive::serve`]): what an embedder of
+/// per-drawer identities runs. [`restart`](Self::restart) and [`kill`](Self::kill) open a new hive
+/// on the database, and one individual alone stops and starts serving
+/// ([`stop_serving`](Self::stop_serving), [`serve`](Self::serve)) while the hive and its siblings
+/// run on. A [`Node`] is a host of one.
+pub(super) struct Host {
     embedder: Arc<TestEmbedder>,
-    seed: u8,
+    /// The seed of each individual, in slot order.
+    seeds: Vec<u8>,
     /// The hive's configuration, which every restart opens it with again.
     config: Config,
-    hive: Option<Acting>,
-    node: Option<ServingNode<Database>>,
+    /// Each individual of the running hive as itself, by slot.
+    actings: Vec<Acting>,
+    /// The node serving each slot's individual, `None` while it is stopped.
+    nodes: Vec<Option<ServingNode<Database>>>,
+}
+
+impl Host {
+    /// A host of the individuals of `seeds` (their keys are the embedder's, made once and held
+    /// across restarts, and each individual is registered once) on `embedder`.
+    pub(super) async fn open_on(embedder: Arc<TestEmbedder>, seeds: &[u8], config: Config) -> Self {
+        let mut host = Self {
+            embedder,
+            seeds: seeds.to_vec(),
+            config,
+            actings: Vec::new(),
+            nodes: Vec::new(),
+        };
+        host.boot().await;
+        host
+    }
+
+    /// Open the hive, register every individual and serve each.
+    async fn boot(&mut self) {
+        let hive = BigHive::open(Arc::clone(&self.embedder), self.config.clone()).await;
+        for seed in &self.seeds {
+            let me = self.embedder.individual(*seed);
+            hive.register_individual(me)
+                .await
+                .expect("the embedder holds the seed");
+            self.actings.push(Acting {
+                hive: Arc::clone(&hive),
+                me,
+            });
+        }
+        for acting in &self.actings {
+            self.nodes.push(Some(
+                hive.serve(acting.me)
+                    .await
+                    .expect("the embedder holds the seed"),
+            ));
+        }
+    }
+
+    /// The host's `slot`th individual.
+    pub(super) fn seat(&self, slot: usize) -> Seat<'_> {
+        Seat { host: self, slot }
+    }
+
+    /// The host's database, to look at what the hive stored.
+    pub(super) fn db(&self) -> Database {
+        self.embedder.db()
+    }
+
+    /// The host's embedder, which holds the seed of every individual its tests make.
+    pub(super) fn embedder(&self) -> &Arc<TestEmbedder> {
+        &self.embedder
+    }
+
+    /// The running hive, whoever acts in it.
+    pub(super) fn hive(&self) -> &Arc<BigHive<Database>> {
+        &self.actings[0].hive
+    }
+
+    /// Stop the `slot`th individual's node: its connections end and its endpoint is gone, and the
+    /// hive and the other individuals' nodes run on. The individual still reads and writes.
+    pub(super) async fn stop_serving(&mut self, slot: usize) {
+        self.nodes[slot]
+            .take()
+            .expect("the node is running")
+            .shutdown()
+            .await;
+    }
+
+    /// Serve the `slot`th individual again, on an endpoint of its own.
+    pub(super) async fn serve(&mut self, slot: usize) {
+        assert!(self.nodes[slot].is_none(), "the node is stopped");
+        let acting = &self.actings[slot];
+        self.nodes[slot] = Some(
+            acting
+                .hive
+                .serve(acting.me)
+                .await
+                .expect("the embedder holds the seed"),
+        );
+    }
+
+    async fn stop(&mut self) {
+        for node in self.nodes.drain(..).flatten() {
+            node.shutdown().await;
+        }
+        // the hive stops when the last reference to it does: every other individual's is dropped
+        let mut actings = std::mem::take(&mut self.actings);
+        let last = actings.pop().expect("a host holds an individual");
+        drop(actings);
+        last.shutdown().await;
+    }
+
+    /// Shut the hive down and open another on the same database. Its connections are gone: the
+    /// peers are linked again by the test.
+    pub(super) async fn restart(&mut self) {
+        self.stop().await;
+        self.boot().await;
+    }
+
+    /// Kill the host and open another hive on the same database: no `shutdown`, nothing drained
+    /// and no connection disconnected, every task ended where it stood ([`BigHive::crash`],
+    /// [`ServingNode::crash`]). What committed is what the new hive finds; the transports the old
+    /// one held are dropped with it, and its peers learn they are gone from the network or not at
+    /// all. The caller must have ended every task of its own that held a handle on the hive (an
+    /// operation it spawned), or this waits for them.
+    pub(super) async fn kill(&mut self) {
+        for node in self.nodes.drain(..).flatten() {
+            node.crash();
+        }
+        let actings = std::mem::take(&mut self.actings);
+        actings[0].hive.crash();
+        // the aborted tasks are dropped when the runtime next schedules them, and the hive's
+        // last reference goes with the last of them
+        let gone = Arc::downgrade(&actings[0].hive);
+        drop(actings);
+        while gone.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+        self.boot().await;
+    }
+
+    pub(super) async fn shutdown(mut self) {
+        self.stop().await;
+    }
+}
+
+/// One individual of a [`Host`], as a peer of others: its hive, acting as it, and its node.
+#[derive(Clone, Copy)]
+pub(super) struct Seat<'a> {
+    host: &'a Host,
+    slot: usize,
+}
+
+impl Seat<'_> {
+    /// The individual's node, which must be serving.
+    pub(super) fn node(&self) -> &ServingNode<Database> {
+        self.host.nodes[self.slot]
+            .as_ref()
+            .expect("the node is running")
+    }
+}
+
+impl std::ops::Deref for Seat<'_> {
+    type Target = Acting;
+
+    fn deref(&self) -> &Self::Target {
+        &self.host.actings[self.slot]
+    }
+}
+
+/// An individual that is served: what two of them need to be introduced and linked.
+pub(super) trait Peer {
+    fn acting(&self) -> &Acting;
+    fn node(&self) -> &ServingNode<Database>;
+}
+
+impl Peer for Seat<'_> {
+    fn acting(&self) -> &Acting {
+        self
+    }
+
+    fn node(&self) -> &ServingNode<Database> {
+        Seat::node(self)
+    }
+}
+
+impl Peer for Node {
+    fn acting(&self) -> &Acting {
+        self
+    }
+
+    fn node(&self) -> &ServingNode<Database> {
+        Node::node(self)
+    }
+}
+
+/// A host of one individual: the fixture of the tests that have one of them. Derefs to the
+/// running hive as that individual ([`Acting`]), and [`node`](Self::node) is the node that
+/// serves it (the hive opened, then served, as production does).
+pub(super) struct Node {
+    host: Host,
 }
 
 impl Node {
@@ -301,13 +488,8 @@ impl Node {
     /// [`open_with`](Self::open_with) on a given embedder: the environment the node runs in
     /// (a simulated world's, say) is the embedder's.
     pub(super) async fn open_on(embedder: Arc<TestEmbedder>, seed: u8, config: Config) -> Self {
-        let (hive, node) = Self::boot(&embedder, seed, config.clone()).await;
         Self {
-            embedder,
-            seed,
-            config,
-            hive: Some(hive),
-            node: Some(node),
+            host: Host::open_on(embedder, &[seed], config).await,
         }
     }
 
@@ -329,79 +511,28 @@ impl Node {
         }
     }
 
-    async fn boot(
-        embedder: &Arc<TestEmbedder>,
-        seed: u8,
-        config: Config,
-    ) -> (Acting, ServingNode<Database>) {
-        let hive = Acting::open_with(embedder, seed, config).await;
-        let node = hive
-            .serve(hive.me)
-            .await
-            .expect("the embedder holds the seed");
-        (hive, node)
-    }
-
     /// The node's database, to look at what the hive stored.
     pub(super) fn db(&self) -> Database {
-        self.embedder.db()
+        self.host.db()
     }
 
     /// The node's embedder, which holds the seed of every individual its tests make.
     pub(super) fn embedder(&self) -> &Arc<TestEmbedder> {
-        &self.embedder
+        self.host.embedder()
     }
 
     pub(super) fn node(&self) -> &ServingNode<Database> {
-        self.node.as_ref().expect("the node is running")
-    }
-
-    async fn stop(&mut self) {
-        self.node
-            .take()
-            .expect("the node is running")
-            .shutdown()
-            .await;
-        self.hive
-            .take()
-            .expect("the node is running")
-            .shutdown()
-            .await;
+        self.host.nodes[0].as_ref().expect("the node is running")
     }
 
     /// Shut the hive down and open another on the same database. Its connections are gone: the
     /// peers are linked again by the test.
     pub(super) async fn restart(&mut self) {
-        self.stop().await;
-        let (hive, node) = Self::boot(&self.embedder, self.seed, self.config.clone()).await;
-        self.hive = Some(hive);
-        self.node = Some(node);
+        self.host.restart().await;
     }
 
-    /// Kill the node and open another hive on the same database: no `shutdown`, nothing drained
-    /// and no connection disconnected, every task ended where it stood ([`BigHive::crash`],
-    /// [`ServingNode::crash`]). What committed is what the new hive finds; the transports the old
-    /// one held are dropped with it, and its peers learn they are gone from the network or not at
-    /// all. The caller must have ended every task of its own that held a handle on the hive (an
-    /// operation it spawned), or this waits for them.
-    pub(super) async fn kill(&mut self) {
-        self.node.take().expect("the node is running").crash();
-        let hive = self.hive.take().expect("the node is running");
-        hive.crash();
-        // the aborted tasks are dropped when the runtime next schedules them, and the hive's
-        // last reference goes with the last of them
-        let gone = Arc::downgrade(&hive.hive);
-        drop(hive);
-        while gone.strong_count() > 0 {
-            tokio::task::yield_now().await;
-        }
-        let (hive, node) = Self::boot(&self.embedder, self.seed, self.config.clone()).await;
-        self.hive = Some(hive);
-        self.node = Some(node);
-    }
-
-    pub(super) async fn shutdown(mut self) {
-        self.stop().await;
+    pub(super) async fn shutdown(self) {
+        self.host.shutdown().await;
     }
 }
 
@@ -409,19 +540,24 @@ impl std::ops::Deref for Node {
     type Target = Acting;
 
     fn deref(&self) -> &Self::Target {
-        self.hive.as_ref().expect("the node is running")
+        &self.host.actings[0]
     }
 }
 
 /// Each node takes the other's contact card, which is what lets either found a document for
 /// the other or run a keyhive round with it. Out of band in production; idempotent.
-pub(super) async fn introduce(a: &Node, b: &Node) {
+pub(super) async fn introduce(a: &impl Peer, b: &impl Peer) {
+    let (a, b) = (a.acting(), b.acting());
     a.receive_keyhive_contact_card(&b.local_keyhive_contact_card().await)
         .await
         .expect("a takes b's card");
     b.receive_keyhive_contact_card(&a.local_keyhive_contact_card().await)
         .await
         .expect("b takes a's card");
+    if Arc::ptr_eq(&a.hive, &b.hive) {
+        // individuals of one hive are never linked: they share its stores
+        return;
+    }
     // A node pulls the part of its own principal from a peer, which serves it only if it
     // declared it: the higher layer declares the same parts on both nodes.
     a.declare(&[b.local_peer_id()]).await;
@@ -433,14 +569,19 @@ pub(super) async fn introduce(a: &Node, b: &Node) {
 
 /// `a` dials `b` over an in-process channel pair: the handshake is the real one, each side
 /// calls the other's part store in process, and the cards are exchanged first.
-pub(super) async fn link(a: &Node, b: &Node) {
+pub(super) async fn link(a: &impl Peer, b: &impl Peer) {
     let (ours, theirs) = ChannelTransport::pair();
     link_over(a, b, ours, theirs).await;
 }
 
 /// [`link`] over transports the test holds on to (to cut them, say). Returns the connection each
 /// side made: `a`'s, which dialed, then `b`'s.
-pub(super) async fn link_over<T>(a: &Node, b: &Node, ours: T, theirs: T) -> (Connection, Connection)
+pub(super) async fn link_over<T>(
+    a: &impl Peer,
+    b: &impl Peer,
+    ours: T,
+    theirs: T,
+) -> (Connection, Connection)
 where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
@@ -454,8 +595,8 @@ where
 /// acceptor's (`b` calling `a`), which the simulated network carries over the same link as the
 /// transport, each its own way.
 pub(super) async fn try_link_through<T, R>(
-    a: &Node,
-    b: &Node,
+    a: &impl Peer,
+    b: &impl Peer,
     ours: T,
     theirs: T,
     wrap_dialer: impl FnOnce(Client) -> R,
@@ -469,16 +610,16 @@ where
     let (dialed, accepted) = tokio::join!(
         a.node().connect(
             ours,
-            wrap_dialer(Client::to(b.node(), a.local_peer_id())),
-            b.local_peer_id()
+            wrap_dialer(Client::to(b.node(), a.acting().local_peer_id())),
+            b.acting().local_peer_id()
         ),
         b.node().accept(
             theirs,
-            wrap_acceptor(Client::to(a.node(), b.local_peer_id()))
+            wrap_acceptor(Client::to(a.node(), b.acting().local_peer_id()))
         )
     );
     let (dialed, accepted) = (dialed?, accepted?);
-    assert_eq!(dialed.peer, b.local_peer_id());
-    assert_eq!(accepted.peer, a.local_peer_id());
+    assert_eq!(dialed.peer, b.acting().local_peer_id());
+    assert_eq!(accepted.peer, a.acting().local_peer_id());
     Ok((dialed, accepted))
 }

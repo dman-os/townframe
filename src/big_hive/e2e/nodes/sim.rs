@@ -62,10 +62,13 @@ use super::super::hub_keyhive::Env;
 use super::super::hub_keyhive::TestEmbedder;
 use super::super::rounds::Pair;
 use super::Client;
+use super::Host;
 use super::Node;
+use super::Peer;
 use super::introduce;
 use super::try_link_through;
 use super::until;
+use crate::Config;
 use crate::Connection;
 use crate::Observe;
 use crate::Observer;
@@ -319,12 +322,21 @@ impl Sim {
         self.plan = Some(self.net.run(plan));
     }
 
-    /// Hive `index` of this world (named `n{index}`; its individual is seeded by the index).
-    pub(in crate::e2e) async fn node(&self, index: usize) -> Node {
-        Node::open_on(
+    /// Hive `index` of this world (named `n{index}`) with the individuals of `seeds`. Its keyhive
+    /// instances close after a short idle, so that an individual that is not acted as is closed
+    /// and opened again many times in a run.
+    pub(in crate::e2e) async fn host(&self, index: usize, seeds: &[u8]) -> Host {
+        let config = Config {
+            keyhive: crate::keyhive_driver::Config {
+                idle: Duration::from_millis(250),
+                ..crate::keyhive_driver::Config::default()
+            },
+            ..Node::config()
+        };
+        Host::open_on(
             embedder(&self.world, &Self::name(index)).await,
-            u8::try_from(index + 1).expect("a few nodes"),
-            Node::config(),
+            seeds,
+            config,
         )
         .await
     }
@@ -348,8 +360,8 @@ impl Sim {
     /// both directions of the content RPC. Fails when the network fails the handshake.
     pub(in crate::e2e) async fn connect(
         &self,
-        (from, dialer): (&str, &Node),
-        (to, acceptor): (&str, &Node),
+        (from, dialer): (&str, &impl Peer),
+        (to, acceptor): (&str, &impl Peer),
     ) -> Result<(Pipe, Connection, Connection), NetError> {
         let route = self.net.route(from, to);
         if let Some(watched) = [from, to]
