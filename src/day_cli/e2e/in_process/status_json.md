@@ -35,11 +35,25 @@ $ day node status --json
             "provider": "builtin:authority"
           }
         },
+        "org.example.daybook.authority.resolveAuthority": {
+          "contract": "org.example.daybook.authority.resolveAuthority",
+          "locked": {
+            "contract": "org.example.daybook.authority.resolveAuthority",
+            "provider": "builtin:authority"
+          }
+        },
         "org.example.daybook.authority.retractCapability": {
           "contract": "org.example.daybook.authority.retractCapability",
           "locked": {
             "contract": "org.example.daybook.authority.retractCapability",
             "provider": "builtin:authority"
+          }
+        },
+        "org.example.daybook.blobs.mintCapability": {
+          "contract": "org.example.daybook.blobs.mintCapability",
+          "locked": {
+            "contract": "org.example.daybook.blobs.mintCapability",
+            "provider": "builtin:blobs"
           }
         },
         "org.example.daybook.cartridges.awaitCartridgeGrants": {
@@ -62,10 +76,54 @@ $ day node status --json
             "contract": "org.example.daybook.cartridges.listCartridgeInstalls",
             "provider": "builtin:nodules"
           }
+        },
+        "org.example.daybook.cartridges.resolveCartridgePin": {
+          "contract": "org.example.daybook.cartridges.resolveCartridgePin",
+          "locked": {
+            "contract": "org.example.daybook.cartridges.resolveCartridgePin",
+            "provider": "builtin:cartridges"
+          }
+        },
+        "org.example.daybook.dispatch.mintCapability": {
+          "contract": "org.example.daybook.dispatch.mintCapability",
+          "locked": {
+            "contract": "org.example.daybook.dispatch.mintCapability",
+            "provider": "builtin:dispatch"
+          }
+        },
+        "org.example.daybook.docs.mintDocCapability": {
+          "contract": "org.example.daybook.docs.mintDocCapability",
+          "locked": {
+            "contract": "org.example.daybook.docs.mintDocCapability",
+            "provider": "builtin:docs"
+          }
+        },
+        "org.example.daybook.drawers.mintDrawerCapability": {
+          "contract": "org.example.daybook.drawers.mintDrawerCapability",
+          "locked": {
+            "contract": "org.example.daybook.drawers.mintDrawerCapability",
+            "provider": "builtin:drawers"
+          }
+        },
+        "org.example.daybook.micros.minted#read": {
+          "contract": "org.example.daybook.micros.minted",
+          "locked": {
+            "contract": "org.example.daybook.micros.minted",
+            "provider": "did:key:[..]/core",
+            "version": "0.3.0"
+          }
+        },
+        "org.example.daybook.micros.minted#write": {
+          "contract": "org.example.daybook.micros.minted",
+          "locked": {
+            "contract": "org.example.daybook.micros.minted",
+            "provider": "did:key:[..]/core",
+            "version": "0.3.0"
+          }
         }
       },
 ...
-      "version": "0.2.0"
+      "version": "0.3.0"
     }
   ],
   "path": "[..]/node",

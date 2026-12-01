@@ -118,6 +118,24 @@ D-numbers are stable names; the archive holds each one's original text.
 - **The SDK builds on `day_node`.** claytxt's `day_node` crate (`origin/stack/claytxt-55-ledger`, commit `99e39289`) already holds the node dir, `node.json`, the boot lock, booting in process and finding a running node's socket (`Reached::Attached`), shared by `day` and the GUI. What is left in `day_cli` is the typed client (`NodeClient`, `call<M: Unary>`); it goes into or beside `day_node` (proposed: a `client` module). The `big_node_client` crate proposal and lifting everything out of `day_cli` are withdrawn. Merge hazard: #239 (seed keyring) and #250 (CLI conventions) changed `day_cli/context.rs`, which claytxt moved into `day_node`; the second to land moves those hunks by hand.
 - **The GUI attach plan.** The GUI is a client of whoever holds the node: `find_or_hold` attaches to a running `day` node's socket (operator authority over the Unix socket's peer credentials), or, with no holder, boots in process and serves the socket so `day` run next attaches to the GUI. It calls `micros.handles` and `awaitHandles` and signs for each micro with the `actor` capability the host keeps; micro calls go over the separate guest-egress listener. A holder handoff was rejected (ADR 052 §10). Order of work is ADR 052 §11.
 
+### Webnode week (operator, 2026-12-01)
+
+- **Priority:** big_node on the web, on big_hive. The port is the occasion to review and productionize the big crates, not to move code as is. Benchmarking comes with it.
+- **Boot speed is critical, on the web above all.** The boot steps whose cost grows with the corpus (`docs/scratch/big-state-machines.md`) get fixed or moved off the boot path.
+- **Cross-service transactions are a code smell.** Each fact has one owner; a service's own state (the hive's, for the cabinet) commits in one transaction; work that spans services is a wflow (#117). big_hive lives in `node.sqlite` and the cabinet is the only crate that talks to it.
+- **Workers move onto the wflow path** (the blobs workers first). A wflow interrupted by a restart cleans up instead of continuing; job idempotency keys can be minted deterministically from the work they key.
+- **Workers reuse landed machinery:** the walker and keyed scheduler where the daybook_core originals used them, and big_automata's machinery for eventually consistent systems as it fits.
+- **Blob fetch retries:** a transiently failed fetch stays parked until an unrelated fact changes it. That is a bug: retry with backoff.
+- **Catalogue every state machine in the big crates**, incrementally (`docs/scratch/big-state-machines.md`).
+- **Not now:** durable capabilities. `owner.lock` stays.
+- **To design (2026-12-01):**
+  - **What "booted" means**, and the API for a request that reaches a nodule not yet ready (lazy start, waiting vs refusing), mapped onto the nodule lifecycle and on how claytxt's micros call nodules.
+  - **Nodules start lazily.** Boot doesn't compile or start components; instances are already per call.
+  - **The cartridge registry** rescans its drawer from the beginning on every boot and keeps a non-derivable `first_seen` record: redesign.
+  - **Blob lifecycles**, including imported external files (what their removal means and what must happen then), and an ownership/retention redesign, soon.
+  - **Nodule routines the way daybook_core ran them** (processors triggered by changes, on wflow). Initializers are routines.
+  - **The web runtime** is wcmp (claytxt's) for components, and big_automata's iroh-on-web for the network.
+
 ### Shelved to this week (D50/D56)
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
@@ -171,6 +189,7 @@ Items are open unless noted; verify against the stack before starting.
 - Keyhive/below-the-cabinet lane items: `wal_checkpoint(TRUNCATE)` every 5 minutes in big_repo maintenance (fights Litestream) and the catch-and-log at `native.rs:2484`; `INSERT OR IGNORE` too broad in `insert_commit`/`insert_fragment`; the conflict-identity invariant test; the keyhive archive loads everything at startup (`keyhive_storage.rs:11` FIXME); the big_repo wrong turns flagged in the archive's D30 block.
 - Relay ops: node state inventory (seed, keyring wrapping key, keyhive DEKs, `node.sqlite`, `big_repo.sqlite`, blobs redb); no health endpoint, random QUIC port, no stop timeout; the alpha relay's status showed no connected peers while syncing (not investigated). Lingering and the secret store (approved on mothership, D56) move to its x86 replacement, so the relay survives a reboot there.
 - Flakes and diagnoses needing an owner: `big_node` `long_test_seeded_partitions_restarts_and_grants_converge` (seed `0xb160de5eed00001`, `docs.recover()` "capability does not permit" on a restarted node, one failure then 3/3 pass); the guardrails `api` ordering drift since `a844e47c` (`service_core_rs`, `service_utils_rs`: the guard reports set diffs `+0/-0`; re-bless and make the guard report ordering) if still present at the tip.
+- **Crash-unsafe drawer hold (#240, node-63; found 2026-12-01).** `State::hold_drawer` (`big_nodule/state/holds.rs`) grants the drawer to the service actor through the drawers service (a keyhive delegation in the repo's store), then upserts the hold row in big_nodule's own SQLite, then updates the in-memory map. A crash between the grant and the row leaves a standing grant no row names; `release_idle_drawers` walks only the rows, so nothing ever revokes it. Fix: write the hold row first (the intent), then grant idempotently, and make the reconcile converge both ways (a row without a grant: grant; a service grant no row names: revoke). `end_holds` (revoke, then delete the row) is already survivable. Broader question, open with the operator: how big services (and nodules) do transactional work together; see "Cross-service transactions" under Open questions.
 - Test infra: big_node's guest e2e reads `test_nodule_guest.wasm` from a mbx-managed target that gc can delete; build the guest into a path mbx does not manage or have the test build it.
 - Windows work collects in `docs/scratch/windows-todo.md` and lands as one PR on a Windows machine.
 
@@ -256,6 +275,8 @@ Items are open unless noted; verify against the stack before starting.
 - **The idle-exit ADR** (intxt, accepted): the registry is `utils_rs::activity`. intxt does the Client and Call holds and the CLI; this lane does Sync, Blob, Upkeep and Guest holds, after the micros nodule.
 
 ## Open questions for the operator
+
+- **Cross-service transactions (2026-12-01).** The big services, and nodules across dispatch, need a way to do transactional work together; #240's drawer hold is the first case found. Goal: big_cabinet is the only crate that talks to big_hive. Candidate tools (microservice practice): put state with its owner so there is nothing to join; transactional outbox plus idempotent receivers; sagas with compensations; reservations (try/confirm/cancel); durable execution (wflow, #117; ADR-level D3 already defaults durable mutations to wflow); a shared per-node SQLite database so co-located services can share one transaction. Undecided, including whether the drawer hold belongs to the cabinet.
 
 - **Stable core id:** one reserved id on every node whose provenance is the node binary (the registry accepts it only from the binary), so cartridges depend on it through `dependencies` and resolve Lexicons through them; changes #333's per-node id.
 - **System cartridges:** generalize the core special cases into "the build preinstalls N cartridges, the node writes their grants, each may name a subsystem actor", with privileged methods trusting a privileged grant instead of only the operator root.

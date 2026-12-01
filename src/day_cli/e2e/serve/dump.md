@@ -55,7 +55,19 @@ $ day dump grants
     },
     {
       "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.authority.resolveAuthority",
+      "thisBoot": true,
+      "value": {}
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
       "grant": "method:org.example.daybook.authority.retractCapability",
+      "thisBoot": true,
+      "value": {}
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.blobs.mintCapability",
       "thisBoot": true,
       "value": {}
     },
@@ -82,6 +94,32 @@ $ day dump grants
       "value": {
         "privileged": true
       }
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.cartridges.resolveCartridgePin",
+      "thisBoot": true,
+      "value": {
+        "privileged": true
+      }
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.dispatch.mintCapability",
+      "thisBoot": true,
+      "value": {}
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.docs.mintDocCapability",
+      "thisBoot": true,
+      "value": {}
+    },
+    {
+      "cartridgeId": "did:key:[..]/core",
+      "grant": "method:org.example.daybook.drawers.mintDrawerCapability",
+      "thisBoot": true,
+      "value": {}
     }
   ]
 }
