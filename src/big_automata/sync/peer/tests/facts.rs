@@ -184,7 +184,11 @@ fn law_15_a_generation_changed_part_route_decides_again_and_is_added_under_the_n
     assert_ne!(new, added);
     rig.sync.update_replied(readd, updated(&update));
     let (_, _, page) = rig.flush().only_round();
-    assert_eq!(page.targets[0].1, 0, "from the start of the new life");
+    assert_eq!(
+        page.targets[0].1,
+        Cursor::whole(0),
+        "from the start of the new life"
+    );
 }
 
 #[test]

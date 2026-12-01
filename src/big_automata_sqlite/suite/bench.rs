@@ -12,6 +12,7 @@ use big_automata::part_store::AuthorizedPage;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use futures::executor::block_on;
 
@@ -119,7 +120,7 @@ async fn serve_round(store: &Store, part: &PartKey, principal: &PeerKey, size: u
         max_bytes: None,
     };
     let routes = |bound| LogRoutes {
-        parts: [(part.clone(), bound)].into(),
+        parts: [(part.clone(), Cursor::whole(bound))].into(),
         objects: default(),
     };
     let mut page = AuthorizedPage::default();
@@ -137,7 +138,14 @@ async fn serve_round(store: &Store, part: &PartKey, principal: &PeerKey, size: u
 
         let started = Instant::now();
         store
-            .read_authorized(principal, &routes(0), 0, latest, limits, &mut page)
+            .read_authorized(
+                principal,
+                &routes(0),
+                &Cursor::whole(0),
+                latest,
+                limits,
+                &mut page,
+            )
             .await?;
         samples
             .entry("read_authorized_from_start")
@@ -150,7 +158,7 @@ async fn serve_round(store: &Store, part: &PartKey, principal: &PeerKey, size: u
             .read_authorized(
                 principal,
                 &routes(latest - 1),
-                latest - 1,
+                &Cursor::whole(latest - 1),
                 latest,
                 limits,
                 &mut page,

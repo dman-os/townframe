@@ -19,6 +19,7 @@ use big_automata::kit::walk::Pos;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -168,13 +169,13 @@ pub(crate) async fn trees_candidates<D: SqliteDb>(
 ) -> BTreeSet<DocumentId> {
     let selector = arrivals_selector();
     let mut documents = BTreeSet::new();
-    let mut cursor = from;
+    let mut cursor = Cursor::whole(from);
     let mut read = Page::default();
-    while cursor < through {
+    while !cursor.is_past(through) {
         parts
             .read(
                 &selector,
-                cursor,
+                &cursor,
                 through,
                 Limits {
                     max_entries: page,
@@ -188,7 +189,7 @@ pub(crate) async fn trees_candidates<D: SqliteDb>(
             let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
             documents.insert(document_of_marker(obj));
         }
-        cursor = read.through;
+        cursor = read.through.clone();
     }
     documents
 }
@@ -196,7 +197,7 @@ pub(crate) async fn trees_candidates<D: SqliteDb>(
 /// The selector of a walk over the arrivals part.
 pub(crate) fn arrivals_selector() -> LogSelector {
     LogSelector::Routes(LogRoutes {
-        parts: [(arrivals_part(), 0)].into_iter().collect(),
+        parts: [(arrivals_part(), Cursor::whole(0))].into_iter().collect(),
         objects: Default::default(),
     })
 }

@@ -49,7 +49,10 @@ fn update(
 fn round(session_id: SessionId, targets: &[(TargetId, Rev)]) -> PageSession {
     PageSession {
         session_id,
-        targets: targets.to_vec(),
+        targets: targets
+            .iter()
+            .map(|(id, rev)| (*id, Cursor::whole(*rev)))
+            .collect(),
         limit: 100,
         hold_ms: 0,
         linger_ms: None,
@@ -330,10 +333,12 @@ fn law_6_rounds_name_held_ids_once() {
         Err(SessionError::Invalid(_))
     ));
     assert_eq!(resolve(&[(2, 4), (1, 7)]), Ok(()));
-    assert_eq!(round_buf.after(), 4);
+    assert_eq!(round_buf.after(), &Cursor::whole(4));
     assert_eq!(
         round_buf.routes().parts,
-        [(part(1), 7), (part(2), 4)].into_iter().collect()
+        [(part(1), Cursor::whole(7)), (part(2), Cursor::whole(4))]
+            .into_iter()
+            .collect()
     );
 }
 

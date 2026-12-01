@@ -122,7 +122,7 @@ pub(super) fn tamper(
             .find_map(|(id, verdict)| match verdict {
                 Verdict::Events { resume, .. } if wanted.is_none_or(|wanted| wanted == *id) => {
                     let (_, asked) = request.targets.iter().find(|(target, _)| target == id)?;
-                    Some((*id, *asked, *resume))
+                    Some((*id, asked.rev, resume.rev))
                 }
                 _ => None,
             })

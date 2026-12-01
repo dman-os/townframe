@@ -6,6 +6,8 @@
 
 use crate::interlude::*;
 
+use crate::Cursor;
+use crate::LogKey;
 use crate::Rev;
 use crate::part::Generation;
 use crate::part::ObjPayload;
@@ -65,9 +67,11 @@ pub struct SessionUpdated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSession {
     pub session_id: SessionId,
-    pub targets: Vec<(TargetId, Rev)>,
-    /// The most log rows the page may carry across all its targets. A single revision is
-    /// never split, so a page may exceed it by the rows of one revision.
+    /// Each target's cursor: where the client has consumed the target's route through, which
+    /// may be inside a revision (a revision bigger than a page spans several).
+    pub targets: Vec<(TargetId, Cursor<LogKey>)>,
+    /// The most log rows the page may carry across all its targets: a hard cap. A revision
+    /// that does not fit continues on the next page.
     pub limit: u32,
     /// How long the server may wait for rows when none of the targets has any.
     pub hold_ms: u32,
@@ -93,6 +97,10 @@ pub struct SessionPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageEvent {
     /// The object is a live member of the parts behind `targets`, and this is its content.
+    ///
+    /// A revision bigger than a page can split between an object's rows, so one object may be
+    /// named by two `Changed` events of one revision, on consecutive pages. Both carry the
+    /// object's content, so applying both is the same as applying one.
     Changed {
         rev: Rev,
         obj_key: ObjKey,
@@ -109,11 +117,15 @@ pub enum PageEvent {
 
 /// What a round answered about one target.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
-    /// The page carries every row of the target in `(cursor, resume]`. `drained`: the read
-    /// reached the newest revision of the round's snapshot.
-    Events { resume: Rev, drained: bool },
+    /// The page carries every row of the target after its cursor and up to `resume`, in `(rev,
+    /// key)` order. `resume` may be inside a revision, which the next round continues from.
+    /// `drained`: the read reached the newest revision of the round's snapshot.
+    Events {
+        resume: Cursor<LogKey>,
+        drained: bool,
+    },
     /// The client may not read the target now, or its route is unknown; the two answer alike.
     Refused,
     /// The target is a part that is on another generation than the one the client added it

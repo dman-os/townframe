@@ -39,6 +39,7 @@ use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::bucket_summary::BucketSummaryState;
@@ -287,7 +288,7 @@ impl MemoryPartTx {
             rows.dedup();
             let mut changes = BTreeMap::<LogInterest, u64>::new();
             for key in &rows {
-                for interest in key.interests() {
+                for interest in LogInterest::of_row(key) {
                     *changes.entry(interest).or_default() += 1;
                 }
             }
@@ -496,7 +497,7 @@ impl<P: Send + Sync> RevSource for MemoryPartStore<P> {
     fn read(
         &self,
         selector: &LogSelector,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut Page<LogKey, LogEntry>,
@@ -540,7 +541,7 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         &self,
         principal: &PeerKey,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,

@@ -111,7 +111,10 @@ fn removed(rev: Rev, index: u8, target: TargetId) -> PageEvent {
 }
 
 fn events(resume: Rev, drained: bool) -> Verdict {
-    Verdict::Events { resume, drained }
+    Verdict::Events {
+        resume: big_automata_rpc_core::Cursor::whole(resume),
+        drained,
+    }
 }
 
 /// One transaction of the laws' writes; the head after it. A policy write alone stamps no rev
@@ -187,7 +190,10 @@ impl Fixture {
     ) -> impl Future<Output = SessionPage> + use<'a> {
         let request = PageSession {
             session_id: session(),
-            targets: targets.to_vec(),
+            targets: targets
+                .iter()
+                .map(|(id, rev)| (*id, big_automata_rpc_core::Cursor::whole(*rev)))
+                .collect(),
             limit: 100,
             hold_ms,
             linger_ms: None,
@@ -549,7 +555,7 @@ fn a_round_the_server_rejects_is_answered_with_its_error() {
     fixture.open(&[(1, part_route(1))]);
     let request = PageSession {
         session_id: session(),
-        targets: vec![(7, 0)],
+        targets: vec![(7, big_automata_rpc_core::Cursor::whole(0))],
         limit: 100,
         hold_ms: 1_000,
         linger_ms: None,

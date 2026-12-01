@@ -163,16 +163,17 @@ where
 
     /// The round's authorized read up to `until`.
     ///
-    /// The read starts at the round's lowest cursor, capped at `until`: a cursor past the
-    /// store's head reads the empty window and is answered with its verdict and its own
+    /// The read starts at the round's lowest cursor, capped at the end of `until`: a cursor past
+    /// the store's head reads the empty window and is answered with its verdict and its own
     /// cursor as `resume`.
     async fn read_round(&mut self, principal: &PeerKey, until: Rev) -> Res<()> {
         let round = &self.round;
+        let after = round.after_within(until);
         self.store
             .read_authorized(
                 principal,
                 round.routes(),
-                round.after().min(until),
+                &after,
                 until,
                 round.limits(),
                 &mut self.read,

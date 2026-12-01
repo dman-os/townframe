@@ -22,6 +22,7 @@ use crate::part_store::ReadVerdict;
 use crate::part_store::Verdict;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
+use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::ObjPayload;
@@ -172,7 +173,7 @@ impl State {
         &self,
         judge: &mut Judge<'_, P, MemoryRead<'_>>,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,
@@ -223,10 +224,10 @@ impl State {
             .map(|(obj, _)| obj)
             .collect::<BTreeSet<_>>();
         assert!(
-            after <= until,
-            "read window ({after}, {until}] runs backwards"
+            after.rev <= until,
+            "read window after {after:?} until {until} runs backwards"
         );
-        if after == until {
+        if after.rev == until && after.key.is_none() {
             // The empty window: verdicts only. The okv read asserts a non-empty window, and
             // there is nothing for it to read anyway.
             assert!(
@@ -234,7 +235,7 @@ impl State {
                 "read until {until} past the committed rev"
             );
             rows.entries.clear();
-            rows.through = until;
+            rows.through = Cursor::whole(until);
         } else {
             self.log.read_into(
                 |key, rev, _value| match key {

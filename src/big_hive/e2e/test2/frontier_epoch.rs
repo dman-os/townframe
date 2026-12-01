@@ -20,6 +20,7 @@ use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
@@ -87,9 +88,11 @@ impl Follower {
                             .read(
                                 &LogSelector::Routes(LogRoutes {
                                     parts: Default::default(),
-                                    objects: [(object.clone(), 0)].into_iter().collect(),
+                                    objects: [(object.clone(), Cursor::whole(0))]
+                                        .into_iter()
+                                        .collect(),
                                 }),
-                                after,
+                                &Cursor::whole(after),
                                 head,
                                 Limits {
                                     max_entries: limit,
@@ -112,7 +115,7 @@ impl Follower {
                         self.walk.page(
                             call,
                             Page {
-                                through: page.through,
+                                through: page.through.settled_rev(),
                                 jobs,
                             },
                         );

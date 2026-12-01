@@ -100,7 +100,11 @@ fn law_5_an_object_route_event_becomes_a_content_job_with_no_part() {
     assert!(cmds.persists().is_empty());
     // the object route's session cursor advanced by the round's resume; both targets are at 5
     let next = cmds.only_round().2;
-    assert!(next.targets.iter().all(|(_, cursor)| *cursor == 5));
+    assert!(
+        next.targets
+            .iter()
+            .all(|(_, cursor)| *cursor == Cursor::whole(5))
+    );
 }
 
 #[test]
@@ -115,7 +119,7 @@ fn law_5_an_event_naming_both_kinds_of_route_is_split() {
             (
                 *id,
                 Verdict::Events {
-                    resume: 5,
+                    resume: Cursor::whole(5),
                     drained: false,
                 },
             )
@@ -155,7 +159,8 @@ fn law_6_cursor_machine_commands_become_wants_and_persisted_cursors() {
     );
     let (next_call, _, next) = cmds.only_round();
     assert_eq!(
-        next.targets[0].1, 5,
+        next.targets[0].1,
+        Cursor::whole(5),
         "the next round resumes where the page stopped"
     );
     assert!(

@@ -45,7 +45,7 @@ impl PartStoreServe for Counted {
         &self,
         principal: &PeerKey,
         routes: &crate::part_store::LogRoutes,
-        after: Rev,
+        after: &big_automata_rpc_core::Cursor<crate::part_store::LogKey>,
         until: Rev,
         limits: crate::rev::Limits,
         page: &mut AuthorizedPage,
@@ -158,7 +158,7 @@ impl Held {
     ) -> Pin<Box<dyn Future<Output = SessionPage> + '_>> {
         let request = PageSession {
             session_id: session(),
-            targets: vec![(1, cursor)],
+            targets: vec![(1, big_automata_rpc_core::Cursor::whole(cursor))],
             limit,
             hold_ms,
             linger_ms,

@@ -52,15 +52,27 @@ impl Fixture {
     fn serve(&mut self, targets: &[(TargetId, Rev)], limit: u32) -> &SessionPage {
         let mut request = round(session(1), targets);
         request.limit = limit;
+        self.serve_request(&request)
+    }
+
+    /// [`Fixture::serve`] from cursors, which may be inside a revision.
+    fn serve_from(&mut self, targets: &[(TargetId, Cursor<LogKey>)], limit: u32) -> &SessionPage {
+        let mut request = round(session(1), &[]);
+        request.targets = targets.to_vec();
+        request.limit = limit;
+        self.serve_request(&request)
+    }
+
+    fn serve_request(&mut self, request: &PageSession) -> &SessionPage {
         self.server
-            .resolve_round(&principal(0), &request, at(1), &mut self.round)
+            .resolve_round(&principal(0), request, at(1), &mut self.round)
             .unwrap();
         let until = block_on(PartStoreServe::latest_rev(&self.store)).unwrap();
         block_on(PartStoreServe::read_authorized(
             &self.store,
             &principal(0),
             self.round.routes(),
-            self.round.after().min(until),
+            &self.round.after_within(until),
             until,
             self.round.limits(),
             &mut self.read,
@@ -89,7 +101,10 @@ fn removed(rev: Rev, index: u8, target: TargetId) -> PageEvent {
 }
 
 fn events(resume: Rev, drained: bool) -> Verdict {
-    Verdict::Events { resume, drained }
+    Verdict::Events {
+        resume: Cursor::whole(resume),
+        drained,
+    }
 }
 
 #[test]
@@ -211,4 +226,50 @@ fn a_row_reaches_only_the_targets_whose_cursor_is_below_it() {
         page.verdicts,
         [(1, events(rev, true)), (2, events(rev, true))]
     );
+}
+
+/// Law 14: a revision ten times the page limit is ten rounds, each within the limit, and the
+/// target resumes each from the cursor the last one answered, inside the revision.
+#[test]
+fn law_14_a_revision_over_the_limit_continues_across_rounds() {
+    const LIMIT: u32 = 3;
+    let mut fixture = Fixture::new(&[(1, part_route(1))]);
+    let objs: Vec<u8> = (0..10 * LIMIT as u8).collect();
+    let members: Vec<(u8, u8)> = objs.iter().map(|obj| (*obj, 1)).collect();
+    let values: Vec<(u8, u8)> = objs.iter().map(|obj| (*obj, 7)).collect();
+    let rev = fixture.commit(vec![grant(&[(1, 0)]), set(&values), add(&members)]);
+
+    let mut cursor = Cursor::whole(0);
+    let mut rounds = 0;
+    let mut seen = BTreeSet::new();
+    loop {
+        let page = fixture.serve_from(&[(1, cursor.clone())], LIMIT);
+        assert!(
+            page.events.len() <= LIMIT as usize,
+            "a round over its limit"
+        );
+        for event in &page.events {
+            let PageEvent::Changed {
+                rev: at, obj_key, ..
+            } = event
+            else {
+                panic!("a removal in a revision of members");
+            };
+            assert_eq!(*at, rev);
+            assert!(seen.insert(obj_key.clone()), "{obj_key} delivered twice");
+        }
+        rounds += 1;
+        let Verdict::Events { resume, drained } = page.verdicts[0].1.clone() else {
+            panic!("a readable part answers events");
+        };
+        assert!(resume > cursor, "a round that makes no progress");
+        cursor = resume;
+        if drained {
+            break;
+        }
+        // inside the revision until its last round
+        assert!(cursor.key.is_some());
+    }
+    assert_eq!((rounds, seen.len()), (10, objs.len()));
+    assert_eq!(cursor, Cursor::whole(rev));
 }

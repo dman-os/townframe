@@ -35,8 +35,8 @@ pub async fn a_dropped_payload_is_gone<B: Backend>(backend: &B) -> Res<()> {
     );
     // the tombstone stays, and no read carries a payload for it
     let routes = LogRoutes {
-        parts: [(part(0), 0)].into(),
-        objects: [(obj(0), 0)].into(),
+        parts: [(part(0), Cursor::whole(0))].into(),
+        objects: [(obj(0), Cursor::whole(0))].into(),
     };
     let page = harness
         .read_authorized(&principal, &routes, 0, before, limits(usize::MAX, None))

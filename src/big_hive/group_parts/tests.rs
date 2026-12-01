@@ -19,6 +19,7 @@ use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead as _;
 use big_automata::part_store::PartStoreWrite as _;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata_rpc_core::ObjKey;
@@ -246,15 +247,15 @@ impl<D: SqliteDb> World<D> {
         let until = RevSource::latest_rev(&self.parts).await.unwrap();
         let mut page = Page::default();
         let mut members = BTreeMap::new();
-        let mut after = 0;
-        while after < until {
+        let mut after = Cursor::whole(0);
+        while !after.is_past(until) {
             self.parts
                 .read(
                     &LogSelector::Routes(LogRoutes {
-                        parts: [(part.clone(), 0)].into(),
+                        parts: [(part.clone(), Cursor::whole(0))].into(),
                         objects: Default::default(),
                     }),
-                    after,
+                    &after,
                     until,
                     Limits {
                         max_entries: std::num::NonZeroUsize::new(64).unwrap(),
@@ -268,7 +269,7 @@ impl<D: SqliteDb> World<D> {
                 let LogKey::Member { obj, .. } = &entry.key;
                 members.insert(obj.clone(), entry.value.is_some());
             }
-            after = page.through;
+            after = page.through.clone();
         }
         members
             .into_iter()
