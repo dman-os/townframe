@@ -52,6 +52,17 @@
 //! after connecting. It is taken under [`OUT_OF_BAND`], a session no connection has, because the
 //! card is not a frame of any connection.
 //!
+//! **A connection that Subduction holds has its keyhive session registered.** The keyhive handler's
+//! table of sessions is what a reply, and a round we start, are sent through, and a frame that finds
+//! none is a dispatch error, which makes Subduction drop the connection with its transport up (and
+//! nothing connects it again). The orders that can break it are the peer's frame arriving between
+//! Subduction taking the connection and the registration in `Lifecycle::established`, and a report of
+//! the session's earlier connection ending arriving between a new connection and its registration.
+//! The handler registers a connected session on any frame, and removes one only if, under the lock
+//! of Subduction's connection map, it has no connection. Pinned by
+//! `e2e::nodes::sim::tests::a_round_before_the_acceptors_registration_is_answered_on_the_simulated_network`
+//! (a gate holds the registration while the peer's first round arrives).
+//!
 //! # The rounds
 //!
 //! The Hub starts a round with a peer when the peer connects and whenever our keyhive committed
@@ -1556,6 +1567,17 @@ impl<D: SqliteDb> Lifecycle<D> {
             return Err(NetError::Refused(format!("{error:?}")));
         }
         self.links.insert(id, (authenticated, Arc::clone(&end)));
+        #[cfg(test)]
+        if let Some(gate) = crate::e2e::registration_gate(&ours) {
+            gate.notified().await;
+        }
+        // The connection is Subduction's, and read, from `add_connection`: a frame of the peer can
+        // arrive before this registration, and the keyhive handler registers the session on any
+        // frame, so it is answered (a refused frame drops the connection with its transport up).
+        // This registration is for the rounds we start: the Hub's first one is begun by the
+        // `Peering::Connected` below, after it. The registration is not made before the connection:
+        // a stale report of the session's earlier connection ending could then remove it, as the
+        // handler removes a session that has no connection, and the connection would come after.
         peers
             .handler
             .add_peer(session)
