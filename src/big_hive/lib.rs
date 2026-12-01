@@ -39,6 +39,13 @@ pub mod translate;
 #[cfg(test)]
 mod e2e;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the suites and e2e probe the tables through queries that nothing else calls"
+    )
+)]
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");

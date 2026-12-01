@@ -12,6 +12,12 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 5, name: "005_declared.sql", sql: include_str!("migrations/005_declared.sql") },
 ];
 
+pub const AUTOMATA_META_REV_SQL: &str = include_str!("queries/automata_meta_rev.sql");
+pub async fn automata_meta_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(AUTOMATA_META_REV_SQL, &[]).await?;
+    set.one()
+}
+
 pub const CHANGES_BEYOND_SQL: &str = include_str!("queries/changes_beyond.sql");
 pub async fn changes_beyond(db: &impl crate::sqlite_rs_alias::QueryExecutor, after: i64, until: i64) -> SqlResult<bool> {
     let set = db.query(CHANGES_BEYOND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(until)]).await?;
@@ -41,6 +47,12 @@ pub const COMMIT_BLOBS_BY_PCS_UPDATE_SQL: &str = include_str!("queries/commit_bl
 pub async fn commit_blobs_by_pcs_update(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>, pcs_update_hash: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(COMMIT_BLOBS_BY_PCS_UPDATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(pcs_update_hash)]).await?;
     set.all()
+}
+
+pub const COMMIT_COUNT_SQL: &str = include_str!("queries/commit_count.sql");
+pub async fn commit_count(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(COMMIT_COUNT_SQL, &[]).await?;
+    set.one()
 }
 
 pub const COMMIT_IDS_SQL: &str = include_str!("queries/commit_ids.sql");
@@ -88,6 +100,12 @@ impl crate::sqlite_rs_alias::FromRow for CommitRowsRow {
 pub const COMMIT_ROWS_SQL: &str = include_str!("queries/commit_rows.sql");
 pub async fn commit_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<CommitRowsRow>> {
     let set = db.query(COMMIT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.all()
+}
+
+pub const DATA_TABLE_NAMES_SQL: &str = include_str!("queries/data_table_names.sql");
+pub async fn data_table_names(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<String>> {
+    let set = db.query(DATA_TABLE_NAMES_SQL, &[]).await?;
     set.all()
 }
 
@@ -269,6 +287,25 @@ pub async fn fragment_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentVerdictsRow {
+    pub fragment_head: Vec<u8>,
+    pub covers: i64,
+    pub digest: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for FragmentVerdictsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(FragmentVerdictsRow { fragment_head: row.get::<Vec<u8>>("fragment_head")?, covers: row.get::<i64>("covers")?, digest: row.get::<Vec<u8>>("digest")? })
+    }
+}
+
+pub const FRAGMENT_VERDICTS_SQL: &str = include_str!("queries/fragment_verdicts.sql");
+pub async fn fragment_verdicts(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<FragmentVerdictsRow>> {
+    let set = db.query(FRAGMENT_VERDICTS_SQL, &[]).await?;
+    set.all()
+}
+
 pub const HOLDS_HEAD_SQL: &str = include_str!("queries/holds_head.sql");
 pub async fn holds_head(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>, head: Vec<u8>) -> SqlResult<bool> {
     let set = db.query(HOLDS_HEAD_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(head)]).await?;
@@ -294,15 +331,93 @@ pub async fn inert_fragments(db: &impl crate::sqlite_rs_alias::QueryExecutor, tr
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyPairPublicsRow {
+    pub individual_id: Vec<u8>,
+    pub public_key: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for KeyPairPublicsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(KeyPairPublicsRow { individual_id: row.get::<Vec<u8>>("individual_id")?, public_key: row.get::<Vec<u8>>("public_key")? })
+    }
+}
+
+pub const KEY_PAIR_PUBLICS_SQL: &str = include_str!("queries/key_pair_publics.sql");
+pub async fn key_pair_publics(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<KeyPairPublicsRow>> {
+    let set = db.query(KEY_PAIR_PUBLICS_SQL, &[]).await?;
+    set.all()
+}
+
+pub const KEYLINE_CERTIFICATE_COUNT_SQL: &str = include_str!("queries/keyline_certificate_count.sql");
+pub async fn keyline_certificate_count(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(KEYLINE_CERTIFICATE_COUNT_SQL, &[]).await?;
+    set.one()
+}
+
 pub const LATEST_REV_SQL: &str = include_str!("queries/latest_rev.sql");
 pub async fn latest_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(LATEST_REV_SQL, &[]).await?;
     set.one()
 }
 
+pub const LIVE_TREE_COUNT_SQL: &str = include_str!("queries/live_tree_count.sql");
+pub async fn live_tree_count(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(LIVE_TREE_COUNT_SQL, &[]).await?;
+    set.one()
+}
+
 pub const LIVE_TREE_IDS_SQL: &str = include_str!("queries/live_tree_ids.sql");
 pub async fn live_tree_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(LIVE_TREE_IDS_SQL, &[]).await?;
+    set.all()
+}
+
+pub const MEMBER_MARKER_LIVE_KEYS_SQL: &str = include_str!("queries/member_marker_live_keys.sql");
+pub async fn member_marker_live_keys(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(MEMBER_MARKER_LIVE_KEYS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.all()
+}
+
+pub const MEMBER_REV_SQL: &str = include_str!("queries/member_rev.sql");
+pub async fn member_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, obj_key: Vec<u8>) -> SqlResult<i64> {
+    let set = db.query(MEMBER_REV_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(obj_key)]).await?;
+    set.one()
+}
+
+pub const MEMBERS_RESTAMPED_SINCE_SQL: &str = include_str!("queries/members_restamped_since.sql");
+pub async fn members_restamped_since(db: &impl crate::sqlite_rs_alias::QueryExecutor, rev: i64) -> SqlResult<i64> {
+    let set = db.query(MEMBERS_RESTAMPED_SINCE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(rev)]).await?;
+    set.one()
+}
+
+pub const PART_GENERATION_SQL: &str = include_str!("queries/part_generation.sql");
+pub async fn part_generation(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<Vec<u8>>> {
+    let set = db.query(PART_GENERATION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.optional()
+}
+
+pub const PART_LATEST_CURSOR_SQL: &str = include_str!("queries/part_latest_cursor.sql");
+pub async fn part_latest_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
+    let set = db.query(PART_LATEST_CURSOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.optional()
+}
+
+pub const PART_MEMBER_COUNT_SQL: &str = include_str!("queries/part_member_count.sql");
+pub async fn part_member_count(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<i64> {
+    let set = db.query(PART_MEMBER_COUNT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.one()
+}
+
+pub const PENDING_MEMBER_COUNT_SQL: &str = include_str!("queries/pending_member_count.sql");
+pub async fn pending_member_count(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<i64> {
+    let set = db.query(PENDING_MEMBER_COUNT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.one()
+}
+
+pub const PENDING_OBJ_KEYS_SQL: &str = include_str!("queries/pending_obj_keys.sql");
+pub async fn pending_obj_keys(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(PENDING_OBJ_KEYS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.all()
 }
 
@@ -361,6 +476,12 @@ pub async fn tree_items(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id
     set.all()
 }
 
+pub const TREE_REVS_SQL: &str = include_str!("queries/tree_revs.sql");
+pub async fn tree_revs(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<i64>> {
+    let set = db.query(TREE_REVS_SQL, &[]).await?;
+    set.all()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeStateRow {
     pub rev: i64,
@@ -382,4 +503,10 @@ pub async fn tree_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id
 pub const UNDECLARE_PRINCIPAL_SQL: &str = include_str!("queries/undeclare_principal.sql");
 pub async fn undeclare_principal(db: &impl crate::sqlite_rs_alias::Executor, principal: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(UNDECLARE_PRINCIPAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal)]).await
+}
+
+pub const USER_TABLE_NAMES_SQL: &str = include_str!("queries/user_table_names.sql");
+pub async fn user_table_names(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<String>> {
+    let set = db.query(USER_TABLE_NAMES_SQL, &[]).await?;
+    set.all()
 }

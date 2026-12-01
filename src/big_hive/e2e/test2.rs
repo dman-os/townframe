@@ -199,15 +199,10 @@ async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
     use sqlite_rs::SqlValue;
 
     let db = node.db();
-    let tables = db
-        .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-            (),
-        )
+    let tables = crate::sqlite::queries::user_table_names(&db)
         .await
         .expect("the database lists its tables");
-    for table in tables.rows {
-        let name = table.get::<String>("name").expect("a table name");
+    for name in tables {
         let rows = db
             .query(&format!("SELECT * FROM \"{name}\""), ())
             .await

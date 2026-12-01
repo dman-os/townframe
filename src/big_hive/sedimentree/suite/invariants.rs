@@ -60,14 +60,10 @@ pub(crate) async fn assert_invariants(db: &Database) {
     }
 
     // `rev` is the hive's sequence: the latest is the table's maximum (uniqueness is the index's).
-    let revs = db
-        .query("SELECT rev FROM sedimentree_trees", ())
+    let revs: BTreeSet<i64> = crate::sqlite::queries::tree_revs(db)
         .await
-        .unwrap();
-    let revs: BTreeSet<i64> = revs
-        .rows
-        .iter()
-        .map(|row| row.get::<i64>("rev").unwrap())
+        .unwrap()
+        .into_iter()
         .collect();
     assert!(revs.iter().all(|rev| *rev > 0));
 

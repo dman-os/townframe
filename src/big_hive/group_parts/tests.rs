@@ -41,7 +41,6 @@ use proptest::prelude::*;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::Database;
-use sqlite_rs::QueryExecutor as _;
 use sqlite_rs::SqliteDb;
 use tokio::task::JoinHandle;
 
@@ -280,14 +279,8 @@ impl<D: SqliteDb> World<D> {
     /// The memberships a frontier object holds that are pending: written, but with no payload yet.
     async fn pending(&self, part: &PartKey) -> BTreeSet<ObjKey> {
         let x = self.db.begin_read().await.unwrap();
-        let rows: Vec<Vec<u8>> = x
-            .query(
-                "SELECT obj_key FROM big_automata_pending WHERE part_key = ?",
-                (part.blob(),),
-            )
+        let rows = crate::sqlite::queries::pending_obj_keys(&x, part.blob())
             .await
-            .unwrap()
-            .all()
             .unwrap();
         D::end_read(x).await.unwrap();
         rows.iter().map(|row| ObjKey::from_blob(row)).collect()
@@ -296,14 +289,8 @@ impl<D: SqliteDb> World<D> {
     /// The part's generation, if the store holds the part.
     async fn generation(&self, part: &PartKey) -> Option<Vec<u8>> {
         let x = self.db.begin_read().await.unwrap();
-        let row = x
-            .query(
-                "SELECT generation FROM big_automata_parts WHERE part_key = ?",
-                (part.blob(),),
-            )
+        let row = crate::sqlite::queries::part_generation(&x, part.blob())
             .await
-            .unwrap()
-            .optional::<Vec<u8>>()
             .unwrap();
         D::end_read(x).await.unwrap();
         row
@@ -312,14 +299,8 @@ impl<D: SqliteDb> World<D> {
     /// How many log rows (members live or removed) the part has.
     async fn rows(&self, part: &PartKey) -> usize {
         let x = self.db.begin_read().await.unwrap();
-        let rows = x
-            .query(
-                "SELECT count(*) FROM big_automata_members WHERE part_key = ?",
-                (part.blob(),),
-            )
+        let rows = crate::sqlite::queries::part_member_count(&x, part.blob())
             .await
-            .unwrap()
-            .one::<i64>()
             .unwrap();
         D::end_read(x).await.unwrap();
         usize::try_from(rows).unwrap()

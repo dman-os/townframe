@@ -477,19 +477,14 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
 
 /// The public keys of every key pair each individual of `site` holds, from the rows.
 async fn key_pairs(site: &Site) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
-    let rows = site
-        .embedder
-        .db()
-        .query("SELECT individual_id, public_key FROM kh_key_pair", ())
+    let rows = crate::sqlite::queries::key_pair_publics(&site.embedder.db())
         .await
         .expect("the key pairs are listed");
     let mut by: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    for row in rows.rows {
-        let (who, public) = (
-            row.get::<Vec<u8>>("individual_id").unwrap(),
-            row.get::<Vec<u8>>("public_key").unwrap(),
-        );
-        by.entry(who).or_default().insert(public);
+    for row in rows {
+        by.entry(row.individual_id)
+            .or_default()
+            .insert(row.public_key);
     }
     by
 }

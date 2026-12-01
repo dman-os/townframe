@@ -632,21 +632,10 @@ async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
 async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
     let db = site.db();
     let x = db.begin_read().await.unwrap();
-    let rows = x
-        .query(
-            "SELECT count(*) FROM big_automata_members WHERE rev > ?",
-            (rev,),
-        )
+    let rows = crate::sqlite::queries::members_restamped_since(&x, rev)
         .await
-        .unwrap()
-        .one::<i64>()
         .unwrap();
-    let head = x
-        .query("SELECT rev FROM big_automata_meta", ())
-        .await
-        .unwrap()
-        .one::<i64>()
-        .unwrap();
+    let head = crate::sqlite::queries::automata_meta_rev(&x).await.unwrap();
     <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
         .await
         .unwrap();
@@ -749,11 +738,8 @@ async fn census_a_re_grant_after_n_revocations() {
     let certificates = async || {
         let db = site.db();
         let x = db.begin_read().await.unwrap();
-        let count = x
-            .query("SELECT count(*) FROM keyline_certificates", ())
+        let count = crate::sqlite::queries::keyline_certificate_count(&x)
             .await
-            .unwrap()
-            .one::<i64>()
             .unwrap();
         <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
             .await

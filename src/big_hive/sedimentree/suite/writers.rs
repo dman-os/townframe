@@ -144,26 +144,15 @@ async fn rows(store: &Store, db: &Database) -> (Vec<CommitId>, Vec<(CommitId, bo
 
 /// The fragment rows as the table holds them: head, verdict and digest.
 async fn fragment_rows(db: &Database) -> Vec<(CommitId, bool, Vec<u8>)> {
-    let set = db
-        .query(
-            "SELECT fragment_head, covers, digest FROM sedimentree_fragments ORDER BY fragment_head",
-            (),
-        )
+    let mut rows: Vec<_> = crate::sqlite::queries::fragment_verdicts(db)
         .await
-        .unwrap();
-    let mut rows: Vec<_> = set
-        .rows
-        .iter()
+        .unwrap()
+        .into_iter()
         .map(|row| {
             (
-                CommitId::new(
-                    row.get::<Vec<u8>>("fragment_head")
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                ),
-                row.get::<i64>("covers").unwrap() == 1,
-                row.get::<Vec<u8>>("digest").unwrap(),
+                CommitId::new(row.fragment_head.try_into().unwrap()),
+                row.covers == 1,
+                row.digest,
             )
         })
         .collect();

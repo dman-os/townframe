@@ -451,16 +451,12 @@ async fn a_revocation_stops_a_relay_serving() {
 async fn one_copy_of_each_tree_serves_every_identity() {
     let scene = Scene::open().await;
     let db = scene.host.db();
-    let rows = async |sql: &str| -> i64 {
-        db.query(sql, ())
-            .await
-            .expect("the host's database answers")
-            .rows[0]
-            .get::<i64>("n")
-            .expect("a count")
-    };
-    let trees = rows("SELECT COUNT(*) AS n FROM sedimentree_trees WHERE live = 1").await;
-    let commits = rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await;
+    let trees = crate::sqlite::queries::live_tree_count(&db)
+        .await
+        .expect("the host's database answers");
+    let commits = crate::sqlite::queries::commit_count(&db)
+        .await
+        .expect("the host's database answers");
     assert_eq!(trees, 2, "D1 and D2 are one tree each, whoever serves them");
 
     // serving D2 through both identities, repeatedly, adds nothing to the store
@@ -470,18 +466,18 @@ async fn one_copy_of_each_tree_serves_every_identity() {
         }
     }
     assert_eq!(
-        rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await,
+        crate::sqlite::queries::commit_count(&db).await.unwrap(),
         commits
     );
     assert_eq!(
-        rows("SELECT COUNT(*) AS n FROM sedimentree_trees WHERE live = 1").await,
+        crate::sqlite::queries::live_tree_count(&db).await.unwrap(),
         2
     );
 
     // an update the host pulls is visible to every identity at once: R2 serves the new write
     write(&scene.u2, scene.d2, "three").await;
     until("the host pulls the write", async || {
-        rows("SELECT COUNT(*) AS n FROM sedimentree_commits").await > commits
+        crate::sqlite::queries::commit_count(&db).await.unwrap() > commits
     })
     .await;
     let via_r2 = scene.prober2.fetch(&scene.r2, scene.tree(scene.d2)).await;

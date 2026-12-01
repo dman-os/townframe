@@ -473,15 +473,7 @@ pub(crate) async fn rich_plan() -> CommitPlan<Ref, ()> {
 /// Every row of every table (the migration bookkeeping aside), as text, for comparing the whole
 /// database before and after.
 pub(crate) async fn dump(db: &impl QueryExecutor) -> Vec<(String, Vec<String>)> {
-    let tables: Vec<String> = db
-        .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%migrations%' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            (),
-        )
-        .await
-        .unwrap()
-        .all()
-        .unwrap();
+    let tables = crate::sqlite::queries::data_table_names(db).await.unwrap();
     let mut out = Vec::new();
     for table in tables {
         let mut rows: Vec<String> = db

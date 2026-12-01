@@ -50,30 +50,13 @@ async fn publishing_rig(db: Database) -> Rig<Database> {
 /// The trees that live, and the trees whose marker is a live member of the arrivals part. A
 /// pending member would be a marker the part store does not show, so it is counted apart.
 async fn arrivals(db: &impl QueryExecutor) -> (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>, i64) {
-    let trees = db
-        .query("SELECT tree_id FROM sedimentree_trees WHERE live = 1", ())
-        .await
-        .unwrap()
-        .all::<Vec<u8>>()
-        .unwrap();
+    let trees = crate::sqlite::queries::live_tree_ids(db).await.unwrap();
     let part = arrivals_part().blob();
-    let markers = db
-        .query(
-            "SELECT obj_key FROM big_automata_members WHERE part_key = ? AND live = 1",
-            (part.clone(),),
-        )
+    let markers = crate::sqlite::queries::member_marker_live_keys(db, part.clone())
         .await
-        .unwrap()
-        .all::<Vec<u8>>()
         .unwrap();
-    let pending = db
-        .query(
-            "SELECT count(*) FROM big_automata_pending WHERE part_key = ?",
-            (part,),
-        )
+    let pending = crate::sqlite::queries::pending_member_count(db, part)
         .await
-        .unwrap()
-        .one::<i64>()
         .unwrap();
     (
         trees.into_iter().collect(),
@@ -120,13 +103,12 @@ fn a_local_plan_writes_each_trees_marker_with_a_constant_payload_and_stamps_it_o
         // A later write of the same tree changes its heads, not its arrival: the marker's member
         // row keeps the revision it was stamped at.
         let stamped = |db: Database| async move {
-            db.query(
-                "SELECT rev FROM big_automata_members WHERE part_key = ? AND obj_key = ?",
-                (arrivals_part().blob(), arrival_obj(&tree(0)).blob()),
+            crate::sqlite::queries::member_rev(
+                &db,
+                arrivals_part().blob(),
+                arrival_obj(&tree(0)).blob(),
             )
             .await
-            .unwrap()
-            .one::<i64>()
             .unwrap()
         };
         let before = stamped(db.clone()).await;
