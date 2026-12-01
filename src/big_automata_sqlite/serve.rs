@@ -2,26 +2,26 @@
 //! `Judge` of the principal's verdicts in it (the store's access policy, asked once per part),
 //! decides access from them, and reads under that snapshot.
 
-use big_automata::BuckLevel;
 use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
-use big_automata::part_store::Generation;
 use big_automata::part_store::Judge;
 use big_automata::part_store::LeafEntry;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LeafPageFill;
 use big_automata::part_store::LogRoutes;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::ObjState;
-use big_automata::part_store::PartDirtyCount;
-use big_automata::part_store::PartSummary;
-use big_automata::part_store::PayloadDigest;
 use big_automata::part_store::ReadVerdict;
-use big_automata::part_store::bucket_summary::BucketSummary;
-use big_automata::part_store::bucket_summary::BucketSummaryRaw;
-use big_automata::part_store::bucket_summary::BucketSummaryState;
 use big_automata::rev::Limits;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryRaw;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartDirtyCount;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
 

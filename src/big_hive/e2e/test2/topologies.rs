@@ -4,8 +4,8 @@
 //! [`Power::Relay`] over a document stores and forwards its tree, never reads it and never
 //! materializes it (law L9) -- including when the writer has gone by the time the reader asks.
 
-use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead as _;
+use big_automata_rpc_core::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 
@@ -225,11 +225,11 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     }
     // and no peer is served one: the owner's own part is served to the reader, a frontier-scope
     // part is not (nobody is granted it), whoever asks
-    let ask = async |from: &Node, asker: &Node, part: big_automata::PartKey| {
+    let ask = async |from: &Node, asker: &Node, part: big_automata_rpc_core::PartKey| {
         let client = super::super::nodes::Client::to(from.node(), asker.local_peer_id());
         crate::PeerRpc::part_summaries(
             &client,
-            big_automata::sync::rpc::summary::PartSummariesRequest {
+            big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest {
                 parts: [(part, 0)].into_iter().collect(),
             },
         )
@@ -237,7 +237,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         .expect("the part store answers")
         .expect("the request is well formed")
     };
-    let group_part: Vec<big_automata::PartKey> = owner
+    let group_part: Vec<big_automata_rpc_core::PartKey> = owner
         .frontier_part_store()
         .obj_states(std::slice::from_ref(&object))
         .await
@@ -248,7 +248,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         .into_iter()
         .collect();
     assert!(!group_part.is_empty());
-    let reader_part = big_automata::PartKey::new(&reader.local_peer_id().to_bytes());
+    let reader_part = big_automata_rpc_core::PartKey::new(&reader.local_peer_id().to_bytes());
     assert!(
         !ask(&owner, &reader, reader_part).await.is_empty(),
         "the reader is served its own part (the control: the asker is allowed)"

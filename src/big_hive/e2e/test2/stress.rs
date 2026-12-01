@@ -1694,7 +1694,7 @@ impl Cluster {
 #[derive(Default)]
 struct Held {
     tokens: BTreeMap<usize, BTreeSet<String>>,
-    trees: BTreeMap<usize, big_automata::rev::Rev>,
+    trees: BTreeMap<usize, big_automata_rpc_core::Rev>,
 }
 
 /// The two runs of the same shape: churn over every node for some phases, each settled over a

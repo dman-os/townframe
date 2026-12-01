@@ -46,8 +46,8 @@
 use crate::interlude::*;
 
 use crate::kit::watermark::WatermarkMachine;
-use crate::part_store::ObjPayload;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
 
 strike! {
     pub enum CursorEvent {

@@ -1,10 +1,10 @@
 //! The bucket index: each part's summaries at every level, moved by member transitions.
 
-use big_automata::part_store::bucket_summary::BucketMemberKind;
-use big_automata::part_store::bucket_summary::BucketSummary;
-use big_automata::part_store::bucket_summary::BucketSummaryRaw;
-use big_automata::part_store::bucket_summary::BucketSummaryState;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryRaw;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;

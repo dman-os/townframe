@@ -5,7 +5,7 @@ use super::*;
 
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
-use crate::replay::wire::SessionUpdated;
+use big_automata_rpc_core::replay::SessionUpdated;
 
 mod sim;
 

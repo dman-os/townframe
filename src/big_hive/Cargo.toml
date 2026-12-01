@@ -17,6 +17,7 @@ test-support = []
 [dependencies]
 sqlite_rs.workspace = true
 big_automata = { path = "../big_automata", default-features = false }
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
 utils_rs.workspace = true
 keyline_sqlite = { path = "../keyline_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }

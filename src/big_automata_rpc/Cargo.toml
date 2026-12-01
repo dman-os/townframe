@@ -1,0 +1,24 @@
+[package]
+name = "big_automata_rpc"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+big_automata = { path = "../big_automata" }
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
+method_core.workspace = true
+service_core_rs.workspace = true
+service_client_core_rs.workspace = true
+
+# The serving half (`serve`) sits on `service_utils_rs`'s portable core and the client's portable
+# transports, so a browser node serves too; its timer is n0-future's and its clock web-time's.
+service_client_native_rs.workspace = true
+service_utils_rs.workspace = true
+n0-future.workspace = true
+web-time.workspace = true

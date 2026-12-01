@@ -40,10 +40,10 @@ mod interlude {
     pub(crate) use std::collections::BTreeSet;
     pub(crate) use std::sync::Arc;
 
-    pub(crate) use big_automata::BuckId;
-    pub(crate) use big_automata::ObjKey;
-    pub(crate) use big_automata::PartKey;
-    pub(crate) use big_automata::PeerKey;
+    pub(crate) use big_automata_rpc_core::BuckId;
+    pub(crate) use big_automata_rpc_core::ObjKey;
+    pub(crate) use big_automata_rpc_core::PartKey;
+    pub(crate) use big_automata_rpc_core::PeerKey;
     pub(crate) use utils_rs::prelude::*;
 }
 

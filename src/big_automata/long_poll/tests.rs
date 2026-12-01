@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::interlude::*;
 use crate::kit::Instant;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 mod differential;
 mod hub;

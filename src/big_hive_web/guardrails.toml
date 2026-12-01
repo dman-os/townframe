@@ -3,6 +3,7 @@ role = "application"
 dependency_reason = "The browser host of big_hive's storage: opens sqlite_rs's browser databases, migrates them to the schema of the hive's stores (big_hive, keyline_sqlite, keyhive_sqlite, big_automata_sqlite) and runs their reads and writes in a page, and (through big_hive_iroh) syncs a hive's documents and ephemeral messages with peers over a relay-only iroh endpoint."
 allowed_dependencies = [
     "big_automata",
+    "big_automata_rpc_core",
     "big_automata_sqlite",
     "big_hive",
     "big_hive_iroh",

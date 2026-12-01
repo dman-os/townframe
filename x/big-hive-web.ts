@@ -9,7 +9,7 @@
 // module) and runs the hive's stores on them; its worker runs a real BigHive on OPFS and serves
 // it on a relay-only iroh endpoint.
 //
-// The relay is the one `big_automata_iroh`'s `web_fixture` example runs (the same fixture as
+// The relay is the one `big_hive_iroh`'s `web_fixture` example runs (the same fixture as
 // `x/big-automata-web.ts`): an in-process iroh relay in plain-HTTP dev mode, which a page
 // reaches over a WebSocket. Its first stdout line is served as `/fixture.json`, from which each
 // worker reads the relay's URL. The fixture runs until its stdin closes, so this script's death
@@ -41,7 +41,7 @@ await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --ta
     // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
     NIX_HARDENING_ENABLE: "",
   });
-await $`cargo build --locked -p big_automata_iroh --example web_fixture`;
+await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
 const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
   .json<{ target_directory: string }>();
 const target = $.path(metadata.target_directory);

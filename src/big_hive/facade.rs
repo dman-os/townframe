@@ -99,10 +99,10 @@ use std::sync::Mutex;
 use std::task::Context;
 use std::task::Poll;
 
-use big_automata::PartKey;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::Rev;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt;

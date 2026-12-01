@@ -5,14 +5,14 @@ use crate::driver::backend_laws::sync_backend_laws;
 use crate::driver::memory::LwwPayload;
 use crate::driver::memory::MemoryBackend;
 use crate::interlude::*;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::laws::stage;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartWrite;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
 
 /// Memory backends share everything but where the payload comes from.
 async fn observe(backend: &MemoryBackend, obj: &ObjKey) -> Res<Option<ObjState>> {

@@ -3,9 +3,6 @@
 //! Only the crate's public API is reachable from `benches/`; checks that need its internals are
 //! the allocation-count tests in `scaling`.
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::durable_outbox::Command;
 use big_automata::durable_outbox::Config;
 use big_automata::durable_outbox::Ended;
@@ -24,12 +21,15 @@ use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::memory::MemoryPartStore;
 use big_automata::replay::server::ReplayServer;
-use big_automata::replay::wire::Route;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevStream;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::UpdateSession;
 use futures::executor::block_on;
 use web_time::Instant;
 

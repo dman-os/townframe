@@ -488,7 +488,7 @@ use automerge::Automerge;
 use automerge::Change;
 use automerge::ChangeHash;
 use automerge::PatchLog;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::Depth;
 use sedimentree_core::depth::DepthMetric;

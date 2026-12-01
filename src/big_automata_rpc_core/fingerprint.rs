@@ -270,3 +270,35 @@ impl<'de, T> serde::Deserialize<'de> for Fingerprint<T> {
 //     }
 // }
 //
+
+/// A `u64` on the wire, whatever `T` is.
+#[cfg(feature = "schemars")]
+impl<T> schemars::JsonSchema for Fingerprint<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Fingerprint".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::Fingerprint").into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<u64>()
+    }
+}
+
+/// Its 16 bytes: a sequence of numbers in text formats.
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for FingerprintSeed {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FingerprintSeed".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::FingerprintSeed").into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<[u8; 16]>()
+    }
+}

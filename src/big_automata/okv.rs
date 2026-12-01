@@ -38,8 +38,8 @@ use std::ops::Bound;
 use std::ops::RangeBounds;
 
 use crate::interlude::*;
-use crate::rev::Rev;
 use crate::rev::RevSource;
+use big_automata_rpc_core::Rev;
 
 pub mod memory;
 

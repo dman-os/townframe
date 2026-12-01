@@ -12,22 +12,17 @@ use std::collections::VecDeque;
 
 use proptest::prelude::*;
 
-use crate::fingerprint::FingerprintSeed;
 use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::LEAF_PAGE_BYTE_BUDGET;
 use crate::part_store::LeafEntry;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
-use crate::part_store::PayloadDigest;
-use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::laws::GrantStore;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
-use crate::rev::Rev;
 use crate::sync::bucket::BucketMachine;
 use crate::sync::bucket::BucketMachineCommand;
 use crate::sync::bucket::FilteredBuckets;
@@ -35,12 +30,17 @@ use crate::sync::bucket::calc_working_level;
 use crate::sync::bucket::filter_buckets;
 use crate::sync::bucket::filter_objects;
 use crate::sync::bucket::summaries_agree;
-use crate::sync::rpc::bucket::BucketsError;
-use crate::sync::rpc::bucket::GetChangedBucketsRequest;
-use crate::sync::rpc::bucket::LeafBucketsRequest;
-use crate::sync::rpc::bucket::LeafBucketsResponse;
 use crate::sync::rpc::responder::RpcResponder;
-use crate::sync::rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 
 /// Each side's store as the harness reaches it: through the part store traits, plus the memory
 /// store's own `begin`.

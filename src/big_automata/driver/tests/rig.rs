@@ -34,25 +34,25 @@ use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartWrite;
 use crate::replay::responder::Responder;
 use crate::replay::server::ReplayServer;
-use crate::replay::wire::CloseSession;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::Route;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::UpdateSession;
 use crate::sync::rpc::BigSyncRpcClient;
 use crate::sync::rpc::BigSyncRpcResult;
 use crate::sync::rpc::RpcError;
-use crate::sync::rpc::bucket::BucketsError;
-use crate::sync::rpc::bucket::GetChangedBucketsRequest;
-use crate::sync::rpc::bucket::GetChangedBucketsResponse;
-use crate::sync::rpc::bucket::LeafBucketsRequest;
-use crate::sync::rpc::bucket::LeafBucketsResponse;
 use crate::sync::rpc::responder::RpcResponder;
-use crate::sync::rpc::summary::PartSummariesError;
-use crate::sync::rpc::summary::PartSummariesRequest;
-use crate::sync::rpc::summary::PartSummariesResponse;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
 /// The principal our driver acts as at every scripted peer.
 fn me() -> PeerKey {
@@ -105,7 +105,7 @@ struct PeerInner {
 }
 
 /// A peer's side of the transport: the real replay and sync responders over a memory store, as
-/// `big_automata_iroh` binds them, called in process. Cloning shares the peer.
+/// `big_automata_rpc` binds them, called in process. Cloning shares the peer.
 #[derive(Clone)]
 pub(super) struct ScriptedPeer {
     inner: Arc<PeerInner>,
@@ -198,7 +198,7 @@ impl ScriptedPeer {
     /// The cursor each part's route was first asked from in `session`'s rounds.
     pub(super) fn first_round_cursors(
         &self,
-        session: crate::replay::wire::SessionId,
+        session: big_automata_rpc_core::replay::SessionId,
     ) -> BTreeMap<PartKey, u64> {
         let log = self.inner.log.lock().unwrap();
         let mut routes = BTreeMap::new();

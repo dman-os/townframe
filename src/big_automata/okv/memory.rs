@@ -28,9 +28,9 @@ use crate::okv::row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
+use big_automata_rpc_core::Rev;
 
 type TableId = u64;
 
