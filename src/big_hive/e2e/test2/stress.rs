@@ -201,6 +201,9 @@ struct Obs {
     value: String,
     /// The commit message of every change the copy holds (a write's token); empty unless asked for.
     tokens: BTreeSet<String>,
+    /// Every change the copy holds as `actor:seq:message`, in the order automerge lists them;
+    /// empty unless asked for. A write that is lost shows here as a gap in an actor's sequence.
+    chain: Vec<String>,
 }
 
 /// Why a read of a node's copy could not be made yet.
@@ -249,6 +252,21 @@ async fn observe(node: &Acting, doc: DocumentId, with_tokens: bool) -> Result<Ob
                         .collect()
                 } else {
                     BTreeSet::new()
+                },
+                chain: if with_tokens {
+                    doc.get_changes_meta(&[])
+                        .into_iter()
+                        .map(|meta| {
+                            format!(
+                                "{}:{}:{}",
+                                &meta.actor.to_string()[..8],
+                                meta.seq,
+                                meta.message.as_deref().unwrap_or("-")
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
                 },
             }
         }),
@@ -1352,6 +1370,8 @@ impl Cluster {
         for (doc, ledger) in self.ledgers.iter().enumerate() {
             if let Some(state) = self.who(node).doc_head_state(&ledger.id).await {
                 held.trees.insert(doc, state.tree_rev);
+                held.shapes
+                    .insert(doc, (state.loose_commits, state.fragments));
             }
             if !self.is_relay(node)
                 && self.acl.may_read(doc, node)
@@ -1518,6 +1538,15 @@ impl Cluster {
     /// `node`'s hive is open again on its database: what is stored is what was stored, with no
     /// peer to ask, so no tree went back; and what it could read it owes at the next quiet.
     async fn reopened(&mut self, node: usize, before: Held) {
+        for (&doc, &shape) in &before.shapes {
+            let now = self.who(node).doc_head_state(&self.ledgers[doc].id).await;
+            let now = now.map(|state| (state.loose_commits, state.fragments));
+            if now != Some(shape) {
+                self.note(format!(
+                    "node {node} d{doc}: (loose commits, fragments) {shape:?} before its restart, {now:?} after"
+                ));
+            }
+        }
         for (&doc, &rev) in &before.trees {
             let now = self.who(node).doc_head_state(&self.ledgers[doc].id).await;
             if now.is_none_or(|state| state.tree_rev < rev) {
@@ -1890,8 +1919,9 @@ impl Cluster {
                     match observe(&self.who(*node), id, true).await {
                         Ok(obs) if tokens.is_subset(&obs.tokens) => {}
                         Ok(obs) => pending.push(format!(
-                            "d{doc}: node {node} lost {:?} across its restart",
-                            tokens.difference(&obs.tokens).collect::<Vec<_>>()
+                            "d{doc}: node {node} lost {:?} across its restart; it holds {:?}",
+                            tokens.difference(&obs.tokens).collect::<Vec<_>>(),
+                            obs.chain
                         )),
                         Err(Unready::Unreadable) => {}
                         Err(why) => {
@@ -2270,6 +2300,8 @@ impl Cluster {
 struct Held {
     tokens: BTreeMap<usize, BTreeSet<String>>,
     trees: BTreeMap<usize, big_automata_rpc_core::Rev>,
+    /// Each tree's loose commits and fragments, to see a restart (or a cover) change its shape.
+    shapes: BTreeMap<usize, (usize, usize)>,
 }
 
 /// The two runs of the same shape: churn over every node for some phases, each settled over a
