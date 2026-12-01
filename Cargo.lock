@@ -14999,7 +14999,7 @@ dependencies = [
 [[package]]
 name = "sedimentree_core"
 version = "0.17.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -16345,7 +16345,7 @@ dependencies = [
 [[package]]
 name = "subduction_composed"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "future_form",
  "futures",
@@ -16380,7 +16380,7 @@ dependencies = [
 [[package]]
 name = "subduction_core"
 version = "0.21.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "arbitrary",
  "async-channel",
@@ -16419,7 +16419,7 @@ dependencies = [
 [[package]]
 name = "subduction_crypto"
 version = "0.12.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "arbitrary",
  "ed25519-dalek 2.2.0",
@@ -16452,7 +16452,7 @@ dependencies = [
 [[package]]
 name = "subduction_ephemeral"
 version = "0.11.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -16489,7 +16489,7 @@ dependencies = [
 [[package]]
 name = "subduction_iroh"
 version = "0.13.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -16537,7 +16537,7 @@ dependencies = [
 [[package]]
 name = "subduction_keyhive"
 version = "0.13.0"
-source = "git+https://github.com/dman-os/subduction?rev=420680b7732dae00d4ca17b5541334ea991c7a59#420680b7732dae00d4ca17b5541334ea991c7a59"
+source = "git+https://github.com/dman-os/subduction?rev=b2dd991e918472007c67bc102d2041c085bb66f0#b2dd991e918472007c67bc102d2041c085bb66f0"
 dependencies = [
  "async-lock",
  "base64 0.22.1",
