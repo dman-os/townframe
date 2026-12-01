@@ -48,6 +48,7 @@ use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use big_cartridges::Cartridges;
 use big_cartridges::CartridgesConfig;
 use big_cartridges::RegistryDrawerConfig;
+use big_cartridges_core::CartridgeId;
 use big_cartridges_core::protocol::CartridgesScope;
 use big_cartridges_core::protocol::MintCartridgesCapability;
 use big_dispatch::Dispatch;
@@ -84,16 +85,21 @@ pub struct ExecutorDeps {
     pub blobs: Arc<BlobService>,
     /// How a handler's outgoing calls enter dispatch (see `big_nodule::egress`).
     pub dispatch: service_client_native_rs::Client<DispatchProtocol>,
+    /// The node's own core cartridge, whose nodule (the micros runtime) every node hosts. An
+    /// executor standing in for the wasm one for authors' nodules must still serve this one.
+    pub core_cartridge: CartridgeId,
 }
 
 impl ExecutorDeps {
     fn of(
         blobs: &Arc<BlobService>,
         dispatch: &service_client_native_rs::Client<DispatchProtocol>,
+        core_cartridge: CartridgeId,
     ) -> Self {
         Self {
             blobs: Arc::clone(blobs),
             dispatch: dispatch.clone(),
+            core_cartridge,
         }
     }
 }
@@ -919,8 +925,12 @@ where
     stop.stages.push(register_built_ins(
         dispatch, authority, docs, drawers, blobs, cartridges,
     ));
-    let (executor, executor_stop) =
-        host(ExecutorDeps::of(&blobs.service, &dispatch.client)).await?;
+    let (executor, executor_stop) = host(ExecutorDeps::of(
+        &blobs.service,
+        &dispatch.client,
+        core_cartridge::id(&cartridges.publisher),
+    ))
+    .await?;
     stop.stages.push(Stage::Service(executor_stop));
     let config_drawer = drawers.local().config_id.clone();
     grant_drawer(
