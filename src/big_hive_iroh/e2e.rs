@@ -226,7 +226,7 @@ impl Site {
         // A node pulls the part of its own principal from a peer, which serves it only if it
         // declared it, and serves it once the group-part worker has derived it: the embedder
         // declares the peer's part on introducing it (as `big_hive`'s two-hive fixture does).
-        self.core.hive.declare(&[other.id()]).await;
+        self.core.hive.index_group_parts(&[other.id()]).await;
         self.core.hive.group_parts_ready().await;
     }
 
