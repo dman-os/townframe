@@ -31,7 +31,6 @@
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
-use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
@@ -48,12 +47,13 @@ use big_automata::part_store::laws::principal;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::memory::MemoryPartStore;
 use big_automata::part_store::oracle::PartWrite;
-use big_automata::replay::wire::ReplayProtocol;
-use big_automata::sync::rpc::SyncRpcProtocol;
-use big_automata_iroh::PeerRpcClient;
-use big_automata_iroh::serve::ReplayBinding;
-use big_automata_iroh::serve::SyncRpcBinding;
-use big_automata_iroh::serve::boot;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::ReplayProtocol;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
 use iroh_relay::server::RelayConfig;
 use iroh_relay::server::Server;
 use iroh_relay::server::ServerConfig;
@@ -110,7 +110,7 @@ async fn pull_part(
     target: iroh::EndpointId,
 ) -> Result<u64, String> {
     let addr = iroh::EndpointAddr::new(target).with_relay_url(relay_url.clone());
-    let rpc = PeerRpcClient::over_iroh(IrohHttp::new(node.clone(), addr, 1 << 20));
+    let rpc = PeerRpcClient::over_wire(IrohHttp::new(node.clone(), addr, 1 << 20));
     let local = MemoryPartStore::default();
     let peer = PeerKey::new(target.as_bytes());
     let facts = Facts::new();

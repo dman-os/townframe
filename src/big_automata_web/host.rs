@@ -13,8 +13,6 @@
 
 use std::sync::Arc;
 
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
@@ -30,12 +28,14 @@ use big_automata::part_store::laws::set;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::memory::MemoryPartStore;
 use big_automata::part_store::oracle::PartWrite;
-use big_automata::replay::wire::ReplayProtocol;
-use big_automata::sync::rpc::SyncRpcProtocol;
-use big_automata_iroh::PeerRpcClient;
-use big_automata_iroh::serve::ReplayBinding;
-use big_automata_iroh::serve::SyncRpcBinding;
-use big_automata_iroh::serve::boot;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::ReplayProtocol;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
 use method_core::ContextError;
 use serde::Deserialize;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
@@ -93,7 +93,7 @@ async fn run() {
         .await
         .expect("binding the browser endpoint");
     let peer_addr = iroh::EndpointAddr::new(fixture.node_id).with_relay_url(fixture.relay_url);
-    let rpc = PeerRpcClient::over_iroh(IrohHttp::new(endpoint.clone(), peer_addr, 1 << 20));
+    let rpc = PeerRpcClient::over_wire(IrohHttp::new(endpoint.clone(), peer_addr, 1 << 20));
 
     let local = MemoryPartStore::default();
     let peer = PeerKey::new(fixture.node_id.as_bytes());

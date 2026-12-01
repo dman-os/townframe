@@ -1,7 +1,7 @@
 //! The calls the per-peer machine makes besides the replay session: part summaries, bucket
 //! listing and bucket leaves. The replay methods are served by `ReplayProtocol`; the three here
-//! are the sibling [`SyncRpcProtocol`], answered by [`responder::RpcResponder`] and bound onto
-//! the service stack by `big_automata_iroh`.
+//! are the sibling [`SyncRpcProtocol`](big_automata_rpc_core::sync_rpc::SyncRpcProtocol), answered by [`responder::RpcResponder`] and bound onto
+//! the service stack by `big_automata_rpc`.
 //!
 //! # Laws
 //!
@@ -45,50 +45,18 @@
 //!
 //! Law tests against `MemoryPartStore` in [`responder`]'s tests, a differential proptest of the
 //! responder against the part oracle over random stores, grants and requests, and one end to
-//! end test per binding in `big_automata_iroh`.
+//! end test per binding in `big_automata_rpc`.
 
 use crate::interlude::*;
 
-pub mod bucket;
+use big_automata_rpc_core::sync_rpc::bucket;
+use big_automata_rpc_core::sync_rpc::summary;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod in_process;
 pub mod responder;
-pub mod summary;
 
-/// Ceiling on the parts one summary request may name. Remote input: a peer that names
-/// thousands of parts would make the responder do store work for each. Honest requests name a
-/// peer's newly pending parts, orders of magnitude below it.
-pub const MAX_SUMMARY_PARTS: usize = 64;
-
-/// Ceiling on a bucket listing's `limit_hint`.
-pub const MAX_LIST_BUCKETS: u32 = 1024;
-
-/// Ceiling on the buckets one leaf request may name. Remote input: each bucket answers a page
-/// of up to [`MAX_LEAF_PAGE`] entries, so a request is bounded by this times that. The old
-/// `big_sync` responder had no such cap, only the page-size ceiling. The asker
-/// (`BucketMachine`) splits a larger selection across requests.
-pub const MAX_LEAF_BUCKETS: usize = 64;
-
-/// Ceiling on the entries of one leaf page, whatever the hint.
-pub const MAX_LEAF_PAGE: u32 = 1024;
-
-// Reads, but procedures: their parameters are maps and lists, which a query string cannot carry.
-service_core_rs::service_method!(summary::PartSummariesRequest => summary::PartSummariesResponse, summary::PartSummariesError, procedure("org.townframe.bigsync.rpc.partSummaries"));
-service_core_rs::service_method!(bucket::GetChangedBucketsRequest => bucket::GetChangedBucketsResponse, bucket::BucketsError, procedure("org.townframe.bigsync.rpc.changedBuckets"));
-service_core_rs::service_method!(bucket::LeafBucketsRequest => bucket::LeafBucketsResponse, bucket::BucketsError, procedure("org.townframe.bigsync.rpc.leafBuckets"));
-
-service_core_rs::declare_service_protocol! {
-    pub enum SyncRpcProtocol => SyncRpcMessage {
-        unary {
-            PartSummaries(summary::PartSummariesRequest),
-            ChangedBuckets(bucket::GetChangedBucketsRequest),
-            LeafBuckets(bucket::LeafBucketsRequest)
-        }
-        stream {}
-    }
-}
-
-/// What the per-peer machine's driver calls on a peer: the three calls of [`SyncRpcProtocol`]
+/// What the per-peer machine's driver calls on a peer: the three calls of [`SyncRpcProtocol`](big_automata_rpc_core::sync_rpc::SyncRpcProtocol)
 /// and the three of the replay protocol.
 pub trait BigSyncRpcClient {
     fn part_summaries(
@@ -102,26 +70,32 @@ pub trait BigSyncRpcClient {
 
     fn update_replay_session(
         &self,
-        req: crate::replay::wire::UpdateSession,
+        req: big_automata_rpc_core::replay::UpdateSession,
     ) -> impl Future<
         Output = BigSyncRpcResult<
-            Result<crate::replay::wire::SessionUpdated, crate::replay::wire::SessionError>,
+            Result<
+                big_automata_rpc_core::replay::SessionUpdated,
+                big_automata_rpc_core::replay::SessionError,
+            >,
         >,
     >;
 
     fn page_replay_session(
         &self,
-        req: crate::replay::wire::PageSession,
+        req: big_automata_rpc_core::replay::PageSession,
     ) -> impl Future<
         Output = BigSyncRpcResult<
-            Result<crate::replay::wire::SessionPage, crate::replay::wire::SessionError>,
+            Result<
+                big_automata_rpc_core::replay::SessionPage,
+                big_automata_rpc_core::replay::SessionError,
+            >,
         >,
     >;
 
     fn close_replay_session(
         &self,
-        req: crate::replay::wire::CloseSession,
-    ) -> impl Future<Output = BigSyncRpcResult<Result<(), crate::replay::wire::SessionError>>>;
+        req: big_automata_rpc_core::replay::CloseSession,
+    ) -> impl Future<Output = BigSyncRpcResult<Result<(), big_automata_rpc_core::replay::SessionError>>>;
 
     fn get_changed_buckets(
         &self,

@@ -1378,7 +1378,7 @@ mod checkpoint_trigger {
     use crate::document::Materialized;
     use crate::document::Outcome;
     use crate::document::Start;
-    use big_automata::rev::Rev;
+    use big_automata_rpc_core::Rev;
 
     fn start(heads: bool, rev: Rev) -> Document<()> {
         let mut doc = Document::<()>::new(

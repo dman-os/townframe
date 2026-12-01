@@ -55,9 +55,9 @@ use automerge::Change;
 use automerge::ROOT;
 use automerge::transaction::Transactable;
 use big_automata::kit::Instant;
-use big_automata::rev::Rev;
 use big_automata::sessions::interest::Tier;
 use big_automata::sessions::session;
+use big_automata_rpc_core::Rev;
 
 use super::*;
 use crate::coordinator;

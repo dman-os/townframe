@@ -113,12 +113,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::HivePartStore;
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::part::ObjPayload;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;

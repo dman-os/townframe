@@ -22,7 +22,7 @@
 //!   [`ServingNode::accept`] with an RPC client dialing back to the remote endpoint;
 //! - [`IrohHive::part_store`], a protocol handler for [`IROH_XRPC_HTTP_ALPN`]: the part store's
 //!   service protocols (`big_automata`'s replay and sync rpc, ADR 068), hosted by
-//!   `big_automata_iroh` over [`ServingNode::part_store`], answering each request as the identity
+//!   `big_automata_rpc` over [`ServingNode::part_store`], answering each request as the identity
 //!   of the iroh endpoint that made it;
 //! - [`IrohHive::register`], which registers both on the embedder's
 //!   [`RouterBuilder`](iroh::protocol::RouterBuilder) under their ALPNs;
@@ -100,36 +100,41 @@
 //! embedder's endpoint builder decides the relay mode and addresses, and every spawn here goes
 //! through `n0_future`, which is a browser task there.
 
+// The part-store e2e spawns the driver loop, whose `Send` is decided there (ADR 062 section 7): proving
+// it is a cycle of opaque futures (`Driver::run` -> `update_routes` -> `Pool::drive`) deeper than the
+// default limit of 128 (rustc `recursion_depth_exceeding_limit`, future-incompatible).
+#![cfg_attr(test, recursion_limit = "256")]
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod e2e;
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use big_automata::PeerKey;
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::ReplayProtocol;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::SessionPage;
-use big_automata::replay::wire::SessionUpdated;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
-use big_automata::sync::rpc::SyncRpcProtocol;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsResponse;
-use big_automata::sync::rpc::summary::PartSummariesError;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
-use big_automata::sync::rpc::summary::PartSummariesResponse;
-use big_automata_iroh::PeerRpcClient;
-use big_automata_iroh::serve::Replay;
-use big_automata_iroh::serve::ReplayBinding;
-use big_automata_iroh::serve::SyncRpcBinding;
-use big_automata_iroh::serve::boot;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::Replay;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::ReplayProtocol;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 use big_hive::PeerRpc;
 use big_hive::ServingNode;
 use big_hive::facade::NetError;
@@ -489,14 +494,14 @@ fn requester(_: &RequestContext, transport: &TransportContext) -> Result<PeerKey
     }
 }
 
-/// A peer's part-store service as the hive calls it ([`PeerRpc`]): `big_automata_iroh`'s client
+/// A peer's part-store service as the hive calls it ([`PeerRpc`]): `big_automata_rpc`'s client
 /// over the peer's XRPC ALPN, which `IrohHttp` dials on the first call and again after the
 /// connection closes.
 struct IrohRpc(PeerRpcClient<IrohHttp, IrohHttp>);
 
 impl IrohRpc {
     fn to(endpoint: &Endpoint, addr: EndpointAddr) -> Self {
-        Self(PeerRpcClient::over_iroh(IrohHttp::new(
+        Self(PeerRpcClient::over_wire(IrohHttp::new(
             endpoint.clone(),
             addr,
             MAX_RPC_RESPONSE,

@@ -12,7 +12,8 @@ path = "lib.rs"
 [dependencies]
 big_hive = { path = "../big_hive" }
 big_automata = { path = "../big_automata", default-features = false }
-big_automata_iroh = { path = "../big_automata_iroh" }
+big_automata_rpc = { path = "../big_automata_rpc" }
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
 big_automata_sqlite = { path = "../big_automata_sqlite" }
 sqlite_rs.workspace = true
 method_core.workspace = true
@@ -45,3 +46,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 utils_rs.workspace = true
 ed25519-dalek.workspace = true
 rand08 = { package = "rand", version = "0.8" }
+# The part-store e2e (`e2e::part_store`) and the `web_fixture` example drive `big_automata_rpc`
+# over iroh with no hive behind it. `server` is the relay the example runs for the browser e2e:
+# plain HTTP, in process.
+service_client_core_rs.workspace = true
+service_client_native_rs = { workspace = true, features = ["iroh"] }
+iroh-relay = { workspace = true, features = ["server"] }
+serde_json.workspace = true

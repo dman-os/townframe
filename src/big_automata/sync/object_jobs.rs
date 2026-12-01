@@ -145,9 +145,9 @@ use crate::interlude::*;
 use std::collections::BTreeMap;
 
 use crate::kit::Instant;
-use crate::part_store::ObjPayload;
-use crate::rev::Rev;
 use crate::sync::cursor::JobKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
 
 #[cfg(test)]
 mod oracle;

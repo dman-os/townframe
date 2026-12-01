@@ -11,13 +11,14 @@ path = "lib.rs"
 
 [features]
 default = ["automerge"]
-automerge = ["dep:autosurgeon"]
+automerge = ["dep:autosurgeon", "big_automata_rpc_core/automerge"]
 # exports the okv oracle and law harness so other okv backends run the same laws
 test-support = ["dep:proptest"]
 
 [dependencies]
 utils_rs = { workspace = true, features = ["hash"] }
 method_core.workspace = true
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
 service_core_rs.workspace = true
 
 structstruck.workspace = true
@@ -76,16 +77,6 @@ tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "test-ut
 # backend, which only compiles with the feature of the same name turned on.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom03 = { workspace = true, features = ["wasm_js"] }
-
-# `declare_service_protocol!` expands to `irpc::` paths in the caller. Natively the protocol enum
-# carries irpc's remote half (`rpc`); in the browser irpc has no QUIC transport and the macro
-# emits the in-process half only. Not `irpc.workspace`: its default features (noq, rustls,
-# aws-lc) do not build for wasm.
-[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans", "rpc"] }
-
-[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans"] }
 
 # Instruction-count benches (see `benches/instr.rs` and the benchmarking skill). Valgrind has no
 # wasm build, so the dependency is native only and the target is empty on wasm.

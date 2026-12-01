@@ -31,9 +31,9 @@ use big_automata::okv::row_bytes;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevWatch;
+use big_automata_rpc_core::Rev;
 use sqlite_rs::Sql;
 use tokio::sync::watch;
 

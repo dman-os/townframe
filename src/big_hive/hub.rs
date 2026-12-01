@@ -253,10 +253,10 @@ use big_automata::kit::Instant;
 use big_automata::kit::scheduler::TaskId;
 use big_automata::kit::scheduler::keyed::KeyedScheduler;
 use big_automata::kit::watermark::WatermarkMachine;
-use big_automata::rev::Rev;
 use big_automata::sessions::interest::Interest;
 use big_automata::sessions::session;
 use big_automata::sessions::session::Sessions;
+use big_automata_rpc_core::Rev;
 
 use crate::coordinator::DocId;
 use crate::document::CallId;

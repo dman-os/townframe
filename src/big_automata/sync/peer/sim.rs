@@ -74,8 +74,6 @@ use proptest::prelude::*;
 
 use super::*;
 
-use crate::fingerprint::FingerprintSeed;
-use crate::part_store::Generation;
 use crate::part_store::laws;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
@@ -83,6 +81,8 @@ use crate::replay::server::SESSION_TTL;
 use crate::sync::bucket::FilteredBuckets;
 use crate::sync::bucket::filter_buckets;
 use crate::sync::bucket::filter_objects;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::Generation;
 
 mod checks;
 #[cfg(test)]

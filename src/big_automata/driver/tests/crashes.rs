@@ -11,7 +11,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use super::rig::*;
-use crate::BuckId;
 use crate::driver::DriverConfig;
 use crate::driver::Facts;
 use crate::driver::PeerDriver;
@@ -22,11 +21,12 @@ use crate::driver::memory::MemoryPeerCursors;
 use crate::interlude::*;
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
-use crate::part_store::bucket_summary::BucketSummary;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::MemoryPartStore;
 use crate::sync::bucket::BucketMachine;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
 
 /// The local store the driver reads, with reads that can be told to fail and a count of the
 /// bucket reads that went through.

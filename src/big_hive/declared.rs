@@ -25,14 +25,14 @@
 //! part. The floor is the one that the subduction pull applies to the fetch that follows, so a
 //! stale listing leaks the object's sedimentree heads at most, as part replay does.
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
 use big_automata::part_store::Verdict;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::QueryExecutor;
@@ -145,7 +145,7 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
 /// (every row, no tombstone) with the declaration.
 ///
 /// Declaring makes the part exist in the part store, minting its
-/// [`Generation`](big_automata::part_store::Generation). A part declared again while it was
+/// [`Generation`](big_automata_rpc_core::part::Generation). A part declared again while it was
 /// still retiring is dropped here, in the same transaction, before the new life: its rows of the
 /// old life would otherwise carry over, and a client that held the old life would never be told
 /// that they are gone.

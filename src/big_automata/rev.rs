@@ -17,9 +17,7 @@ use tokio::sync::watch;
 
 use crate::interlude::*;
 
-/// One per committed atomic batch, strictly increasing per source. `0` is the rev of a source
-/// that has committed nothing.
-pub type Rev = u64;
+use big_automata_rpc_core::Rev;
 
 /// The latest row of one key, written by the batch at `rev`.
 #[derive(Debug, Clone, PartialEq, Eq)]

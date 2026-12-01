@@ -14,7 +14,7 @@
 //! | --- | --- | --- | --- |
 //! | `driver::SyncBackend` | `PeerDriver`, one per (peer connection, backend) | `record(ObjJob) -> Settle`, `fetch(ObjJob)` | `record` is short and never waits on bytes: `Done` lets the replay cursor pass the job, `Fetch` asks for `fetch` first. A job's `add`/`remove` parts are a notification that the object changed there, never membership. `fetch` may be long, is cancel-safe and idempotent; **the cursor passes the item only when it returns `Ok`**, and an `Err` holds it and is retried on the driver's backoff (`ObjectJobs` laws 5, 6 and 8). Up to `fetch_cap` fetches run at once, so nothing waits behind one slow fetch. |
 //! | `driver::PeerCursors` | the same driver | `read`, `write` | per (peer, backend, part) replay cursors, a small table beside the part store. Implemented by `big_automata_sqlite::SqlitePeerCursors`. |
-//! | `driver::BigSyncRpcClient` | the same driver | summaries, buckets, replay session | the transport to the peer. Implemented by `big_automata_iroh`; the tests here call the real responders in process. |
+//! | `driver::BigSyncRpcClient` | the same driver | summaries, buckets, replay session | the transport to the peer. Implemented by `big_automata_rpc`; the tests here call the real responders in process. |
 //! | `part_store::{PartStoreWrite, PartStoreRead, PartStoreServe}` and `rev::RevSource` | the responders, the drivers' bucket walks, the group-part worker | | the part store: parts, memberships, payloads, grants. Implemented by `big_automata_sqlite::SqlitePartStore`, in the same database and the same transactions as the hive's sedimentrees, keyhive and Keyline rows. |
 //!
 //! `SqlitePartStore` is `big_automata`'s own store with `big_automata`'s semantics (the laws in

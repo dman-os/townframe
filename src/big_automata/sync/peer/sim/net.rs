@@ -3,21 +3,21 @@
 
 use crate::interlude::*;
 
-use crate::fingerprint::FingerprintSeed;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::replay::wire::PageEvent;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::TargetId;
-use crate::replay::wire::UpdateSession;
-use crate::replay::wire::Verdict;
-use crate::rev::Rev;
 use crate::sync::peer::CallId;
 use crate::sync::peer::SummaryReply;
-use crate::sync::rpc::bucket::LeafBucketPage;
-use crate::sync::rpc::bucket::LeafBucketRequest;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::replay::PageEvent;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::replay::Verdict;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketPage;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {

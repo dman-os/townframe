@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use crate::interlude::*;
 use crate::kit::Clock;
 use crate::kit::Instant;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 use super::Linger;
 use super::LongPoll;

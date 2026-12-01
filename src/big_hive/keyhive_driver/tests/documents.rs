@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use automerge::transaction::Transactable;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use keyhive_codec::traits::Encode;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::membered::id::MemberedId;

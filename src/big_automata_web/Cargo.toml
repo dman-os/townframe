@@ -5,7 +5,7 @@ edition.workspace = true
 
 # The browser host of big_automata's sync stack: a wasm32 page that pulls a part from a native
 # peer over iroh (relay-only in the browser), and serves one to it. Test-only: its peer is
-# `big_automata_iroh`'s `web_fixture` example, and `x/big-automata-web.ts` builds, serves and
+# `big_hive_iroh`'s `web_fixture` example, and `x/big-automata-web.ts` builds, serves and
 # wires the two.
 
 [lints]
@@ -14,7 +14,8 @@ workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `test-support` carries the memory backend and cursor table the host syncs into.
 big_automata = { path = "../big_automata", features = ["test-support"] }
-big_automata_iroh = { path = "../big_automata_iroh" }
+big_automata_rpc = { path = "../big_automata_rpc" }
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
 method_core.workspace = true
 service_utils_rs = { workspace = true, features = ["iroh-http"] }
 service_client_iroh_rs.workspace = true

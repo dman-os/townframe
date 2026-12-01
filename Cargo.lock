@@ -1475,6 +1475,7 @@ dependencies = [
  "async-channel",
  "async-trait",
  "autosurgeon",
+ "big_automata_rpc_core",
  "blake3",
  "bs58",
  "ciborium",
@@ -1482,7 +1483,6 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "gungraun",
- "irpc",
  "json-canon",
  "method_core",
  "n0-future",
@@ -1504,22 +1504,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "big_automata_iroh"
+name = "big_automata_rpc"
 version = "0.1.0"
 dependencies = [
  "big_automata",
- "iroh",
- "iroh-relay",
+ "big_automata_rpc_core",
  "method_core",
- "serde_json",
  "service_client_core_rs",
- "service_client_iroh_rs",
  "service_client_native_rs",
  "service_core_rs",
  "service_utils_rs",
- "tokio",
- "utils_rs",
  "web-time",
+]
+
+[[package]]
+name = "big_automata_rpc_core"
+version = "0.1.0"
+dependencies = [
+ "autosurgeon",
+ "blake3",
+ "bs58",
+ "irpc",
+ "json-canon",
+ "method_core",
+ "schemars 1.2.3",
+ "serde",
+ "service_core_rs",
+ "siphasher",
+ "structstruck",
+ "thiserror 2.0.21",
+ "tracing",
+ "utils_rs",
 ]
 
 [[package]]
@@ -1528,6 +1543,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "big_automata",
+ "big_automata_rpc_core",
  "futures",
  "proptest",
  "rand 0.9.5",
@@ -1544,7 +1560,8 @@ name = "big_automata_web"
 version = "0.1.0"
 dependencies = [
  "big_automata",
- "big_automata_iroh",
+ "big_automata_rpc",
+ "big_automata_rpc_core",
  "console_error_panic_hook",
  "iroh",
  "method_core",
@@ -1798,6 +1815,7 @@ dependencies = [
  "backtrace",
  "beekem 0.9.0",
  "big_automata",
+ "big_automata_rpc_core",
  "big_automata_sqlite",
  "blake3",
  "displaydoc",
@@ -1849,12 +1867,14 @@ version = "0.1.0"
 dependencies = [
  "automerge 0.12.0",
  "big_automata",
- "big_automata_iroh",
+ "big_automata_rpc",
+ "big_automata_rpc_core",
  "big_automata_sqlite",
  "big_hive",
  "ed25519-dalek 2.2.0",
  "futures",
  "iroh",
+ "iroh-relay",
  "keyhive_core 0.12.3",
  "keyhive_crypto 0.6.0",
  "keyhive_sqlite",
@@ -1862,7 +1882,10 @@ dependencies = [
  "method_core",
  "n0-future",
  "rand 0.8.8",
+ "serde_json",
+ "service_client_core_rs",
  "service_client_iroh_rs",
+ "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
  "subduction_core 0.21.0",
@@ -1881,6 +1904,7 @@ dependencies = [
  "async-channel",
  "automerge 0.12.0",
  "big_automata",
+ "big_automata_rpc_core",
  "big_automata_sqlite",
  "big_hive",
  "big_hive_iroh",

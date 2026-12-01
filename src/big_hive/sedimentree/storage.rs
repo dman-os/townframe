@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
 use future_form::FutureForm;
 use future_form::Local;
 use future_form::Sendable;

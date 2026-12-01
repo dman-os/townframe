@@ -3,7 +3,7 @@
 //!
 //! [`InProcessServer`] is the serving half of one node: its part store, the [`RpcResponder`]
 //! (summaries and buckets) and the [`ReplayServer`] (replay sessions), which is what
-//! `big_automata_iroh` binds onto a connection. [`InProcessClient`] is one driver's connection
+//! `big_automata_rpc` binds onto a connection. [`InProcessClient`] is one driver's connection
 //! to it, asking as one `reader` principal. Both are the same code a networked node runs, so a
 //! test through them exercises the real responders; what they leave out is only the codec and
 //! the socket. A client reaches its server through a `reach` function, which is where a test
@@ -14,30 +14,30 @@ use std::sync::Mutex;
 
 use super::BigSyncRpcClient;
 use super::BigSyncRpcResult;
-use super::bucket::BucketsError;
-use super::bucket::GetChangedBucketsRequest;
-use super::bucket::GetChangedBucketsResponse;
-use super::bucket::LeafBucketsRequest;
-use super::bucket::LeafBucketsResponse;
 use super::responder::RpcResponder;
-use super::summary::PartSummariesError;
-use super::summary::PartSummariesRequest;
-use super::summary::PartSummariesResponse;
-use crate::PeerKey;
 use crate::kit::Clock;
 use crate::long_poll::Timer;
 use crate::part_store::PartStoreServe;
 use crate::replay::responder::Responder;
 use crate::replay::server::ReplayServer;
-use crate::replay::wire::CloseSession;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::SessionError;
-use crate::replay::wire::SessionPage;
-use crate::replay::wire::SessionUpdated;
-use crate::replay::wire::UpdateSession;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
 /// One node's serving half over `store`. A replay [`Responder`] is built for each call from a
-/// clone of the store and the timer, as `big_automata_iroh` does per request.
+/// clone of the store and the timer, as `big_automata_rpc` does per request.
 pub struct InProcessServer<S, T> {
     store: S,
     timer: T,
@@ -46,7 +46,7 @@ pub struct InProcessServer<S, T> {
     /// this server (many drivers' calls arrive on their own tasks, as a real server's requests
     /// do), so it is reached through `&self`. Each call locks it for one machine step with no
     /// await inside (`update`, `resolve_round`), so a `std` mutex; a production server
-    /// (`big_automata_iroh`) keeps the same machine per connection instead. This is the
+    /// (`big_automata_rpc`) keeps the same machine per connection instead. This is the
     /// in-process stand-in for tests and benches.
     server: Mutex<ReplayServer>,
 }

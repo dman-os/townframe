@@ -41,7 +41,7 @@
 //! Undeclaring marks the row `Retiring` (unserved at once). The worker then drops the part and its
 //! frontier family ([`PartStoreWrite::drop_part`]: every row gone, no tombstone) and deletes the row
 //! in one transaction. A part declared again is a new generation
-//! ([`Generation`](big_automata::part_store::Generation)), so a client that held the old one
+//! ([`Generation`](big_automata_rpc_core::part::Generation)), so a client that held the old one
 //! restarts it from 0 and does not read the new rows as a continuation (operator decision,
 //! 2026-11-29: an undeclared part is dropped, not tombstoned).
 //!
@@ -289,7 +289,7 @@ struct Declared {
 enum Call {
     Refresh,
     /// Wait for a part-store commit past this rev.
-    AwaitRev(big_automata::rev::Rev),
+    AwaitRev(big_automata_rpc_core::Rev),
     /// Wait for a change of policy (certificates committed).
     AwaitPolicy,
     Read {
@@ -325,7 +325,7 @@ enum Call {
 
 enum Outcome {
     Refreshed(Snapshot),
-    Rev(big_automata::rev::Rev),
+    Rev(big_automata_rpc_core::Rev),
     Policy,
     Read {
         carrier: u64,
@@ -651,7 +651,7 @@ struct Worker {
     dirty: bool,
     /// A call waits for a part-store commit past `rev_after`.
     rev_awaited: bool,
-    rev_after: big_automata::rev::Rev,
+    rev_after: big_automata_rpc_core::Rev,
     policy_awaited: bool,
     /// Parts to turn `Ready` that reached their heads with no write to say so.
     to_settle: BTreeSet<Identifier>,

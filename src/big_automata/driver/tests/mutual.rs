@@ -37,7 +37,7 @@ use crate::part_store::laws::grant;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::MemoryPartStore;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 const PARTS: [u8; 2] = [1, 2];
 const MAX_OBJ: u8 = 8;

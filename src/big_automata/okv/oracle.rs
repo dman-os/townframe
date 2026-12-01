@@ -14,7 +14,7 @@ use crate::okv::row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
 
 strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]

@@ -17,10 +17,10 @@ use crate::replay::responder::Responder;
 use crate::replay::responder::Timer;
 use crate::replay::server::MAX_TARGETS_PER_SESSION;
 use crate::replay::server::ReplayServer;
-use crate::replay::wire::PageSession;
-use crate::replay::wire::Route;
-use crate::replay::wire::TargetId;
-use crate::replay::wire::UpdateSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::UpdateSession;
 
 const SMALL: usize = MAX_TARGETS_PER_SESSION / 10;
 

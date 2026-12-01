@@ -13,12 +13,12 @@ use super::ObjJob;
 use super::PeerCursors;
 use super::Settle;
 use super::SyncBackend;
-use crate::part_store::ObjPayload;
 use crate::part_store::PartStoreRead;
 use crate::part_store::laws;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::oracle::PartWrite;
 use crate::sync::PeerCursor;
+use big_automata_rpc_core::part::ObjPayload;
 
 #[derive(Default)]
 struct Table {

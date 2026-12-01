@@ -11,7 +11,6 @@ use std::num::NonZeroUsize;
 use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
-use crate::part_store::Generation;
 use crate::part_store::LeafEntry;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -19,20 +18,21 @@ use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::LogSelector;
 use crate::part_store::Membership;
-use crate::part_store::ObjPayload;
 use crate::part_store::ObjState;
-use crate::part_store::PartDirtyCount;
-use crate::part_store::PartSummary;
-use crate::part_store::PayloadDigest;
 use crate::part_store::ReadVerdict;
-use crate::part_store::bucket_summary::BucketMemberKind;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::part_store::bucket_summary::BucketSummaryState;
 use crate::part_store::log_row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartDirtyCount;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
 
 strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]

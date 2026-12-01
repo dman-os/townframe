@@ -14,6 +14,7 @@ workspace = true
 big_hive = { path = "../big_hive" }
 big_hive_iroh = { path = "../big_hive_iroh" }
 big_automata = { path = "../big_automata", default-features = false }
+big_automata_rpc_core = { path = "../big_automata_rpc_core" }
 big_automata_sqlite = { path = "../big_automata_sqlite" }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
 keyline_sqlite = { path = "../keyline_sqlite" }

@@ -1,8 +1,6 @@
 //! `GroupPartPolicy`: the verdicts a peer's read of a part gets from the declarations and the
 //! Keyline, in the snapshot of the page, and what a refusal leaves a reader (its cursor).
 
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::kit::Rng;
 use big_automata::part_store::AccessPolicy;
 use big_automata::part_store::AuthorizedPage;
@@ -12,6 +10,8 @@ use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::ReadVerdict;
 use big_automata::part_store::Verdict;
 use big_automata::rev::Limits;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use keyhive_crypto::digest::Digest;
@@ -103,7 +103,7 @@ impl Rig {
     /// A member of `part`, so a read of it has a row to return.
     async fn publish(&self, part: &PartKey) {
         let mut tx = self.parts.begin().await.unwrap();
-        let obj = big_automata::ObjKey::new(b"doc");
+        let obj = big_automata_rpc_core::ObjKey::new(b"doc");
         self.parts
             .set_payloads(&mut tx, vec![(obj.clone(), serde_json::json!(1))])
             .await
@@ -303,7 +303,7 @@ async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_generation()
     let first = generation(&rig).await;
     assert_ne!(
         first,
-        big_automata::part_store::Generation::default(),
+        big_automata_rpc_core::part::Generation::default(),
         "declaring makes the part exist, with no member yet"
     );
     rig.publish(&part).await;
@@ -333,7 +333,7 @@ async fn a_part_declared_while_retiring_is_dropped_and_starts_a_new_generation()
 async fn an_object_route_is_served_to_standing_over_the_document_whatever_is_declared() {
     let rig = Rig::open().await;
     let (document, peer, stranger) = (id(50), id(51), id(52));
-    let obj = big_automata::ObjKey::new(&document.to_bytes());
+    let obj = big_automata_rpc_core::ObjKey::new(&document.to_bytes());
     let route = rig.delegate(document, peer, Power::Relay).await;
     let mut tx = rig.parts.begin().await.unwrap();
     rig.parts
@@ -351,7 +351,7 @@ async fn an_object_route_is_served_to_standing_over_the_document_whatever_is_dec
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let read = |obj: big_automata::ObjKey, who: Identifier| {
+    let read = |obj: big_automata_rpc_core::ObjKey, who: Identifier| {
         let parts = &rig.parts;
         async move {
             let head = PartStoreServe::latest_rev(parts).await.unwrap();
@@ -399,7 +399,7 @@ async fn an_object_route_is_served_to_standing_over_the_document_whatever_is_dec
     assert_eq!(revoked.objects, [ReadVerdict::Denied], "revoked");
     assert!(revoked.rows.entries.is_empty());
 
-    let not_a_document = big_automata::ObjKey::new(b"frontier/doc");
+    let not_a_document = big_automata_rpc_core::ObjKey::new(b"frontier/doc");
     assert_eq!(
         read(not_a_document, stranger).await.objects,
         [ReadVerdict::Denied],

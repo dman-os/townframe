@@ -15,8 +15,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::kit::walk::Pos;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
@@ -24,6 +22,8 @@ use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_sqlite::keys::BlobKey as _;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;

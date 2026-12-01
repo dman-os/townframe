@@ -28,9 +28,9 @@ pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
 use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::part_store::PolicyChange;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
@@ -295,7 +295,7 @@ pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
 
     /// The transaction `written` was written in is durable, and the part store's commit drew
     /// `parts_rev`: the stores' observers move (the tree's change feed, its caches).
-    fn committed(&self, written: Written, parts_rev: Option<big_automata::rev::Rev>);
+    fn committed(&self, written: Written, parts_rev: Option<big_automata_rpc_core::Rev>);
 }
 
 /// How the part store names the access feed's object and part. The key scheme is the embedder's;
