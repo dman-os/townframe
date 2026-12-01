@@ -236,12 +236,15 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             Arc::ptr_eq(&self.hive, &handle.hive),
             "a plan holds documents of one hive"
         );
+        let doc = handle.bound_doc().expect(
+            "a plan names a document the hive holds: wait for the handle (`ready`) before it",
+        );
         assert!(
             !self.documents.contains(&handle.document_id),
             "a plan names a document once, whichever individual's view it is"
         );
         self.documents.push(handle.document_id);
-        self.writes.push((handle.doc, work));
+        self.writes.push((doc, work));
         Slot {
             at: self.writes.len() - 1,
             answers: PhantomData,

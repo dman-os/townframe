@@ -62,12 +62,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     let hive = Acting::open_with(&embedder, 1, config).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
     {
-        let handle = hive
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("the hive holds it");
+        let handle = hive.get_doc(&doc).await.unwrap();
         handle
             .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;

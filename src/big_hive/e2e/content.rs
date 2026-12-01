@@ -23,22 +23,25 @@ pub(super) async fn read(
 ) -> Option<String> {
     let waited = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if let crate::DocLookup::Ready(handle) =
-                hive.get_doc(doc).await.expect("the hive is not draining")
-            {
-                let value = handle
-                    .read(move |doc| {
-                        doc.get(ROOT, key)
-                            .expect("a read of a key")
-                            .map(|(value, _)| value.into_string().expect("a string value"))
-                    })
-                    .await;
-                match value {
-                    Ok(Some(value)) => return Some(value),
-                    // not yet readable here: its access has not arrived
-                    Ok(None) | Err(crate::document::Rejected::Unreadable) => {}
-                    Err(other) => panic!("a read: {other:?}"),
-                }
+            let handle = hive.get_doc(doc).await.expect("the hive is not draining");
+            let value = handle
+                .try_read(move |doc| {
+                    doc.get(ROOT, key)
+                        .expect("a read of a key")
+                        .map(|(value, _)| value.into_string().expect("a string value"))
+                })
+                .await;
+            match value {
+                Ok(Some(value)) => return Some(value),
+                // not held yet, not yet readable here (its access has not arrived), or not yet
+                // hydrated
+                Ok(None)
+                | Err(
+                    crate::ReadError::Absent
+                    | crate::ReadError::Unreadable
+                    | crate::ReadError::NotYet(_),
+                ) => {}
+                Err(other) => panic!("a read: {other:?}"),
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -53,12 +56,7 @@ async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
     let (a, b) = (&pair.a, &pair.b);
 
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "before", "the grant")?;
@@ -97,12 +95,7 @@ async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follow
 
     // a document of a that b has no standing over is not b's to hold
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "first", "write")?;
@@ -115,10 +108,7 @@ async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follow
         b.doc_ids().is_empty(),
         "b is not told of a document it may not read"
     );
-    assert!(matches!(
-        b.get_doc(&doc).await.unwrap(),
-        crate::DocLookup::Missing
-    ));
+    assert!(!b.get_doc(&doc).await.unwrap().is_held().await);
 
     // the grant reaches b over the connection that is already up, and so does the document
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
@@ -156,12 +146,7 @@ async fn a_revocation_stops_what_b_may_pull() {
     pair.connect(ours, theirs).await;
 
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
         .await
         .expect("a grants b");
@@ -207,12 +192,7 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     pair.connect(ours, theirs).await;
 
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "k", "v")?;
@@ -294,12 +274,7 @@ async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
     pair.connect(ours, theirs).await;
 
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
         .await
         .expect("a grants b");
@@ -376,12 +351,7 @@ async fn run_episodes(
     pair.connect(ours, theirs).await;
 
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "base", "a")?;
@@ -398,13 +368,7 @@ async fn run_episodes(
         }
         if episode == 0 {
             assert_eq!(read(b, &doc, "base").await.as_deref(), Some("a"));
-            held = Some(
-                b.get_doc(&doc)
-                    .await
-                    .unwrap()
-                    .into_ready(doc)
-                    .expect("b holds it"),
-            );
+            held = Some(b.get_doc(&doc).await.unwrap());
         }
         let held = held.as_ref().expect("b holds the document");
         let key = EPISODE_KEYS[episode];
@@ -442,15 +406,11 @@ async fn run_episodes(
     let shown = async |pair: &Pair| {
         tokio::time::sleep(Duration::from_millis(500)).await;
         // one look: a withheld write is absent, and waiting for it would only time out
-        let held = match pair
+        let held = pair
             .a
             .get_doc(&doc)
             .await
-            .expect("the hive is not draining")
-        {
-            crate::DocLookup::Ready(handle) => handle,
-            _ => panic!("a lost its own document"),
-        };
+            .expect("the hive is not draining");
         let seen = held
             .read(move |doc| {
                 EPISODE_KEYS

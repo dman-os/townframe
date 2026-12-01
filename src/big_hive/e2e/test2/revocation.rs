@@ -66,7 +66,7 @@ async fn refused_write(
     doc: DocumentId,
     key: &'static str,
 ) -> PlanError<std::convert::Infallible, std::convert::Infallible> {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = node.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(move |tx| {
             use automerge::transaction::Transactable as _;
@@ -96,7 +96,7 @@ async fn assert_refused(asker: &Node, peer: &Node, doc: DocumentId) {
 
 /// `node` may not read `doc`: the hive refuses.
 async fn assert_unreadable(node: &Node, doc: DocumentId) {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = node.get_doc(&doc).await.unwrap();
     let read = handle
         .read(|doc| doc.get(automerge::ROOT, "title").is_ok())
         .await;

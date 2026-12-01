@@ -45,7 +45,6 @@ use crate::BigHive;
 use crate::Config;
 use crate::Connection;
 use crate::CreateError;
-use crate::DocLookup;
 use crate::Embedder as _;
 use crate::NewDoc;
 use crate::PeerRpc;
@@ -211,7 +210,7 @@ impl Acting {
     pub(super) async fn get_doc(
         &self,
         document_id: &DocumentId,
-    ) -> Result<DocLookup<BigDocHandle<Database>>, Draining> {
+    ) -> Result<BigDocHandle<Database>, Draining> {
         self.hive
             .get_doc(self.me, document_id, crate::OpenOptions::default())
             .await

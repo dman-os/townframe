@@ -150,6 +150,7 @@ use crate::document::driver::DocumentHandle;
 use crate::executor::Executor;
 use crate::executor::Fault;
 use crate::executor::Trap;
+use crate::hub::Availability;
 use crate::hub::Draining;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Registry;
@@ -665,20 +666,6 @@ pub enum Reach {
     Flattened,
 }
 
-/// What [`BigHive::get_doc`] found.
-///
-/// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
-/// hydrated. A handle on such a document is `Ready`, and its reads (and writes) **wait** for the
-/// hydration, or for the keys of a parked document. A caller that must not wait asks the handle
-/// ([`BigDocHandle::try_read`]), which answers [`ReadError::NotYet`] with what the
-/// document is doing, or asks the hive where the document stands ([`BigHive::availability`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DocLookup<T> {
-    /// The hive holds no such document.
-    Missing,
-    Ready(T),
-}
-
 /// Why a read of a document that a handle holds did not run. Shared by the reads that do not
 /// wait ([`BigDocHandle::try_read`]) and the reads at heads
 /// ([`BigDocHandle::read_at`]); each call can answer only the variants its own
@@ -694,6 +681,10 @@ pub enum ReadError {
     /// arrived): nothing becomes readable until membership changes.
     #[error("the individual may not read the document")]
     Unreadable,
+    /// The handle is absent: the hive holds no such document yet, and the read does not wait for
+    /// it. Nothing ran. [`BigDocHandle::ready`] resolves when it has arrived.
+    #[error("the hive holds no such document yet")]
+    Absent,
     /// The document does not hold these heads, which may arrive later. Only the reads at heads
     /// answer it, and nothing ran.
     #[error("the document does not hold the heads {0:?}")]
@@ -716,20 +707,6 @@ pub struct DocHeadState {
     /// The fragments the tree holds: each stands for a run of changes that would otherwise be one
     /// loose commit each, in storage and in every sync of the document.
     pub fragments: usize,
-}
-
-/// The document is not held by the hive.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("document {0} is not held by this hive")]
-pub struct NotFound(pub DocumentId);
-
-impl<T> DocLookup<T> {
-    pub fn into_ready(self, doc_id: DocumentId) -> Result<T, NotFound> {
-        match self {
-            Self::Ready(value) => Ok(value),
-            Self::Missing => Err(NotFound(doc_id)),
-        }
-    }
 }
 
 /// Spawns the Document loops the Hub starts, and keeps them to be joined at shutdown, where one
@@ -1618,10 +1595,12 @@ impl<D: SqliteDb> BigHive<D> {
     }
 
     /// A handle on the document `document_id` as `by`, running its view (hydrating it from storage,
-    /// decrypting with `by`'s keys) while the handle is held. [`DocLookup::Missing`] if the hive
-    /// holds no such document. A document that is held but cannot be read (`by` is not a member)
-    /// or is parked on keys that have not arrived is `Ready`, and its reads and writes are
-    /// refused or wait. Two handles on one document through two individuals are two views, two
+    /// decrypting with `by`'s keys) while the handle is held. For a document the hive does not hold
+    /// the handle is absent ([`BigDocHandle`]): it holds nothing yet, answers
+    /// [`availability`](BigDocHandle::availability) and [`ready`](BigDocHandle::ready), and holds
+    /// the document from its arrival. A document that is held but cannot be read (`by` is not a
+    /// member) or is parked on keys that have not arrived is a bound handle, whose reads and writes
+    /// are refused or wait. Two handles on one document through two individuals are two views, two
     /// machines: each reads what its own individual may, and writes under its own signature and
     /// actor.
     ///
@@ -1633,31 +1612,23 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         document_id: &DocumentId,
         options: OpenOptions,
-    ) -> Result<DocLookup<BigDocHandle<D>>, Draining> {
+    ) -> Result<BigDocHandle<D>, Draining> {
         let by = self.acting(by);
-        let doc = match self.directory.lookup(*document_id, by) {
-            Some(doc) => doc,
-            None if self.directory.holds(*document_id) => {
-                self.directory.register(*document_id, by).await
-            }
-            None => return Ok(DocLookup::Missing),
-        };
         let interest = if options.interest {
             Some(self.interest(by, Subject::Document(*document_id)).await?)
         } else {
             None
         };
-        let held = self.hub.open(doc).await?;
-        let handle = held.document().open().await;
-        Ok(DocLookup::Ready(BigDocHandle {
+        let handle = BigDocHandle {
             hive: Arc::clone(self),
             document_id: *document_id,
             individual: by,
-            doc,
-            held,
-            handle,
+            bound: tokio::sync::OnceCell::new(),
             interest,
-        }))
+        };
+        // the hold starts now if the hive holds the document, as it always did
+        handle.bind().await?;
+        Ok(handle)
     }
 
     /// Where the document's tree and its published automerge heads stand, without starting the document.
@@ -1840,6 +1811,19 @@ async fn pump<D: SqliteDb>(
 /// A handle on one document, which keeps it running while held. Not `Clone`: ask the hive for
 /// another ([`BigHive::get_doc`]).
 ///
+/// **A handle is the hold, whether or not the hive holds the document yet.** For one it does not
+/// hold, the handle is *absent*: [`availability`](Self::availability) says
+/// [`Missing`](crate::hub::Availability::Missing), [`ready`](Self::ready) waits for the document
+/// to arrive (through any individual of the hive), and the hold on the Hub starts when it does.
+/// The verbs that wait ([`read`](Self::read), [`read_at`](Self::read_at), [`edit`](Self::edit),
+/// [`ingest`](Self::ingest), [`subscribe`](Self::subscribe)) wait for that as they wait for a
+/// document to hydrate or to get its keys. The arrival binds the handle; it is not the content
+/// being here, so a read that must see what the document holds waits for
+/// [`ready`](Self::ready) first. The ones that do not wait ([`try_read`](Self::try_read),
+/// [`try_read_at`](Self::try_read_at)) answer [`ReadError::Absent`]. An absent handle costs no
+/// registry row (see [`Subject`]), and a plan names only a handle whose document is held
+/// ([`Plan::edit`](crate::Plan::edit)).
+///
 /// Read the [module docs](self) on what a write is now before porting a caller of
 /// `big_repo`'s `with_document`.
 pub struct BigDocHandle<D: SqliteDb> {
@@ -1847,20 +1831,29 @@ pub struct BigDocHandle<D: SqliteDb> {
     document_id: DocumentId,
     /// The individual the handle is of: whose view of the document this is.
     individual: IndividualId,
-    doc: DocId,
-    /// Demands the document from the Hub for as long as this handle lives.
-    held: crate::hub::driver::Held<Output, Peer, Peer>,
-    handle: crate::document::Handle,
+    /// The view and its hold on the Hub, once the hive holds the document: made when the handle
+    /// is opened if it does, and by the first call that finds it does after.
+    bound: tokio::sync::OnceCell<Bound>,
     /// The document wanted from peers while the handle lives, if it was opened that way
     /// ([`OpenOptions::interest`]).
     interest: Option<Interest<D>>,
 }
 
+/// A handle's view of a document the hive holds.
+struct Bound {
+    doc: DocId,
+    /// Demands the document from the Hub for as long as the handle lives.
+    held: crate::hub::driver::Held<Output, Peer, Peer>,
+    handle: crate::document::Handle,
+}
+
 impl<D: SqliteDb> Drop for BigDocHandle<D> {
     fn drop(&mut self) {
         // see `Held`: no second panic while unwinding from a loop's
-        if !std::thread::panicking() {
-            self.held.document().close(self.handle);
+        if !std::thread::panicking()
+            && let Some(bound) = self.bound.get()
+        {
+            bound.held.document().close(bound.handle);
         }
     }
 }
@@ -1891,10 +1884,11 @@ impl<D: SqliteDb> BigDocHandle<D> {
         R: Send + 'static,
         F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
     {
-        let out = self
+        let bound = self.wait_bound().await;
+        let out = bound
             .held
             .document()
-            .read(self.handle, Box::new(move |doc| Box::new(operation(doc))))
+            .read(bound.handle, Box::new(move |doc| Box::new(operation(doc))))
             .await;
         self.hive.observer.record(
             "handle.read",
@@ -1913,10 +1907,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
         R: Send + 'static,
         F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
     {
-        let out = self
+        let Some(bound) = self.bound().await else {
+            return Err(ReadError::Absent);
+        };
+        let out = bound
             .held
             .document()
-            .try_read(self.handle, Box::new(move |doc| Box::new(operation(doc))))
+            .try_read(bound.handle, Box::new(move |doc| Box::new(operation(doc))))
             .await;
         self.read_answered("handle.try_read", out)
     }
@@ -1970,11 +1967,19 @@ impl<D: SqliteDb> BigDocHandle<D> {
         R: Send + 'static,
         F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
     {
-        let out = self
+        let bound = if wait {
+            self.wait_bound().await
+        } else {
+            let Some(bound) = self.bound().await else {
+                return Err(ReadError::Absent);
+            };
+            bound
+        };
+        let out = bound
             .held
             .document()
             .read_at(
-                self.handle,
+                bound.handle,
                 heads,
                 Box::new(move |transaction| Box::new(operation(transaction))),
                 wait,
@@ -2030,10 +2035,11 @@ impl<D: SqliteDb> BigDocHandle<D> {
         E: Send + 'static,
     {
         let work = Work::Op(edit.erase());
+        let bound = self.wait_bound().await;
         let answered = self
             .hive
             .hub
-            .submit(vec![(self.doc, work)])
+            .submit(vec![(bound.doc, work)])
             .await
             .expect("the hive cannot drain while a handle is held");
         self.hive.observer.record(
@@ -2050,7 +2056,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
                 .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
         let (doc, out) = answer.pop().expect("a plan answers each of its documents");
-        assert_eq!(doc, self.doc, "the plan was of this document");
+        assert_eq!(doc, bound.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
         Ok(*out.downcast::<R>().expect("the write's own output"))
     }
@@ -2065,10 +2071,11 @@ impl<D: SqliteDb> BigDocHandle<D> {
         &self,
         changes: Vec<automerge::Change>,
     ) -> Result<(), PlanError<Output, Infallible>> {
+        let bound = self.wait_bound().await;
         let answered = self
             .hive
             .hub
-            .submit(vec![(self.doc, Work::Changes(changes))])
+            .submit(vec![(bound.doc, Work::Changes(changes))])
             .await
             .expect("the hive cannot drain while a handle is held");
         self.hive.observer.record(
@@ -2082,8 +2089,94 @@ impl<D: SqliteDb> BigDocHandle<D> {
         Ok(())
     }
 
-    /// Be told when the live document's heads move.
-    pub fn subscribe(&self) -> broadcast::Receiver<Notified> {
-        self.held.document().subscribe()
+    /// Be told when the live document's heads move. Waits for the document if the handle is
+    /// absent.
+    pub async fn subscribe(&self) -> broadcast::Receiver<Notified> {
+        self.wait_bound().await.held.document().subscribe()
+    }
+
+    /// Whether the hive holds the document now, which binds an absent handle that its document
+    /// has since reached. Not [`availability`](Self::availability): a document the hive holds and
+    /// has no content of (just founded, or this individual may not read it) is `Missing` there and
+    /// held here.
+    pub async fn is_held(&self) -> bool {
+        self.bind()
+            .await
+            .expect("the hive cannot drain while a handle is held")
+            .is_some()
+    }
+
+    /// Where the document stands for this handle's individual now, with nothing started: the
+    /// answer of [`BigHive::availability`] for [`Subject::Document`], which for a handle on a
+    /// document the hive does not hold yet is [`Missing`](Availability::Missing).
+    pub async fn availability(&self) -> Availability {
+        self.hive
+            .availability(self.individual, &Subject::Document(self.document_id))
+            .await
+    }
+
+    /// Wait until the document is [`Availability::Ready`], which for an absent handle includes
+    /// its arrival. It does not end for a document that stays missing, pending or parked: a
+    /// caller that gives up drops the future or waits with its own timeout. `Err` once the hive
+    /// drains.
+    pub async fn ready(&self) -> Result<(), Draining> {
+        let mut moves = self.hive.hub.moves();
+        loop {
+            if self.availability().await == Availability::Ready {
+                return Ok(());
+            }
+            moves.changed().await.map_err(|_| Draining)?;
+        }
+    }
+
+    /// The document's view and hold, if the hive holds the document now: the hold starts here
+    /// for a handle that was opened before the document arrived.
+    async fn bound(&self) -> Option<&Bound> {
+        self.bind()
+            .await
+            .expect("the hive cannot drain while a handle is held")
+    }
+
+    /// [`bound`](Self::bound), waiting for the document to arrive. The Hub's moves are subscribed
+    /// to before each look, so an arrival between the look and the wait is not missed.
+    async fn wait_bound(&self) -> &Bound {
+        let mut moves = self.hive.hub.moves();
+        loop {
+            if let Some(bound) = self.bound().await {
+                return bound;
+            }
+            moves
+                .changed()
+                .await
+                .expect("the hive cannot drain while a handle is held");
+        }
+    }
+
+    async fn bind(&self) -> Result<Option<&Bound>, Draining> {
+        if let Some(bound) = self.bound.get() {
+            return Ok(Some(bound));
+        }
+        let directory = &self.hive.directory;
+        let doc = match directory.lookup(self.document_id, self.individual) {
+            Some(doc) => doc,
+            None if directory.holds(self.document_id) => {
+                directory.register(self.document_id, self.individual).await
+            }
+            None => return Ok(None),
+        };
+        let bound = self
+            .bound
+            .get_or_try_init(|| async {
+                let held = self.hive.hub.open(doc).await?;
+                let handle = held.document().open().await;
+                Ok::<_, Draining>(Bound { doc, held, handle })
+            })
+            .await?;
+        Ok(Some(bound))
+    }
+
+    /// The hive's name for the document if this handle is bound to it now, for a plan.
+    pub(super) fn bound_doc(&self) -> Option<DocId> {
+        self.bound.get().map(|bound| bound.doc)
     }
 }

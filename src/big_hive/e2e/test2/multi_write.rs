@@ -17,7 +17,6 @@ use super::super::multi_individual::read;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::DocEdit;
-use crate::DocLookup;
 use crate::NewDoc;
 use crate::OpenOptions;
 use crate::Plan;
@@ -29,14 +28,9 @@ async fn open(
     by: IndividualId,
     doc: DocumentId,
 ) -> BigDocHandle<Database> {
-    let DocLookup::Ready(handle) = hive
-        .get_doc(by, &doc, OpenOptions::default())
+    hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")
-    else {
-        panic!("the hive holds the document");
-    };
-    handle
 }
 
 fn put(key: &'static str, value: &'static str) -> DocEdit<()> {
