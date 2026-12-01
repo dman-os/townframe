@@ -56,6 +56,7 @@ Scope: what lands on main, in what order, and what the operator reviews next, ac
 | 2026-11-26 | #423 mbx 1.30.0 → 1.31.0 (claytxt; flake.nix + flake.lock only) | 44f575a6 | operator OK'd it once CI was green |
 | 2026-11-26 | #422 iroh-blobs fork on upstream 0.104.1 + bao-tree 0.17 | 5fea6f19 | big_blobs 189/189. The blob_discovery flake didn't reproduce in 20/20 runs (main and #422) once alpha had disk; seen only while alpha's disk was full. |
 | 2026-11-26 | #384 → #385 → #386, claytxt's CI cuts (rebased onto 5fea6f19, plus clippy fixes and a pruned Cargo.lock) | 3623e2af, 81c4451d, fff2be53 | tree-checked per PR |
+| 2026-12-01 ~23:40 | #311–#436 (node-77…108 plus #454 CI without coverage), one squash per PR; #364 (stranger-ingest pins) moved out to automata first | d52cc36f4 | main tree == reviewed #436 tip d65a5ee1f (0 files differ). Stack #408 unstacked; the 30 open PRs re-linked as stack #455 after dropping #364. Last CI run (workflow_dispatch 46755549615): 3205/3206 passed; `named_inventory_distribution_is_root_scoped_and_survives_restart` failed on a test-side race (blob worker outputs awaited by part membership only), fix deferred to its own PR by the operator. |
 
 ## Queue
 
