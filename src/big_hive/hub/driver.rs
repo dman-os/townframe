@@ -389,6 +389,7 @@ enum Input<O, P, L> {
     /// The caller of a [`HubHandle::reconcile`] gave up.
     CancelReconcile(Waiter),
     KeyhiveChanged(P, L),
+    CardReceived(P),
     Drain(oneshot::Sender<()>),
 }
 
@@ -847,6 +848,12 @@ impl<O, P, L> HubHandle<O, P, L> {
         self.send(Input::KeyhiveChanged(peer, principal));
     }
 
+    /// The embedder took the contact card of `peer`: every principal's round that waits for it
+    /// starts ([`Hub::card_received`]).
+    pub fn card_received(&self, peer: P) {
+        self.send(Input::CardReceived(peer));
+    }
+
     /// Wait until the peer's keyhive state has been reconciled by a round that began after this
     /// call ([`RoundEnd::Reconciled`]), or say why it was not: the peer is not connected, its
     /// connection was lost, the round failed ([`RoundFailure`]), or the Hub is draining. There is
@@ -1012,6 +1019,7 @@ impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, 
             Input::KeyhiveChanged(peer, principal) => {
                 write!(formatter, "KeyhiveChanged({peer:?}, {principal:?})")
             }
+            Input::CardReceived(peer) => write!(formatter, "CardReceived({peer:?})"),
             Input::Drain(_) => formatter.write_str("Drain"),
         }
     }
@@ -1408,6 +1416,7 @@ where
             Input::KeyhiveChanged(peer, principal) => {
                 self.hub.keyhive_wanted(&peer, &principal, None);
             }
+            Input::CardReceived(peer) => self.hub.card_received(&peer),
             Input::Drain(reply) => {
                 self.draining = true;
                 self.hub.drain();
