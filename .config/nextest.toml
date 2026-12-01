@@ -9,6 +9,11 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'test(/long_af_test/)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# The sim generator's hundred-seed sweep runs every seed of 0 to 99 in one process: tens of minutes.
+[[profile.default.overrides]]
+filter = 'test(/sweep_a_hundred_seeds_run/)'
+slow-timeout = { period = "60s", terminate-after = 90 }
+
 # The big_node blob_discovery e2e tests each boot two nodes with several drawers and take
 # 95-105 s alone; run beside a full parallel suite they are 4-10x slower and hit the default
 # kill. Cap how many run at once and give them the same budget as `long_af_test`.
