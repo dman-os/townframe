@@ -3,6 +3,7 @@
 //! cabinet and node reached through. Each is asked of both hives, because what a hive knows is
 //! what it has learned, not what the other holds.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use keyhive_crypto::identifier::Identifier;
@@ -29,7 +30,7 @@ async fn facade_known_as_tells_agents_groups_and_documents_apart_on_each_hive() 
     assert_eq!(a.known_as(doc.into()).await, Some(Known::Document));
     assert_eq!(
         a.known_as(group.into()).await,
-        Some(Known::Subject),
+        Some(Known::Delegated),
         "a subject with no CGKA operation is not guessed to be a group"
     );
     assert_eq!(
@@ -63,14 +64,14 @@ async fn facade_members_of_separates_direct_audiences_from_flattened_members() {
     until_power(&b, b.local_peer_id(), doc, Some(Power::Read)).await;
 
     let (group, doc) = (Identifier::from(group), Identifier::from(doc));
-    let ids = |members: &[(Identifier, Power)]| {
-        members
-            .iter()
-            .map(|(member, _)| *member)
-            .collect::<BTreeSet<_>>()
-    };
+    let ids =
+        |members: &BTreeMap<Identifier, Power>| members.keys().copied().collect::<BTreeSet<_>>();
     for (name, node) in [("a", &a), ("b", &b)] {
-        let direct = node.members_of(&[doc], Reach::Direct).await.remove(0);
+        let direct = node
+            .members_of(&[doc], Reach::Direct)
+            .await
+            .remove(&doc)
+            .unwrap();
         assert!(
             ids(&direct).contains(&group),
             "{name}: the group the document was founded under is a direct audience"
@@ -79,24 +80,34 @@ async fn facade_members_of_separates_direct_audiences_from_flattened_members() {
             !ids(&direct).contains(&b.local_peer_id()),
             "{name}: b reaches the document only through the group"
         );
-        let flattened = node.members_of(&[doc], Reach::Flattened).await.remove(0);
+        let flattened = node
+            .members_of(&[doc], Reach::Flattened)
+            .await
+            .remove(&doc)
+            .unwrap();
         assert!(
             ids(&flattened).is_superset(&BTreeSet::from([group, b.local_peer_id()])),
             "{name}: the flattened members hold the group and its member"
         );
         assert_eq!(
-            flattened
-                .iter()
-                .find(|(member, _)| *member == b.local_peer_id())
-                .map(|(_, power)| *power),
+            flattened.get(&b.local_peer_id()).copied(),
             Some(Power::Read),
             "{name}: b reads"
         );
     }
-    // the answer follows the order of the question
+    // the answer is keyed by the resource asked about
     let both = a.members_of(&[group, doc], Reach::Direct).await;
-    assert_eq!(both.len(), 2);
-    assert_eq!(both[1], a.members_of(&[doc], Reach::Direct).await.remove(0));
+    assert_eq!(
+        both.keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([group, doc])
+    );
+    assert_eq!(
+        both[&doc],
+        a.members_of(&[doc], Reach::Direct)
+            .await
+            .remove(&doc)
+            .unwrap()
+    );
     a.shutdown().await;
     b.shutdown().await;
 }

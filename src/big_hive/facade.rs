@@ -615,7 +615,7 @@ pub enum Known {
     /// The Keyline holds delegations about it and the hive holds no CGKA operation of it: a
     /// group, or a document the hive was granted over and holds no content of yet. The two look
     /// the same until the document's first operation arrives, so the hive does not say which.
-    Subject,
+    Delegated,
     /// A document the hive holds, or one whose CGKA operations it holds.
     Document,
 }
@@ -1378,14 +1378,14 @@ impl<D: SqliteDb> BigHive<D> {
 
     /// What the hive knows `id` as, if anything: a document it holds, an agent whose card some
     /// individual received (every individual knows a received card, because the prekeys it
-    /// carries are public, so no one is named), or a bare [`Known::Subject`]. The old
+    /// carries are public, so no one is named), or one the Keyline holds delegations about and nothing else ([`Known::Delegated`]). The old
     /// `keyhive_agent_for_peer` and `get_group_by_id` answered the same question per kind;
     /// cabinet used them to refuse a forged or unknown principal.
     ///
     /// The negative rule: a subject is never reported as a group. A group and a document the hive
     /// was granted over but holds no content of look the same to the Keyline and to keyhive until
-    /// the document's first CGKA operation arrives, so a subject with no such operation is
-    /// [`Known::Subject`], and only a document the hive holds, or holds a CGKA operation of, is
+    /// the document's first CGKA operation arrives, so an identifier with delegations and no such operation is
+    /// [`Known::Delegated`], and only a document the hive holds, or holds a CGKA operation of, is
     /// [`Known::Document`].
     ///
     /// The agent question is put to the first registered individual (they all know the same
@@ -1420,11 +1420,11 @@ impl<D: SqliteDb> BigHive<D> {
             .is_subject(id)
             .await
             .expect("Keyline answers whether it holds a subject")
-            .then_some(Known::Subject)
+            .then_some(Known::Delegated)
     }
 
-    /// The members of each of `resources` and the power each holds, in the order given, from one
-    /// snapshot of the Keyline. [`Reach::Flattened`] lists everyone with a live route to the
+    /// The members of each of `resources` and the power each holds, keyed by resource, from one
+    /// snapshot of the Keyline (a resource named twice is answered once). [`Reach::Flattened`] lists everyone with a live route to the
     /// resource, through groups (the read `individuals_with_access` makes); [`Reach::Direct`]
     /// lists only the audiences the resource's own live delegations name, at the power each
     /// conveys, so a group is listed and the members of it are not.
@@ -1432,16 +1432,13 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         resources: &[Identifier],
         reach: Reach,
-    ) -> Vec<Vec<(Identifier, Power)>> {
+    ) -> BTreeMap<Identifier, BTreeMap<Identifier, Power>> {
         let members = match reach {
             Reach::Flattened => self.keyline.members_of(resources).await,
             Reach::Direct => self.keyline.direct_members_of(resources).await,
         }
         .expect("Keyline answers its members");
-        members
-            .into_iter()
-            .map(|members| members.into_iter().collect())
-            .collect()
+        resources.iter().copied().zip(members).collect()
     }
 
     /// `by`, which acts: an individual of the hive. Acting as one that is not is a programming
