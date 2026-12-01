@@ -267,3 +267,14 @@ Nothing in sections 1 to 5 was fixed. Section 6 was: see its "Fixed" list.
 3. A write's cost rises with the document's history (section 2): where, was not isolated.
 4. Concurrent writes to one document are not batched (200 commits for 100 writes).
 5. Settled by lane 130 (section 1): the 2.2 MB was subduction's preallocated queues, now 176 KB. Open: is 256 slots the right bound for a node with many peers, and should subduction allocate its rings lazily instead?
+6. The remaining longest write hold (4.9 to 5.3 s in the 500-document join) is the keyhive
+   driver's ingest of the 2511 events one round brought, in one locked transaction. By phase:
+   hydrating what the events concern about 0.4 s (`INSTR keyhive ingest timing instr_hydrated`),
+   `ingest_unsorted_static_events` (signature checks, CGKA operations applied to 500 documents,
+   certificates inserted into Keyline) about 3.6 s, and begin, writing the events and commit about
+   0.9 s by subtraction (not timed separately). Every other write of the hive waits that long.
+   Proposal, not landed: hand the ingest in slices of a few hundred events, each its own
+   transaction, so the writer is released between slices and pulls and commits interleave. Events
+   whose predecessors are in a later slice wait in keyhive's pending set already, and the
+   Keyline grants become visible slice by slice. The price is more commits and a `Notice::EpochMoved`
+   per slice; the machine's locked-operation rules (no keyhive call during one) hold per slice.
