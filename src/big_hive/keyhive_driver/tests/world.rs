@@ -429,8 +429,9 @@ impl crate::cipher::Cipher for Mine {
         &self,
         op: &crate::cipher::PlanOp,
         writes: Vec<crate::translate::Write>,
+        rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.handle.commit_plan(op, writes).await
+        self.handle.commit_plan(op, writes, rows).await
     }
 
     async fn decrypt(

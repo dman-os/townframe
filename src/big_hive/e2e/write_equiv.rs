@@ -301,8 +301,9 @@ impl Cipher for Gated {
         &self,
         op: &crate::cipher::PlanOp,
         writes: Vec<crate::translate::Write>,
+        rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.inner.commit_plan(op, writes).await
+        self.inner.commit_plan(op, writes, rows).await
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {

@@ -183,6 +183,15 @@ pub enum PlanError<O> {
     /// The plan's founding names a reservation whose document this hive already holds: the plan
     /// that founded it committed.
     AlreadyFounded,
+    /// Keyhive refused the plan's founding (a parent it does not know, say): the shared leaf
+    /// `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
+    /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
+    /// stored.
+    FoundingRefused,
+    /// The plan's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with the caller's own
+    /// error, given back as it was. Nothing was stored. The coordinator reports it as `None`,
+    /// and the facade, which holds the error, fills it in.
+    Rows(Option<O>),
 }
 
 impl<O> PlanError<O> {
@@ -198,8 +207,20 @@ impl<O> PlanError<O> {
             PlanError::Failed => PlanError::Failed,
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Rows(typed) => PlanError::Rows(typed.map(convert)),
         }
     }
+}
+
+/// Why a plan's commit stopped for a reason of the plan itself (not a failure of the store and
+/// not a stale epoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStop {
+    /// Keyhive refused the plan's founding.
+    FoundingRefused,
+    /// The caller's rows refused.
+    RowsAborted,
 }
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
@@ -468,6 +489,25 @@ impl<O> Coordinator<O> {
                 self.abort(plan, error, None);
             }
         }
+    }
+
+    /// A [`Command::Commit`] stopped for a reason of the plan's own, and wrote nothing.
+    pub fn commit_stopped(&mut self, call: CallId, stop: CommitStop) {
+        let Some(plan) = self
+            .running
+            .iter()
+            .find_map(|(plan, running)| match &running.stage {
+                Stage::Committing { call: c, .. } if *c == call => Some(*plan),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let error = match stop {
+            CommitStop::FoundingRefused => PlanError::FoundingRefused,
+            CommitStop::RowsAborted => PlanError::Rows(None),
+        };
+        self.abort(plan, error, None);
     }
 
     /// The storage's answer to a [`Command::Commit`]: what each document's tree reported.
