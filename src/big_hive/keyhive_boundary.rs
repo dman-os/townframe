@@ -355,8 +355,12 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LockedOp {
     Membership(Vec<u8>),
+    /// Keyhive events the peer on `from` sent. `peer` is that peer's key, which the closure filter
+    /// (`keyhive_driver::hive::closure`) needs to know whose prekey operations are the session's own;
+    /// the machine does not look at it.
     Ingest {
         from: SessionId,
+        peer: [u8; 32],
         events: Vec<u8>,
     },
     /// The contact card (a prekey operation in keyhive's `KH` frame) the peer on `from` sent, taken

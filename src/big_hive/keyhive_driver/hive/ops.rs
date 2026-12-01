@@ -375,6 +375,7 @@ pub(super) enum Operation {
     Membership(Membership),
     Ingest {
         from: SessionId,
+        peer: [u8; 32],
         events: Vec<StaticEvent<Ref>>,
     },
     Card {
@@ -394,8 +395,9 @@ impl Operation {
         match op {
             None => Self::None,
             Some(LockedOp::Membership(bytes)) => Self::Membership(Membership::decode(&bytes)),
-            Some(LockedOp::Ingest { from, events }) => Self::Ingest {
+            Some(LockedOp::Ingest { from, peer, events }) => Self::Ingest {
                 from,
+                peer,
                 events: codec::decode_events(&events),
             },
             Some(LockedOp::ContactCard { from, card }) => Self::Card {
@@ -442,7 +444,7 @@ where
     match op {
         Operation::None => {}
         Operation::Membership(change) => membership(keyhive, change).await?,
-        Operation::Ingest { from, events } => {
+        Operation::Ingest { from, events, .. } => {
             (applied.handed, applied.handed_digests) = ingest(keyhive, events).await?;
             applied.source = Some(from);
         }

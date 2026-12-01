@@ -793,18 +793,21 @@ impl Handle {
             .map(|_| ())
     }
 
-    /// Ingest keyhive events a peer sent on connection `from` of our individual `by`, under the
-    /// exclusive lock and one transaction.
+    /// Ingest keyhive events the peer `peer` sent on connection `from` of our individual `by`, under
+    /// the exclusive lock and one transaction. Only what lies in `by`'s closure is kept (see
+    /// `hive::closure`).
     pub async fn ingest(
         &self,
         by: IndividualId,
         from: SessionId,
+        peer: [u8; 32],
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
         self.locked_plain(
             by,
             LockedOp::Ingest {
                 from,
+                peer,
                 events: codec::encode_events(events),
             },
         )
