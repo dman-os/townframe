@@ -48,6 +48,17 @@ impl Site {
         Self::open_with(seeds, Node::config()).await
     }
 
+    /// [`open`](Self::open) on a database that excludes as the browser's does (see
+    /// [`crate::executor::suite::exclusive`]).
+    pub(super) async fn open_strict(seeds: &[u8]) -> Self {
+        let embedder = TestEmbedder::strict().await;
+        let who = seeds
+            .iter()
+            .map(|seed| embedder.individual(*seed))
+            .collect();
+        Self::boot(embedder, who, Node::config()).await
+    }
+
     pub(super) async fn open_with(seeds: &[u8], config: crate::Config) -> Self {
         let embedder = TestEmbedder::new().await;
         let who = seeds
@@ -522,6 +533,28 @@ async fn a_peer_over_the_per_peer_limit_and_a_node_over_its_total_are_refused_an
 
     peers.shutdown().await;
     host.shutdown().await;
+}
+
+/// C74 F1, a red pin: on the browser backend a revocation hangs the hive. `register` reads the
+/// delegation a revocation revokes through the keyhive driver's routed Keyline handle after the
+/// run has handed its write transaction to the part store (`SharedTx::close`), so the routed
+/// handle finds its slot empty and opens a snapshot of its own under the writer that the same
+/// task holds. Native lets that read run beside the writer; the browser's one connection waits for
+/// itself ([`crate::executor::suite::exclusive`] panics naming both acquisitions once the wait
+/// outlasts its grace). It is red until the read goes through the transaction the run holds.
+#[tokio::test]
+async fn a_revocation_does_not_open_a_snapshot_under_its_own_writer() {
+    let (owner, reader) = (Site::open_strict(&[1]).await, Site::open(&[2]).await);
+    link(&owner, 0, &reader, 0).await;
+    let doc = owner.create(0).await;
+    owner.grant(0, doc, reader.id(0), Power::Read).await;
+    owner
+        .hive
+        .revoke_doc_access(owner.who[0], doc, reader.id(0))
+        .await
+        .expect("revokes");
+    reader.shutdown().await;
+    owner.shutdown().await;
 }
 
 /// The public keys of every key pair each individual of `site` holds, from the rows.

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
+use super::TestDb;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -22,7 +23,6 @@ use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
 use sedimentree_core::sedimentree::Sedimentree;
-use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 use subduction_core::minimized_tree_store::Lookup;
 use subduction_core::minimized_tree_store::MinimizedTreeStore;
@@ -122,7 +122,7 @@ pub(crate) fn op() -> impl Strategy<Value = Op> {
 /// A store, the oracle it must equal, a second store over the same file that holds its own
 /// cache (what another process reading the file sees), and a `RevStream` from the start.
 struct Harness {
-    db: Database,
+    db: TestDb,
     store: Store,
     reader: Store,
     oracle: Oracle,
@@ -182,7 +182,7 @@ impl Harness {
                 .await
                 .expect("apply_in");
             assert_eq!(applied.changed, changed, "step {}: {op:?}", self.step);
-            Database::commit(tx).await.expect("commit");
+            TestDb::commit(tx).await.expect("commit");
         } else {
             self.store.apply(id, mutation).await.expect("apply");
         }
