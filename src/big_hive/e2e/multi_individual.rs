@@ -20,7 +20,6 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
-use sqlite_rs::Database;
 use subduction_composed::Ignore;
 use subduction_composed::Shared;
 use subduction_composed::WireHandler;
@@ -43,6 +42,7 @@ use subduction_crypto::nonce::Nonce;
 use subduction_crypto::signer::memory::MemorySigner;
 use subduction_keyhive::KeyhiveMessage;
 
+use super::hub_keyhive::Db;
 use super::nodes::Acting;
 use super::nodes::Node;
 use super::nodes::link;
@@ -184,7 +184,7 @@ impl Prober {
     }
 
     /// Dial the endpoint of `relay`, which accepts.
-    async fn dial(&self, relay: &ServingNode<Database>) {
+    async fn dial(&self, relay: &ServingNode<Db>) {
         let (ours, theirs) = ChannelTransport::pair();
         let (dialed, accepted) = tokio::join!(
             handshake::initiate::<Sendable, _, _, _, _>(
@@ -216,7 +216,7 @@ impl Prober {
 
     /// Ask `relay` for the sedimentree `tree`: how many commits and fragments it sent, or `None`
     /// if it refused (it answered unauthorized).
-    async fn fetch(&self, relay: &ServingNode<Database>, tree: SedimentreeId) -> Option<usize> {
+    async fn fetch(&self, relay: &ServingNode<Db>, tree: SedimentreeId) -> Option<usize> {
         let session = Session::new(
             PeerId::new(Identifier::from(relay.individual()).to_bytes()),
             PeerId::from(self.signer.verifying_key()),
@@ -254,8 +254,8 @@ async fn bare_card(seed: &[u8; 32]) -> ContactCard {
 /// them through R1 and R2 as they were delegated.
 struct Scene {
     host: Node,
-    r1: ServingNode<Database>,
-    r2: ServingNode<Database>,
+    r1: ServingNode<Db>,
+    r2: ServingNode<Db>,
     u1: Node,
     u2: Node,
     /// Connected to R1 and nowhere else: a hive's peer is on one endpoint of it.
@@ -534,7 +534,7 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
 /// A hive that holds the individuals of `seeds`, each registered, over one database.
 pub(super) async fn hive_of(
     seeds: &[u8],
-) -> (std::sync::Arc<crate::BigHive<Database>>, Vec<IndividualId>) {
+) -> (std::sync::Arc<crate::BigHive<Db>>, Vec<IndividualId>) {
     let embedder = super::hub_keyhive::TestEmbedder::new().await;
     let hive = crate::BigHive::open(std::sync::Arc::clone(&embedder), Node::config()).await;
     let mut who = Vec::new();
@@ -549,14 +549,14 @@ pub(super) async fn hive_of(
 }
 
 /// `by` takes `of`'s card, as a peer would be handed it out of band.
-pub(super) async fn introduce(hive: &crate::BigHive<Database>, by: IndividualId, of: IndividualId) {
+pub(super) async fn introduce(hive: &crate::BigHive<Db>, by: IndividualId, of: IndividualId) {
     hive.receive_keyhive_contact_card(by, &hive.local_keyhive_contact_card(of).await)
         .await
         .expect("an individual takes another's card");
 }
 
 pub(super) async fn read(
-    hive: &std::sync::Arc<crate::BigHive<Database>>,
+    hive: &std::sync::Arc<crate::BigHive<Db>>,
     by: IndividualId,
     doc: DocumentId,
     key: &'static str,
