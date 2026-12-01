@@ -4,6 +4,7 @@
 
 **Related:** [ADR 066](066-open-versus-serve-and-identity-above-nodes.md) (open versus serve, per-individual KEKs),
 [ADR 067](067-default-privacy-identity-per-drawer.md) (an identity per drawer; its review notes say the KEK claim is untested and that `secrets_rs` "is not designed here". This ADR is that design),
+[ADR 006](006-recovery-principals.md) (recovery principals) and [ADR 005](005-relay-sponsorship-retention-admission.md) (the account document, §1; relay sponsorship),
 [ADR 064](064-big-hive-architecture-from-runtime2.md) and [ADR 065](065-big-hive-storage-and-the-write-model.md) (what the hive stores).
 Source rows: `docs/scratch/prod-readiness-ledger.md` ("Browser story", H16), `docs/scratch/prod-readiness-audit.md` (C49), `docs/scratch/big-hive-remaining-work.md` (C23, C49; C52 and C54 are named in the lane brief and are not in that file on this branch, so their wording here is the brief's, to verify against main).
 
@@ -51,14 +52,16 @@ The root of the hierarchy is a **KEK that cannot be exported from the device**. 
 | Linux | Secret Service; a TPM-sealed key where a TPM exists |
 | Browser | A non-extractable `CryptoKey` in IndexedDB, optionally unlocked by a WebAuthn passkey through the PRF extension |
 
-Unlocking is **gated on device authentication** where the platform offers it (biometrics or passcode on Apple and Android, Windows Hello, the passkey in a browser). Where it does not (a headless Linux node), the key is bound to the machine and the user session only, and that is stated, not hidden.
+Unlocking is **gated on device authentication** where the platform offers it (biometrics or passcode on Apple and Android, Windows Hello, the passkey in a browser).
+
+**Headless Linux** (`big_node`, no user to present): the KEK is backed by **systemd credentials** (`systemd-creds`), optionally TPM-bound, so the credential decrypts only on this machine (and, if sealed to the TPM, only on this machine's TPM state). The nodes lane has systemd secret support landing on main (`stack/node-65-systemd-creds`, in stack #408). This ADR references it and does not design around it: the KEK provider trait gets a systemd-credentials backend whose shape follows whatever that lane lands. There is no user-presence check on this tier, and the docs say so.
 
 A non-extractable key still lets an attacker with code execution as the user ask the keystore to unwrap. That is the honest limit of the in-scope model: the key cannot be copied off the device, and unwrapping can be gated on a user presence check.
 
 ### 3. Short cleartext lifetimes
 
 - Seeds and DEKs are **wrapped at rest** and unwrapped on use.
-- Idle **keyhive instances close** (exists, `Config::idle`); the seed and everything the instance holds go with it.
+- Idle **keyhive instances close** (exists, `Config::idle`); the seed and everything the instance holds go with it. The current 300 s default is too long for this purpose and is not kept as a decision: the window is **set from measurement**, see "Idle windows" below.
 - Idle **serving nodes and their signers are evicted** (C54): a node that serves an individual holds a signer handle, not a key (decision 4), and a closed node boots on demand from the handshake's `audience`, which names the individual a peer is asking for.
 - The **C23 context key** (the key used only to sign device additions) is unwrapped only while a device is being added, and zeroized after.
 
@@ -67,6 +70,31 @@ A non-extractable key still lets an attacker with code execution as the user ask
 - Secret bytes live in zeroizing, non-printing types (`Seed` is the pattern; `Kek` already hides its bytes in `Debug`). No secret type implements `Display` or a revealing `Debug`, and none derives `Serialize`.
 - The native daemon disables core dumps (`PR_SET_DUMPABLE` or `setrlimit(RLIMIT_CORE, 0)` on Unix) and, where the platform allows, locks secret pages out of swap.
 - No secret reaches a log. Spans and errors carry identifiers, never key material.
+
+### 5. A recovery keyring for total loss
+
+The recovery principal of [ADR 006](006-recovery-principals.md) is the spirit to keep, per the operator: a separate individual created **outside the app**, holding Admin on the authority surfaces only (the groups and account document of [ADR 005](005-relay-sponsorship-retention-admission.md) §1), never authoring content, one per relay, used through a throwaway recovery boot (ADR 006 §4). Those ADRs are old and their details are not binding here.
+
+What changes is the count. With an identity per context ([ADR 067](067-default-privacy-identity-per-drawer.md), C23), one recovery key no longer recovers one identity: there are N context keys and one person. The design is a **recovery keyring**:
+
+- It holds **every context key** (the C23 context individuals' seeds), encrypted under **one recovery key**.
+- The **recovery key is held outside the app** (paper, a passkey, or a hardware token), per ADR 006 §5: total compromise of the app does not give it up, and the app holds at most its public side or a hint.
+- The encrypted keyring is stored as an **opaque blob that relays retain**, under the sponsorship machinery of ADR 005, so it survives the loss of every device.
+- **It is encrypted directly under the recovery key. It is not a keyhive document readable by our devices.** On total loss no device individual remains, so nothing could decrypt a document whose readers are devices. A keyhive document would make the keyring recoverable only by the thing that was lost. The blob is plain AEAD ciphertext (decision 2's wrap primitives, no custom construction) that anyone holding the recovery key can open with no hive, no keyhive and no prior membership.
+- Recovery is then: unlock the recovery key, fetch the blob from a relay, decrypt, boot a throwaway recovery hive with the context keys it needs (ADR 006 §3 and §4), admit a new device individual into each context, and go dormant again. The recovery key is used only for this and for re-encrypting the blob after a context is added or rotated.
+
+Keeping the blob current is a write made wherever a context is created; the blob's version and who may replace it are open (question 9).
+
+#### Comparison with Matrix
+
+From the lead's memory, **to verify against the Matrix spec** before anyone relies on the details:
+
+- **Cross-signing:** a master key, a self-signing key that signs your own devices, and a user-signing key that signs other users.
+- **Secure Secret Storage and Sharing (4S):** secrets stored as ciphertext in the server's account data, under a secret storage key derived from a recovery passphrase or a printed recovery key.
+- **Device verification** (emoji or QR) plus **gossip** of secrets between devices.
+- **Server-side key backup.**
+
+Our mapping: the **context key** corresponds to the self-signing key (it signs device additions only, C23); the **recovery keyring** corresponds to 4S (ciphertext held by the server, opened by a key kept outside the app); **adding a device you still have** corresponds to verification plus gossip (an existing device admits the new one and shares what it needs, with no recovery key involved). We have no counterpart to the user-signing key, and no master key above the context keys: contexts are deliberately unlinkable (ADR 067), where Matrix cross-signing links all of an account's devices under one master identity. That difference is also the source of open question 10.
 
 ## The split
 
@@ -87,6 +115,14 @@ A non-extractable key still lets an attacker with code execution as the user ask
 - Platform keystore integration: choosing and constructing the KEK backend for the host.
 - `node.json`: the seed stops being stored in it in the clear; it holds the wrapped seed, or nothing.
 - The browser host's use of IndexedDB and the passkey flow.
+
+## Idle windows
+
+The fixed 300 s is replaced by "set from measurement". The window trades the cost of re-opening against the time a seed is cleartext, so it is set from the cost of:
+- opening and closing a keyhive instance (a keystore unwrap, loading the individual's state, closing it), and
+- booting and stopping a serving node (C55, **to be measured**).
+
+Until those numbers exist this ADR proposes no value. The measurement lands with the implementation and the chosen windows go in the module docs.
 
 ## No fork change for signing
 
@@ -129,11 +165,13 @@ Confirmed from `Cargo.lock` or `~/.cargo/registry/src` unless marked.
 For the operator:
 1. Recovery: is "re-admit a new device" the whole story, or do we want an opt-in exportable recovery secret (paper key)?
 2. Do we require device auth to unlock on every idle-eviction boot, or once per app session? This sets how often a person is prompted.
-3. Headless Linux nodes (`big_node`): is machine-bound, no user presence an acceptable tier?
-4. Idle windows: is 300 s right for keyhive, and what for serving nodes (C54)?
+3. Headless Linux nodes (`big_node`): is a systemd-credentials KEK with no user presence an acceptable tier?
+4. Idle windows are set from measurement (C55): who runs it, and on which devices (a low-end phone matters most)?
 
 For nodules:
 5. Does the rename to `secrets_utils_rs` land before or after your PRs? Which crates of yours are mid-flight?
 6. Who owns the per-platform KEK backends, `secrets_utils_rs` or the embedder crates? The proposal is that the trait and portable backends live in `secrets_utils_rs` and Android and Apple glue lives with the embedder.
 7. The shape of `node.json` after the seed leaves it, and its migration.
 8. The browser leader election (C51): the wrapping key is per origin, so any tab can unwrap; does only the leader worker ask, and how do other tabs reach it?
+9. The keyring blob's lifecycle: who may replace it at a relay, how a stale blob is detected, and whether the recovery key signs its replacements.
+10. **Linkability.** One keyring blob at a relay links every context to one account there. It is ciphertext and can be padded, but its existence and its sponsorship are visible to the relay. How does that square with ADR 067's unlinkability, where contexts present no common key? Should there be **one keyring per relay**, mirroring ADR 006's per-relay recovery principals, so that no relay sees a blob covering contexts it does not host? That costs more recovery keys or a derivation scheme from one recovery key, and N blobs to keep current.
