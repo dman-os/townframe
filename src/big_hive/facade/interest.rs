@@ -215,6 +215,7 @@ impl Drop for Counted {
 /// Like a [`BigDocHandle`](super::BigDocHandle), it must be dropped before the hive shuts down.
 pub struct Interest<D: SqliteDb> {
     subject: Subject,
+    by: IndividualId,
     hive: Arc<BigHive<D>>,
     hub_subject: crate::hub::Subject,
     moves: watch::Receiver<u64>,
@@ -230,8 +231,19 @@ impl<D: SqliteDb> Interest<D> {
     }
 
     /// Where the subject stands now. See [`Availability`] and the [module docs](self).
+    ///
+    /// The Hub's name for the subject is asked again each time: a document that was absent when
+    /// the interest was taken is named by its keyhive id, and once the hive holds it (it arrived
+    /// through any individual, a sibling's connection included) the individual's own view of it
+    /// answers, registered here if no one has yet.
     pub async fn availability(&self) -> Availability {
-        self.hive.hub.availability(self.hub_subject).await
+        let hub_subject = match self.hub_subject {
+            crate::hub::Subject::Absent { .. } => {
+                self.hive.hub_subject(self.by, self.subject).await
+            }
+            held => held,
+        };
+        self.hive.hub.availability(hub_subject).await
     }
 
     /// Resolves when something the subject's standing depends on may have changed since the last
@@ -274,6 +286,7 @@ impl<D: SqliteDb> BigHive<D> {
         self.slot.tell(super::net::Event::Subjects);
         Ok(Interest {
             subject,
+            by,
             hive: Arc::clone(self),
             hub_subject,
             moves,
