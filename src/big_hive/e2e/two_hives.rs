@@ -98,6 +98,15 @@ impl Site {
         self.who.push(individual);
     }
 
+    /// Returns once every served node's loop has applied what was sent to it before this: the
+    /// startup of `serve` and the commands it queued are done, so what a node holds is what it
+    /// holds at rest.
+    pub(super) async fn settled(&self) {
+        for node in &self.nodes {
+            node.settled().await;
+        }
+    }
+
     /// Shut the hive down and open another on the same database: the connections are gone.
     async fn restart(self) -> Self {
         let (embedder, who) = (Arc::clone(&self.embedder), self.who.clone());

@@ -958,6 +958,9 @@ async fn census_heap_of_an_individual_by_owner() {
     for individual in site.who.clone() {
         site.hive.local_keyhive_contact_card(individual).await;
     }
+    // each node's loop has applied what `serve` and the cards queued for it, so the startup of
+    // the nodes is not measured half done (it was about 1% of the total)
+    site.settled().await;
     // read before `stop`, whose symbolisation allocates a few MB of its own
     let total = live() - before;
     let stacks = profile::stop();
@@ -972,10 +975,14 @@ async fn census_heap_of_an_individual_by_owner() {
         per(profiled) / 1024
     );
     // the queues were 96% of 2.2 MB; a ring sized for a lone node would put it back
+    const LIMIT: usize = 512 * 1024;
     assert!(
-        per(profiled) < 512 * 1024,
-        "a served individual holds {} KB",
-        per(profiled) / 1024
+        per(profiled) < LIMIT,
+        "a served individual holds {} KB, the limit is {} KB (counted {} KB in all, profiled live {} KB, {added} added)",
+        per(profiled) / 1024,
+        LIMIT / 1024,
+        total / 1024,
+        profiled / 1024
     );
     const OWNERS: &[&str] = &[
         "big_hive::",
