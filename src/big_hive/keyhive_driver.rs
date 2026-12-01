@@ -1918,8 +1918,13 @@ where
                     .get(&token)
                     .expect("a preparation settled was made by a machine");
                 if !applied {
+                    // A dropped preparation may be of a commit that landed (its outcome was lost):
+                    // its rows then hold the rotation, which the writer's machine reads again from
+                    // (cipher law 9) and so must every sibling that holds the document at the epoch
+                    // before. One whose commit did not land costs the siblings a reload.
                     for doc in self.rotating.remove(&token).unwrap_or_default() {
                         self.keys.forget_everywhere(doc);
+                        self.rotated(who, doc);
                     }
                 }
                 self.lane(who).machine.settle_encrypt(token, applied);
@@ -2019,10 +2024,10 @@ where
                 for doc in &rotated {
                     self.keys.forget_everywhere(*doc);
                 }
-                if result.is_ok() {
-                    for doc in rotated {
-                        self.rotated(who, doc);
-                    }
+                // the commit landed before the apply, so its rows hold the rotation and the
+                // siblings read it, whatever the apply's outcome
+                for doc in rotated {
+                    self.rotated(who, doc);
                 }
                 let ended = self.ended(result);
                 self.lane(who).machine.applied(call, ended);
