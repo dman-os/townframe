@@ -203,6 +203,7 @@ mod edit;
 
 pub use edit::DocEdit;
 
+pub use crate::document::NotYet;
 pub use crate::document::driver::Notified;
 
 /// What a write or a read closure returns, erased: the hive's machines carry one output type, and
@@ -626,14 +627,36 @@ pub enum Reach {
 /// What [`BigHive::get_doc`] found.
 ///
 /// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
-/// hydrated. The Hub's status of a document (hydrating, parked, readable) is not public yet, so
-/// that case is not reported: a handle on such a document is `Ready`, and its reads wait for the
-/// hydration.
+/// hydrated. A handle on such a document is `Ready`, and its reads (and writes) **wait** for the
+/// hydration, or for the keys of a parked document. A caller that must not wait asks the handle
+/// ([`BigDocHandle::try_with_document_read`]), which answers [`ReadError::NotYet`] with what the
+/// document is doing, or asks the hive where the document stands ([`BigHive::availability`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocLookup<T> {
     /// The hive holds no such document.
     Missing,
     Ready(T),
+}
+
+/// Why a read of a document that a handle holds did not run. Shared by the reads that do not
+/// wait ([`BigDocHandle::try_with_document_read`]) and the reads at heads
+/// ([`BigDocHandle::with_document_read_at`]); each call can answer only the variants its own
+/// docs name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    /// The document is not readable at this moment, and the read was not asked to wait: what it
+    /// is doing instead is [`NotYet`] (hydrating, parked waiting for keys, finishing a write).
+    /// Only the reads that do not wait answer it.
+    #[error("the document is not readable yet: {0:?}")]
+    NotYet(NotYet),
+    /// The individual may not read the document (it is not a member, or its grant has not
+    /// arrived): nothing becomes readable until membership changes.
+    #[error("the individual may not read the document")]
+    Unreadable,
+    /// The document does not hold these heads, which may arrive later. Only the reads at heads
+    /// answer it, and nothing ran.
+    #[error("the document does not hold the heads {0:?}")]
+    UnknownHeads(Vec<automerge::ChangeHash>),
 }
 
 /// Where a document's tree and published frontier stand: see [`BigHive::doc_head_state`].
@@ -1831,6 +1854,105 @@ impl<D: SqliteDb> BigDocHandle<D> {
             &(self.individual, self.document_id, out.is_ok()),
         );
         Ok(*out?.downcast::<R>().expect("the read's own output"))
+    }
+
+    /// [`with_document_read`](Self::with_document_read) that does not wait: if the document is not
+    /// readable at this moment the answer is [`ReadError::NotYet`], at once, saying what the
+    /// document is doing (hydrating, parked waiting for keys, or finishing a write). Ask again
+    /// when that has moved ([`BigDocHandle::subscribe`], or an epoch move for a parked
+    /// document); no call waits for it.
+    pub async fn try_with_document_read<R, F>(&self, operation: F) -> Result<R, ReadError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
+    {
+        let out = self
+            .held
+            .document()
+            .try_read(self.handle, Box::new(move |doc| Box::new(operation(doc))))
+            .await;
+        self.read_answered("handle.try_read", out)
+    }
+
+    /// Read the document as it was at `heads`, with a transaction automerge scopes to them, and
+    /// **commit nothing**: the transaction is rolled back after `operation`, whatever it did, so
+    /// nothing it writes to the transaction reaches the live document, its history, its saved
+    /// bytes or storage (see [`ReadAtOp`](crate::document::ReadAtOp) on why lending the
+    /// live document mutably for it is safe). It needs the standing to read, and not to edit, and
+    /// does not go through the write plan.
+    ///
+    /// This is the read for a caller that reads at heads many times: the `*_at` reads of
+    /// [`automerge::Automerge`] rebuild the clock of the heads on every call, which makes a
+    /// listing quadratic, and `fork_at` copies the document; the transaction builds the clock
+    /// once for all the reads `operation` makes. Waits like
+    /// [`with_document_read`](Self::with_document_read); [`ReadError::UnknownHeads`] if the live
+    /// document does not hold the heads (they may arrive later), with nothing run.
+    pub async fn with_document_read_at<R, F>(
+        &self,
+        heads: Vec<automerge::ChangeHash>,
+        operation: F,
+    ) -> Result<R, ReadError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
+    {
+        self.read_at(heads, operation, true).await
+    }
+
+    /// [`with_document_read_at`](Self::with_document_read_at) that does not wait, as
+    /// [`try_with_document_read`](Self::try_with_document_read) does not.
+    pub async fn try_with_document_read_at<R, F>(
+        &self,
+        heads: Vec<automerge::ChangeHash>,
+        operation: F,
+    ) -> Result<R, ReadError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
+    {
+        self.read_at(heads, operation, false).await
+    }
+
+    async fn read_at<R, F>(
+        &self,
+        heads: Vec<automerge::ChangeHash>,
+        operation: F,
+        wait: bool,
+    ) -> Result<R, ReadError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
+    {
+        let out = self
+            .held
+            .document()
+            .read_at(
+                self.handle,
+                heads,
+                Box::new(move |transaction| Box::new(operation(transaction))),
+                wait,
+            )
+            .await;
+        self.read_answered("handle.read_at", out)
+    }
+
+    fn read_answered<R: Send + 'static>(
+        &self,
+        what: &'static str,
+        out: Result<Output, Rejected<Output>>,
+    ) -> Result<R, ReadError> {
+        self.hive
+            .observer
+            .record(what, &(self.individual, self.document_id, out.is_ok()));
+        match out {
+            Ok(out) => Ok(*out.downcast::<R>().expect("the read's own output")),
+            Err(Rejected::NotYet(why)) => Err(ReadError::NotYet(why)),
+            Err(Rejected::Unreadable) => Err(ReadError::Unreadable),
+            Err(Rejected::UnknownHeads(heads)) => Err(ReadError::UnknownHeads(heads)),
+            Err(other) => unreachable!(
+                "a read is refused only as not yet, unreadable or at unheld heads: {other:?}"
+            ),
+        }
     }
 
     /// The document's bytes, as automerge saves them.
