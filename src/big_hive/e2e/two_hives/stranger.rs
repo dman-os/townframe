@@ -135,7 +135,6 @@ async fn census_closure_filter_cost() {
     use beekem::operation::CgkaOperation;
     use keyhive_crypto::identifier::Identifier;
     use keyline::delegation::Delegation;
-    use sqlite_rs::SqliteDb as _;
 
     use crate::e2e::costs::COUNTING;
     use crate::e2e::costs::measure;
@@ -193,7 +192,7 @@ async fn census_closure_filter_cost() {
                     match StaticEvent::<Ref>::decode(bytes).expect("decodes") {
                         StaticEvent::Delegated(signed) => {
                             let d: Delegation = signed.encoded().decode().expect("decodes");
-                            delegations.push((d.subject, Identifier::from(d.audience)));
+                            delegations.push((d.subject, d.audience));
                         }
                         StaticEvent::CgkaOperation(signed) => {
                             let op: CgkaOperation = signed.encoded().decode().expect("decodes");
