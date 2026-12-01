@@ -37,7 +37,7 @@ fn put(doc: &mut Automerge, key: &str, value: &str, at: i64) {
 /// A history made by three actors, two of which wrote concurrently and one change of which has
 /// both of theirs as its dependencies (a merge), so the import has branches, a join and authors
 /// that are not the founder.
-fn forked_history() -> Automerge {
+pub(super) fn forked_history() -> Automerge {
     let mut base = Automerge::new();
     base.set_actor(ActorId::from([1u8; 16].as_slice()));
     put(&mut base, "root", "base", 1);
@@ -75,7 +75,7 @@ fn fragmenting_history() -> Automerge {
     doc
 }
 
-fn sorted_heads(doc: &Automerge) -> Vec<automerge::ChangeHash> {
+pub(super) fn sorted_heads(doc: &Automerge) -> Vec<automerge::ChangeHash> {
     let mut heads = doc.get_heads();
     heads.sort();
     heads

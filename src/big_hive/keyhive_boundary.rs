@@ -118,6 +118,13 @@
 //! settle and no law 10 wait), and the transaction commits or rolls back as one like any locked
 //! operation (law 2). The machine's model (`spec/boundary.qnt`) therefore needs no state for it.
 //!
+//! The same holds for a founding that also carries the writes of a plan (the keyhive driver's
+//! docs, "A founding in a plan"): those writes are already encrypted by the shared path and
+//! already settled-or-not by the caller, and the run only adds their rows to the transaction, so
+//! they are inside `Run` and `Commit` as well and the model needs no state for them either. A
+//! write that finds its document's epoch moved refuses the run, which is the refusal path of any
+//! locked operation (rollback, reopen, release).
+//!
 //! # Hydration and eviction
 //!
 //! A document is `NotLoaded`, `Loading` or `Loaded` (`Load`). Before any operation on a

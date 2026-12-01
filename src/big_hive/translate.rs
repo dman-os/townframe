@@ -492,6 +492,7 @@ pub(crate) async fn encrypt<C: Cipher>(
 /// the epoch the document has at its founding, so every predecessor of every change is an
 /// earlier item of the same batch and its key is taken from there: nothing of any earlier
 /// document's keys is needed to import a history.
+#[derive(Clone)]
 pub struct Genesis {
     pub(crate) plains: Vec<Plain>,
     items: Vec<Item>,

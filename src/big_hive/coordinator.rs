@@ -61,6 +61,13 @@
 //!    on any failure each gets [`Command::Abort`]. A document that changed nothing is always
 //!    aborted, which costs it nothing. [`Command::Reply`] answers the caller.
 //!
+//! **A plan may also carry a locked keyhive operation** (a founding, today), which the driver holds
+//! beside the machine: the machine only knows that the plan has one (`submit`'s `keyhive_op`).
+//! Such a plan commits even if every document turned out to change nothing, and its one commit
+//! is the operation's locked run, which writes the plan's rows in the operation's transaction
+//! (see the keyhive driver's docs, "A founding in a plan"). Everything else, the laws included,
+//! is the same.
+//!
 //! # The states of a plan
 //!
 //! `Queued`, then `Preparing` (waiting for every Document's answer), `Encrypting` (waiting for
@@ -173,6 +180,9 @@ pub enum PlanError<O> {
     Failed,
     /// The key epoch of `doc` kept moving between encryption and commit, past the retry limit.
     Stale { doc: DocId },
+    /// The plan's founding names a reservation whose document this hive already holds: the plan
+    /// that founded it committed.
+    AlreadyFounded,
 }
 
 impl<O> PlanError<O> {
@@ -187,6 +197,7 @@ impl<O> PlanError<O> {
             PlanError::Denied { doc } => PlanError::Denied { doc },
             PlanError::Failed => PlanError::Failed,
             PlanError::Stale { doc } => PlanError::Stale { doc },
+            PlanError::AlreadyFounded => PlanError::AlreadyFounded,
         }
     }
 }
@@ -249,6 +260,7 @@ struct Queued<O> {
     ticket: Ticket,
     plan: PlanId,
     writes: Vec<(DocId, Work<O>)>,
+    keyhive_op: bool,
 }
 
 /// What a Document answered to its prepare.
@@ -286,6 +298,9 @@ struct Running<O> {
     stage: Stage<O>,
     /// Encryptions repeated so far because the commit found an epoch stale.
     stale_retries: u32,
+    /// The plan commits a locked keyhive operation in its transaction (the driver holds it): it
+    /// commits even if every document turned out to change nothing.
+    keyhive_op: bool,
 }
 
 /// Bugs planted on purpose, to show the simulation catches them (see `tests`).
@@ -345,7 +360,12 @@ impl<O> Coordinator<O> {
 
     /// Queue a plan: `writes` names each document once, with its work. Answers the plan's id,
     /// which is how the Documents know it. The answer to the caller is [`Command::Reply`].
-    pub fn submit(&mut self, ticket: Ticket, writes: Vec<(DocId, Work<O>)>) -> PlanId {
+    pub fn submit(
+        &mut self,
+        ticket: Ticket,
+        writes: Vec<(DocId, Work<O>)>,
+        keyhive_op: bool,
+    ) -> PlanId {
         assert!(!writes.is_empty(), "a plan writes something");
         let docs: BTreeSet<_> = writes.iter().map(|(doc, _)| doc).collect();
         assert_eq!(docs.len(), writes.len(), "a plan names a document once");
@@ -355,6 +375,7 @@ impl<O> Coordinator<O> {
             ticket,
             plan,
             writes,
+            keyhive_op,
         });
         plan
     }
@@ -605,6 +626,7 @@ impl<O> Coordinator<O> {
             ticket,
             plan,
             writes,
+            keyhive_op,
         } = queued;
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
         self.busy.extend(docs.iter().copied());
@@ -621,6 +643,7 @@ impl<O> Coordinator<O> {
                 },
                 docs,
                 stale_retries: 0,
+                keyhive_op,
             },
         );
     }
@@ -639,12 +662,18 @@ impl<O> Coordinator<O> {
             .map(|doc| (*doc, prepared[doc].changes.clone()))
             .collect();
         if changed.is_empty() {
+            let keyhive_op = running.keyhive_op;
             running.stage = Stage::Encrypting {
                 calls: BTreeMap::new(),
                 prepared,
                 encrypted: BTreeMap::new(),
             };
-            self.release(plan, vec![]);
+            if keyhive_op {
+                // nothing to encrypt, but the operation is part of the plan: it commits alone
+                self.commit(plan);
+            } else {
+                self.release(plan, vec![]);
+            }
             return;
         }
         let mut calls = BTreeMap::new();

@@ -74,7 +74,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::error::Error;
 use std::sync::Arc;
 
 use crate::HivePartStore;
@@ -108,9 +107,11 @@ use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::CommitPlan;
+use crate::executor::Executed;
 use crate::executor::Executor;
 use crate::executor::Frontier;
 use crate::executor::PartRows;
+use crate::executor::Stop;
 use crate::executor::Trap;
 use crate::executor::Verdict;
 use crate::keyhive_driver::Founder;
@@ -119,7 +120,6 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::Skeleton;
 use crate::sqlite::queries;
 use crate::translate::Directory;
-use crate::translate::Genesis;
 use crate::translate::Translator;
 use crate::translate::Write;
 
@@ -885,15 +885,10 @@ where
     fn write<'a>(
         &'a self,
         tx: &'a mut SqlitePartTx<D>,
-        doc: DocId,
-        genesis: Genesis,
-        prepared: crate::cipher::Prepared,
-    ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>> {
+        writes: Vec<Write>,
+    ) -> BoxFuture<'a, Result<Written, Stop>> {
         Box::pin(async move {
-            let (docs, keyhive) = self
-                .translator
-                .plan(vec![genesis.write(doc, prepared)])
-                .await;
+            let (docs, keyhive) = self.translator.plan(writes).await;
             let plan = CommitPlan {
                 docs,
                 certificates: Vec::new(),
@@ -905,10 +900,10 @@ where
         })
     }
 
-    fn committed(&self, written: Written, parts_rev: Option<Rev>) {
+    fn committed(&self, written: Written, parts_rev: Option<Rev>) -> Executed {
         let written = written
             .downcast()
             .expect("what this founder wrote is what it is told committed");
-        self.executor.committed(*written, parts_rev);
+        self.executor.committed(*written, parts_rev)
     }
 }

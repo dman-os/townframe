@@ -133,3 +133,47 @@ fn validation_comes_before_any_write() {
         assert_eq!(rig.db.control.writes(), 0, "no write statement ran");
     });
 }
+
+#[test]
+fn a_plan_written_into_a_callers_transaction_is_checked_for_staleness_and_rolls_back_with_it() {
+    use crate::executor::Stop;
+
+    block_on(async {
+        let db = fresh_db().await;
+        let rig = Rig::on(db.clone()).await;
+        membership_change(&rig, 1).await;
+        let before = dump(&db).await;
+
+        // the caller's own row (a part's membership) and a plan one of whose documents is stale
+        let mut tx = rig.parts.begin().await.unwrap();
+        let stale = plan(vec![
+            Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+            Doc::new(1).commits(&[0]).if_epoch(0),
+        ])
+        .await;
+        let stopped = rig.exec.write_into(&mut tx, stale).await;
+        assert!(
+            matches!(stopped, Err(Stop::Stale(1))),
+            "the document whose epoch moved stops the write"
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            dump(&db).await,
+            before,
+            "the caller's rollback leaves nothing"
+        );
+
+        // encrypted again, the plan written into a transaction commits with it
+        let mut tx = rig.parts.begin().await.unwrap();
+        let fresh = plan(vec![
+            Doc::new(0).commits(&[0]).frontier(&[1], 0).if_epoch(0),
+            Doc::new(1).commits(&[0]).if_epoch(1),
+        ])
+        .await;
+        let written = rig.exec.write_into(&mut tx, fresh).await.ok().unwrap();
+        let parts_rev = tx.commit().await.unwrap();
+        let executed = rig.exec.committed(written, parts_rev);
+        assert_eq!(executed.docs.len(), 2);
+        assert_ne!(dump(&db).await, before);
+    });
+}

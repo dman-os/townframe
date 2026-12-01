@@ -858,6 +858,14 @@ impl Cipher for FakeCipher {
         }
     }
 
+    async fn commit_plan(
+        &self,
+        _op: &crate::cipher::PlanOp,
+        _writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        unimplemented!("a plan with a founding runs on the real keyhive")
+    }
+
     /// Due when a test says so ([`FakeCipher::due`]): the fake has no CGKA graph for the rule to
     /// read. It covers every head it is given.
     async fn checkpoint(

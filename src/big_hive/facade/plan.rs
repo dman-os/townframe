@@ -44,11 +44,23 @@ use sqlite_rs::SqliteDb;
 
 use super::BigDocHandle;
 use super::BigHive;
+use super::CreateError;
 use super::DocEdit;
+use super::DocReservation;
+use super::NewDoc;
 use super::Output;
+use crate::cipher::Foundation;
+use crate::cipher::PlanOp;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::document::Work;
+use crate::hub::driver::Spawn as _;
+use crate::translate::Genesis;
+use futures::channel::oneshot;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::depth::DepthMetric;
 
 /// Where the output of one entry of a plan is, once the plan committed: what the entry's closure
 /// answered with ([`PlanOutputs::take`]).
@@ -67,6 +79,8 @@ pub struct Plan<D: SqliteDb, E = Infallible> {
     writes: Vec<(DocId, Work<Output>)>,
     /// The document each entry is of, to refuse a second entry for it.
     documents: Vec<DocumentId>,
+    /// The document the plan founds in its transaction, if any.
+    founding: Option<Founding>,
     failure: PhantomData<fn() -> E>,
 }
 
@@ -77,6 +91,7 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             hive: Arc::clone(hive),
             writes: Vec::new(),
             documents: Vec::new(),
+            founding: None,
             failure: PhantomData,
         }
     }
@@ -95,6 +110,46 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     /// [`BigDocHandle::ingest`] does for one document.
     pub fn ingest(&mut self, handle: &BigDocHandle<D>, changes: Vec<automerge::Change>) {
         self.push::<()>(handle, Work::Changes(changes));
+    }
+
+    /// Also found a document in the plan's transaction: as `by`, with `new`'s parents as admins
+    /// (so creating a document and granting its group is one founding) and its content as its
+    /// first history. The document exists, with all its content, exactly when every entry of the
+    /// plan committed. At most one per plan, and it needs at least one entry besides.
+    ///
+    /// Answers the identity the document will have, which the caller may put into the plan's
+    /// closures (`new`'s reservation, or a fresh one).
+    ///
+    /// It commits as part of a locked keyhive operation: the exclusive keyhive lock is taken
+    /// first, then the plan's documents are already held. Founding a document moves no other
+    /// document's key epoch, so the entries are encrypted under their own current epochs. A
+    /// reservation whose document this hive already holds is
+    /// [`PlanError::AlreadyFounded`]: the plan that founded it committed.
+    pub fn found(&mut self, by: IndividualId, new: NewDoc) -> Result<DocumentId, CreateError> {
+        assert!(
+            self.founding.is_none(),
+            "a plan founds at most one document"
+        );
+        let NewDoc {
+            parents,
+            content,
+            reservation,
+        } = new;
+        let reservation = reservation.unwrap_or_else(|| self.hive.reserve_doc());
+        let genesis = content
+            .map(|history| {
+                Genesis::of(&history, |id| CountLeadingZeroBytes.to_depth(id))
+                    .ok_or(CreateError::Unstorable)
+            })
+            .transpose()?;
+        let id = reservation.id();
+        self.founding = Some(Founding {
+            by,
+            reservation,
+            parents,
+            genesis,
+        });
+        Ok(id)
     }
 
     fn push<R>(&mut self, handle: &BigDocHandle<D>, work: Work<Output>) -> Slot<R> {
@@ -130,23 +185,58 @@ impl PlanOutputs {
     }
 }
 
+/// The founding a plan carries, ready to commit.
+struct Founding {
+    by: IndividualId,
+    reservation: DocReservation,
+    parents: Vec<Identifier>,
+    genesis: Option<Genesis>,
+}
+
 impl<D: SqliteDb> BigHive<D> {
     /// Commit every entry of `plan`, or none: see the [module docs](self). Answered once the
     /// plan is durable. A refusal names its document ([`PlanError`]) and nothing was stored.
+    ///
+    /// A plan that founds a document runs to its end even if this future is dropped, so a caller
+    /// that gives up cannot leave the directory out of step with a founding that committed anyway
+    /// (as [`create_doc`](Self::create_doc)).
     pub async fn write_docs<E: Send + 'static>(
         &self,
         plan: Plan<D, E>,
     ) -> Result<PlanOutputs, PlanError<E>> {
         let Plan {
-            writes, documents, ..
+            hive,
+            writes,
+            documents,
+            founding,
+            ..
         } = plan;
         assert!(!writes.is_empty(), "a plan writes something");
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
-        let answered = self
-            .hub
-            .submit(writes)
-            .await
-            .expect("the hive cannot drain while a handle is held");
+        let answered = match founding {
+            None => self
+                .hub
+                .submit(writes)
+                .await
+                .expect("the hive cannot drain while a handle is held"),
+            Some(founding) => {
+                let Some(founded) = hive.reserve(founding) else {
+                    return Err(PlanError::AlreadyFounded);
+                };
+                let (answer, answered) = oneshot::channel();
+                let spawned = Arc::clone(&hive);
+                // in the hive's set of spawned loops and not a task of its own, so that a hive
+                // that is stopped waits for the founding and one that is killed ends it
+                hive.loops.documents.spawn(async move {
+                    let answered = spawned.found_in(founded, writes).await;
+                    // the caller may have given up, which the founding does not wait for
+                    answer.send(answered).ok();
+                });
+                answered
+                    .await
+                    .expect("the plan runs to its end unless the hive is killed")
+            }
+        };
         self.observer
             .record("plan.commit", &(documents, answered.is_ok()));
         let answer = answered.map_err(|error| {
@@ -165,4 +255,54 @@ impl<D: SqliteDb> BigHive<D> {
             outputs: answer.into_iter().map(|(_, out)| out).collect(),
         })
     }
+
+    /// The name this hive gives the document a plan founds, reserved; `None` if the hive holds the
+    /// reservation's document already.
+    fn reserve(&self, founding: Founding) -> Option<Founded> {
+        let Founding {
+            by,
+            reservation,
+            parents,
+            genesis,
+        } = founding;
+        let doc = self.directory.reserve(reservation.id(), self.acting(by))?;
+        Some(Founded {
+            doc,
+            op: PlanOp::Found(Box::new(Foundation {
+                by,
+                doc,
+                reserved: reservation.key,
+                founding: crate::keyhive_driver::Founding {
+                    coparents: parents,
+                    members: Vec::new(),
+                },
+                genesis,
+            })),
+        })
+    }
+
+    /// Submit `writes` with the founding that was reserved, and settle the reservation by what
+    /// came of it.
+    async fn found_in(
+        &self,
+        Founded { doc, op }: Founded,
+        writes: Vec<(DocId, Work<Output>)>,
+    ) -> crate::coordinator::Answer<Output> {
+        let answered = self
+            .hub
+            .submit_with(writes, Some(op))
+            .await
+            .expect("the hive cannot drain while a handle is held");
+        match &answered {
+            Ok(_) => self.directory.settle(doc),
+            Err(_) => self.directory.release(doc),
+        }
+        answered
+    }
+}
+
+/// A founding whose name is reserved, until the plan that carries it is answered.
+struct Founded {
+    doc: DocId,
+    op: PlanOp,
 }

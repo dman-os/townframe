@@ -250,6 +250,21 @@ fn a_plan_that_changes_nothing_commits_nothing() {
 }
 
 #[test]
+fn a_plan_that_changes_nothing_still_commits_its_keyhive_operation() {
+    let mut sim = ready();
+    let plan = sim.submit_with(0b011, &[Noop, Noop], true);
+    assert!(!sim.is_answered(plan), "the operation is not yet committed");
+    assert_eq!(
+        sim.kinds(),
+        ["commit"],
+        "it commits alone: nothing to encrypt"
+    );
+    assert!(sim.complete_kind("commit", 0));
+    assert!(sim.is_answered(plan));
+    assert!(sim.reply(plan).is_ok());
+}
+
+#[test]
 fn law_7_and_8_a_stale_commit_applies_nothing_and_the_stale_document_is_encrypted_again() {
     let mut sim = ready();
     let plan = sim.submit(0b011, &[Write, Write]);
