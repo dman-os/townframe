@@ -53,7 +53,6 @@ use big_automata::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use keyline::contract::Keyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
