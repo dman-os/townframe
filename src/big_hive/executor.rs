@@ -183,7 +183,7 @@ pub(crate) mod suite;
 /// granted access to a frontier-scope part**, so no peer can be served one (a replay is of a
 /// part the peer has access to). Local consumers list frontiers by group part (or all of them,
 /// [`frontier_all_part`]) through
-/// [`BigHive::frontier_part_store`](crate::BigHive::frontier_part_store).
+/// [`BigHive::automerge_heads_part_store`](crate::BigHive::automerge_heads_part_store).
 pub fn frontier_part(group: &PartKey) -> PartKey {
     PartKey::new(&[FRONTIER_SCOPE, group.as_bytes()].concat())
 }
