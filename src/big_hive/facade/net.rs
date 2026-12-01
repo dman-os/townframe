@@ -1193,6 +1193,13 @@ impl<D: SqliteDb> Peers<D> {
                     messages: 256,
                     responses: 256,
                 })
+                // the node's own draws (request-id starts, every sync round's fingerprint seed) come
+                // from the embedder, as the hive's do: a seed fixes the order the missing commits are
+                // sent in, so an OS-seeded one makes two runs of one simulated seed two runs
+                .entropy(subduction_core::entropy::Entropy::new({
+                    let rng = rng.clone();
+                    move |buf| rng.fill(buf)
+                }))
                 .spawner(spawner.clone())
                 .timer(Timer)
                 .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
