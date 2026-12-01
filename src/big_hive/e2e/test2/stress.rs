@@ -1782,10 +1782,29 @@ impl Cluster {
         let began = Instant::now();
         let mut stable: Option<(String, Instant)> = None;
         let mut reported = Instant::now();
+        let mut untold_since: Option<Instant> = None;
         loop {
             self.step += 1;
             let mut pending = self.check_model_matches_keyhive().await;
-            pending.extend(self.check_hive_tells_its_peers(members).await);
+            // The law is judged against its own, shorter deadline: a hive that was not told is
+            // told within a few rounds, and when it is not, the run is busy retrying what the
+            // untold hive cannot do, which costs wall time per virtual second, so the settle's
+            // 60s bound is reached only after the test runner's own timeout has killed the run
+            // with nothing said (seed 1 without the sibling notification hung so, 240s wall).
+            let untold = self.check_hive_tells_its_peers(members).await;
+            if untold.is_empty() {
+                untold_since = None;
+            } else if untold_since.get_or_insert_with(Instant::now).elapsed()
+                > Duration::from_secs(20)
+                && self.sim.is_some()
+            {
+                self.fail(format!(
+                    "a hive was not told what it learned, still after {:?}:\n  {}",
+                    untold_since.expect("set above").elapsed(),
+                    untold.join("\n  ")
+                ));
+            }
+            pending.extend(untold);
             // Hub keys are (peer, individual) (P9): a connection that is held and alive has its
             // session on both ends, whatever else the individuals of either hive do
             for (&(a, b), wires) in &self.links {
@@ -1907,7 +1926,13 @@ impl Cluster {
                 .into_iter()
                 .find(|group| group.contains(&owner))
                 .unwrap_or_default();
-            for &holder in component.iter().filter(|&&node| !self.is_relay(node)) {
+            // one asker per hive: its individuals share the one Keyline, so a second answers the same
+            let askers: BTreeMap<usize, usize> = component
+                .iter()
+                .filter(|&&node| !self.is_relay(node))
+                .map(|&node| (self.host_of(node), node))
+                .collect();
+            for &holder in askers.values() {
                 for node in 0..self.seats.len() {
                     let said = self
                         .who(holder)
