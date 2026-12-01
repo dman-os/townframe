@@ -1,0 +1,120 @@
+//! Keyhive ingest from a peer with no standing (ADR 005 section 2), over two hives linked with
+//! the real handshake.
+//!
+//! A peer that completed the handshake can put keyhive events in front of a node whether or not
+//! anything grants it standing: the connection policy checks that the peer's id is a key
+//! (`KeylinePolicy::authorize_connect`), `KeyhiveProtocol::handle_message` checks the message's
+//! signature, and `handle_sync_ops` ingests the `ops` of a `SyncOps` whether or not this node
+//! asked for them. These tests hand the victim's protocol the frame a hostile peer would send, an
+//! unsolicited `SyncOps` signed by the stranger, which is what the node's keyhive handler does
+//! with a frame it receives, and assert the safe behaviour: a peer with no standing makes the
+//! victim store nothing about documents it is not a member of. The safe behaviour is not
+//! implemented, so both tests fail; the failure message says how much the victim stored.
+//!
+//! The hole is in what the victim stores, which is observable in its rows: CGKA operations,
+//! Keyline certificates (the membership graph) and the pending events it keeps for replay.
+//!
+//! Limit: the two hives exchange contact cards first, as every linked pair does, so the victim
+//! knows the stranger as an agent. A truly unknown peer behaves the same, since no step on the
+//! path looks at whether the sender is known.
+
+use keyhive_codec::traits::Decode;
+use keyhive_core::event::static_event::StaticEvent;
+use sedimentree_core::codec::encode::Encode;
+use sqlite_rs::Database;
+use subduction_keyhive::KeyhivePeerId;
+use subduction_keyhive::message::Message;
+
+use super::Site;
+use super::link_undeclared;
+use crate::keyhive_driver::Ref;
+
+/// What a node's keyhive has stored: `(CGKA operations, Keyline certificates, pending events)`.
+async fn stored(db: &Database) -> (i64, i64, i64) {
+    let count = async |table: &str| -> i64 {
+        db.query(&format!("SELECT count(*) FROM {table}"), ())
+            .await
+            .unwrap()
+            .one()
+            .unwrap()
+    };
+    (
+        count("kh_cgka_op").await,
+        count("keyline_certificates").await,
+        count("kh_pending_event").await,
+    )
+}
+
+/// A stranger and a victim, linked, and the keyhive events the stranger holds after founding a
+/// document nobody is granted. The victim has none of that document.
+async fn stranger_with_a_private_doc(seeds: (u8, u8)) -> (Site, Site, Vec<Vec<u8>>) {
+    let (stranger, victim) = (Site::open(&[seeds.0]).await, Site::open(&[seeds.1]).await);
+    link_undeclared(&stranger, 0, &victim, 0).await;
+    stranger.create(0).await;
+    stranger.settled().await;
+    victim.settled().await;
+    let events = stranger.nodes[0].keyhive_events().await;
+    assert!(
+        !events.is_empty(),
+        "founding a document appends keyhive events"
+    );
+    (stranger, victim, events)
+}
+
+/// Hand the victim an unsolicited `SyncOps` of `ops`, signed by the stranger.
+async fn deliver_unsolicited(stranger: &Site, victim: &Site, ops: Vec<Vec<u8>>) -> String {
+    let from = KeyhivePeerId::from_bytes(stranger.id(0).to_bytes());
+    let message = Message::SyncOps {
+        sender_id: from.clone(),
+        target_id: KeyhivePeerId::from_bytes(victim.id(0).to_bytes()),
+        ops: ops.into_iter().map(Into::into).collect(),
+        sync_responder_total: 0,
+        sync_requester_total: 0,
+    };
+    let signed = stranger.nodes[0].sign_keyhive(message.encode()).await;
+    victim.nodes[0].handle_keyhive_frame(&from, signed).await
+}
+
+#[tokio::test]
+async fn stranger_cannot_found_a_document_on_a_peer() {
+    let (stranger, victim, events) = stranger_with_a_private_doc((170, 171)).await;
+    let before = stored(&victim.db()).await;
+
+    let handled = deliver_unsolicited(&stranger, &victim, events).await;
+    victim.settled().await;
+
+    let after = stored(&victim.db()).await;
+    assert_eq!(
+        before, after,
+        "the victim stored the history of a document of a peer with no standing \
+         (cgka ops, certificates, pending events); its handler said: {handled}"
+    );
+}
+
+#[tokio::test]
+async fn stranger_cannot_park_pending_events_on_a_peer() {
+    let (stranger, victim, events) = stranger_with_a_private_doc((172, 173)).await;
+    // Only the CGKA operations: the victim holds no such document, so they can never resolve and
+    // are kept pending, in its rows and replayed on every ingest after.
+    let ops: Vec<Vec<u8>> = events
+        .into_iter()
+        .filter(|bytes| {
+            matches!(
+                StaticEvent::<Ref>::decode(bytes).expect("the stranger's own events decode"),
+                StaticEvent::CgkaOperation(_)
+            )
+        })
+        .collect();
+    assert!(!ops.is_empty(), "founding a document emits CGKA operations");
+    let before = stored(&victim.db()).await;
+
+    let handled = deliver_unsolicited(&stranger, &victim, ops).await;
+    victim.settled().await;
+
+    let after = stored(&victim.db()).await;
+    assert_eq!(
+        before, after,
+        "the victim kept events it cannot resolve for a peer with no standing \
+         (cgka ops, certificates, pending events); its handler said: {handled}"
+    );
+}

@@ -33,6 +33,7 @@ use crate::Embedder as _;
 use crate::ServingNode;
 
 mod interest;
+mod stranger;
 
 /// One hive on a database of its own, which outlives the hive, with `seeds`' individuals
 /// registered and each served.
