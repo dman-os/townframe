@@ -633,7 +633,7 @@ where
             "a plan names each document and tree once"
         );
 
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let mut tx = self.parts.begin().await.map_err(at(Stage::Begin))?;
         let instr_begin = instr_start.elapsed(); // INSTR
         let written = match self.write(&mut tx, plan).await {
