@@ -217,7 +217,6 @@ impl<D: SqliteDb> BigHive<D> {
         plan: Plan<D, E>,
     ) -> Result<PlanOutputs, PlanError<E>> {
         let Plan {
-            hive,
             writes,
             documents,
             founding,
@@ -231,17 +230,40 @@ impl<D: SqliteDb> BigHive<D> {
                 .submit(writes)
                 .await
                 .expect("the hive cannot drain while a handle is held"),
-            Some(founding) => {
-                let Some(founded) = hive.reserve(founding) else {
+            Some(Founding {
+                by,
+                reservation,
+                parents,
+                genesis,
+            }) => {
+                let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by)) else {
                     return Err(PlanError::AlreadyFounded);
                 };
+                let op = PlanOp::Found(Box::new(Foundation {
+                    by,
+                    doc,
+                    reserved: reservation.key,
+                    founding: crate::keyhive_driver::Founding {
+                        coparents: parents,
+                        members: Vec::new(),
+                    },
+                    genesis,
+                }));
+                let (hub, directory) = (self.hub.clone(), self.directory.clone());
                 let (answer, answered) = oneshot::channel();
-                let spawned = Arc::clone(&hive);
                 // in the hive's set of spawned loops and not a task of its own, so that a hive
-                // that is stopped waits for the founding and one that is killed ends it
-                hive.loops.documents.spawn(async move {
-                    let answered = spawned.found_in(founded, writes).await;
-                    // the caller may have given up, which the founding does not wait for
+                // that is stopped waits for the plan and one that is killed ends it; it holds the
+                // pieces it needs and not the hive, which may be shut down once it answers
+                self.loops.documents.spawn(async move {
+                    let answered = hub
+                        .submit_with(writes, Some(op))
+                        .await
+                        .expect("the hive cannot drain while a handle is held");
+                    match &answered {
+                        Ok(_) => directory.settle(doc),
+                        Err(_) => directory.release(doc),
+                    }
+                    // the caller may have given up, which the plan does not wait for
                     answer.send(answered).ok();
                 });
                 answered
@@ -267,54 +289,4 @@ impl<D: SqliteDb> BigHive<D> {
             outputs: answer.into_iter().map(|(_, out)| out).collect(),
         })
     }
-
-    /// The name this hive gives the document a plan founds, reserved; `None` if the hive holds the
-    /// reservation's document already.
-    fn reserve(&self, founding: Founding) -> Option<Founded> {
-        let Founding {
-            by,
-            reservation,
-            parents,
-            genesis,
-        } = founding;
-        let doc = self.directory.reserve(reservation.id(), self.acting(by))?;
-        Some(Founded {
-            doc,
-            op: PlanOp::Found(Box::new(Foundation {
-                by,
-                doc,
-                reserved: reservation.key,
-                founding: crate::keyhive_driver::Founding {
-                    coparents: parents,
-                    members: Vec::new(),
-                },
-                genesis,
-            })),
-        })
-    }
-
-    /// Submit `writes` with the founding that was reserved, and settle the reservation by what
-    /// came of it.
-    async fn found_in(
-        &self,
-        Founded { doc, op }: Founded,
-        writes: Vec<(DocId, Work<Output>)>,
-    ) -> crate::coordinator::Answer<Output> {
-        let answered = self
-            .hub
-            .submit_with(writes, Some(op))
-            .await
-            .expect("the hive cannot drain while a handle is held");
-        match &answered {
-            Ok(_) => self.directory.settle(doc),
-            Err(_) => self.directory.release(doc),
-        }
-        answered
-    }
-}
-
-/// A founding whose name is reserved, until the plan that carries it is answered.
-struct Founded {
-    doc: DocId,
-    op: PlanOp,
 }
