@@ -110,6 +110,7 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
     let clock = world.clock;
     let skew = world.skew(name);
     let draws = Arc::new(AtomicU64::new(0));
+    let first_asker = Arc::new(std::sync::OnceLock::<u64>::new());
     let rngs = streams.fork("rng");
     // `Inline`: no worker threads, so nothing wakes the runtime from outside and a statement's
     // completion is not a race against the schedule
@@ -126,10 +127,19 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
             // one stream per draw, numbered, so the draws of one node are a function of how many
             // came before and of nothing a neighbour did
             rng: Box::new({
+                let first_asker = Arc::clone(&first_asker);
                 let (recorder, node) = (world.trace.clone(), Arc::clone(&node));
                 move || {
                     let draw = draws.fetch_add(1, Ordering::Relaxed);
                     recorder.record(&node, "rng.draw", &draw);
+                    // which task asked, counted from the first one this node saw ask: two runs whose
+                    // draws go to different consumers (the same numbers, a different order) differ here
+                    // at the draw and not at a ciphertext thousands of events later
+                    if let Some(task) = tokio::task::try_id() {
+                        let task: u64 = task.to_string().parse().expect("a task id is a number");
+                        let base = *first_asker.get_or_init(|| task);
+                        recorder.record(&node, "rng.asker", &(task as i64 - base as i64));
+                    }
                     rngs.fork(draw.to_le_bytes()).rng()
                 }
             }),
