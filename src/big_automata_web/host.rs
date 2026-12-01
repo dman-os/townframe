@@ -145,14 +145,16 @@ async fn run() {
 /// serving would show.
 const SERVED_OBJECTS: u8 = 5;
 
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) {
+/// Commits `writes`, answering the rev that stamped their rows: `None` for a commit that changed no
+/// row, as a grant (policy) is.
+async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write)
             .await
             .expect("the memory store cannot fail");
     }
-    tx.commit().expect("the writes change a row");
+    tx.commit()
 }
 
 /// `?mode=serve`: the page hosts the real big_automata service (the replay and sync rpc
@@ -168,9 +170,13 @@ async fn run_serve() {
         .expect("binding the browser endpoint");
 
     let store = MemoryPartStore::default();
-    commit(&store, vec![grant(&[(1, 0)])]).await;
+    assert_eq!(
+        commit(&store, vec![grant(&[(1, 0)])]).await,
+        None,
+        "a grant is policy and stamps no row"
+    );
     for obj in 1..=SERVED_OBJECTS {
-        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])]).await;
+        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])]).await.expect("the writes change a row");
     }
     // Every dialer acts as the principal the part is granted to: the page has no one to tell
     // peers apart, as the native fixture.
