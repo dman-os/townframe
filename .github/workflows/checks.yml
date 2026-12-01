@@ -28,6 +28,19 @@ env:
   # Scheduled runs use the `nightly` nextest profile (`flaky-result = "fail"`) so flakes
   # surface as failures; PR/push runs keep `ci`, where a test that passes on retry is green.
   NEXTEST_PROFILE: ${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
+  # Remote build cache (Backblaze B2, S3 API). mbx restores compiled crates keyed by their inputs and
+  # uploads what it compiled; a failing remote degrades to a cache miss, never a failed build
+  # (mbx logs `remote cache failed` and compiles). `trust_writes` is required because mbx only lets
+  # protected-branch pushes write by default and our PRs are same-repo branches. B2 has no
+  # conditional writes, so mbx falls back to plain puts and warns. Credentials are per job.
+  MBX_REMOTE_URL: s3://dman-os-build-cache-20261201
+  MBX_REMOTE_NAMESPACE: dman-os/townframe
+  MBX_REMOTE_MODE: read-write
+  MBX_REMOTE_TRUST_WRITES: "true"
+  MBX_REMOTE_S3_ENDPOINT: https://s3.eu-central-003.backblazeb2.com
+  MBX_REMOTE_S3_REGION: eu-central-003
+  MBX_REMOTE_S3_FORCE_PATH_STYLE: "true"
+  MBX_REMOTE_S3_CONDITIONAL_WRITES: auto
   OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
   OLLAMA_USERNAME: ${{ secrets.OLLAMA_USERNAME }}
   OLLAMA_PASSWORD: ${{ secrets.OLLAMA_PASSWORD }}
@@ -38,31 +51,28 @@ jobs:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    env:
+      # B2 application key scoped to the `dman-os/townframe/` prefix of the build cache bucket;
+      # mbx's S3 backend reads the standard AWS variable names.
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: [native, wasm32-wasip3, wasm32-unknown-unknown]
+        target: [wasm32-wasip3, wasm32-unknown-unknown]
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v16
       - uses: DeterminateSystems/flakehub-cache-action@v3
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            src/wasm_utils_rs -> target
       - uses: wasmCloud/setup-wash-action@v2.1.0
         with:
           wash-version: v2.6.1
       - run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
       # Guardrail lint and formatting (all three workspaces) run once, in the
-      # lint job; this matrix only compiles the per-target build contracts.
-      # `ci-desktop`, not `ci-rust`: the native contract includes `dayframe_desktop`, which
-      # links the Linux GUI stack (glib/gtk/wayland) through its `desktop` renderer feature.
-      # `ci-rust` carries no pkg-config-visible glib, so the native lane there fails in
-      # `glib-sys`' build script. This is the same reason the dayframe test lane below runs
-      # in `ci-desktop`.
+      # lint job; this matrix only compiles the wasm per-target build contracts. The native
+      # contract is not here: the tests job already compiles the whole native workspace.
+      # `ci-desktop` because it carries the pkg-config-visible GUI stack some contracts need.
       - run: nix develop .#ci-desktop --command cargo x guardrails check-matrix --target "${{ matrix.target }}"
       - name: Check browser wcmp adapter
         if: matrix.target == 'wasm32-unknown-unknown'
@@ -75,6 +85,11 @@ jobs:
     if: github.event.pull_request.draft != true
     name: Lint (pre-commit + nix checks)
     runs-on: ubuntu-latest
+    env:
+      # B2 application key scoped to the `dman-os/townframe/` prefix of the build cache bucket;
+      # mbx's S3 backend reads the standard AWS variable names.
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +115,11 @@ jobs:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    env:
+      # B2 application key scoped to the `dman-os/townframe/` prefix of the build cache bucket;
+      # mbx's S3 backend reads the standard AWS variable names.
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
     timeout-minutes: 45
     steps:
       - name: Setup tmate session
@@ -115,11 +135,6 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v16
 
       - uses: DeterminateSystems/flakehub-cache-action@v3
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: setup wash CLI
         uses: wasmCloud/setup-wash-action@v2.1.0
         with:
@@ -151,6 +166,11 @@ jobs:
     # Preparing the Dayframe Wasm guest fixtures takes about 35 minutes on a cold runner before
     # nextest starts, and the suite itself about 40; 90 cut the run off at the last test.
     timeout-minutes: 120
+    env:
+      # B2 application key scoped to the `dman-os/townframe/` prefix of the build cache bucket;
+      # mbx's S3 backend reads the standard AWS variable names.
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
     steps:
       - name: Setup tmate session
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.tmate_enabled }}
@@ -181,9 +201,6 @@ jobs:
 
       - uses: DeterminateSystems/flakehub-cache-action@v3
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: setup wash CLI
         uses: wasmCloud/setup-wash-action@v2.1.0
         with:
@@ -219,8 +236,7 @@ jobs:
             --color=always --workspace --all-targets --profile "$NEXTEST_PROFILE" \
             --user-config-file .config/nextest-user-ci.toml \
             --exclude day_cli
-          # nextest cannot run doctests, so they go through `cargo test --doc`.
-          nix develop .#ci-desktop --command cargo test --doc --workspace --exclude day_cli
+          # Doctests (nextest cannot run them) run in the parallel `doctests` job.
         env:
           UTILS_RS_TIMEOUT_MULTIPLIER: 3
           RUST_BACKTRACE: 1
@@ -274,14 +290,17 @@ jobs:
           paths: |
             **/nextest/ci/results.xml
 
-  e2e-dayframe-web-chromium:
-    name: E2E (dayframe web / chromium)
+  # Doctests compile every library again as doctest binaries and share nothing with nextest's
+  # run, so they get their own runner and finish alongside the tests job instead of after it.
+  doctests:
+    name: Doctests
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      CI: "true"
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -291,12 +310,40 @@ jobs:
 
       - uses: DeterminateSystems/flakehub-cache-action@v3
 
-      # `cache-on-failure`: a failed run on main must still save the target dir, or the next run
-      # rebuilds every crate from scratch again.
-      - uses: Swatinem/rust-cache@v2
+      - name: setup wash CLI
+        uses: wasmCloud/setup-wash-action@v2.1.0
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          wash-version: v2.6.1
+
+      - name: fetch WIT dependencies
+        run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
+
+      # `ci-desktop`: the workspace links the Linux GUI stack, as in the tests job. `day_cli` is
+      # excluded like there (its tests need the built binary).
+      - name: doctests
+        run: nix develop .#ci-desktop --command cargo test --color=always --doc --workspace --exclude day_cli
+        env:
+          RUST_BACKTRACE: 1
+
+  e2e-dayframe-web-chromium:
+    name: E2E (dayframe web / chromium)
+    # Draft PRs skip CI; marking one ready for review runs it.
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: DeterminateSystems/nix-installer-action@v16
+
+      - uses: DeterminateSystems/flakehub-cache-action@v3
+
       - name: Setup wash CLI
         uses: wasmCloud/setup-wash-action@v2.1.0
         with:
