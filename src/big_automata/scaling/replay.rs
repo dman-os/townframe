@@ -135,3 +135,42 @@ fn replay_round_over_every_target_is_linear() {
         .1
     });
 }
+
+/// An update that adds `n` part routes and states the generation each was added under: admission
+/// looks every stated generation up by id, so opening is linear in the update. (A scan of the
+/// stated generations for each addition is quadratic: at 16,384 additions, 268 million probes.)
+#[test]
+fn replay_session_open_with_generations_is_linear_in_time() {
+    use big_automata_rpc_core::part::Generation;
+    let update = |n: usize| UpdateSession {
+        generations: (0..n)
+            .map(|row| (route(row).0, Generation::default()))
+            .collect(),
+        ..open(0..n)
+    };
+    // the best of a few runs, so that a noisy neighbour does not read as a trend
+    let time = |n: usize| {
+        let update = update(n);
+        (0..5)
+            .map(|_| {
+                let mut server = ReplayServer::default();
+                let started = std::time::Instant::now();
+                server
+                    .update(&principal(0), &update, Instant::now(), |_| true)
+                    .expect("opens");
+                started.elapsed()
+            })
+            .min()
+            .expect("runs")
+    };
+    let (small, large) = (time(1_000), time(MAX_TARGETS_PER_SESSION));
+    println!(
+        "SCALE admit_into: 1,000 additions {small:?}, {MAX_TARGETS_PER_SESSION} additions {large:?}"
+    );
+    // 16.4 times the additions: a linear admission takes about 16 times as long, a quadratic one
+    // about 270 times
+    assert!(
+        large < small * 16 * 8,
+        "{large:?} for {MAX_TARGETS_PER_SESSION} additions against {small:?} for 1,000"
+    );
+}

@@ -285,16 +285,21 @@ impl ReplayServer {
 
 /// Law 4: an addition is held only when `admits` says its route is known and readable now;
 /// every other one is refused, and a refusal says nothing about which of the two failed.
+///
+/// The generations an update states are looked up by id, so the work is linear in the update:
+/// a scan of them for each addition would be quadratic in the thousands of routes a session
+/// opens with.
 fn admit_into(
     session: &mut Session,
     update: &UpdateSession,
     admits: &mut impl FnMut(&Route) -> bool,
 ) {
+    let stated: Map<TargetId, Generation> = update.generations.iter().copied().collect();
     for (id, route) in &update.additions {
         if admits(route) {
             session.targets.insert(*id, route.clone());
             if matches!(route, Route::Part { .. })
-                && let Some((_, life)) = update.generations.iter().find(|(held, _)| held == id)
+                && let Some(life) = stated.get(id)
             {
                 session.lives.insert(*id, *life);
             }
