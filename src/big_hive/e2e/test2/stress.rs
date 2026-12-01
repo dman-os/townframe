@@ -1916,11 +1916,23 @@ impl Cluster {
                     if !told.is_some_and(Power::is_reader) {
                         continue;
                     }
+                    // A restart rebuilds the document from the tree, which applies the verdicts the
+                    // hive reached while it ran: what the hive withholds by design (a revoked
+                    // author's change outside the watermark and its descendants, honest ones
+                    // included) was readable before, if the revocation had not reached the node,
+                    // and is not after. The same model decides it as for the acknowledged writes.
+                    let withheld = self.ledgers[doc].withheld(|writer| self.acl.lost(doc, writer));
                     match observe(&self.who(*node), id, true).await {
-                        Ok(obs) if tokens.is_subset(&obs.tokens) => {}
+                        Ok(obs)
+                            if tokens.iter().all(|token| {
+                                obs.tokens.contains(token) || withheld.contains(token)
+                            }) => {}
                         Ok(obs) => pending.push(format!(
                             "d{doc}: node {node} lost {:?} across its restart; it holds {:?}",
-                            tokens.difference(&obs.tokens).collect::<Vec<_>>(),
+                            tokens
+                                .difference(&obs.tokens)
+                                .filter(|token| !withheld.contains(*token))
+                                .collect::<Vec<_>>(),
                             obs.chain
                         )),
                         Err(Unready::Unreadable) => {}
