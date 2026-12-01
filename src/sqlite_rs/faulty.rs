@@ -36,6 +36,13 @@ use crate::SqlResult;
 use crate::SqliteDb;
 
 /// What happens to the commit an [`Arm`] selects.
+///
+/// The two crashes are the same death at the two sides of the one instant that matters, which is
+/// when the commit reaches the file: a crash *before* it leaves the file without the transaction
+/// and a crash *after* it leaves the file with it. In both the caller is never answered, so
+/// nothing was acknowledged either way; what differs is whether the work is owed to the
+/// restarted node. A node needs a test at each side, because recovery code that handles one
+/// does not handle the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The transaction rolls back and the commit returns an error.
@@ -90,6 +97,25 @@ struct State {
     crashed: bool,
     commits: u64,
     injected: u64,
+    /// What to run once, the moment the process dies: a node's links are dropped there.
+    on_crash: Vec<Box<dyn FnOnce() + Send>>,
+    /// The write statements counted since the last [`FaultyDb::arm_statement`] or
+    /// [`FaultyDb::disarm`].
+    writes: usize,
+    statement: Option<(usize, Statement)>,
+    /// A [`Statement::Hang`] was reached and nobody has waited for it yet.
+    reached: bool,
+    reached_wakers: Vec<std::task::Waker>,
+}
+
+/// What an armed write statement does ([`FaultyDb::arm_statement`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Statement {
+    /// The statement returns an error.
+    Fail,
+    /// The statement never returns: its task is stuck there, as a crash leaves it, while the rest
+    /// of the database runs on ([`FaultyDb::reached`] says when it is stuck).
+    Hang,
 }
 
 /// A [`SqliteDb`] over `D` that fails or dies at the commits it is armed on.
@@ -150,6 +176,97 @@ impl<D: SqliteDb> FaultyDb<D> {
         let mut state = self.state.lock().expect("the fault state");
         state.crashed = false;
         state.arms.clear();
+        state.on_crash.clear();
+        state.statement = None;
+        state.writes = 0;
+    }
+
+    /// Run `hook` once, at the instant a crash fault fires, on the thread of the committer:
+    /// what the dead process's links do (they drop) is the harness's to say. Hooks that never
+    /// ran are dropped by [`recover`](Self::recover).
+    pub fn on_crash(&self, hook: impl FnOnce() + Send + 'static) {
+        let mut state = self.state.lock().expect("the fault state");
+        if state.crashed {
+            drop(state);
+            return hook();
+        }
+        state.on_crash.push(Box::new(hook));
+    }
+
+    /// Break the write statement numbered `at` (from 0), counted from now over every
+    /// transaction of this database, whichever store issues it. A write statement is one that
+    /// starts with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`, whether it runs as an execute or as
+    /// a query (`INSERT .. RETURNING`). This is the statement-level arm: it cuts a plan between
+    /// its rows, where [`arm`](Self::arm) acts on a whole commit.
+    pub fn arm_statement(&self, at: usize, how: Statement) {
+        let mut state = self.state.lock().expect("the fault state");
+        state.writes = 0;
+        state.statement = Some((at, how));
+    }
+
+    /// Break no statement and count writes from now.
+    pub fn disarm(&self) {
+        let mut state = self.state.lock().expect("the fault state");
+        state.writes = 0;
+        state.statement = None;
+    }
+
+    /// How many write statements ran since the last [`arm_statement`](Self::arm_statement) or
+    /// [`disarm`](Self::disarm).
+    pub fn writes(&self) -> usize {
+        self.state.lock().expect("the fault state").writes
+    }
+
+    /// Completes when a [`Statement::Hang`] is reached, once per hang (a hang reached before the
+    /// call is not missed).
+    pub fn reached(&self) -> impl Future<Output = ()> + Send + '_ {
+        std::future::poll_fn(move |cx| {
+            let mut state = self.state.lock().expect("the fault state");
+            if std::mem::take(&mut state.reached) {
+                return std::task::Poll::Ready(());
+            }
+            state.reached_wakers.push(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+    }
+
+    /// Count a statement about to run and do what it is armed to do. A crashed database answers
+    /// nothing, to a transaction opened before the crash as to one opened after.
+    async fn gate(&self, sql: &str) -> SqlResult<()> {
+        if self.crashed() {
+            never().await
+        }
+        let head = sql.split_whitespace().next().unwrap_or("");
+        if !["INSERT", "UPDATE", "DELETE", "REPLACE"]
+            .iter()
+            .any(|verb| head.eq_ignore_ascii_case(verb))
+        {
+            return Ok(());
+        }
+        let hit = {
+            let mut state = self.state.lock().expect("the fault state");
+            let seen = state.writes;
+            state.writes += 1;
+            state
+                .statement
+                .filter(|(at, _)| *at == seen)
+                .map(|(_, how)| (how, seen))
+        };
+        match hit {
+            Some((Statement::Fail, seen)) => Err(SqlError::Unexpected(format!(
+                "injected fault at write {seen}"
+            ))),
+            Some((Statement::Hang, _)) => {
+                let wakers = {
+                    let mut state = self.state.lock().expect("the fault state");
+                    state.reached = true;
+                    std::mem::take(&mut state.reached_wakers)
+                };
+                wakers.into_iter().for_each(std::task::Waker::wake);
+                never().await
+            }
+            None => Ok(()),
+        }
     }
 
     /// The fault, if any, armed for a commit of a transaction that executed `sqls`. Each arm that
@@ -178,7 +295,14 @@ impl<D: SqliteDb> FaultyDb<D> {
     }
 
     fn crash(&self) {
-        self.state.lock().expect("the fault state").crashed = true;
+        let dying = {
+            let mut state = self.state.lock().expect("the fault state");
+            state.crashed = true;
+            std::mem::take(&mut state.on_crash)
+        };
+        for hook in dying {
+            hook();
+        }
     }
 }
 
@@ -199,6 +323,7 @@ pub struct FaultyWrite<D: SqliteDb> {
 /// A read snapshot (reads are not faulted; a dead process answers none).
 pub struct FaultyRead<D: SqliteDb> {
     inner: D::Read,
+    db: FaultyDb<D>,
 }
 
 impl<D: SqliteDb> QueryExecutor for FaultyWrite<D> {
@@ -218,7 +343,10 @@ impl<D: SqliteDb> QueryExecutor for FaultyWrite<D> {
                 .expect("the statement log")
                 .push(sql.to_owned());
         }
-        self.inner.query(sql, params)
+        async move {
+            self.db.gate(sql).await?;
+            self.inner.query(sql, params).await
+        }
     }
 }
 
@@ -232,17 +360,17 @@ impl<D: SqliteDb> Executor for FaultyWrite<D> {
             .lock()
             .expect("the statement log")
             .push(sql.to_owned());
-        self.inner.execute(sql, params)
+        async move {
+            self.db.gate(sql).await?;
+            self.inner.execute(sql, params).await
+        }
     }
 }
 
 impl<D: SqliteDb> QueryExecutor for FaultyRead<D> {
-    fn query(
-        &self,
-        sql: &str,
-        params: impl IntoParams,
-    ) -> impl Future<Output = SqlResult<ResultSet>> + Send {
-        self.inner.query(sql, params)
+    async fn query(&self, sql: &str, params: impl IntoParams) -> SqlResult<ResultSet> {
+        self.db.gate(sql).await?;
+        self.inner.query(sql, params).await
     }
 }
 
@@ -267,6 +395,7 @@ impl<D: SqliteDb> SqliteDb for FaultyDb<D> {
         }
         Ok(FaultyRead {
             inner: self.inner.begin_read().await?,
+            db: self.clone(),
         })
     }
 
@@ -442,5 +571,62 @@ mod tests {
         assert!(db.crashed());
         db.recover();
         assert_eq!(rows(&db).await, [1]);
+    }
+
+    async fn insert_two(db: &FaultyDb<Database>) -> SqlResult<()> {
+        db.write(|tx| {
+            Box::pin(async move {
+                for v in [1, 2] {
+                    tx.execute(
+                        "INSERT INTO t VALUES (?)",
+                        vec![crate::SqlValue::Integer(v)],
+                    )
+                    .await?;
+                }
+                Ok::<_, SqlError>(())
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_failed_statement_rolls_its_transaction_back_and_the_count_is_exposed() {
+        let (db, _runtime) = faulty().await;
+        db.arm_statement(1, Statement::Fail);
+        insert_two(&db).await.expect_err("the second write fails");
+        assert_eq!(db.writes(), 2);
+        assert_eq!(rows(&db).await, Vec::<i64>::new());
+        db.disarm();
+        insert_two(&db).await.expect("nothing is armed");
+        assert_eq!((db.writes(), rows(&db).await), (2, vec![1, 2]));
+    }
+
+    #[tokio::test]
+    async fn a_hung_statement_is_reported_and_stalls_only_its_own_task() {
+        let (db, _runtime) = faulty().await;
+        db.arm_statement(0, Statement::Hang);
+        assert!(stalls(insert_two(&db)).await);
+        tokio::time::timeout(Duration::from_millis(50), db.reached())
+            .await
+            .expect("the hang was reached");
+        db.disarm();
+        insert(&db, 3).await.expect("the rest of the database runs");
+        assert_eq!(rows(&db).await, [3]);
+    }
+
+    #[tokio::test]
+    async fn a_crash_runs_its_hooks_once_and_recovery_forgets_the_rest() {
+        let (db, _runtime) = faulty().await;
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for _ in 0..2 {
+            let ran = Arc::clone(&ran);
+            db.on_crash(move || {
+                ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        db.arm(Arm::writing("INSERT INTO t", Fault::CrashAfterCommit));
+        assert!(stalls(insert(&db, 1)).await);
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 2);
+        db.recover();
     }
 }
