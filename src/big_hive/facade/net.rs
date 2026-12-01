@@ -735,11 +735,11 @@ impl NetRounds {
         match self.access.is_known_agent(id).await {
             Ok(true) => {}
             Ok(false) => {
-                tracing::warn!(%peer, "no keyhive round: we hold no contact card of the peer");
+                tracing::warn!("no keyhive round: we hold no contact card of the peer");
                 return Err(RoundFailure::NoContactCard);
             }
             Err(error) => {
-                tracing::warn!(%peer, %error, "no keyhive round: keyhive could not be asked");
+                tracing::warn!(%error, "no keyhive round: keyhive could not be asked");
                 return Err(RoundFailure::Unavailable);
             }
         }
@@ -750,7 +750,7 @@ impl NetRounds {
             .sync_with_peer(&KeyhivePeerId::from_bytes(*peer.as_bytes()), SyncMode::Full)
             .await
         {
-            tracing::warn!(%peer, %error, "a keyhive round could not be started");
+            tracing::warn!(%error, "a keyhive round could not be started");
             return Err(RoundFailure::NotStarted);
         }
         match pending.settled().await {
@@ -2083,19 +2083,19 @@ impl<D: SqliteDb> NodeSubscription<D> {
                 return Some(event);
             };
             let Some(doc) = self.directory.lookup(keyhive, self.me) else {
-                tracing::debug!(topic = %event.topic, "dropped a payload of a document this individual holds no view of");
+                tracing::debug!("dropped a payload of a document this individual holds no view of");
                 continue;
             };
             let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
-                tracing::debug!(topic = %event.topic, "dropped an unsealed payload on a document topic");
+                tracing::debug!("dropped an unsealed payload on a document topic");
                 continue;
             };
             let Some(key) = self.keyhive.epoch_key_for(doc, epoch).await else {
-                tracing::debug!(topic = %event.topic, "dropped a payload of an epoch with no key here");
+                tracing::debug!("dropped a payload of an epoch with no key here");
                 continue;
             };
             let Some(payload) = ephemeral::open(event.topic, epoch, &key, &event.payload) else {
-                tracing::debug!(topic = %event.topic, "dropped a payload that does not open");
+                tracing::debug!("dropped a payload that does not open");
                 continue;
             };
             event.payload = payload;

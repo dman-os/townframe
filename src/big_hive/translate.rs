@@ -358,7 +358,7 @@ type Item = (CommitId, BTreeSet<CommitId>, Option<FragmentShape>);
 /// The batch the cipher takes for `drafts`, and what each commit needs of it. `None` if a change
 /// has more dependencies than a commit can name parents, or a fragment more boundary or
 /// checkpoints than the wire format holds.
-fn plain_batch(doc: DocId, drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)> {
+fn plain_batch(drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)> {
     let mut plains = Vec::with_capacity(drafts.len());
     let mut items = Vec::with_capacity(drafts.len());
     for Draft {
@@ -379,7 +379,6 @@ fn plain_batch(doc: DocId, drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)
             .collect();
         if parents.len() > MAX_PARENTS {
             tracing::warn!(
-                doc,
                 deps = parents.len(),
                 "a change has too many dependencies to parent a commit"
             );
@@ -400,7 +399,6 @@ fn plain_batch(doc: DocId, drafts: Vec<Draft>) -> Option<(Vec<Plain>, Vec<Item>)
                     .collect();
                 if boundary.len() > MAX_BOUNDARIES || checkpoints.len() > MAX_CHECKPOINTS {
                     tracing::warn!(
-                        doc,
                         boundary = boundary.len(),
                         checkpoints = checkpoints.len(),
                         "a fragment is too large for the wire format"
@@ -475,7 +473,7 @@ pub(crate) async fn encrypt<C: Cipher>(
     doc: DocId,
     drafts: Vec<Draft>,
 ) -> Outcome<(EncryptedBatch, Box<Extras>)> {
-    let Some((plains, items)) = plain_batch(doc, drafts) else {
+    let Some((plains, items)) = plain_batch(drafts) else {
         return Outcome::Failed;
     };
     match cipher.prepare_encrypt(doc, plains).await {
@@ -505,7 +503,7 @@ impl Genesis {
     /// name parents (a merge of more than [`MAX_PARENTS`] heads), or a fragment is too large for
     /// the wire format.
     pub fn of(history: &Automerge, depth: fn(CommitId) -> Depth) -> Option<Self> {
-        let (plains, items) = plain_batch(0, crate::document::drafts_of(history, depth))?;
+        let (plains, items) = plain_batch(crate::document::drafts_of(history, depth))?;
         Some(Self {
             plains,
             items,
@@ -544,7 +542,6 @@ pub(crate) async fn checkpoint<C: Cipher>(
     let (head, parents) = (plain.head, plain.parents.clone());
     if parents.len() > MAX_PARENTS {
         tracing::warn!(
-            doc,
             covered = parents.len(),
             "a checkpoint covers too many heads"
         );

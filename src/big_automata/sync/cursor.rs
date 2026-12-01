@@ -163,7 +163,6 @@ impl CursorSyncMachine {
                 );
                 if added.len() < evt.parts.len() {
                     tracing::debug!(
-                        ?evt.obj_key,
                         ?evt.cursor,
                         skipped = evt.parts.len() - added.len(),
                         "cursor machine skipped parts that already saw this cursor",
@@ -186,7 +185,6 @@ impl CursorSyncMachine {
             }
             CursorEvent::ObjRemovedFromPart(evt) => {
                 tracing::trace!(
-                    ?evt.obj_key,
                     ?evt.cursor,
                     ?evt.part_key,
                     "subscription Removed event",
@@ -198,9 +196,7 @@ impl CursorSyncMachine {
                 );
                 if added.is_empty() {
                     tracing::debug!(
-                        ?evt.obj_key,
                         ?evt.cursor,
-                        ?evt.part_key,
                         "cursor machine skipped a removal the part already saw",
                     );
                     return;

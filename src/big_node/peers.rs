@@ -729,7 +729,7 @@ impl Actor {
             }
             Err(error) => {
                 // The network said no: a failed dial is expected and is retried on a backoff.
-                tracing::warn!(%peer, ?error, "dialing the peer failed");
+                tracing::warn!(?error, "dialing the peer failed");
                 self.slots.remove(&peer);
                 let (initial, max) = self.backoff;
                 let state = self.redial.entry(peer).or_insert_with(|| Redial {
@@ -755,12 +755,12 @@ impl Actor {
         let peer = conn.peer_id.clone();
         match self.slots.get(&peer) {
             Some(Slot::Connected(_)) => {
-                tracing::warn!(%peer, "new connection replaces the registered one");
+                tracing::warn!("new connection replaces the registered one");
                 self.unregister(&peer).await?;
                 self.slots.remove(&peer);
             }
             Some(Slot::Connecting { .. }) => {
-                tracing::warn!(%peer, "ignoring an incoming connection while setting up");
+                tracing::warn!("ignoring an incoming connection while setting up");
                 return Ok(());
             }
             None => {}
@@ -837,7 +837,12 @@ impl Actor {
         let wanted = self.policy.wanted(&self.ctx, peer).await?;
         let groups: Vec<[u8; 32]> = wanted.groups.iter().map(|group| group.0).collect();
         let readable = big_repo::groups_with_member(self.ctx.repo.keyhive(), peer, &groups).await?;
-        tracing::debug!(local = %self.local(), %peer, wanted_groups = groups.len(), readable = readable.len(), wanted_docs = wanted.docs.len(), "applying peer parts");
+        tracing::debug!(
+            wanted_groups = groups.len(),
+            readable = readable.len(),
+            wanted_docs = wanted.docs.len(),
+            "applying peer parts"
+        );
         let parts = readable
             .into_iter()
             .map(|group| (big_repo::group_part_id(group), BigRepo::BACKEND_ID.into()))
@@ -923,7 +928,7 @@ impl Actor {
             return Ok(());
         }
         let peer = signal.peer_id;
-        tracing::info!(%peer, error = ?signal.err, "connection ended; tearing the peer down");
+        tracing::info!(error = ?signal.err, "connection ended; tearing the peer down");
         self.unregister(&peer).await?;
         let Some(slot) = self.slots.remove(&peer) else {
             unreachable!("checked above");
