@@ -850,10 +850,14 @@ impl<D: SqliteDb> BigHive<D> {
             .into_iter()
             .collect();
 
-        let parts =
-            SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone(), GroupPartPolicy::default())
-                .await
-                .expect("the part store opens");
+        let parts = SqlitePartStore::open(
+            db.clone(),
+            Arc::clone(&clock),
+            rng.clone(),
+            GroupPartPolicy::default(),
+        )
+        .await
+        .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
         let heads = ScopeCell::new(config.heads_scope.clone());
