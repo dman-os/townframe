@@ -359,7 +359,11 @@ pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
     /// The transaction `written` was written in is durable, and the part store's commit drew
     /// `parts_rev`: the stores' observers move (the tree's change feed, its caches). Answers
     /// what each document's tree reported.
-    fn committed(&self, written: Written, parts_rev: Option<big_automata_rpc_core::Rev>) -> Executed;
+    fn committed(
+        &self,
+        written: Written,
+        parts_rev: Option<big_automata_rpc_core::Rev>,
+    ) -> Executed;
 }
 
 /// How the part store names the access feed's object and part. The key scheme is the embedder's;
