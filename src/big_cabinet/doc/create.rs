@@ -14,7 +14,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: CreateDoc,
     ) -> Result<WriteReceipt, DocsError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = n0_future::time::Instant::now(); // INSTR
         let caller = self
             .invocation(context, metadata, params.capability)
             .await?;
