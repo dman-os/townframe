@@ -2367,4 +2367,51 @@ impl<D: SqliteDb> ServingNode<D> {
     pub(crate) fn has_session(&self, peer: Identifier) -> bool {
         self.peers.sessions.of(&peer.to_bytes()).is_some()
     }
+
+    /// Every keyhive event this node's individual holds, in keyhive's encoding: what a peer would
+    /// copy to replay this node's history.
+    #[cfg(test)]
+    pub(crate) async fn keyhive_events(&self) -> Vec<Vec<u8>> {
+        self.peers
+            .access
+            .all_agent_events(&Default::default())
+            .await
+            .expect("keyhive serves")
+            .events
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect()
+    }
+
+    /// A signed keyhive frame handed to this node's protocol the way a received one is (the keyhive
+    /// handler calls `handle_message` with the verified sender), as if `from` sent it. The reply a handled message earns is sent over a connection the test does
+    /// not hold, so an `Err` that is only that is not a refusal: the caller reads what the node
+    /// holds.
+    #[cfg(test)]
+    pub(crate) async fn handle_keyhive_frame(
+        &self,
+        from: &KeyhivePeerId,
+        signed: Vec<u8>,
+    ) -> String {
+        match self
+            .peers
+            .handler
+            .primary()
+            .handle_message(from, subduction_keyhive::SignedMessage::new(signed), None)
+            .await
+        {
+            Ok(outcome) => format!("handled: {outcome:?}"),
+            Err(error) => format!("{error:?}"),
+        }
+    }
+
+    /// `payload` signed by this node's individual, as the keyhive protocol signs its messages.
+    #[cfg(test)]
+    pub(crate) async fn sign_keyhive(&self, payload: Vec<u8>) -> Vec<u8> {
+        self.peers
+            .access
+            .sign_bytes(payload)
+            .await
+            .expect("keyhive signs")
+    }
 }
