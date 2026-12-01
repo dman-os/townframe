@@ -568,6 +568,7 @@ async fn fetch_relay() -> iroh::RelayUrl {
 }
 
 pub async fn serve() {
+    trace_to_console();
     let scope = js_sys::global().unchecked_into::<DedicatedWorkerGlobalScope>();
     lead(&scope).await;
     sqlite_rs::install_opfs_pool(POOL_DIRECTORY, POOL_CAPACITY)
@@ -617,4 +618,41 @@ pub async fn serve() {
             &answer(&hive, &net, me, request.id, request.op).await,
         );
     }
+}
+
+/// The worker's `tracing` events at `INFO` and above, written to the browser console so a spec
+/// reads what the hive did (`page.on("console")`). The worker has no other subscriber.
+struct ConsoleLayer;
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let _ = write!(self.0, " {}={value:?}", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = format!("{} {}", event.metadata().level(), event.metadata().target());
+        event.record(&mut Fields(&mut line));
+        web_sys::console::log_1(&line.into());
+    }
+}
+
+fn trace_to_console() {
+    // The panic hook reports `Error().stack`, which V8 cuts at ten frames: too few to see who
+    // reached a panic through the executor.
+    js_sys::Error::set_stack_trace_limit(&wasm_bindgen::JsValue::from_f64(200.0));
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::registry()
+            .with(ConsoleLayer.with_filter(tracing_subscriber::filter::LevelFilter::INFO)),
+    )
+    .expect("the worker sets its subscriber once");
 }
