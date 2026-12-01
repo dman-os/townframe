@@ -1,0 +1,19 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q8: nested admin reach survives rotating the parent
+principals: Alice, Dan, Eve, ChildDoc, Child, ChildWriters, ParentAdmins, ParentAdmins2
+(ChildDoc)-[edit(ChildDoc)]->(Child) : root edge: the child owns its doc
+(Child)-[edit(Child)]->(ChildWriters) : creation: ChildWriters transits the child
+(ChildWriters)-[admin(ChildWriters)]->(ParentAdmins) : NESTED: the parent's admin role administers ChildWriters
+(ParentAdmins)-[admin(ParentAdmins)]->(Alice) : creation: Alice runs ParentAdmins
+g4: (Alice)-[admin(ParentAdmins)]->(Eve) : Eve is a parent admin
+g5: (Alice)-[edit(ChildWriters)]->(Dan) : Dan is a child member
+(Dan)=[[edit]]=>(ChildDoc) : Dan reaches the child's doc
+(Alice)-<revoke>-x[g4] : Alice removes Eve
+(ParentAdmins2)-[admin(ParentAdmins2)]->(Alice) : rotate: ParentAdmins2, run by Alice
+(Alice)-[admin(ChildWriters)]->(ParentAdmins2) : ParentAdmins2 administers ChildWriters too
+(Dan)=[[edit]]=>(ChildDoc) : nothing changed for Dan
+(Eve)-<revoke>-x[g5] : the ex-parent-admin removes a child member

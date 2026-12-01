@@ -1,0 +1,19 @@
+[package]
+name = "drawer_scenarios"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+# Nothing is built outside tests: the crate pins the drawer redesign against Keyline's own
+# evaluator and exposes no API.
+[dev-dependencies]
+future_form.workspace = true
+insta.workspace = true
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", features = ["test_utils"] }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }

@@ -1,0 +1,27 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q13: only a new group escapes a dropped Admin device
+principals: Bob, Olivia, Persona, Laptop, Phone, Collection, Owners, Writers, OwnedDoc, Writers2, Writers3, Persona2
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Owners) : creation: Owners, the root role
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Persona)-[admin(Persona)]->(Laptop) : creation: the laptop runs the persona
+g4: (Laptop)-[admin(Persona)]->(Phone) : the laptop adds the phone as an Admin of the persona
+g5: (Olivia)-[edit(Collection)]->(Writers) : Olivia adds Writers
+(Writers)-[admin(Writers)]->(Persona) : creation: the persona manages Writers
+(Persona)-[edit(Writers)]->(Bob) : the persona admits Bob
+(Laptop)-<revoke>-x[g4] : the laptop drops the phone
+(Writers2)-[admin(Writers2)]->(Persona) : rotate: Writers2, run by the same persona
+(Olivia)-[edit(Collection)]->(Writers2) : Olivia swaps the roles
+g10: (Laptop)-[edit(Writers2)]->(Bob) : the laptop re-admits Bob
+(Olivia)-<revoke>-x[g5] : Olivia retires the old Writers
+(Phone)-<revoke>-x[g10] : the phone removes Bob from Writers2
+(Persona2)-[admin(Persona2)]->(Laptop) : a new persona, run by the laptop only
+(Writers3)-[admin(Writers3)]->(Persona2) : creation: Persona2 administers Writers3
+(Olivia)-[edit(Collection)]->(Writers3) : Olivia adds Writers3
+g14: (Laptop)-[edit(Writers3)]->(Bob) : the laptop re-admits Bob
+(Phone)-<revoke>-x[g14] : the phone tries again
+(Bob)=[[edit]]=>(OwnedDoc) : new persona: Bob keeps the doc

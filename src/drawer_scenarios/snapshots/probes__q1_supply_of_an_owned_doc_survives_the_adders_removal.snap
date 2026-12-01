@@ -1,0 +1,18 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q1: a supply of an owned doc survives its adder's removal
+principals: Alice, Bob, Collection, Writers, BobDoc, BobRealm
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(BobDoc)-[edit(BobDoc)]->(BobRealm) : root edge: BobDoc rooted in Bob's realm
+(BobRealm)-[admin(BobRealm)]->(Bob) : creation: Bob runs his realm
+g4: (Alice)-[edit(Writers)]->(Bob) : Bob joins Writers
+g5: (Bob)-[edit(BobDoc)]->(Collection) : Bob supplies his doc to the Collection
+(Alice)=[[edit]]=>(BobDoc) : Alice reaches BobDoc through the Collection
+(Alice)-<revoke>-x[g4] : Alice removes Bob
+(Alice)=[[edit]]=>(BobDoc) : Alice still reaches BobDoc
+(Alice)-[edit(BobDoc)]->(Collection) : Alice re-signs a supply; it rests on Bob's
+(Bob)-<revoke>-x[g5] : Bob pulls his supply

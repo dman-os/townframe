@@ -1,0 +1,28 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q12: an owner rotates a role alone, durably
+principals: Alice, Bob, Carol, Olivia, Dana, Collection, Owners, Shared, OwnedDoc, DanaDoc, Writers, Readers, Writers2
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: the Collection owns the doc
+(Collection)-[edit(Collection)]->(Owners) : creation: Owners, the root role
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Shared)-[edit(Shared)]->(Collection) : creation: the Collection is a member of Shared
+(DanaDoc)-[edit(DanaDoc)]->(Dana) : root edge: DanaDoc is Dana's
+(Dana)-[edit(DanaDoc)]->(Shared) : Dana shares her doc into Shared
+(Olivia)-[edit(Collection)]->(Writers) : Olivia adds Writers
+(Olivia)-[read(Collection)]->(Readers) : Olivia adds Readers
+g8: (Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Readers)-[admin(Readers)]->(Alice) : creation: Alice runs Readers
+(Alice)-[edit(Writers)]->(Bob) : Bob writes
+(Alice)-[read(Readers)]->(Carol) : Carol reads
+(Bob)=[[edit]]=>(DanaDoc) : Bob edits the shared doc
+(Carol)=[[read]]=>(OwnedDoc) : Carol reads the owned doc
+(Carol)=[[read]]=>(DanaDoc) : Carol reads the shared doc
+(Writers2)-[admin(Writers2)]->(Olivia) : rotate: Olivia mints Writers2
+(Olivia)-[edit(Collection)]->(Writers2) : Olivia adds Writers2 to the Collection
+(Olivia)-[edit(Writers2)]->(Bob) : Olivia re-rosters Bob
+(Alice)-<revoke>-x[g8] : the old Writers is sealed
+(Bob)=[[edit]]=>(DanaDoc) : Bob keeps the shared doc
+(Bob)=[[edit]]=>(OwnedDoc) : Bob keeps the owned doc

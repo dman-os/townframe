@@ -1,0 +1,16 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q11: compaction through a kept key removes a de-listed owned doc
+principals: Alice, Bob, Collection, Collection2, Writers, OwnedDoc, KeptDoc
+(OwnedDoc)-[edit(OwnedDoc)]->(Collection) : root edge: to be removed
+(KeptDoc)-[edit(KeptDoc)]->(Collection) : root edge: to be kept
+g2: (Collection)-[edit(Collection)]->(Writers) : Writers transits the Collection
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Alice)-[edit(Writers)]->(Bob) : Bob writes
+(Collection)-[edit(KeptDoc)]->(Collection2) : the kept key supplies only the kept doc to Collection2
+(Collection2)-[edit(Collection2)]->(Writers) : Writers moves to Collection2
+(Collection)-<revoke>-x[g2] : and leaves the old Collection
+(Bob)=[[edit]]=>(KeptDoc) : the kept doc is reachable

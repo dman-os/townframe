@@ -1,0 +1,20 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title Q2b: a re-supply survives when its signer has a route of her own
+principals: Alice, Bob, Carol, Collection, Writers, CarolDoc, CarolRealm, CollA, WritersA
+(Writers)-[admin(Writers)]->(Alice) : creation: Alice runs Writers
+(Collection)-[edit(Collection)]->(Writers) : creation: Writers transits the Collection
+(CarolDoc)-[edit(CarolDoc)]->(CarolRealm) : root edge: CarolDoc rooted in Carol's realm
+(CarolRealm)-[admin(CarolRealm)]->(Carol) : creation: Carol runs her realm
+(Carol)-[edit(CarolDoc)]->(CollA) : Carol supplies her doc into drawer A
+(CollA)-[edit(CollA)]->(WritersA) : creation: WritersA transits drawer A
+(WritersA)-[admin(WritersA)]->(Carol) : creation: Carol runs WritersA
+g7: (Carol)-[edit(WritersA)]->(Bob) : Bob joins drawer A
+(Carol)-[edit(WritersA)]->(Alice) : Alice is in A too
+(Bob)-[edit(CarolDoc)]->(Collection) : Bob supplies CarolDoc to the Collection
+(Alice)-[edit(CarolDoc)]->(Collection) : Alice supplies it as well
+(Carol)-<revoke>-x[g7] : Carol removes Bob from A
+(Alice)=[[edit]]=>(CarolDoc) : Alice still reaches CarolDoc
