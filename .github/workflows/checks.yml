@@ -212,23 +212,15 @@ jobs:
           source /tmp/dayframe-components.env
           set +a
           #
-          # `--no-report` accumulates llvm profile data across the nextest and doctest runs (it
-          # implies `--no-clean`, so the earlier run's data survives) and the final `report`
-          # invocation turns the whole lot into a single lcov file.
-          nix develop .#ci-desktop --command cargo llvm-cov --no-report nextest \
+          # No coverage: `cargo llvm-cov` instruments every crate, Cranelift included, which
+          # roughly doubled the node-booting e2e suites (each boot compiles the micros component),
+          # and a per-PR coverage delta tells nothing about a stack whose layers CI never runs.
+          nix develop .#ci-desktop --command cargo nextest run \
             --color=always --workspace --all-targets --profile "$NEXTEST_PROFILE" \
             --user-config-file .config/nextest-user-ci.toml \
             --exclude day_cli
-          # nextest cannot run doctests, so they go through `cargo test --doc`. `--doc` implies
-          # `--doctests`, which persists the doctest binaries the coverage report needs.
-          nix develop .#ci-desktop --command cargo llvm-cov --no-report --doc --workspace \
-            --exclude day_cli
-          # `report` only merges the collected profile data and writes lcov; it runs no tests.
-          # `--doctests` is what lets the persisted doctest binaries be attributed to their sources.
-          nix develop .#ci-rust --command cargo llvm-cov report --doctests --lcov --output-path lcov.info
-          # Bail out loudly rather than upload an empty lcov to codecov: this file goes silently
-          # empty when the test runs and the report disagree about `--doctests`.
-          grep -q '^SF:' lcov.info || { echo 'lcov.info has no coverage records' >&2; exit 1; }
+          # nextest cannot run doctests, so they go through `cargo test --doc`.
+          nix develop .#ci-desktop --command cargo test --doc --workspace --exclude day_cli
         env:
           UTILS_RS_TIMEOUT_MULTIPLIER: 3
           RUST_BACKTRACE: 1
@@ -273,13 +265,6 @@ jobs:
         with:
           paths: |
             **/nextest/ci/results.xml
-
-      - name: Upload coverage data to codecov
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        with:
-          files: lcov.info
 
   e2e-dayframe-web-chromium:
     name: E2E (dayframe web / chromium)
