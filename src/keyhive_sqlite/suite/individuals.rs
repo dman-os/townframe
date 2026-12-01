@@ -23,6 +23,7 @@ use super::individual;
 use crate::Error;
 use crate::Kek;
 use crate::SecretFault;
+use crate::sqlite::queries;
 
 /// A `KeyhiveStore` call, on the future form the suites use.
 macro_rules! kv {
@@ -173,12 +174,9 @@ fn a_secret_row_copied_to_another_individual_does_not_open() {
         let (from, to) = (bytes(individual(0)), bytes(individual(1)));
 
         // The rows alone: B has no DEK for them.
-        db.execute(
-            "UPDATE kh_key_pair SET individual_id = ? WHERE individual_id = ?",
-            (to.clone(), from.clone()),
-        )
-        .await
-        .unwrap();
+        queries::move_key_pair_rows(&db, to.clone(), from.clone())
+            .await
+            .unwrap();
         let Err(Error::Secret { source, .. }) = kv!(load_key_pairs(&b)).await.map(|_| ()) else {
             panic!("a copied row opened");
         };
@@ -304,14 +302,8 @@ fn a_kek_rotation_rewraps_only_the_individual_that_rotates() {
         Database::commit(tx).await.unwrap();
 
         // B is untouched: its key-encryption key is still version 1, and its DEK is unchanged.
-        let unrotated = db
-            .query(
-                "SELECT count(*) FROM kh_dek WHERE individual_id = ? AND kek_version = 1",
-                (bytes(individual(1)),),
-            )
+        let unrotated = queries::deks_at_kek_version(&db, bytes(individual(1)), 1)
             .await
-            .unwrap()
-            .one::<i64>()
             .unwrap();
         assert_eq!(unrotated, 1);
         assert_eq!(kv!(load_key_pairs(&b)).await.unwrap().len(), pairs(1).len());

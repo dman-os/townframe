@@ -15,6 +15,7 @@ use super::Ref;
 use super::Store;
 use super::content_key;
 use super::fresh_store;
+use crate::sqlite::queries;
 
 const TABLES: [&str; 10] = [
     "kh_dek",
@@ -189,15 +190,7 @@ fn a_failed_write_through_the_trait_leaves_nothing() {
         .await;
         assert!(failed.is_err());
         // The DEK the failed write created in its transaction did not survive it.
-        let deks: i64 = db
-            .query(
-                "SELECT count(*) FROM kh_dek WHERE dek_id = 'content_key'",
-                (),
-            )
-            .await
-            .unwrap()
-            .one()
-            .unwrap();
+        let deks = queries::dek_count_of_content_key(&db).await.unwrap();
         assert_eq!(deks, 0);
     });
 }
