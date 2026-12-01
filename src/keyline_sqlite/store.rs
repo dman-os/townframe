@@ -29,8 +29,8 @@ use keyline::revocation::RevocationId;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Reader;
-use sqlite_rs::Sql;
 use sqlite_rs::SharedTx;
+use sqlite_rs::Sql;
 
 use crate::closure;
 use crate::error::Error;
@@ -273,41 +273,6 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(powers)
     }
 
-    /// How each of `audiences` stands over `subject`, in the order given, in one snapshot: its
-    /// effective power now, and how many delegations over `subject` the set ever received for it,
-    /// revoked and dead ones included. What a caller that explains a refusal asks of both the
-    /// peer and itself, which through [`effective_power`](Keyline::effective_power) and
-    /// [`delegations_to`](Keyline::delegations_to) is a snapshot each.
-    pub async fn standing_of(
-        &self,
-        subject: Identifier,
-        audiences: &[Identifier],
-    ) -> Result<Vec<(Option<Power>, usize)>, Error> {
-        let snapshot = self.snapshot().await?;
-        let mut standing = Vec::with_capacity(audiences.len());
-        for audience in audiences {
-            let power = match read::ask(
-                &snapshot.tx,
-                &Question::EffectivePower(subject, *audience),
-            )
-            .await?
-            {
-                Reply::Power(power) => power,
-                other => unreachable!("effective_power answered with {other:?}"),
-            };
-            let delegations = queries::delegations_to(
-                &snapshot.tx,
-                subject.to_bytes().to_vec(),
-                audience.to_bytes().to_vec(),
-            )
-            .await?
-            .len();
-            standing.push((power, delegations));
-        }
-        snapshot.finish().await?;
-        Ok(standing)
-    }
-
     /// The members of each of `subjects` with their powers, in the order given, in one snapshot
     /// (see [`effective_powers`](Self::effective_powers)).
     pub async fn members_of(
@@ -378,19 +343,6 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         let found = queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
         snapshot.finish().await?;
         Ok(found
-            .iter()
-            .map(|subject| rows::identifier_from_sql(subject))
-            .collect())
-    }
-
-    /// [`positive_reach_of`](Self::positive_reach_of) through `tx`, a transaction the caller
-    /// owns, for a caller that reads it beside rows of other stores in one snapshot.
-    pub async fn positive_reach_in(
-        tx: &impl QueryExecutor,
-        audience: Identifier,
-    ) -> Result<BTreeSet<Identifier>, Error> {
-        Ok(queries::reach_subjects(tx, audience.to_bytes().to_vec())
-            .await?
             .iter()
             .map(|subject| rows::identifier_from_sql(subject))
             .collect())
@@ -679,7 +631,10 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
             // names them, and each is then asked its effective power.
             let reached =
                 queries::reach_subjects(&snapshot.tx, audience.to_bytes().to_vec()).await?;
-            for subject in reached.iter().map(|subject| rows::identifier_from_sql(subject)) {
+            for subject in reached
+                .iter()
+                .map(|subject| rows::identifier_from_sql(subject))
+            {
                 if subject == audience {
                     continue;
                 }
@@ -713,9 +668,11 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
             // stands over it, and the revocations naming them. `UNION` keeps each row once,
             // which matters because closures overlap (the delegations of a group are in the
             // closure of every document that names it).
-            const ROWS: &str = " UNION SELECT kind, digest, signed FROM keyline_certificates WHERE ";
+            const ROWS: &str =
+                " UNION SELECT kind, digest, signed FROM keyline_certificates WHERE ";
             const NODES: &str = "(SELECT n FROM keyline_reach WHERE lvl = 0 AND s IN ";
-            const ABOUT: &str = "revoke IN (SELECT digest FROM keyline_certificates WHERE subject IN ";
+            const ABOUT: &str =
+                "revoke IN (SELECT digest FROM keyline_certificates WHERE subject IN ";
             let subjects: Vec<Vec<u8>> = subjects
                 .into_iter()
                 .map(|subject| subject.to_bytes().to_vec())
@@ -732,10 +689,10 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
                 sql.bind_list(chunk.iter().cloned()).push(")");
                 sql.push(ROWS).push(ABOUT).push(NODES);
                 sql.bind_list(chunk.iter().cloned()).push("))");
-                for (kind, digest, signed) in sql
-                    .query(&snapshot.tx)
-                    .await?
-                    .all::<(i64, Vec<u8>, Vec<u8>)>()?
+                for (kind, digest, signed) in
+                    sql.query(&snapshot.tx)
+                        .await?
+                        .all::<(i64, Vec<u8>, Vec<u8>)>()?
                 {
                     unique.entry((kind, digest)).or_insert(signed);
                 }

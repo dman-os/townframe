@@ -455,13 +455,12 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
         who: &big_automata::PeerKey,
     ) -> crate::sync::Entitlement {
         use crate::sync::Entitlement;
-        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        let (power, delegations) = keyline
-            .standing_of(subject, &[identifier_of(who)])
-            .await
-            .expect("Keyline answers the standing of an audience")
-            .remove(0);
+        let (power, delegations) =
+            keyline_sqlite::standing_of(&self.directory.db, subject, &[identifier_of(who)])
+                .await
+                .expect("Keyline answers the standing of an audience")
+                .remove(0);
         if crate::sync::serves(power) {
             Entitlement::Entitled
         } else if delegations > 0 {
@@ -479,12 +478,14 @@ impl<D: SqliteDb> crate::sync::Documents for NodeDocs<D> {
         provider: &big_automata::PeerKey,
         us: &big_automata::PeerKey,
     ) -> String {
-        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.directory.db.clone());
         let subject: Identifier = names.keyhive.into();
-        let standing = keyline
-            .standing_of(subject, &[identifier_of(provider), identifier_of(us)])
-            .await
-            .expect("Keyline answers the standing of an audience");
+        let standing = keyline_sqlite::standing_of(
+            &self.directory.db,
+            subject,
+            &[identifier_of(provider), identifier_of(us)],
+        )
+        .await
+        .expect("Keyline answers the standing of an audience");
         ["provider", "us"]
             .iter()
             .zip(standing)
