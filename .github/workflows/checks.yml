@@ -41,6 +41,10 @@ env:
   MBX_REMOTE_S3_REGION: eu-central-003
   MBX_REMOTE_S3_FORCE_PATH_STYLE: "true"
   MBX_REMOTE_S3_CONDITIONAL_WRITES: auto
+  # Test binaries stay outside mbx's permit pool: with it on, nextest admits each test through the
+  # cache agent, and the first run under it took 3x main's time for the same suite (median test
+  # 7x slower). Compilations still go through the pool.
+  MBX_SCHEDULER_TESTS: "false"
   OLLAMA_URL: ${{ secrets.OLLAMA_URL }}
   OLLAMA_USERNAME: ${{ secrets.OLLAMA_USERNAME }}
   OLLAMA_PASSWORD: ${{ secrets.OLLAMA_PASSWORD }}
