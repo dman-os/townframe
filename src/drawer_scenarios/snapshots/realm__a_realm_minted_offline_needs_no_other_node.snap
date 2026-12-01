@@ -1,0 +1,16 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title A new realm minted offline
+principals: RealmGroup, Laptop, Tablet, Drawer, Owners, OwnedDoc
+(RealmGroup)-[edit(RealmGroup)]->(Laptop) : the device mints the group key, keeps it, and adds itself at Edit
+(Drawer)-[edit(Drawer)]->(Owners) : creation: the device mints the Drawer and Owners keys
+(Owners)-[admin(Owners)]->(RealmGroup) : creation: the new group owns the drawer
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: a doc rooted in the Drawer
+(Laptop)=[[edit]]=>(OwnedDoc) : the device edits through the group
+(RealmGroup)=[[edit]]=>(Drawer) : the group owns the drawer
+(Laptop)=[[edit]]=>(Owners) : the device holds the group's Admin only up to Edit
+(RealmGroup)-[edit(RealmGroup)]->(Tablet) : the keyring is reachable later; the group key adds a second device
+(Tablet)=[[edit]]=>(OwnedDoc) : no certificate of the first act changed

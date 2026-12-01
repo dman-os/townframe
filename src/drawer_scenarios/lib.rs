@@ -25,9 +25,12 @@
 //! in the tests, not the diagram's derived annotations, are the reference there.
 #![cfg(test)]
 
+mod compromise;
+mod invites;
+mod links;
+mod listing;
 mod probes;
+mod realm;
+mod rotation;
 mod scenario;
 mod standard;
-mod listing;
-mod links;
-mod rotation;
