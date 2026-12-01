@@ -85,6 +85,8 @@ type Session = (u8, u8);
 enum RoundAsk {
     Waiter(Waiter),
     Notify,
+    /// The Hub retries a failed round by itself, on a backoff.
+    Retry,
 }
 
 /// What the simulated embedder claims in every base actor (law 12).

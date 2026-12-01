@@ -1625,7 +1625,7 @@ where
             Done::Dialed { call, ok } => self.hub.dialed(now, call, ok),
             Done::Round { call, outcome } => {
                 self.aborts.finish(&call);
-                self.hub.round_done(call, outcome);
+                self.hub.round_done(now, call, outcome);
             }
             Done::Fed {
                 feed,

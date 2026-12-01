@@ -158,6 +158,12 @@
 //!    notification, asks for it. (The round already in flight keeps running.) Every
 //!    resolution is typed ([`RoundEnd`]): reconciled, failed with a [`RoundFailure`], the peer
 //!    was not connected, its connection was lost, or the Hub is draining.
+//!    **9c. A failed round is run again.** A round that failed is started again by the Hub on a
+//!    backoff for as long as the peer stays connected, with or without a waiter, until a round
+//!    reconciles (see [`rounds`]).
+//!    **9c. A failed round is run again.** A round that failed (and is not followed at once by a
+//!    waiter that asked meanwhile) is started again by the Hub on a backoff for as long as the
+//!    peer stays connected, with or without a waiter (see [`rounds`]).
 //! 10. **Draining ends exactly when nothing is in flight.**
 //! 11. **No route without standing.** A route exists only on an open session whose peer and
 //!     principal the caller named eligible for the document (the laws of `Interest`, through
@@ -764,6 +770,9 @@ pub struct Hub<P, L> {
     next_seq: u64,
     /// The running and parked catch-up tasks, one per document. The seed is the target revision.
     catch_up: KeyedScheduler<DocId, Rev>,
+    /// The retry of each connection whose keyhive round failed, one task per `(peer, principal)`
+    /// (see [`rounds`]).
+    retries: KeyedScheduler<(P, L), ()>,
     /// The feed cursor. A document's mark is keyed by it; a *gate* (key `None`) at a revision
     /// stays open until the driver says every row at that revision has been delivered, because
     /// the rows of one transaction share a revision and arrive one by one.
@@ -796,6 +805,8 @@ where
 {
     pub fn new(config: Config, boot: Boot) -> Self {
         assert!(config.catch_up >= 1 && config.window >= 1);
+        let mut retries = KeyedScheduler::default();
+        retries.set_max_backoff(config.sessions.max_backoff);
         Self {
             interest: Interest::new(config.interest_grace),
             sessions: Sessions::new(config.sessions),
@@ -810,6 +821,7 @@ where
             queue: BTreeMap::new(),
             next_seq: 0,
             catch_up: KeyedScheduler::default(),
+            retries,
             marks: WatermarkMachine::default(),
             gates: BTreeSet::new(),
             through: boot.cursor,
