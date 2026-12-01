@@ -234,6 +234,27 @@ revoke the old key's certificates); confirm there is nothing more upstream.
 - A local-first keyring (built on Keyline itself) is still wanted: a realm minted offline can be copied to another
   device before the first one dies. Default stays the relay keyring under a recovery key.
 
+### Operator decisions and automata's critique (2026-12-01, evening)
+
+- Decisions: local actors stay on cabinet capabilities (no Keyline); node-local drawers are dropped (metadata leak);
+  rotation waits for big_hive's batch API (no N-op fallback); child inclusion needs no admission step (the includer's
+  standing in the child; Links optional); no back-compat anywhere; the drawer id is its own node-key type; cabinet's
+  incremental workers move onto big_automata's kits; crash safety across services (#240, which is a cabinet-ledger vs
+  big_nodule window, not a keyhive grant) waits for wflow; webnode speed first, keep the rest on the ledger.
+- Meta docs (what remains: the blob inventories) are created with the drawer by its founder; deterministic derived ids
+  were rejected (they would keep a signing key recomputable forever).
+- Keyring: this lane designs it (local-first on Keyline, offline, split-tolerant, relay-served as ciphertext; per-realm
+  KEKs wrapped by the recovery key; web nodes unlock per act).
+- Automata's critique (`~/swarm/automata-critique-adr073.md`): model kept. Folded into ADR 073: four cost columns
+  (certs, reach rows, live recompute, CGKA); a lost device is one CGKA remove per doc of the realm; reach rows are
+  O(M × D) per role generation and never reclaimed, so a v1 scale target (~100 members, ~10k docs, pending the census)
+  and cohorts as the default above ~100; an ingest gate against grounded junk (Q7 amplifies at every replica); the fork
+  must allow founding with explicit Edit root edges and no implicit creator Admin (it hardcodes Admin today; founding
+  keys are discarded); rotation is one keyhive batch signed by one owner; `retain_others` adoption semantics; the
+  descriptor id travels with the drawer id (reverse edge only as fallback); a lapsed-entry projection and curator
+  handoff; shared docs pull the roster into the doc's closure (big_hive's sync filter needs a fix for non-member
+  holders); `keyline_sqlite` has no browser build yet.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |

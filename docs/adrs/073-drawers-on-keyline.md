@@ -1,6 +1,8 @@
 # ADR 073: Drawers on Keyline: roles, a listing by current standing, and realm proxies
 
 **Status:** Proposed (nodules lane, from the operator sessions of 2026-12-01). Draft for review; nothing here is built.
+Reviewed from big_hive's side by automata (`~/swarm/automata-critique-adr073.md`): model kept; costs, the ingest gate,
+the founding fork change and the scale target are folded in below.
 **Amends:** [ADR 019](019-cabinet-drawers-and-selective-mirroring.md) (the Automerge roster, groups, child entries),
 [ADR 022](022-authority-actors-capabilities-and-grants.md), [ADR 005](005-relay-sponsorship-retention-admission.md)
 (sponsorship), [ADR 026](026-drawer-native-blobs.md) (where drawer meta docs live).
@@ -109,6 +111,19 @@ The roster is derived from the graph by **the current standing of the signer**:
   that drawer from the descriptor it cached, and can offer "you still share N docs into Work, which you left; withdraw?".
   It cannot read new metadata.
 
+- **Lapsed entries are visible.** When an entry drops because its signer lost standing (a late-binding effect, with no
+  Keyline or CGKA event to explain it), the listing keeps a *lapsed* row (doc, last good signer, the certificate position
+  at which it lapsed) so the UI can say why content disappeared. Removing a curator is a **handoff**: surviving curators
+  are offered the departing curator's attestations to re-sign before the removal lands.
+- **The listing is a certificate-walk worker**, fed by big_hive's Keyline certificate sequence (`certificates_after`)
+  and point reads (`standing`, issuer-attributed `delegations_about`, `supplies_into`), with its cursor in the same
+  transaction as its rows (the same walker pattern big_hive uses). Not a recompute.
+- **Ingest gate (required).** A stranger's grounded junk (Q7) is not only a listing matter: every member's replica pays
+  for it at ingest (reach rows, live-set work, hydration, CGKA founding) before any listing rule runs. Nodes serving a
+  drawer drop, at ingest, delegations whose audience is one of the drawer's nodes (Drawer, Shared) and whose issuer has
+  no standing in the drawer's admitting roles; such a delegation is re-offered once standing exists (the same mechanism
+  as big_hive's pending filter). Needs the descriptor's role map at filter time. Designed with automata.
+
 Why this is sound now when ADR 019 rejected it: ADR 019 rejected the *naive* graph-as-roster (any grant is an entry).
 The signer-standing filter answers that. It needs rotation after admin removal (section 4): without it an ex-admin
 could grief the listing by revoking current curators' memberships.
@@ -141,37 +156,59 @@ The classes nest, so a drawer creates only the top class it needs and gets the o
 - Metadata managers are deferred until metadata docs mean more than the descriptor; a class separate from Owners may be
   needed if metadata becomes programmable.
 
-**Rotation never touches documents.** Docs are rooted or supplied at Edit and nobody holds Admin over a doc or the Drawer
-node, so only rosters are re-issued. Only removing an **Admin** member costs a rotation:
+**Rotation never touches documents' edges.** Docs are rooted or supplied at Edit and nobody holds Admin over a doc or the
+Drawer node, so a rotation re-issues rosters, never a doc's root edge or supply. Only removing an **Admin** member
+costs a rotation. **Any owner can rotate alone**: grants of roles into the Drawer node route through Owners, which is in
+every owner's admin reach, and owners hold Admin over the classes below through nesting. A rotation is therefore signed
+by **one** individual (an owner), as **one keyhive-level membership batch** in one big_hive transaction (sign all, one
+reconcile, one readers diff); never N separate operations, which would transiently remove every survivor from every
+doc's CGKA. That batch needs a fork API (automata's ask 2); until it lands, rotation is not offered.
 
-| Event | What changes | What rotates | Cost |
-|---|---|---|---|
-| Add a member | one membership by a member manager | nothing | 1 cert |
-| Remove a member or a curator | one revocation | nothing; a curator's attestations lapse | 1 cert |
-| Remove a member manager | owner rotates MemberManagers; a remaining manager rotates Members and Curators (re-adds each at their level); old grants revoked by their issuers | the rosters in the removed manager's reach | O(managers + members + curators), signed by the rotators; members need not act |
-| Remove an owner | revoked, not durable (append-only) | nothing can | escape is a new drawer |
-| Add a role | owner mints and grants | nothing | few certs |
-| Add a doc | owned: root edge + attestation; shared: supply (+ attestation if the supplier is not a curator) | nothing | 1–2 certs |
-| Lose a device | the realm proxy group's key revokes it | nothing (Q15) | 1 cert |
-| Keyring compromised | a new realm proxy group | everything that group administered; owner seats cannot move | O(drawers) re-admissions by others |
-| Owner compromised | other owners revoke the seat | the drawer is finished | new drawer (section 10) |
+Costs on big_hive are not certificate counts (automata's critique, `~/swarm/automata-critique-adr073.md`). Four
+columns, with M members, D docs, `dev` devices per person:
+
+| Event | Keyline certs | Reach rows (permanent) | Live-set recompute | CGKA ops |
+|---|---|---|---|---|
+| Add a member | 1 | D × levels | affected docs | D × dev adds |
+| Remove a member or curator (loses read) | 1 | 0 | affected docs (they become "disputed") | D × dev removes, an epoch move per doc |
+| Remove a member manager (keeps read) | O(managers + members + curators) in one batch | M × D × levels for the new generation; the old generation's rows are never reclaimed | affected docs | none if readers are unchanged |
+| Remove an owner | revoked, not durable (append-only) | n/a | n/a | the owner's removes if they lose read |
+| Add a role | a few | per member × D | | none |
+| Add an owned doc | root edge + attestation | M × levels | | founding CGKA group of M × dev leaves |
+| Add a shared doc | supply (+ attestation) | M × levels | | M × dev adds |
+| Lose a device | 1 (Q15) | 0 | | **one remove per doc of the realm** (and an epoch move each) |
+| Keyring compromised | new realm proxy group, re-admitted by others in each drawer | per drawer | | per doc |
+| Owner compromised | the drawer is finished | | | new drawer (section 10) |
 
 **Never rotates:** the Drawer node, Owners, Shared, Meta, Sensitive, Delisted, owned docs' root edges, the docs.
 **Rotates:** Members, Curators, MemberManagers, Relays, Links.
 
-**CGKA is separate.** Per-document encryption (BeeKEM) moves only for people who lose read: their devices' leaves are
-removed from each doc they could read, O(docs × log n). A role rotation that keeps the same readers changes no CGKA.
-Ex-admins who only kept revocation power were never readers and cost nothing.
+**Scale.** Reach rows grow with M × D per role generation and are never deleted (Keyline's "reach only grows"), which a
+browser node's storage (OPFS) cannot carry at large M × D. v1 sets a drawer scale target (provisionally M ≤ 100 members,
+D ≤ 10k docs) to be confirmed by automata's `census_roster` before the listing and rotation layers are built. Above
+about 100 members, **cohorts** become the default: each manager administers their own cohort role (an Edit member of
+Members), so removing a manager rotates only their cohort (O(cohort × D)); only owners act across cohorts.
 
-**A cheaper option** for drawers with many members and churning managers: partition management into cohorts (each
-manager administers their own cohort role, an Edit member of Members). Removing a manager rotates only their cohort;
-only owners act across cohorts. Not the default.
+**Revocation semantics on big_hive.** `revoke_member` with `retain_others` re-issues, from the revoker, the removed
+member's live delegations about that resource (adoption). That is "survivors re-sign" for memberships in the same batch,
+but it keeps grants alive under the revoker, which rotation does not want for the old role. Each row above names which
+value it uses when built; attestations are not adopted and lapse by late binding, as section 3 wants.
+
+**Plans re-run on epoch moves.** A roster change that moves docs' CGKA epochs makes in-flight plans over them re-encrypt
+and re-run (`with_rows` is `Fn`); cabinet's rows closures must be idempotent.
 
 ### 5. Metadata discovery
 
-The drawer id is the Drawer node's key. The descriptor is found through a **reverse delegation** made at creation,
-`{issuer: Drawer, audience: Descriptor, subject: Drawer, power: Relay}`: it conveys only ciphertext, and it puts the
-descriptor in the drawer's closure, so anyone holding the drawer can find it. Relay-readable metadata: the descriptor
+The drawer id is the Drawer node's key. The descriptor's id **travels with the drawer id**: in invite tickets, in the
+records a node keeps of drawers it knows, and in links. As a fallback, a **reverse delegation** made at creation,
+`{issuer: Drawer, audience: Descriptor, subject: Drawer, power: Relay}`, conveys only ciphertext and puts the
+descriptor in the drawer's closure. It is not the primary path because it costs: Meta's members gain reach rows over the
+Drawer node, and finding one id through `closure(Drawer)` reads every membership certificate.
+
+**Meta docs** are drawer-scoped churny state kept out of the descriptor's history; with the roster gone, that is the blob
+inventories (ciphertext, relay-readable; plaintext, Sensitive). They are created **with the drawer**, by its founder,
+so two members never race to create the same one. (Deriving their ids deterministically was rejected: anyone who knows
+the derivation input could recompute the signing key forever.) Relay-readable metadata: the descriptor
 (policy, role map, links), anchors (ADR 056), the ciphertext blob inventory meta doc (ADR 026). With the roster gone,
 nothing else must be relay-readable.
 
@@ -183,10 +220,16 @@ Read, under a parent where it holds Relay.
 - **Links are transit (Edit or lower).** Then rotating a parent's managers never rotates a child (Q8b). Nested
   admin across drawers is not used: it would let an ex-parent-admin reach into every child forever, even after the parent
   rotates (Q8).
-- **Mechanism.** The child's **Links** role (made when the drawer is first included) is an Edit member of the child's
-  Drawer node, added by an owner. The child's member manager adds the parent's Drawer node (or a parent role) as a member
-  of Links at the link level. Parent members reach child docs at min(their level, link level); the child's manager cuts
-  the link alone (Q9). Inclusion is authorised from the child's side; the parent records it in its metadata.
+- **Mechanism: no admission step.** Anyone with standing of at least L in the child includes it at level L: they sign a
+  membership of the parent's Drawer node in the child's Drawer node, riding their own standing. Parent members reach
+  child docs at min(their level, L); memberships compose, so grandchildren come along and one closure covers the tree.
+  Curatorship passes down the same way when wanted: the parent's Curators as a transit member of the child's Curators.
+  This is the old model's shape (grants bounded by the granter's own authority).
+- **Links (optional).** An inclusion rides the includer's standing, so it dies if they leave the child and only they can
+  cut it. A drawer that wants its own managers to cut inclusions, or inclusions that outlive the includer, routes them
+  through its **Links** role (an Edit member of the child's Drawer node, added by an owner; the child's managers admit
+  parents into it and cut them alone, Q9).
+- **Part groups.** How a drawer tree maps onto big_hive's part groups (declared upfront) is to be aligned with automata.
 - **Sharing membership across drawers** goes through the same mechanism: the child admits the parent's members.
 - **Managing many drawers**: per-drawer admin memberships. Removal rotates each drawer's roles either way; nesting only
   saves the grants when adding.
@@ -199,14 +242,20 @@ Read, under a parent where it holds Relay.
 - **Grant the person.** Every grant names a realm proxy group, never a device.
 - **The realm proxy group is a Keyline Steward.** Its key is kept in the keyring and signs device additions; devices are
   Edit members of the group, never Admin. Losing a device: the group's key revokes it, the lost device can revoke
-  nothing, and nothing in any drawer rotates (Q15). (Making devices Admin members of the group would force a new group on
+  nothing, and nothing in any drawer rotates (Q15). Its CGKA leaves are still removed from every doc of the realm (one
+  remove and an epoch move per doc), which is the real cost of a lost device. (Making devices Admin members of the group would force a new group on
   every lost device, Q13.)
 - **Admin acts need the keyring.** Devices act alone, offline, up to Edit. Admitting members, rotating, de-listing and
   durable device additions are signed with the group's key. A separate admin key would buy nothing.
-- **The keyring.** Default: on the relay, encrypted under a recovery key the user keeps in their password manager
-  (AT Proto / Matrix-like: lose every device, recover from the key). A local-first keyring, built on Keyline itself, is
-  an opt-in path whose user is responsible for it. Web nodes keep no keyring. An "admin-capable device" that caches the
-  keyring is a later option. The keyring's design stays separate from the drawer's.
+- **The keyring.** Default: held by the relay as ciphertext, recoverable with a recovery key the user keeps in their
+  password manager (AT Proto / Matrix-like: lose every device, recover from the key). Each realm's key material is
+  encrypted under **its own key-encryption key**, and those are wrapped by the recovery key, so that, short of the
+  recovery key itself, one realm's leak does not open another (ADR 067 §2's per-identity KEK argument). A local-first
+  keyring, built on Keyline itself, works offline, merges under network splits, and lets a realm minted offline move to
+  another device before the first one dies; it is an opt-in path whose user is responsible for it. Web nodes keep no
+  keyring: they unlock a realm's key from the relay for one admin act and keep nothing. An "admin-capable device" that
+  caches the keyring is a later option. The keyring's design (its own doc, owned by this lane) stays separate from the
+  drawer's. Owner seats are held by realm proxy groups, so keyring custody is also owner-seat custody.
 - **Offline.** A device can add a device alone (provisional, hanging off it at Edit) and upgrade it when the keyring is
   reachable. A new realm minted offline keeps its group key on the device until it reaches the keyring; a local-first
   keyring lets it move to another device before the first one dies.
@@ -272,17 +321,33 @@ Recorded so the design does not paint itself into a corner; not built now.
 
 ## Consequences
 
-- big_cabinet's drawer layer is rewritten on big_hive: no roster datum, no groups as ADR 019 defined them; drawer
-  creation mints the Drawer, Owners and needed roles; the listing is a query over big_hive's standing evaluation.
-- big_hive needs a membership batch committed in one plan transaction (rotation), and standing queries cheap enough
-  for listings.
-- The descriptor gains a role map and a document-kind policy.
-- The XRPC listing surface replaces roster reads.
+- big_cabinet's drawer layer is rewritten on big_hive (no back-compat): no roster datum, no groups as ADR 019 defined
+  them, no self-doc drawers; the drawer id becomes its own node-key type, and every wire shape and snapshot that carried a
+  `DocId` for a drawer breaks. Drawer migrations are re-cut.
+- **Node-local drawers are dropped** (present, originated, known-drawers, config): they would leak node metadata into
+  closures. What they held becomes node-local state outside the graph.
+- **Local actors stay on cabinet capabilities** (ADR 049), bounded by what the node's realm proxy group holds; they are
+  not Keyline nodes.
+- Cabinet's drawer machinery moves onto big_automata's kits (schedulers, concurrent delta work) where it has incremental
+  workers, separating business logic from scheduling.
+- **Fork dependency:** keyhive's founding hardcodes Admin root edges and makes the creator an Admin, which contradicts
+  Edit-rooted docs with nobody holding Admin. A fork change (founding with explicit root edges and powers, no implicit
+  creator) is required before drawer creation can be built; the founder of a role keeps Admin over it, so roles are
+  founded by the Admin intended (an owner), never by a device or manager.
+- big_hive needs: the keyhive membership batch as one locked operation; facade reads (`standing`,
+  `delegations_about`, `certificates_after`, `supplies_into`); the ingest gate; a fix for non-member holders of shared docs
+  under its sync filter (shared docs pull the drawer's roster into the doc's closure).
+- Browser nodes need `keyline_sqlite` on a browser SQLite backend, and the scale target above.
+- The descriptor gains a role map and a document-kind policy. The XRPC listing surface replaces roster reads.
 
 ## Open items
 
-1. Probe and pin the descriptor discovery edge and offline drawer creation (in the scenario suite).
+1. Probe and pin offline drawer creation and the descriptor fallback edge (scenario suite).
 2. Names for the admin classes in the UI.
-3. Metadata managers, once metadata docs are defined beyond the descriptor.
+3. Metadata managers, once metadata docs are defined beyond the blob inventories.
 4. Compaction and owner-compromise flows (section 10), and the threshold key.
 5. Keyline has no in-place key rotation beyond fresh keys and re-grants: confirm nothing more exists upstream.
+6. The drawer scale target, from automata's census.
+7. The ingest gate's design (with automata) and part-group mapping of drawer trees.
+8. The keyring design doc.
+9. Crash safety across services (cabinet ledger vs nodule state, #240) moves to the wflow work.
