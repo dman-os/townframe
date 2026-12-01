@@ -224,6 +224,12 @@ fn a_modified_operation_row_is_an_error() {
         KeyhiveStore::<Local, Ref>::append_cgka_ops(&hive.store, pool.docs[0], &ops)
             .await
             .unwrap();
+        // The file is edited from outside the store, which the append-only trigger would stop
+        // from inside a connection that has it.
+        hive.db
+            .execute("DROP TRIGGER kh_cgka_op_identity", ())
+            .await
+            .unwrap();
         // One operation's frame stored under another's digest: it verifies, and is not that row.
         hive.db
             .execute(
