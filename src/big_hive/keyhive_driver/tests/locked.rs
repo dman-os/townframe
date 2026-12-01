@@ -16,8 +16,6 @@ use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
 use crate::executor::suite::dump;
-use crate::executor::suite::flaky::Break;
-use crate::executor::suite::flaky::Flaky;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_boundary::Step;
 use crate::keyhive_driver::Exit;
@@ -25,6 +23,8 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Ref;
 use keyhive_core::content::heads::ContentHeads;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 const SOURCE: u64 = 7;
 
@@ -155,8 +155,8 @@ async fn a_refused_membership_change_leaves_nothing_and_the_instance_reopens() {
 
 #[tokio::test]
 async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing() {
-    let db = Flaky::new(fresh_db().await);
-    let control = std::sync::Arc::clone(&db.control);
+    let db = FaultyDb::new(fresh_db().await);
+    let control = db.clone();
     let world = World::on(db.clone()).await;
     let Scene { doc, events, .. } = world.founded().await;
     let third = peer().await;
@@ -165,9 +165,9 @@ async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing(
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
         handle.name_doc(DOC, doc).await;
-        let before = dump(&db.inner).await;
+        let before = dump(db.inner()).await;
         // the third write statement of the next transaction fails: after the certificate went in
-        control.arm(2, Break::Fail);
+        control.arm_statement(2, Statement::Fail);
         let result = handle
             .membership(Membership::Add {
                 who: third.id().into(),
@@ -175,7 +175,7 @@ async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing(
                 can: Power::Read,
             })
             .await;
-        (result, dump(&db.inner).await == before)
+        (result, dump(db.inner()).await == before)
     })
     .await;
     // the call that waited is told the driver is gone; the fault itself is the loop's exit
@@ -188,5 +188,5 @@ async fn a_store_failure_in_the_locked_path_traps_the_driver_and_leaves_nothing(
     assert!(cause.is_some_and(|cause| cause.to_string().contains("injected fault")));
     // the writer was released: a transaction opens at once
     let tx = db.begin_write().await.unwrap();
-    Flaky::rollback(tx).await.unwrap();
+    FaultyDb::<sqlite_rs::Database>::rollback(tx).await.unwrap();
 }
