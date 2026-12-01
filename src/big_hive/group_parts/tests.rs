@@ -549,19 +549,19 @@ proptest! {
 /// position ran ahead of its rows, no row of an uncommitted batch is there.
 #[tokio::test]
 async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() {
-    use crate::executor::suite::flaky::Break;
-    use crate::executor::suite::flaky::Flaky;
+    use sqlite_rs::FaultyDb;
+    use sqlite_rs::Statement;
 
     let writes = {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let (harness, worker) = (Flaky::new(db.clone()), Flaky::new(db));
-        worker.control.disarm();
+        let (harness, worker) = (FaultyDb::new(db.clone()), FaultyDb::new(db));
+        worker.disarm();
         let mut world = World::over(harness, worker.clone(), GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(!world.crashed);
         world.stop().await.expect("the worker ends cleanly");
-        worker.control.writes()
+        worker.writes()
     };
     assert!(
         writes >= 6,
@@ -570,9 +570,10 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
     for at in 0..writes {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let worker = Flaky::new(db.clone());
-        worker.control.arm(at, Break::Fail);
-        let mut world = World::over(Flaky::new(db.clone()), worker, GroupScope::All, tiny()).await;
+        let worker = FaultyDb::new(db.clone());
+        worker.arm_statement(at, Statement::Fail);
+        let mut world =
+            World::over(FaultyDb::new(db.clone()), worker, GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(world.crashed, "the fault at write {at} was not reached");
         // the crash was already reaped by `quiesce`: nothing is left to stop
