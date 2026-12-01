@@ -1814,7 +1814,7 @@ where
         );
         self.lane(who);
         if reply.send(()).is_err() {
-            tracing::debug!(doc, "the namer dropped its wait");
+            tracing::debug!("the namer dropped its wait");
         }
     }
 
@@ -1891,7 +1891,7 @@ where
                 // asks as soon as the directory lists a view, which can be before the hub reads it
                 let Some(&(keyhive_doc, who)) = self.names.by_id.get(&doc) else {
                     if reply.send(None).is_err() {
-                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                        tracing::debug!("the asker dropped its epoch-key read");
                     }
                     return;
                 };
@@ -1903,7 +1903,7 @@ where
                 if hit.is_some() {
                     // a key the loop already holds is no keyhive call
                     if reply.send(hit).is_err() {
-                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                        tracing::debug!("the asker dropped its epoch-key read");
                     }
                     return;
                 }

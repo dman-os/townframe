@@ -832,8 +832,6 @@ fn apply_found(
     for change in &changes {
         // INSTR
         tracing::info!(
-            machine_actor = %actor,
-            actor = %change.actor_id(),
             seq = change.seq(),
             message = ?change.message(),
             hash = %change.hash(),
