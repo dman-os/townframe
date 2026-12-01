@@ -1,0 +1,16 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title The descriptor discovery edge
+principals: Drawer, Descriptor, Meta, Owners, Olivia, OwnedDoc
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: the drawer owns a doc
+(Drawer)-[relay(Drawer)]->(Descriptor) : the discovery edge: the Drawer key marks its descriptor
+(Descriptor)=[[relay]]=>(Drawer) : it conveys Relay over the drawer
+(Descriptor)=[[relay]]=>(OwnedDoc) : and so ciphertext of what the drawer owns, nothing more
+(Olivia)=[[edit]]=>(Descriptor) : owners still write the descriptor

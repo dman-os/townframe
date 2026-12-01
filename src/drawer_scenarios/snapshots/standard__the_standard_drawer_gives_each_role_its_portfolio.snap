@@ -1,0 +1,43 @@
+---
+source: src/drawer_scenarios/scenario.rs
+expression: rain
+---
+rain
+title The standard drawer, v2
+principals: Olivia, Alice, Bob, Carol, Dana, HomeRelay, Drawer, Owners, MemberManagers, Members, Curators, Relays, Shared, Meta, Descriptor, OwnedDoc, DanaDoc
+(Drawer)-[edit(Drawer)]->(Owners) : creation: Owners, the root role, append-only
+(Owners)-[admin(Owners)]->(Olivia) : creation: Olivia owns the drawer
+(Descriptor)-[edit(Descriptor)]->(Meta) : root edge: the descriptor is rooted in Meta
+(Meta)-[edit(Meta)]->(Owners) : creation: owners write the metadata
+(Shared)-[edit(Shared)]->(Drawer) : creation, on demand: the drawer reaches what is shared into it
+(MemberManagers)-[admin(MemberManagers)]->(Owners) : creation: Owners, the root role, is an Admin member of MemberManagers
+(MemberManagers)-[admin(MemberManagers)]->(Alice) : creation: Alice manages members (flat)
+(Members)-[admin(Members)]->(MemberManagers) : creation: MemberManagers, nested, administer Members
+(Curators)-[admin(Curators)]->(MemberManagers) : creation: MemberManagers, nested, administer Curators
+(Olivia)-[edit(Drawer)]->(Curators) : an owner adds Curators to the Drawer: curators are content contributors
+(Olivia)-[edit(Drawer)]->(Members) : an owner adds Members to the Drawer
+(Olivia)-[read(Meta)]->(Members) : and lets Members read the metadata
+(Alice)-[edit(Members)]->(Bob) : Bob joins Members at Edit
+(Alice)-[read(Members)]->(Carol) : Carol joins the same role at Read
+(Relays)-[admin(Relays)]->(Owners) : creation: owners administer Relays
+(Olivia)-[relay(Drawer)]->(Relays) : an owner adds Relays: ciphertext only
+(Olivia)-[read(Meta)]->(Relays) : but Relays read the metadata
+(Olivia)-[read(Relays)]->(HomeRelay) : the home relay joins Relays at Read
+(OwnedDoc)-[edit(OwnedDoc)]->(Drawer) : root edge: rooted in the Drawer, whose key is its identity
+(DanaDoc)-[edit(DanaDoc)]->(Dana) : root edge: DanaDoc is rooted in Dana's own realm
+(Dana)-[edit(DanaDoc)]->(Shared) : Dana shares her doc into Shared
+(Olivia)=[[edit]]=>(OwnedDoc) : owners reach what the drawer owns
+(Bob)=[[edit]]=>(OwnedDoc) : an Edit member edits owned docs
+(Carol)=[[read]]=>(OwnedDoc) : a Read member reads them
+(Bob)=[[edit]]=>(DanaDoc) : members reach shared docs through Shared (the Drawer is a member of Shared)
+(Carol)=[[read]]=>(DanaDoc) : Read members read shared docs
+(HomeRelay)=[[relay]]=>(OwnedDoc) : the relay holds ciphertext of owned docs
+(HomeRelay)=[[relay]]=>(DanaDoc) : and of shared docs
+(Carol)=[[read]]=>(Descriptor) : Members read Meta
+(HomeRelay)=[[read]]=>(Descriptor) : Relays read Meta
+(Olivia)=[[edit]]=>(Descriptor) : owners write Meta
+(Bob)=[[read]]=>(Descriptor) : an Edit member only reads Meta
+(Alice)=[[admin]]=>(Members) : a member manager administers Members
+(Olivia)=[[admin]]=>(Members) : and so does an owner
+(Bob)=[[edit]]=>(Members) : a plain member holds only the transit level over Members
+(Dana)=[[edit]]=>(DanaDoc) : Dana, outside the drawer, holds her own doc at Edit
