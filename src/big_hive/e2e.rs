@@ -32,7 +32,6 @@ pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod multi_individual;
-mod multi_write;
 mod nodes;
 mod plans;
 mod real;

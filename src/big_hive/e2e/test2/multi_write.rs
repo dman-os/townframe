@@ -11,9 +11,9 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 use sqlite_rs::Database;
 
-use super::multi_individual::hive_of;
-use super::multi_individual::introduce;
-use super::multi_individual::read;
+use super::super::multi_individual::hive_of;
+use super::super::multi_individual::introduce;
+use super::super::multi_individual::read;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::DocEdit;
@@ -297,7 +297,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
     hb.with_document(|tx| tx.put(ROOT, "from_b", "1"))
         .await
         .unwrap();
-    super::nodes::until("a reads what b wrote in the founded document", async || {
+    super::super::nodes::until("a reads what b wrote in the founded document", async || {
         read(&hive, a, born, "from_b").await.as_deref() == Some("1")
     })
     .await;

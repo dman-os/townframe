@@ -721,6 +721,8 @@ impl Handle {
             running: None,
             deferred: Vec::new(),
             founding: None,
+            executed: None,
+            stale: None,
             attached: BTreeMap::new(),
             next_ask: 0,
             aborts: Aborts::default(),
@@ -1270,7 +1272,7 @@ enum Answer {
     Prekeys(Result<usize, Fail>),
     Begin(Result<(), Fail>),
     Run(Result<Ran, Fail>),
-    Commit(Result<(), Fail>),
+    Commit(Result<Option<Executed>, Fail>),
     Rollback(Result<(), Fail>),
     /// The individuals whose instance was open, all of which are gone.
     Reopen(Vec<IndividualId>),
@@ -1294,6 +1296,7 @@ impl std::fmt::Debug for Done {
                 Ok(_) => "Ok",
                 Err(Fail::Refused) => "Refused",
                 Err(Fail::Store(_)) => "StoreFailed",
+                Err(Fail::Stale(_)) => "Stale",
             }
         }
         let answer = match &self.answer {
@@ -1569,6 +1572,12 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What the founding that is running made, and the name its document will be known by once the
     /// commit lands, from its run until its reply.
     founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
+    /// What the writes of the locked operation that just committed reported, if it carried any,
+    /// until its reply.
+    executed: Option<Executed>,
+    /// The document whose epoch moved under the locked operation that was refused for it, until
+    /// its reply.
+    stale: Option<DocId>,
     /// The first histories of the documents being founded, by the name each is founded under,
     /// from the request until the run that takes it.
     attached: BTreeMap<DocId, Attached>,
@@ -1995,7 +2004,7 @@ where
                     Ok(left) => self.lane(who).machine.prekeys_remaining(left),
                     // the individual is not usable now: its first locked operation reports
                     // what it has
-                    Err(Fail::Refused) => {}
+                    Err(Fail::Refused | Fail::Stale(_)) => {}
                     Err(Fail::Store(cause)) => {
                         self.cause.get_or_insert(cause);
                         self.failed_during = Some(Step::Hydrate);
@@ -2017,6 +2026,7 @@ where
             }
             Answer::Commit(result) => {
                 self.running = None;
+                let result = result.map(|executed| self.executed = executed);
                 let moved = std::mem::take(&mut self.moved);
                 if result.is_ok()
                     && let Some((_, Some((doc, keyhive_doc)))) = &self.founding
@@ -2088,6 +2098,10 @@ where
         match result {
             Ok(value) => Ended::Done(value),
             Err(Fail::Refused) => Ended::Refused,
+            Err(Fail::Stale(doc)) => {
+                self.stale = Some(doc);
+                Ended::Refused
+            }
             Err(Fail::Store(cause)) => {
                 self.cause.get_or_insert(cause);
                 Ended::StoreFailed
@@ -2199,8 +2213,8 @@ where
                 };
                 // what a founding made goes to its caller with the verdict, and only with a good one
                 let founded = self.founding.take().map(|(founded, _)| founded);
-                let executed = self.hive.take_executed();
-                let stale = self.hive.take_stale();
+                let executed = self.executed.take();
+                let stale = self.stale.take();
                 let answer = match result {
                     Ok(()) => Ok(Committed { founded, executed }),
                     Err(Refused) => Err(match stale {

@@ -388,7 +388,6 @@ pub(super) async fn settled(
 /// document whole afterwards.
 #[tokio::test]
 async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_retry_leaves_all() {
-    use crate::executor::suite::dump;
     use crate::executor::suite::flaky::Break;
 
     let history = forked_history();
@@ -420,7 +419,6 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
     let control = std::sync::Arc::clone(&embedder.db.control);
     for at in 0..total {
         let hive = settled(&embedder).await;
-        let before = dump(&embedder.db.inner).await;
         let reservation = hive.reserve_doc();
         control.arm(at, Break::Fail);
         let died = hive
@@ -435,20 +433,18 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             .await;
         control.disarm();
         // The statements past the founding's own commit belong to the hive's loops reacting to
-        // it, so a death there finds the document made: whole, never partial.
-        let committed = died.is_ok();
-        if !committed {
+        // it, so a death there finds the document made: whole, never partial. (The loops that
+        // react can also take the fault that kills the hive while the founding's commit lands
+        // and its answer is lost, so what the founding answered does not say whether it
+        // committed: the restarted hive does.)
+        if let Err(error) = &died {
             // the store fault ends the driver, whose supervisor panics the hive (a panic this
             // test's runtime keeps to the task); the founding waiting on it is told the driver
             // is gone
             assert_eq!(
-                died,
-                Err(CreateError::Draining),
+                *error,
+                CreateError::Draining,
                 "the founding dies at its write {at} of {total}"
-            );
-            assert!(
-                dump(&embedder.db.inner).await == before,
-                "nothing of the founding is left by a death at write {at} of {total}"
             );
         }
         drop(hive);
@@ -456,11 +452,19 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
         // the restarted hive holds the document whole if the founding committed, and founds it
         // whole under the same reservation if it did not
         let hive = settled(&embedder).await;
-        assert_eq!(
-            hive.doc_ids().len(),
-            at + usize::from(committed),
-            "only the documents of the earlier rounds stand after write {at}"
+        let committed = hive.doc_ids().len() == at + 1;
+        assert!(
+            committed || hive.doc_ids().len() == at,
+            "only the documents of the earlier rounds, and at most this one, stand after write {at}"
         );
+        assert!(
+            committed || died.is_err(),
+            "a founding that answered committed"
+        );
+        // (the database is not compared with its state before: a hive opened over documents
+        // writes in the background too, and the armed write may be one of those. That nothing
+        // of the founding is left is what the restarted hive says: it does not list the document
+        // and founds it whole below)
         let id = hive
             .create_doc(
                 me,

@@ -545,14 +545,9 @@ impl Sim {
 
     // ── ops ─────────────────────────────────────────────────────────────────────────────────
 
-    /// Submit a plan over the documents of `mask`, each part as `parts` says.
-    pub fn submit(&mut self, mask: usize, parts: &[Part]) -> Ticket {
-        self.submit_with(mask, parts, false)
-    }
-
-    /// [`submit`](Self::submit), for a plan that also commits a locked keyhive operation if
-    /// `keyhive_op`.
-    pub fn submit_with(&mut self, mask: usize, parts: &[Part], keyhive_op: bool) -> Ticket {
+    /// Submit a plan over the documents of `mask`, each part as `parts` says, that also commits a
+    /// locked keyhive operation if `keyhive_op`.
+    pub fn submit(&mut self, mask: usize, parts: &[Part], keyhive_op: bool) -> Ticket {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let mut docs = vec![];

@@ -34,8 +34,8 @@ fn finish(sim: &mut Sim) {
 #[test]
 fn law_1_documents_in_flight_are_disjoint() {
     let mut sim = ready();
-    let first = sim.submit(0b011, &[Write, Write]);
-    let second = sim.submit(0b110, &[Write, Write]);
+    let first = sim.submit(0b011, &[Write, Write], false);
+    let second = sim.submit(0b110, &[Write, Write], false);
     assert_eq!(
         (sim.running(), sim.queued()),
         (1, 1),
@@ -57,11 +57,11 @@ fn law_1_documents_in_flight_are_disjoint() {
 fn law_4_plans_that_share_a_document_start_in_submission_order() {
     let mut sim = ready();
     // document 1 is busy, so the plan on {0, 1} is blocked
-    sim.submit(0b010, &[Write]);
-    sim.submit(0b011, &[Write, Write]);
+    sim.submit(0b010, &[Write], false);
+    sim.submit(0b011, &[Write, Write], false);
     // a plan on {0} shares document 0 with the blocked plan ahead of it: it waits, though
     // document 0 is free
-    sim.submit(0b001, &[Write]);
+    sim.submit(0b001, &[Write], false);
     assert_eq!((sim.running(), sim.queued()), (1, 2));
     finish(&mut sim);
     assert_eq!(
@@ -77,9 +77,9 @@ fn law_4_plans_that_share_a_document_start_in_submission_order() {
 #[test]
 fn a_plan_that_shares_nothing_overtakes_a_blocked_plan() {
     let mut sim = ready();
-    sim.submit(0b010, &[Write]); // B, running
-    sim.submit(0b011, &[Write, Write]); // {A, B}: blocked on B
-    sim.submit(0b100, &[Write]); // {C}: shares nothing with the plans ahead
+    sim.submit(0b010, &[Write], false); // B, running
+    sim.submit(0b011, &[Write, Write], false); // {A, B}: blocked on B
+    sim.submit(0b100, &[Write], false); // {C}: shares nothing with the plans ahead
     assert_eq!(
         (sim.running(), sim.queued()),
         (2, 1),
@@ -100,8 +100,8 @@ fn the_window_bounds_the_plans_in_flight() {
         },
     );
     sim.settle_documents();
-    sim.submit(0b001, &[Write]);
-    sim.submit(0b010, &[Write]);
+    sim.submit(0b001, &[Write], false);
+    sim.submit(0b010, &[Write], false);
     assert_eq!(
         (sim.running(), sim.queued()),
         (1, 1),
@@ -115,7 +115,7 @@ fn the_window_bounds_the_plans_in_flight() {
 #[test]
 fn law_2_a_failed_encryption_commits_nothing() {
     let mut sim = ready();
-    let plan = sim.submit(0b011, &[Write, Write]);
+    let plan = sim.submit(0b011, &[Write, Write], false);
     assert_eq!(sim.kinds(), ["encrypt", "encrypt"]);
     assert!(sim.complete_kind("encrypt", 1));
     // (the sim answers a refused encryption as keyhive refusing the writer)
@@ -132,7 +132,7 @@ fn law_2_a_failed_encryption_commits_nothing() {
 #[test]
 fn law_2_a_failed_commit_commits_nothing_and_a_lost_answer_commits_everything() {
     let mut sim = ready();
-    let failed = sim.submit(0b011, &[Write, Write]);
+    let failed = sim.submit(0b011, &[Write, Write], false);
     finish_encrypting(&mut sim);
     assert!(sim.complete_kind("commit", 1));
     assert_eq!(sim.reply(failed), &Err(PlanError::Failed));
@@ -140,7 +140,7 @@ fn law_2_a_failed_commit_commits_nothing_and_a_lost_answer_commits_everything() 
     sim.quiesce();
     // a commit that ran but whose answer was lost: the caller is told it failed, and the world
     // has all of it
-    let lost = sim.submit(0b011, &[Write, Write]);
+    let lost = sim.submit(0b011, &[Write, Write], false);
     finish_encrypting(&mut sim);
     assert!(sim.complete_kind("commit", 2));
     assert_eq!(sim.reply(lost), &Err(PlanError::Failed));
@@ -160,7 +160,7 @@ fn finish_encrypting(sim: &mut Sim) {
 fn law_3_every_prepared_document_is_released_once_on_a_commit() {
     let mut sim = ready();
     // document 2 changes nothing: it is released without a commit row
-    let plan = sim.submit(0b111, &[Write, Noop, Write]);
+    let plan = sim.submit(0b111, &[Write, Noop, Write], false);
     assert_eq!(sim.kinds(), ["encrypt", "encrypt"]);
     finish(&mut sim);
     let Ok(outs) = sim.reply(plan) else {
@@ -176,7 +176,7 @@ fn law_3_every_prepared_document_is_released_once_on_a_commit() {
 fn law_5_a_refused_prepare_aborts_the_whole_plan() {
     let mut sim = ready();
     // document 1's closure fails: it refuses, and document 0 is released
-    let plan = sim.submit(0b011, &[Write, Bad]);
+    let plan = sim.submit(0b011, &[Write, Bad], false);
     let Err(PlanError::Refused { doc, why }) = sim.reply(plan) else {
         panic!("refused");
     };
@@ -185,7 +185,7 @@ fn law_5_a_refused_prepare_aborts_the_whole_plan() {
     assert!(sim.kinds().is_empty(), "nothing to encrypt or commit");
     assert_eq!(sim.world.visible(0), keys(&[]));
     // the next plan on document 0 is not held up (it takes a new document and a new actor)
-    let next = sim.submit(0b001, &[Write]);
+    let next = sim.submit(0b001, &[Write], false);
     sim.settle_documents();
     finish(&mut sim);
     assert!(sim.reply(next).is_ok());
@@ -197,7 +197,7 @@ fn law_5_a_parked_document_refuses() {
     sim.remote_write(2, false);
     sim.deliver_all();
     sim.settle_documents();
-    let plan = sim.submit(0b110, &[Write, Write]);
+    let plan = sim.submit(0b110, &[Write, Write], false);
     let Err(PlanError::Refused { doc, why }) = sim.reply(plan) else {
         panic!("refused");
     };
@@ -211,7 +211,7 @@ fn law_5_an_unreadable_document_refuses() {
     let mut sim = ready();
     sim.set_readable(1, false);
     sim.deliver_all();
-    let plan = sim.submit(0b011, &[Write, Write]);
+    let plan = sim.submit(0b011, &[Write, Write], false);
     let Err(PlanError::Refused { doc, why }) = sim.reply(plan) else {
         panic!("refused");
     };
@@ -222,7 +222,7 @@ fn law_5_an_unreadable_document_refuses() {
 #[test]
 fn externally_authored_changes_for_n_documents_commit_in_one_plan() {
     let mut sim = ready();
-    let plan = sim.submit(0b111, &[Ingest(1), Ingest(3), Ingest(2)]);
+    let plan = sim.submit(0b111, &[Ingest(1), Ingest(3), Ingest(2)], false);
     assert_eq!(sim.kinds().len(), 3);
     finish(&mut sim);
     assert!(sim.reply(plan).is_ok());
@@ -231,7 +231,7 @@ fn externally_authored_changes_for_n_documents_commit_in_one_plan() {
     assert_eq!(sim.world.visible(1), keys(&["e1", "e2", "e3"]));
     assert_eq!(sim.world.visible(2), keys(&["e1", "e2"]));
     // and a plan that mixes an ingest with a local write
-    let mixed = sim.submit(0b011, &[Ingest(2), Write]);
+    let mixed = sim.submit(0b011, &[Ingest(2), Write], false);
     finish(&mut sim);
     assert!(sim.reply(mixed).is_ok());
     sim.quiesce();
@@ -240,7 +240,7 @@ fn externally_authored_changes_for_n_documents_commit_in_one_plan() {
 #[test]
 fn a_plan_that_changes_nothing_commits_nothing() {
     let mut sim = ready();
-    let plan = sim.submit(0b011, &[Noop, Noop]);
+    let plan = sim.submit(0b011, &[Noop, Noop], false);
     assert!(sim.is_answered(plan));
     assert!(
         sim.kinds().is_empty(),
@@ -252,7 +252,7 @@ fn a_plan_that_changes_nothing_commits_nothing() {
 #[test]
 fn a_plan_that_changes_nothing_still_commits_its_keyhive_operation() {
     let mut sim = ready();
-    let plan = sim.submit_with(0b011, &[Noop, Noop], true);
+    let plan = sim.submit(0b011, &[Noop, Noop], true);
     assert!(!sim.is_answered(plan), "the operation is not yet committed");
     assert_eq!(
         sim.kinds(),
@@ -267,7 +267,7 @@ fn a_plan_that_changes_nothing_still_commits_its_keyhive_operation() {
 #[test]
 fn law_7_and_8_a_stale_commit_applies_nothing_and_the_stale_document_is_encrypted_again() {
     let mut sim = ready();
-    let plan = sim.submit(0b011, &[Write, Write]);
+    let plan = sim.submit(0b011, &[Write, Write], false);
     finish_encrypting(&mut sim);
     // a membership change on document 0 lands between the encryption and the commit
     sim.move_epoch(0);
@@ -292,7 +292,7 @@ fn law_7_and_8_a_stale_commit_applies_nothing_and_the_stale_document_is_encrypte
 #[test]
 fn law_9_an_unrelated_documents_epoch_never_fails_a_plan() {
     let mut sim = ready();
-    let plan = sim.submit(0b011, &[Write, Write]);
+    let plan = sim.submit(0b011, &[Write, Write], false);
     finish_encrypting(&mut sim);
     sim.move_epoch(2);
     assert!(sim.complete_kind("commit", 0));
@@ -311,7 +311,7 @@ fn a_plan_that_stays_stale_past_the_retry_limit_aborts() {
         },
     );
     sim.settle_documents();
-    let plan = sim.submit(0b011, &[Write, Write]);
+    let plan = sim.submit(0b011, &[Write, Write], false);
     finish_encrypting(&mut sim);
     sim.move_epoch(0);
     assert!(sim.complete_kind("commit", 0));

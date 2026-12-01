@@ -125,6 +125,9 @@ pub(crate) enum Fail {
     Refused,
     /// The store failed for a reason other than contention.
     Store(Box<dyn Error + Send + Sync>),
+    /// A document of a locked operation's plan writes had its key epoch moved since it was
+    /// encrypted. The operation is refused, and the caller is told which document.
+    Stale(DocId),
 }
 
 /// A store failure, after checking it is not contention.
@@ -286,6 +289,50 @@ pub struct Attached {
     /// finds its document made (an earlier attempt's whole founding stands) takes none and is
     /// refused.
     pub writes: Vec<Write>,
+}
+
+impl Attached {
+    /// Whether the operation that founded `found_doc` (made `founded`) may carry these.
+    /// A founding that finds its document made is an earlier attempt's whole founding, which wrote
+    /// its plan with it: this plan's writes cannot be applied to what that left, so it is refused.
+    fn check(&self, found_doc: Option<DocId>, founded: Option<Founded>) -> Result<(), Fail> {
+        assert!(
+            self.writes.is_empty() && self.genesis.is_none() || found_doc.is_some(),
+            "only a document founding carries writes"
+        );
+        if matches!(founded, Some(Founded::Document { created: false, .. }))
+            && !self.writes.is_empty()
+        {
+            return Err(Fail::Refused);
+        }
+        Ok(())
+    }
+
+    /// Write a founding's first history (`sealed`, the document `found_doc` it is of) and its plan's
+    /// `writes` into `tx` through the founder, if there is anything to write. A document of the
+    /// writes whose epoch moved refuses the run ([`Fail::Stale`]): it is rolled back, the
+    /// instances reopened (the founding happened in memory), and the caller learns which
+    /// document moved.
+    async fn write_into<D: SqliteDb>(
+        founder: Option<&dyn Founder<D>>,
+        tx: &mut SqlitePartTx<D>,
+        sealed: Option<(Genesis, crate::cipher::Prepared)>,
+        found_doc: Option<DocId>,
+        mut writes: Vec<Write>,
+    ) -> Result<Option<Written>, Fail> {
+        if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
+            writes.insert(0, genesis.write(doc, prepared));
+        }
+        if writes.is_empty() {
+            return Ok(None);
+        }
+        let founder = founder.expect("a hive with no founder founds no content");
+        match founder.write(tx, writes).await {
+            Ok(written) => Ok(Some(written)),
+            Err(Stop::Stale(doc)) => Err(Fail::Stale(doc)),
+            Err(Stop::Fault(error)) => Err(fault(error)),
+        }
+    }
 }
 
 /// Where the rows a locked run's transaction carries besides keyhive's own are written: into that
@@ -551,12 +598,6 @@ struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng
     prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
-    /// What each document's tree reported of the last locked operation whose commit landed, if it
-    /// wrote documents (see [`Attached::writes`]), until the driver answers its caller with it.
-    executed: Option<Executed>,
-    /// The document whose epoch moved under the last locked operation that was stopped for it,
-    /// until the driver answers its caller with it.
-    stale: Option<DocId>,
 }
 
 /// The keyhive instances of the hive (one per individual that is in use, opened when first
@@ -663,8 +704,6 @@ where
                     cap: event_memory,
                 },
                 locked: None,
-                executed: None,
-                stale: None,
             }),
             shared_calls: AtomicUsize::new(0),
             exclusive: AtomicBool::new(false),
@@ -1584,15 +1623,6 @@ where
             Operation::Found { doc, .. } => *doc,
             _ => None,
         };
-        let Attached {
-            genesis,
-            writes: mut attached_writes,
-        } = attached;
-        assert!(
-            attached_writes.is_empty() && genesis.is_none() || found_doc.is_some(),
-            "only a document founding carries writes"
-        );
-
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
         // reads a document only if its subject has standing over the document in the positive
@@ -1636,13 +1666,11 @@ where
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
-        // a founding that finds its document made is an earlier attempt's whole founding, which
-        // wrote its plan with it: this plan's writes cannot be applied to what that left
-        if matches!(founded, Some(Founded::Document { created: false, .. }))
-            && !attached_writes.is_empty()
-        {
-            return Err(Fail::Refused);
-        }
+        attached.check(found_doc, founded)?;
+        let Attached {
+            genesis,
+            writes: attached_writes,
+        } = attached;
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
         let (sealed, genesis_events) = self
             .encrypt_genesis(&inst, genesis, founded, &mut reported)
@@ -1696,25 +1724,14 @@ where
         // The document's first history and the writes of its plan join the transaction that makes
         // the document, after the name makes (which the tree's author check reads in this
         // transaction).
-        let mut writes = Vec::with_capacity(attached_writes.len() + 1);
-        if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
-            writes.push(genesis.write(doc, prepared));
-        }
-        writes.append(&mut attached_writes);
-        let written = match (writes.is_empty(), &self.founder) {
-            (false, Some(founder)) => match founder.write(&mut tx, writes).await {
-                Ok(written) => Some(written),
-                Err(Stop::Stale(doc)) => {
-                    // the run is refused, which rolls it back and reopens the instances (it
-                    // founded in memory); the caller learns which document moved
-                    self.state.lock().expect("never held across a panic").stale = Some(doc);
-                    return Err(Fail::Refused);
-                }
-                Err(Stop::Fault(error)) => return Err(fault(error)),
-            },
-            (false, None) => panic!("a hive with no founder founds no content"),
-            (true, _) => None,
-        };
+        let written = Attached::write_into(
+            self.founder.as_deref(),
+            &mut tx,
+            sealed,
+            found_doc,
+            attached_writes,
+        )
+        .await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
@@ -2112,7 +2129,7 @@ where
     }
 
     /// The transaction lands.
-    pub(crate) async fn commit(&self) -> Result<(), Fail> {
+    pub(crate) async fn commit(&self) -> Result<Option<Executed>, Fail> {
         let locked = self
             .state
             .lock()
@@ -2128,17 +2145,12 @@ where
         } = locked;
         let parts_rev = tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
-        if let Some(written) = written {
-            let executed = self
-                .founder
+        let executed = written.map(|written| {
+            self.founder
                 .as_ref()
                 .expect("what a founder wrote is committed by it")
-                .committed(written, parts_rev);
-            self.state
-                .lock()
-                .expect("never held across a panic")
-                .executed = Some(executed);
-        }
+                .committed(written, parts_rev)
+        });
         let inst = self
             .open_inst(who)
             .expect("the instance that ran stays open until its commit lands");
@@ -2148,26 +2160,7 @@ where
             .expect("never held across a panic") = pending;
         // after the commit is durable, so a test that waits for it waits for the rows
         self.note("commit");
-        Ok(())
-    }
-
-    /// What the writes of the locked operation that just committed reported, if it wrote any.
-    pub(crate) fn take_executed(&self) -> Option<Executed> {
-        self.state
-            .lock()
-            .expect("never held across a panic")
-            .executed
-            .take()
-    }
-
-    /// The document whose epoch moved under the locked operation that was just refused, if that
-    /// is why it was.
-    pub(crate) fn take_stale(&self) -> Option<DocId> {
-        self.state
-            .lock()
-            .expect("never held across a panic")
-            .stale
-            .take()
+        Ok(executed)
     }
 
     /// Whatever is open goes: the shared transaction if the run had not finished, or the part
