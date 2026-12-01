@@ -22,6 +22,10 @@
 //! round at once and leaves the pending task alone, so a round that fails again does not reset
 //! the backoff; if that round reconciles, the task is gone. A task that falls due while a round is
 //! in flight is delayed again.
+//!
+//! A round that failed for want of the peer's contact card ([`RoundFailure::NoContactCard`]) has no
+//! retry task: no backoff supplies a card. The embedder's receipt of it is a notification of the
+//! peer ([`Hub::keyhive_wanted`]), and starts the round that was waiting.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -315,7 +319,13 @@ where
             }
             RoundResult::Failed(why) => {
                 self.finish_round(&key, RoundEnd::Failed(why));
-                self.retry_round(&key, now);
+                if why == RoundFailure::NoContactCard {
+                    // a backoff cannot supply the card: the embedder does, and its receipt is a
+                    // notification of the peer ([`Hub::keyhive_wanted`]), which starts a round
+                    self.drop_retry(&key);
+                } else {
+                    self.retry_round(&key, now);
+                }
             }
             RoundResult::Cancelled => {
                 unreachable!("a round is aborted only by the Hub, which discards its outcome")
@@ -404,6 +414,20 @@ where
                 self.retries.stopped(now, task).is_none(),
                 "nothing waits behind a cancelled retry"
             );
+        }
+    }
+
+    /// The key's retry task is no longer wanted (a round that failed for want of a contact card
+    /// waits for the card instead): drop it, whether it waits out its backoff or its round just
+    /// failed.
+    fn drop_retry(&mut self, key: &(P, L)) {
+        let round = self.peers.get_mut(key).expect("a connected peer");
+        match std::mem::replace(&mut round.retry, Retry::None) {
+            Retry::None => {}
+            Retry::Waiting(_) => assert!(self.retries.cancel(key).is_some()),
+            Retry::Running(task) => {
+                self.retries.complete(task).expect("the key's current task");
+            }
         }
     }
 
