@@ -3,6 +3,7 @@
 Status: investigation
 Owner: nodules lane
 Date: 2026-11-25
+Updated: 2026-11-25
 Scope: whether a node, a relay in particular, accepts keyhive operations from a connected peer that has no standing, and
 what bounds what such a peer can make it store. Feeds ADR 005 section 2. Nothing is fixed here.
 
