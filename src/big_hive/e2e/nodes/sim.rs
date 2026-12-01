@@ -85,6 +85,22 @@ impl Observe for Tap {
     }
 }
 
+thread_local! {
+    /// Real time every SQLite statement of this thread's simulation takes: a determinism check slows
+    /// the machine down and compares traces ([`with_statement_delay`]).
+    static STATEMENT_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Run `body` with every statement of the simulations it starts on this thread taking `delay` of
+/// real time. Nothing in a simulation may depend on it: its virtual time and its trace are
+/// functions of the seed.
+pub(in crate::e2e) fn with_statement_delay<T>(delay: Duration, body: impl FnOnce() -> T) -> T {
+    let before = STATEMENT_DELAY.with(|cell| cell.replace(delay));
+    let out = body();
+    STATEMENT_DELAY.with(|cell| cell.set(before));
+    out
+}
+
 /// The embedder of simulated node `name`: virtual time, the node's wall clock (the world's plus
 /// the node's fixed skew), entropy that is a seeded stream per node, SQLite on the polling
 /// thread over a temp file, and the world's trace as its observer.
@@ -99,6 +115,7 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
     // completion is not a race against the schedule
     let sqlite = SqliteRuntime::new(RuntimeConfig {
         execution: Execution::Inline,
+        statement_delay: STATEMENT_DELAY.with(std::cell::Cell::get),
         ..RuntimeConfig::default()
     });
     TestEmbedder::on(
