@@ -118,6 +118,17 @@ D-numbers are stable names; the archive holds each one's original text.
 - **The SDK builds on `day_node`.** claytxt's `day_node` crate (`origin/stack/claytxt-55-ledger`, commit `99e39289`) already holds the node dir, `node.json`, the boot lock, booting in process and finding a running node's socket (`Reached::Attached`), shared by `day` and the GUI. What is left in `day_cli` is the typed client (`NodeClient`, `call<M: Unary>`); it goes into or beside `day_node` (proposed: a `client` module). The `big_node_client` crate proposal and lifting everything out of `day_cli` are withdrawn. Merge hazard: #239 (seed keyring) and #250 (CLI conventions) changed `day_cli/context.rs`, which claytxt moved into `day_node`; the second to land moves those hunks by hand.
 - **The GUI attach plan.** The GUI is a client of whoever holds the node: `find_or_hold` attaches to a running `day` node's socket (operator authority over the Unix socket's peer credentials), or, with no holder, boots in process and serves the socket so `day` run next attaches to the GUI. It calls `micros.handles` and `awaitHandles` and signs for each micro with the `actor` capability the host keeps; micro calls go over the separate guest-egress listener. A holder handoff was rejected (ADR 052 §10). Order of work is ADR 052 §11.
 
+### Webnode week (operator, 2026-12-01)
+
+- **Priority:** big_node on the web, on big_hive. The port is the occasion to review and productionize the big crates, not to move code as is. Benchmarking comes with it.
+- **Boot speed is critical, on the web above all.** The boot steps whose cost grows with the corpus (`docs/scratch/big-state-machines.md`) get fixed or moved off the boot path.
+- **Cross-service transactions are a code smell.** Each fact has one owner; a service's own state (the hive's, for the cabinet) commits in one transaction; work that spans services is a wflow (#117). big_hive lives in `node.sqlite` and the cabinet is the only crate that talks to it.
+- **Workers move onto the wflow path** (the blobs workers first). A wflow interrupted by a restart cleans up instead of continuing; job idempotency keys can be minted deterministically from the work they key.
+- **Workers reuse landed machinery:** the walker and keyed scheduler where the daybook_core originals used them, and big_automata's machinery for eventually consistent systems as it fits.
+- **Blob fetch retries:** a transiently failed fetch stays parked until an unrelated fact changes it. That is a bug: retry with backoff.
+- **Catalogue every state machine in the big crates**, incrementally (`docs/scratch/big-state-machines.md`).
+- **Not now:** durable capabilities. `owner.lock` stays.
+
 ### Shelved to this week (D50/D56)
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
