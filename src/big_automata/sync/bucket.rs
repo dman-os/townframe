@@ -181,7 +181,7 @@ impl BucketMachine {
         let initial_working_set = (buffer_target as u64).div_ceil(bucket_width.max(1)).max(1);
         let leaf_watermark = bucket_width.max(1);
         info!(
-            %part_key, %working_level, %bucket_width, %leaf_watermark,
+            %working_level, %bucket_width, %leaf_watermark,
             %initial_working_set, %remote_size,
             "starting bucket sync machine"
         );

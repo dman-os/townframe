@@ -691,7 +691,7 @@ async fn cover<B: Backend, C: Cipher>(backend: &B, cipher: &C, doc: DocId) -> Ou
     }
     let head_count = heads.len();
     let due = cipher.checkpoint(doc, heads).await;
-    tracing::debug!(doc, heads = head_count, due = ?due.as_ref().map(|due| due.is_some()), "checkpoint asked");
+    tracing::debug!(heads = head_count, due = ?due.as_ref().map(|due| due.is_some()), "checkpoint asked");
     let Ok(due) = due else {
         return Outcome::Failed;
     };
@@ -699,7 +699,7 @@ async fn cover<B: Backend, C: Cipher>(backend: &B, cipher: &C, doc: DocId) -> Ou
         return Outcome::Done(());
     };
     let Outcome::Done((batch, extras)) = translate::checkpoint(cipher, doc, plain).await else {
-        tracing::debug!(doc, "a checkpoint is due and could not be written");
+        tracing::debug!("a checkpoint is due and could not be written");
         return Outcome::Done(());
     };
     let token = batch.token;
@@ -757,7 +757,6 @@ async fn read<B: Backend, C: Cipher>(
             let mut found = translate::materialize(rev, frontier_rev, frontier_epoch, &ids, opened);
             found.materialized.withheld = withheld > 0;
             tracing::info!(
-                doc,
                 hydrate,
                 rev = ?rev,
                 read = read_items,
@@ -970,7 +969,6 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             } => {
                 self.aborts.finish(&call);
                 tracing::info!(
-                    doc = self.doc,
                     hydrate,
                     done = matches!(outcome, Outcome::Done(_)),
                     delivered = delivered.len(),
@@ -980,7 +978,6 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 for id in skipped {
                     if self.skipped.insert(id) {
                         tracing::warn!(
-                            doc = self.doc,
                             kind = ?id.kind,
                             head = %id.head,
                             "a stored item opened but is not what its kind says; skipped"
