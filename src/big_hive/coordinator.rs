@@ -141,6 +141,7 @@ use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
+use keyhive_core::principal::document::id::DocumentId;
 
 pub mod driver;
 #[cfg(test)]
@@ -189,6 +190,11 @@ pub enum PlanError<O, R = ()> {
     /// The plan's founding names a reservation whose document this hive already holds: the plan
     /// that founded it committed.
     AlreadyFounded,
+    /// A document the plan names is not held by the hive (a handle opened before it arrived,
+    /// which [`BigDocHandle::ready`](crate::BigDocHandle::ready) waits for). Refused before the
+    /// plan took any lock, with nothing stored; the plan does not wait for the arrival, since
+    /// it would wait holding the documents it names.
+    Absent(DocumentId),
     /// Keyhive refused the plan's founding (a parent it does not know, say): the shared leaf
     /// `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
     /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
@@ -212,6 +218,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::Failed => PlanError::Failed,
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::Absent(document) => PlanError::Absent(document),
             PlanError::FoundingRefused => PlanError::FoundingRefused,
             PlanError::Rows(rows) => PlanError::Rows(rows),
         }
@@ -225,6 +232,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::Failed => PlanError::Failed,
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::Absent(document) => PlanError::Absent(document),
             PlanError::FoundingRefused => PlanError::FoundingRefused,
             PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
         }

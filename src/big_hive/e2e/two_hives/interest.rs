@@ -404,3 +404,78 @@ async fn a_handle_opened_before_its_document_arrives_is_bound_by_the_arrival() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// A plan that names a handle whose document the hive does not hold is refused with
+/// `PlanError::Absent`, naming it, before anything is locked or stored: the entry of the held
+/// document beside it is not committed, and the plan did not wait for the arrival. Once the
+/// document has arrived, the same handle (never used since, so never bound) is found when the
+/// plan is written, and the plan commits both.
+///
+/// Why missed: a plan could name only documents the hive held, because `get_doc` could answer
+/// nothing else, so no test of a plan had a handle that could be absent or arrive unbound.
+#[tokio::test]
+async fn a_plan_naming_an_absent_handle_is_refused_and_commits_once_the_document_has_arrived() {
+    use automerge::transaction::Transactable as _;
+
+    use crate::DocEdit;
+    use crate::Plan;
+    use crate::coordinator::PlanError;
+
+    let (a, b) = (Site::open(&[1]).await, Site::open(&[2]).await);
+    link(&a, 0, &b, 0).await;
+    let theirs = a.create(0).await;
+    a.write(0, theirs, "k").await;
+    let own = b.create(0).await;
+    let own_handle = b
+        .hive
+        .get_doc(b.who[0], &own, OpenOptions::default())
+        .await
+        .unwrap();
+    let absent = b
+        .hive
+        .get_doc(b.who[0], &theirs, OpenOptions::default())
+        .await
+        .unwrap();
+
+    let plan_of = || {
+        let mut plan = Plan::new(&b.hive);
+        plan.edit(
+            &own_handle,
+            DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "own")),
+        );
+        plan.edit(
+            &absent,
+            DocEdit::plain(|tx| tx.put(automerge::ROOT, "p", "theirs")),
+        );
+        plan
+    };
+    assert_eq!(
+        b.hive.write_docs(plan_of()).await.err(),
+        Some(PlanError::Absent(theirs)),
+        "a document not held is named, not waited for"
+    );
+    assert!(
+        !b.reads(0, own, "p").await,
+        "the entry of the held document was not committed"
+    );
+
+    // the document arrives through the part, with no use of the handle
+    a.grant(0, theirs, b.id(0), Power::Edit).await;
+    until("the document has arrived", async || {
+        b.hive
+            .availability(b.who[0], &Subject::Document(theirs))
+            .await
+            == Availability::Ready
+    })
+    .await;
+    b.hive
+        .write_docs(plan_of())
+        .await
+        .expect("the same handle is found when the plan is written");
+    assert!(b.reads(0, own, "p").await);
+    assert!(b.reads(0, theirs, "p").await);
+
+    drop((own_handle, absent));
+    a.shutdown().await;
+    b.shutdown().await;
+}

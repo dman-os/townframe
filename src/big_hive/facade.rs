@@ -1821,8 +1821,8 @@ async fn pump<D: SqliteDb>(
 /// being here, so a read that must see what the document holds waits for
 /// [`ready`](Self::ready) first. The ones that do not wait ([`try_read`](Self::try_read),
 /// [`try_read_at`](Self::try_read_at)) answer [`ReadError::Absent`]. An absent handle costs no
-/// registry row (see [`Subject`]), and a plan names only a handle whose document is held
-/// ([`Plan::edit`](crate::Plan::edit)).
+/// registry row (see [`Subject`]), and a plan that names one is refused, not made to wait
+/// ([`PlanError::Absent`]).
 ///
 /// Read the [module docs](self) on what a write is now before porting a caller of
 /// `big_repo`'s `with_document`.
@@ -2156,13 +2156,8 @@ impl<D: SqliteDb> BigDocHandle<D> {
         if let Some(bound) = self.bound.get() {
             return Ok(Some(bound));
         }
-        let directory = &self.hive.directory;
-        let doc = match directory.lookup(self.document_id, self.individual) {
-            Some(doc) => doc,
-            None if directory.holds(self.document_id) => {
-                directory.register(self.document_id, self.individual).await
-            }
-            None => return Ok(None),
+        let Some(doc) = self.hive.view_of(self.document_id, self.individual).await else {
+            return Ok(None);
         };
         let bound = self
             .bound
@@ -2178,5 +2173,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// The hive's name for the document if this handle is bound to it now, for a plan.
     pub(super) fn bound_doc(&self) -> Option<DocId> {
         self.bound.get().map(|bound| bound.doc)
+    }
+}
+
+impl<D: SqliteDb> BigHive<D> {
+    /// `individual`'s view of `document`, registered if the hive holds the document only through
+    /// another individual's view; `None` if the hive holds no such document, which costs no row.
+    pub(super) async fn view_of(
+        &self,
+        document: DocumentId,
+        individual: IndividualId,
+    ) -> Option<DocId> {
+        match self.directory.lookup(document, individual) {
+            Some(doc) => Some(doc),
+            None if self.directory.holds(document) => {
+                Some(self.directory.register(document, individual).await)
+            }
+            None => None,
+        }
     }
 }
