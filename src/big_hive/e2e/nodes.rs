@@ -315,7 +315,8 @@ impl Node {
         // INSTR: `BIG_HIVE_COSTS_BACKOFF_MS=min,max` runs a census with a deployment's backoff
         let (min, max) = std::env::var("BIG_HIVE_COSTS_BACKOFF_MS") // INSTR
             .ok() // INSTR
-            .map_or((20, 200), |value| { // INSTR
+            .map_or((20, 200), |value| {
+                // INSTR
                 let (min, max) = value.split_once(',').expect("min,max"); // INSTR
                 (min.parse().expect("ms"), max.parse().expect("ms")) // INSTR
             }); // INSTR
