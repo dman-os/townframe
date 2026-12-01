@@ -11,7 +11,9 @@ use beekem::operation::CgkaChange;
 use beekem::operation::CgkaOperation;
 use future_form::Sendable;
 use keyhive_codec::traits::Decode;
+use keyhive_core::cgka::EphemeralKeyError;
 use keyhive_core::contact_card::ContactCard;
+use keyhive_core::error::not_found::NotFound;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
@@ -564,6 +566,10 @@ where
         Ok(keyed) => {
             Ok(keyed.map(|(epoch, key)| super::super::codec::encode_epoch_key(&epoch, &key)))
         }
+        // a document this replica knows nothing of (its tree arrived before the events that make
+        // this individual a member, or it has a view of a document it holds no standing over) has
+        // no key to give: the same "no key yet" as a member whose key has not arrived
+        Err(EphemeralKeyError::NotFound(NotFound::Unknown(_))) => Ok(None),
         // the machine hydrates before it asks, so a document that is not loaded is a bug of the
         // machine's, and anything else is the store failing; keyhive refuses nothing here
         Err(error) => Err(super::fault(error)),
