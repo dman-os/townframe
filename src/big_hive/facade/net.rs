@@ -527,7 +527,12 @@ struct RunningTasks(std::sync::Mutex<std::collections::BTreeMap<u64, AbortHandle
 
 impl Drop for RunningTasks {
     fn drop(&mut self) {
-        for abort in self.0.get_mut().expect("never held across a panic").values() {
+        for abort in self
+            .0
+            .get_mut()
+            .expect("never held across a panic")
+            .values()
+        {
             abort.abort();
         }
     }
@@ -537,7 +542,13 @@ impl NodeSpawn {
     /// End every task spawned through this spawner or a clone of it.
     #[cfg(test)]
     fn abort_all(&self) {
-        for abort in self.tasks.0.lock().expect("never held across a panic").values() {
+        for abort in self
+            .tasks
+            .0
+            .lock()
+            .expect("never held across a panic")
+            .values()
+        {
             abort.abort();
         }
     }
