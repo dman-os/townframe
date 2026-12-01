@@ -763,6 +763,11 @@ pub struct BigHive<D: SqliteDb> {
     /// See [`BigHive::write_regardless_of_standing`].
     #[cfg(test)]
     ungated: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether [`BigHive::shutdown`] yields to every other task right after taking the hive
+    /// apart, which a current-thread test uses to make happen every interleaving another thread
+    /// could pick at that point.
+    #[cfg(test)]
+    settle_before_stop: std::sync::atomic::AtomicBool,
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -941,6 +946,8 @@ impl<D: SqliteDb> BigHive<D> {
             heads,
             #[cfg(test)]
             ungated,
+            #[cfg(test)]
+            settle_before_stop: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1031,6 +1038,14 @@ impl<D: SqliteDb> BigHive<D> {
     /// The heads scope as it is now.
     pub fn heads_scope(&self) -> GroupScope {
         self.heads.get()
+    }
+
+    /// Test only: have [`BigHive::shutdown`] yield to every other task once it has taken the hive
+    /// apart, before it stops the first loop.
+    #[cfg(test)]
+    pub(crate) fn settle_shutdown_before_stop(&self) {
+        self.settle_before_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Test only: let the hive's individuals write what their standing refuses, so that a test
@@ -1174,18 +1189,51 @@ impl<D: SqliteDb> BigHive<D> {
     /// stores in use, so the hive could not stop under them, and this panics naming the number of
     /// references left instead of waiting for them.
     pub async fn shutdown(self: Arc<Self>) {
+        // Every field is named and none is dropped by a `..`: a field a pattern leaves out is
+        // dropped at the end of this statement, before any loop is stopped, and the group-part
+        // worker reads the closing of its wake channel (`group_parts` below) as a stop of its
+        // own, so it would end before the stop is sent. Each is dropped where its place in the
+        // reverse of construction order is.
         let Self {
             hub,
             keyhive,
             directory,
+            registered,
+            keyring,
+            db,
+            parts,
+            group_parts,
+            clock,
+            wall,
+            rng,
+            observer,
+            backoff,
+            trees,
+            keyline,
+            slot,
+            interests,
+            registry,
             loops,
-            ..
+            backend,
+            heads,
+            #[cfg(test)]
+            ungated,
+            #[cfg(test)]
+            settle_before_stop,
         } = Arc::try_unwrap(self).unwrap_or_else(|hive| {
             panic!(
                 "the hive shut down with {} other references to it: drop every BigDocHandle and shut down every node first",
                 Arc::strong_count(&hive) - 1
             )
         });
+        #[cfg(test)]
+        if settle_before_stop.load(std::sync::atomic::Ordering::SeqCst) {
+            // let every task that could run now run: a loop that was to stop on a signal and not
+            // on a closed channel has seen what the hive dropped by here
+            for _ in 0..64 {
+                tokio::task::yield_now().await;
+            }
+        }
         // the group-part worker was started last: it stops first
         loops
             .stop_group_parts
@@ -1195,6 +1243,8 @@ impl<D: SqliteDb> BigHive<D> {
             .group_parts
             .await
             .expect("the group-part worker ended cleanly");
+        // its wakers go after it: it was the last started
+        drop(group_parts);
         // the pump holds a Hub handle and reads the keyhive driver's notices: it stops next
         loops
             .stop_pump
@@ -1217,6 +1267,13 @@ impl<D: SqliteDb> BigHive<D> {
         while let Some(ended) = std::future::poll_fn(|cx| documents.poll_join_next(cx)).await {
             ended.expect("a document loop ended cleanly");
         }
+        // what the loops above shared with the hive, in the reverse of the order it was made
+        #[cfg(test)]
+        drop((ungated, settle_before_stop));
+        drop((
+            heads, backend, registry, interests, slot, keyline, trees, backoff,
+        ));
+        drop((observer, rng, wall, clock, parts, db, keyring, registered));
         // every other holder of the keyhive driver's handle (the cipher, the catalog, the nodes'
         // handlers) went with the loops above, so this is the last, and the driver ends
         drop(keyhive);
