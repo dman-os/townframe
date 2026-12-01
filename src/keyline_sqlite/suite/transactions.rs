@@ -22,6 +22,7 @@ use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
 
 use super::fresh_db;
+use super::other_store;
 use super::sign;
 use crate::Error;
 use crate::SqliteKeyline;
@@ -111,20 +112,14 @@ fn a_rolled_back_batch_is_invisible_and_leaves_the_version_alone() {
 fn a_grant_commits_and_rolls_back_with_the_rows_of_other_stores() {
     block_on(async {
         let db = fresh_db();
-        db.execute_batch("CREATE TABLE sedimentree_parts (part TEXT NOT NULL)")
+        db.apply_migrations(other_store::MIGRATION_TABLE, other_store::MIGRATIONS)
             .await
             .unwrap();
         let store = Store::new(db.clone());
-        let other_rows = || async {
-            db.query("SELECT count(*) FROM sedimentree_parts", ())
-                .await
-                .unwrap()
-                .one::<i64>()
-                .unwrap()
-        };
+        let other_rows = || async { other_store::part_count(&db).await.unwrap() };
 
         let tx = db.begin_write().await.unwrap();
-        tx.execute("INSERT INTO sedimentree_parts VALUES ('discarded')", ())
+        other_store::insert_part(&tx, "discarded".to_owned())
             .await
             .unwrap();
         let staged = store.insert_in(&tx, root()).await.unwrap();
@@ -133,7 +128,7 @@ fn a_grant_commits_and_rolls_back_with_the_rows_of_other_stores() {
         assert_eq!((other_rows().await, count(&db).await), (0, 0));
 
         let tx = db.begin_write().await.unwrap();
-        tx.execute("INSERT INTO sedimentree_parts VALUES ('kept')", ())
+        other_store::insert_part(&tx, "kept".to_owned())
             .await
             .unwrap();
         let staged = store.insert_in(&tx, root()).await.unwrap();

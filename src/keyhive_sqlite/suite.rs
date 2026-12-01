@@ -31,6 +31,7 @@ use crate::SqliteKeyhiveStore;
 
 mod differential;
 mod individuals;
+mod other_store;
 mod plans;
 mod secrets;
 mod transactions;

@@ -8,6 +8,7 @@ use futures::executor::block_on;
 use keyhive_core::store::KeyhiveStore;
 use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb;
 
 use super::POOL;
@@ -15,6 +16,7 @@ use super::Ref;
 use super::Store;
 use super::content_key;
 use super::fresh_store;
+use super::other_store;
 use crate::sqlite::queries;
 
 const TABLES: [&str; 10] = [
@@ -33,8 +35,9 @@ const TABLES: [&str; 10] = [
 async fn rows(db: &impl QueryExecutor) -> Vec<(&'static str, i64)> {
     let mut counts = Vec::new();
     for table in TABLES {
-        let count = db
-            .query(&format!("SELECT count(*) FROM {table}"), ())
+        let count = Sql::new("SELECT count(*) FROM ")
+            .ident(table)
+            .query(db)
             .await
             .unwrap()
             .one()
@@ -126,14 +129,12 @@ fn a_dropped_transaction_rolls_back_too() {
 fn keyhive_rows_commit_with_the_rows_of_another_store_in_one_transaction() {
     block_on(async {
         let (db, store) = fresh_store();
-        db.execute_batch("CREATE TABLE other_store (id INTEGER PRIMARY KEY)")
+        db.apply_migrations(other_store::MIGRATION_TABLE, other_store::MIGRATIONS)
             .await
             .unwrap();
         let tx = db.begin_write().await.unwrap();
         write_everything(&store, &tx).await;
-        tx.execute("INSERT INTO other_store (id) VALUES (1)", ())
-            .await
-            .unwrap();
+        other_store::insert_row(&tx, 1).await.unwrap();
         // A snapshot taken now is from before the commit: it sees none of either.
         let before = db.begin_read().await.unwrap();
         Database::commit(tx).await.unwrap();
@@ -146,13 +147,7 @@ fn keyhive_rows_commit_with_the_rows_of_another_store_in_one_transaction() {
                 .unwrap()
                 .is_empty()
         );
-        let other: i64 = before
-            .query("SELECT count(*) FROM other_store", ())
-            .await
-            .unwrap()
-            .one()
-            .unwrap();
-        assert_eq!(other, 0);
+        assert_eq!(other_store::row_count(&before).await.unwrap(), 0);
         Database::end_read(before).await.unwrap();
 
         let after = db.begin_read().await.unwrap();
@@ -160,13 +155,7 @@ fn keyhive_rows_commit_with_the_rows_of_another_store_in_one_transaction() {
             store.session(&after).load_key_pairs().await.unwrap().len(),
             POOL.key_pairs.len()
         );
-        let other: i64 = after
-            .query("SELECT count(*) FROM other_store", ())
-            .await
-            .unwrap()
-            .one()
-            .unwrap();
-        assert_eq!(other, 1);
+        assert_eq!(other_store::row_count(&after).await.unwrap(), 1);
         Database::end_read(after).await.unwrap();
     });
 }
