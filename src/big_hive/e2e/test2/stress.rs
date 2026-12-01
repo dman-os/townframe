@@ -1179,7 +1179,7 @@ impl Cluster {
             .who(node)
             .doc_head_state(&self.ledgers[doc].id)
             .await
-            .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev);
+            .is_some_and(|state| state.tree_rev > 0 && state.automerge_heads_rev == state.tree_rev);
         let knows = self
             .who(node)
             .agent_access_on(self.id(node), Identifier::from(self.ledgers[doc].id))
@@ -2127,7 +2127,7 @@ impl Cluster {
                 match observe(&self.who(node), id, true).await {
                     Ok(obs) => {
                         let state = self.who(node).doc_head_state(&id).await.expect("held");
-                        if state.frontier_rev != state.tree_rev {
+                        if state.automerge_heads_rev != state.tree_rev {
                             pending
                                 .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
                         }

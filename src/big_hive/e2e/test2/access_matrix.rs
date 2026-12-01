@@ -170,7 +170,7 @@ async fn standing_is_exactly_its_power(
             "the owner holds b's commit and has caught up with its tree",
             async || {
                 let state = a.doc_head_state(&doc).await.unwrap();
-                state.loose_commits > before && state.frontier_rev >= state.tree_rev
+                state.loose_commits > before && state.automerge_heads_rev >= state.tree_rev
             },
         )
         .await;
