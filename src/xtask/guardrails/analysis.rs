@@ -68,6 +68,7 @@ pub fn scan(path: &str, text: &str) -> (Vec<Metric>, Vec<Finding>) {
         longest_fn_lines: 0,
         longest_match_arm_lines: 0,
         findings: BTreeMap::new(),
+        builder_literals: BTreeSet::new(),
     };
     let mut metrics = Vec::new();
     modules(&mut scanner, &parsed.items, "module", test, &mut metrics);
@@ -211,9 +212,26 @@ struct Scanner<'a> {
     longest_fn_lines: usize,
     longest_match_arm_lines: usize,
     findings: BTreeMap<(String, String), Finding>,
+    /// Start positions (line, column) of the string literals written directly into the runtime
+    /// SQL builder (see [`is_inline_sql`]); collected by the call visitors before the literal
+    /// itself is visited.
+    builder_literals: BTreeSet<(usize, usize)>,
 }
 
 impl Scanner<'_> {
+    /// Remember `expr` as a literal handed straight to the `Sql` builder, so the inline-SQL check
+    /// leaves it alone.
+    fn sanction_builder_literal(&mut self, expr: Option<&syn::Expr>) {
+        if let Some(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(literal),
+            ..
+        })) = expr
+        {
+            let start = literal.span().start();
+            self.builder_literals.insert((start.line, start.column));
+        }
+    }
+
     fn flag(&mut self, code: &str, span: Span, message: &str) {
         let key = (code.to_string(), self.symbol.clone());
         if let Some(finding) = self.findings.get_mut(&key) {
@@ -462,7 +480,57 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         syn::visit::visit_path(self, path);
     }
 
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(function) = &*call.func {
+            let mut segments = function.path.segments.iter().rev();
+            if segments.next().is_some_and(|last| last.ident == "new")
+                && segments.next().is_some_and(|owner| owner.ident == "Sql")
+            {
+                self.sanction_builder_literal(call.args.first());
+            }
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        // `format!` and `write!` build SQL from a template the builder never sees, so a SQL
+        // template is flagged even though the literal is not a plain string expression. The
+        // format string is the first argument of `format!` and the second of `write!`.
+        let template = match mac
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+        {
+            Some(name) if name == "format" => Some(0),
+            Some(name) if name == "write" || name == "writeln" => Some(1),
+            _ => None,
+        };
+        if let Some(index) = template
+            && let Ok(args) = syn::parse::Parser::parse2(
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+                mac.tokens.clone(),
+            )
+            && let Some(syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(literal),
+                ..
+            })) = args.iter().nth(index)
+            && is_inline_sql(&literal.value())
+            && !self.path.split('/').any(|part| part == "queries")
+        {
+            self.flag(
+                "ERROR_INLINE_SQL",
+                literal.span(),
+                "build runtime SQL with the `sqlite_rs::Sql` builder (`ident` for names, `bind_list` and `bind_tuples` for lists), not `format!`",
+            );
+        }
+        syn::visit::visit_macro(self, mac);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method == "push" {
+            self.sanction_builder_literal(call.args.first());
+        }
         if call.method == "ok"
             && let syn::Expr::MethodCall(receiver) = &*call.receiver
             && receiver.method == "send"
@@ -485,11 +553,15 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 "use a per-run temporary directory instead of shared process-global state",
             );
         }
-        if is_inline_sql(&value) && !self.path.split('/').any(|part| part == "queries") {
+        let start = literal.span().start();
+        if is_inline_sql(&value)
+            && !self.path.split('/').any(|part| part == "queries")
+            && !self.builder_literals.contains(&(start.line, start.column))
+        {
             self.flag(
                 "ERROR_INLINE_SQL",
                 literal.span(),
-                "move the statement to a `queries/*.sql` file that the crate's query generation compiles",
+                "move the statement to a `queries/*.sql` file that the crate's query generation compiles, or build it with the `sqlite_rs::Sql` builder if its shape depends on runtime data",
             );
         }
         if self.test
@@ -512,6 +584,18 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 /// `INSERT`, `UPDATE`, `DELETE` or `CREATE` in capitals, followed by whitespace. Leading
 /// whitespace (the newline after an opening quote) does not count, and prose that merely starts
 /// with one of the words as a name (`"SELECT"` alone, `"Select a file"`) does not match.
+///
+/// The rule this backs (`ERROR_INLINE_SQL`): static SQL lives in `queries/*.sql`, which the
+/// crate's query generation prepares against its migrated schema, so a statement that never
+/// changes is checked by SQLite itself instead of at its first execution. SQL whose shape depends
+/// on runtime data (a variable-length `IN` list, multi-row `VALUES`, a table name) cannot be a
+/// file; it goes through the `sqlite_rs::Sql` builder (`new`, `push`, `bind`, `bind_list`,
+/// `bind_tuples`, `ident`), and a literal handed directly to `Sql::new(..)` or `.push(..)` is that
+/// sanctioned form and is not flagged. `format!`, `write!` and `writeln!` templates that start
+/// like a statement are flagged: interpolating values or names into SQL text bypasses both the
+/// bound parameters and the identifier check of the builder. A literal bound to a name first
+/// (`let head = "INSERT ..."; Sql::new(head)`) is flagged too, since only the direct form is
+/// recognizable as a builder prefix.
 fn is_inline_sql(literal: &str) -> bool {
     let mut words = literal.trim_start().splitn(2, char::is_whitespace);
     matches!(
