@@ -107,7 +107,7 @@ async fn a_document_founded_with_content_holds_all_of_it_and_a_peer_reads_it() {
     );
     let handle = a.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     let actors = handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             doc.get_changes(&[])
                 .iter()
                 .map(|change| change.actor_id().clone())
@@ -484,7 +484,7 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             panic!("the hive holds what it founded");
         };
         let mut heads = handle
-            .with_document_read(|doc| doc.get_heads())
+            .read(|doc| doc.get_heads())
             .await
             .expect("the document reads");
         heads.sort();

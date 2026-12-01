@@ -273,12 +273,13 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     }
     let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
         held.iter().map(move |handle| {
-            handle.with_document(move |tx| tx.put(ROOT, format!("k{i}"), format!("v{i}")))
+            handle.edit(big_hive::DocEdit::plain(move |tx| {
+                tx.put(ROOT, format!("k{i}"), format!("v{i}"))
+            }))
         })
     }));
-    let reads = futures::future::join_all(
-        (0..WRITES).map(|_| held[0].with_document_read(|doc| doc.keys(ROOT).count())),
-    );
+    let reads =
+        futures::future::join_all((0..WRITES).map(|_| held[0].read(|doc| doc.keys(ROOT).count())));
     let founded = futures::future::join_all((0..2).map(|_| hive.create_doc(me, NewDoc::default())));
     let (writes, reads, founded) = futures::join!(writes, reads, founded);
     for write in writes {
@@ -294,7 +295,7 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
         .collect();
     for handle in &held {
         let keys = handle
-            .with_document_read(|doc| doc.keys(ROOT).count())
+            .read(|doc| doc.keys(ROOT).count())
             .await
             .expect("the document reads");
         assert_eq!(keys, WRITES, "every write was read back");
@@ -510,7 +511,7 @@ async fn answer_storage(
                     error: "the hive does not hold that document".to_owned(),
                 };
             };
-            held.with_document(move |tx| tx.put(ROOT, key, value))
+            held.edit(big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
                 .await
                 .expect("the write commits");
             Reply::Value { id, value: None }
@@ -531,7 +532,7 @@ async fn answer_storage(
                 };
             };
             let value = held
-                .with_document_read(move |doc| {
+                .read(move |doc| {
                     doc.get(ROOT, key)
                         .expect("a read of a key")
                         .map(|(value, _)| value.into_string().expect("a text value"))

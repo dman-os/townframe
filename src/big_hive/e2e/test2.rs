@@ -57,7 +57,7 @@ async fn try_write(
         .into_ready(doc)
         .expect("the node holds the document");
     handle
-        .with_document(move |tx| tx.put(ROOT, key, value))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
         .await
 }
 
@@ -117,7 +117,7 @@ async fn until_converged(nodes: &[&Node], doc: DocumentId) {
 async fn key_count(node: &Node, doc: DocumentId) -> usize {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     handle
-        .with_document_read(|doc| doc.keys(ROOT).count())
+        .read(|doc| doc.keys(ROOT).count())
         .await
         .expect("a read")
 }
@@ -131,7 +131,7 @@ async fn write_until_fragments(node: &Node, doc: DocumentId, fragments: usize) -
     while node.doc_head_state(&doc).await.unwrap().fragments < fragments {
         let key = format!("k{written}");
         handle
-            .with_document(move |tx| tx.put(ROOT, key, "v"))
+            .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
             .await
             .expect("the write commits");
         written += 1;
@@ -183,7 +183,7 @@ impl<'a> Wire<'a> {
 async fn peek(node: &Node, doc: DocumentId, key: &'static str) -> Option<String> {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).ok()?;
     handle
-        .with_document_read(move |doc| {
+        .read(move |doc| {
             doc.get(ROOT, key)
                 .expect("a read of a key")
                 .map(|(value, _)| value.into_string().expect("a string value"))
@@ -235,7 +235,7 @@ async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
 async fn heads(node: &Node, doc: DocumentId) -> Vec<automerge::ChangeHash> {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     let mut heads = handle
-        .with_document_read(|doc| doc.get_heads())
+        .read(|doc| doc.get_heads())
         .await
         .expect("the node reads its own copy");
     heads.sort();

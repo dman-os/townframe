@@ -623,7 +623,7 @@ async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
         panic!("the hive holds the document");
     };
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "v"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
         .await
         .expect("the individual writes");
 }
@@ -702,7 +702,9 @@ async fn census_a_write_and_a_burst_on_one_document() {
         let handle = &handle;
         async move {
             handle
-                .with_document(move |tx| tx.put(ROOT, format!("par{ordinal}"), "v"))
+                .edit(crate::DocEdit::plain(move |tx| {
+                    tx.put(ROOT, format!("par{ordinal}"), "v")
+                }))
                 .await
                 .expect("the individual writes")
         }

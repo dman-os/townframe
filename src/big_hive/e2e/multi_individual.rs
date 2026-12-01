@@ -275,10 +275,10 @@ async fn write(owner: &Node, doc: DocumentId, key: &'static str) {
         .into_ready(doc)
         .expect("the owner holds it");
     handle
-        .with_document(move |tx| {
+        .edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, "value")?;
             Ok(())
-        })
+        }))
         .await
         .expect("the owner writes");
 }
@@ -508,10 +508,10 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
             .into_ready(doc)
             .expect("holds it");
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("writes with no node");
     }
@@ -527,7 +527,7 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
         panic!("the document survived the restart");
     };
     let read = handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k")
                 .unwrap()
@@ -578,7 +578,7 @@ pub(super) async fn read(
         panic!("the hive holds the document");
     };
     handle
-        .with_document_read(move |doc| {
+        .read(move |doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, key)
                 .unwrap()
@@ -655,7 +655,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     };
     assert_eq!(through_a.individual(), a);
     through_a
-        .with_document(|tx| tx.put(ROOT, "from_a", "1"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_a", "1")))
         .await
         .unwrap();
     until("B's view reads A's write", async || {
@@ -673,7 +673,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     };
     assert_eq!(through_b.individual(), b);
     through_b
-        .with_document(|tx| tx.put(ROOT, "from_b", "2"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "2")))
         .await
         .unwrap();
     until("A's view reads B's write", async || {
@@ -683,7 +683,7 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 
     // the two views are two writers of one document: each change names the actor of its view
     let actors = through_a
-        .with_document_read(|doc| {
+        .read(|doc| {
             doc.get_changes(&[])
                 .iter()
                 .map(|change| change.actor_id().clone())
@@ -709,7 +709,7 @@ async fn an_individual_without_standing_does_not_read_the_document() {
         panic!("A holds the document");
     };
     through_a
-        .with_document(|tx| tx.put(ROOT, "secret", "x"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "secret", "x")))
         .await
         .unwrap();
 
@@ -723,7 +723,7 @@ async fn an_individual_without_standing_does_not_read_the_document() {
         panic!("the hive holds the document, whoever asks");
     };
     let refused = through_c
-        .with_document(|tx| tx.put(ROOT, "intrusion", "y"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "y")))
         .await;
     assert!(refused.is_err(), "C may not write: {refused:?}");
     assert_eq!(
@@ -792,7 +792,7 @@ async fn reads(who: &Acting, doc: DocumentId) -> bool {
         return false;
     };
     handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k").unwrap().is_some()
         })
@@ -808,7 +808,7 @@ async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
         .into_ready(doc)
         .expect("it holds the document");
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "value")))
         .await
         .expect("writes");
 }

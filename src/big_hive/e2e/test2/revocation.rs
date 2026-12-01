@@ -68,10 +68,10 @@ async fn refused_write(
 ) -> PlanError<std::convert::Infallible, std::convert::Infallible> {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     handle
-        .with_document(move |tx| {
+        .edit(crate::DocEdit::plain(move |tx| {
             use automerge::transaction::Transactable as _;
             tx.put(automerge::ROOT, key, "write-after-revoke")
-        })
+        }))
         .await
         .expect_err("the write is refused")
 }
@@ -98,7 +98,7 @@ async fn assert_refused(asker: &Node, peer: &Node, doc: DocumentId) {
 async fn assert_unreadable(node: &Node, doc: DocumentId) {
     let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     let read = handle
-        .with_document_read(|doc| doc.get(automerge::ROOT, "title").is_ok())
+        .read(|doc| doc.get(automerge::ROOT, "title").is_ok())
         .await;
     assert!(
         matches!(read, Err(Rejected::Unreadable)),

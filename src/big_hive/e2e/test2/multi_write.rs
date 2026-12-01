@@ -165,7 +165,7 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     // each change is signed as its own view's individual: the actor is the view's
     async fn actors(handle: &BigDocHandle<Database>) -> Vec<automerge::ActorId> {
         handle
-            .with_document_read(|doc| {
+            .read(|doc| {
                 doc.get_changes(&[])
                     .iter()
                     .map(|change| change.actor_id().clone())
@@ -180,10 +180,10 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     assert_ne!(of_a, of_b);
 
     // and the individuals' later single writes still work (their sealed rows went to their own stores)
-    ha.with_document(|tx| tx.put(ROOT, "later", "a"))
+    ha.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "a")))
         .await
         .unwrap();
-    hb.with_document(|tx| tx.put(ROOT, "later", "b"))
+    hb.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "later", "b")))
         .await
         .unwrap();
     drop((ha, hb));
@@ -294,7 +294,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
     );
     // b holds the document from its birth, through its own view
     let hb = open(&hive, b, born).await;
-    hb.with_document(|tx| tx.put(ROOT, "from_b", "1"))
+    hb.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "1")))
         .await
         .unwrap();
     super::super::nodes::until("a reads what b wrote in the founded document", async || {

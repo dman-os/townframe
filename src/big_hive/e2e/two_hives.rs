@@ -163,7 +163,7 @@ impl Site {
             panic!("the hive holds the document");
         };
         handle
-            .with_document(move |tx| tx.put(ROOT, key, "v"))
+            .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
             .await
             .expect("the individual writes");
     }
@@ -184,7 +184,7 @@ impl Site {
             return Err(());
         };
         handle
-            .with_document_read(move |doc| {
+            .read(move |doc| {
                 doc.get(ROOT, key)
                     .unwrap()
                     .map(|(value, _)| value.into_string().unwrap())
@@ -208,7 +208,7 @@ impl Site {
             panic!("the hive holds the document");
         };
         handle
-            .with_document_read(|doc| {
+            .read(|doc| {
                 doc.get_changes(&[])
                     .iter()
                     .map(|change| change.actor_id().clone())
@@ -339,7 +339,7 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
         panic!("the hive holds the document");
     };
     let refused = handle
-        .with_document(|tx| tx.put(ROOT, "intrusion", "v"))
+        .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "v")))
         .await;
     assert!(
         matches!(refused, Err(crate::coordinator::PlanError::Denied { .. })),
@@ -582,7 +582,7 @@ async fn law_9_a_burst_of_concurrent_writes_from_two_individuals_uses_distinct_a
         panic!("the hive holds the document");
     };
     let seqs = handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             let mut seqs: BTreeMap<automerge::ActorId, Vec<u64>> = BTreeMap::new();
             for change in doc.get_changes(&[]) {
                 seqs.entry(change.actor_id().clone())

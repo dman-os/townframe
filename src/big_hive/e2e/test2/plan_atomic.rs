@@ -29,7 +29,7 @@ async fn value(
         panic!("the hive holds the document");
     };
     handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k")
                 .unwrap()
@@ -252,7 +252,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                 panic!("the hive holds what it founded");
             };
             let mut got = handle
-                .with_document_read(|doc| doc.get_heads())
+                .read(|doc| doc.get_heads())
                 .await
                 .expect("the founded document reads");
             got.sort();

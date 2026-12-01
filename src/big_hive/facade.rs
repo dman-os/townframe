@@ -65,7 +65,7 @@
 //!
 //! `big_repo`'s `with_document` ran the caller's closure on the live document under a synchronous
 //! lock: the caller had the document to itself, and remote changes waited. That is not what
-//! [`BigDocHandle::with_document`] does, and a caller must not assume it does:
+//! [`BigDocHandle::edit`] does, and a caller must not assume it does:
 //!
 //! - The closure runs on the document's own loop, which is single-threaded, so it still sees one
 //!   consistent document while it runs, and its transaction is committed on the live document.
@@ -634,7 +634,7 @@ pub enum Reach {
 /// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
 /// hydrated. A handle on such a document is `Ready`, and its reads (and writes) **wait** for the
 /// hydration, or for the keys of a parked document. A caller that must not wait asks the handle
-/// ([`BigDocHandle::try_with_document_read`]), which answers [`ReadError::NotYet`] with what the
+/// ([`BigDocHandle::try_read`]), which answers [`ReadError::NotYet`] with what the
 /// document is doing, or asks the hive where the document stands ([`BigHive::availability`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocLookup<T> {
@@ -644,8 +644,8 @@ pub enum DocLookup<T> {
 }
 
 /// Why a read of a document that a handle holds did not run. Shared by the reads that do not
-/// wait ([`BigDocHandle::try_with_document_read`]) and the reads at heads
-/// ([`BigDocHandle::with_document_read_at`]); each call can answer only the variants its own
+/// wait ([`BigDocHandle::try_read`]) and the reads at heads
+/// ([`BigDocHandle::read_at`]); each call can answer only the variants its own
 /// docs name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadError {
@@ -1625,7 +1625,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// Where the document's tree and its published frontier stand, without starting the document.
     /// `None` if the hive holds no such document. This is `big_repo`'s `doc_head_state` with
     /// revisions in place of heads: the heads of a document are what its live automerge object
-    /// says, and reading them starts it (see [`BigDocHandle::with_document_read`]).
+    /// says, and reading them starts it (see [`BigDocHandle::read`]).
     ///
     /// The frontier is read before the tree, so it can only be older than the tree it is compared
     /// with, never ahead of it: `frontier_rev == tree_rev` is the public condition for "the
@@ -1848,7 +1848,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// change to it is not yet durable. The closure runs on the document's loop, so it is `'static`
     /// and `Send` and returns its result through this call, where `big_repo`'s ran under a lock
     /// on the caller's own task.
-    pub async fn with_document_read<R, F>(&self, operation: F) -> Result<R, Rejected<Output>>
+    pub async fn read<R, F>(&self, operation: F) -> Result<R, Rejected<Output>>
     where
         R: Send + 'static,
         F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
@@ -1865,12 +1865,12 @@ impl<D: SqliteDb> BigDocHandle<D> {
         Ok(*out?.downcast::<R>().expect("the read's own output"))
     }
 
-    /// [`with_document_read`](Self::with_document_read) that does not wait: if the document is not
+    /// [`read`](Self::read) that does not wait: if the document is not
     /// readable at this moment the answer is [`ReadError::NotYet`], at once, saying what the
     /// document is doing (hydrating, parked waiting for keys, or finishing a write). Ask again
     /// when that has moved ([`BigDocHandle::subscribe`], or an epoch move for a parked
     /// document); no call waits for it.
-    pub async fn try_with_document_read<R, F>(&self, operation: F) -> Result<R, ReadError>
+    pub async fn try_read<R, F>(&self, operation: F) -> Result<R, ReadError>
     where
         R: Send + 'static,
         F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
@@ -1894,9 +1894,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`automerge::Automerge`] rebuild the clock of the heads on every call, which makes a
     /// listing quadratic, and `fork_at` copies the document; the transaction builds the clock
     /// once for all the reads `operation` makes. Waits like
-    /// [`with_document_read`](Self::with_document_read); [`ReadError::UnknownHeads`] if the live
+    /// [`read`](Self::read); [`ReadError::UnknownHeads`] if the live
     /// document does not hold the heads (they may arrive later), with nothing run.
-    pub async fn with_document_read_at<R, F>(
+    pub async fn read_at<R, F>(
         &self,
         heads: Vec<automerge::ChangeHash>,
         operation: F,
@@ -1905,12 +1905,12 @@ impl<D: SqliteDb> BigDocHandle<D> {
         R: Send + 'static,
         F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
     {
-        self.read_at(heads, operation, true).await
+        self.read_at_inner(heads, operation, true).await
     }
 
-    /// [`with_document_read_at`](Self::with_document_read_at) that does not wait, as
-    /// [`try_with_document_read`](Self::try_with_document_read) does not.
-    pub async fn try_with_document_read_at<R, F>(
+    /// [`read_at`](Self::read_at) that does not wait, as
+    /// [`try_read`](Self::try_read) does not.
+    pub async fn try_read_at<R, F>(
         &self,
         heads: Vec<automerge::ChangeHash>,
         operation: F,
@@ -1919,10 +1919,10 @@ impl<D: SqliteDb> BigDocHandle<D> {
         R: Send + 'static,
         F: FnOnce(&mut automerge::transaction::Transaction<'_>) -> R + Send + 'static,
     {
-        self.read_at(heads, operation, false).await
+        self.read_at_inner(heads, operation, false).await
     }
 
-    async fn read_at<R, F>(
+    async fn read_at_inner<R, F>(
         &self,
         heads: Vec<automerge::ChangeHash>,
         operation: F,
@@ -1966,35 +1966,19 @@ impl<D: SqliteDb> BigDocHandle<D> {
 
     /// The document's bytes, as automerge saves them.
     pub async fn export(&self) -> Result<Vec<u8>, Rejected<Output>> {
-        self.with_document_read(|doc| doc.save()).await
+        self.read(|doc| doc.save()).await
     }
 
-    /// Run `operation` in a transaction on the live document and commit it, answered once the
-    /// change is durable: [`BigDocHandle::edit`] of a [`DocEdit::plain`] write, at the document's
-    /// current heads and with the default commit options.
+    /// Make `edit` on the live document and commit it, answered once the change is durable. A
+    /// closure that only mutates the document is [`DocEdit::plain`].
     ///
     /// **Not `big_repo`'s `with_document`.** That ran under a synchronous lock the caller held for
     /// the whole call. This does not: the closure runs on the document's loop and sees one
-    /// consistent document while it runs, but remote changes may be applied between it and
-    /// its persist (see the [module docs](self)), and a refused or failed write is an error value.
-    /// A closure that needs the document unchanged since an earlier read has to check the heads
+    /// consistent document while it runs, but remote changes may be applied between it and its
+    /// persist (see the [module docs](self)), and a refused or failed write is an error value. A
+    /// closure that needs the document unchanged since an earlier read has to check the heads
     /// itself, or write at them ([`DocEdit::at`]).
-    pub async fn with_document<R, F>(
-        &self,
-        operation: F,
-    ) -> Result<R, PlanError<Infallible, Infallible>>
-    where
-        R: Send + 'static,
-        F: FnOnce(
-                &mut automerge::transaction::Transaction<'_>,
-            ) -> Result<R, automerge::AutomergeError>
-            + Send
-            + 'static,
-    {
-        self.edit(DocEdit::plain(operation)).await
-    }
-
-    /// Make `edit` on the live document and commit it, answered once the change is durable.
+    ///
     /// This goes through the hive's one write path
     /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
     ///
