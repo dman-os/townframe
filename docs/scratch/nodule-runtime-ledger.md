@@ -128,6 +128,13 @@ D-numbers are stable names; the archive holds each one's original text.
 - **Blob fetch retries:** a transiently failed fetch stays parked until an unrelated fact changes it. That is a bug: retry with backoff.
 - **Catalogue every state machine in the big crates**, incrementally (`docs/scratch/big-state-machines.md`).
 - **Not now:** durable capabilities. `owner.lock` stays.
+- **To design (2026-12-01):**
+  - **What "booted" means**, and the API for a request that reaches a nodule not yet ready (lazy start, waiting vs refusing), mapped onto the nodule lifecycle and on how claytxt's micros call nodules.
+  - **Nodules start lazily.** Boot doesn't compile or start components; instances are already per call.
+  - **The cartridge registry** rescans its drawer from the beginning on every boot and keeps a non-derivable `first_seen` record: redesign.
+  - **Blob lifecycles**, including imported external files (what their removal means and what must happen then), and an ownership/retention redesign, soon.
+  - **Nodule routines the way daybook_core ran them** (processors triggered by changes, on wflow). Initializers are routines.
+  - **The web runtime** is wcmp (claytxt's) for components, and big_automata's iroh-on-web for the network.
 
 ### Shelved to this week (D50/D56)
 
