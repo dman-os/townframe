@@ -753,7 +753,6 @@ where
             )
         };
 
-        // each individual's rows through its own store, which seals them under its keys
         for (individual, keyhive) in &keyhive {
             let store = (self.stores)(*individual);
             let session = store.session(x);

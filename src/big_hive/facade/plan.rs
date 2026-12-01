@@ -29,6 +29,18 @@
 //! name the documents in. (A caller that locked N handles in some order itself would be adding a
 //! second way to deadlock, not removing one.)
 //!
+//! # Founding in a plan
+//!
+//! [`Plan::found`] adds one document's founding to the plan: it commits in the plan's own
+//! SQLite transaction, so the document exists with all its content exactly when every entry
+//! committed. Creating a document and granting at birth is one founding already (its
+//! `parents` sign the admin root edges in it). The founding is a locked keyhive operation: the
+//! plan's entries are prepared and encrypted as for any plan, then the operation takes the
+//! exclusive keyhive lock and writes the plan's rows into its transaction (lock order: keyhive,
+//! then documents). Founding moves no other document's key epoch, so the entries keep their
+//! encryptions. Membership changes on existing principals are not part of a plan; they run as
+//! their own operation.
+//!
 //! # What a plan may not name
 //!
 //! A document once: two entries for one document, or for two views of one document (they share

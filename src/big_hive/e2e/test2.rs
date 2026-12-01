@@ -21,6 +21,7 @@ mod keyhive_rpc;
 mod keyline_source;
 mod ladder;
 mod mesh;
+mod multi_write;
 mod notifications;
 mod plan_atomic;
 mod restart;
