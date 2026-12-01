@@ -16,6 +16,7 @@
 //! reads the seed and the key-encryption key. Moving them (a WebCrypto-held key wrapping the
 //! secrets, or a signer that never exposes the seed) changes only this module.
 
+use crate::secrets as secrets_unit;
 use big_automata::kit::Clock;
 use big_hive::BigHive;
 use big_hive::Embedder;
@@ -25,8 +26,6 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
-use sqlite_rs::Executor;
-use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
@@ -92,19 +91,15 @@ impl BrowserEmbedder {
 /// The seed and the key-encryption key, made on the first call over this database and read back
 /// by every later one.
 async fn secrets(db: &WebDb) -> ([u8; 32], [u8; 32]) {
+    db.apply_migrations(secrets_unit::MIGRATION_TABLE, secrets_unit::MIGRATIONS)
+        .await
+        .expect("the secrets schema applies");
     db.write(|tx| {
         Box::pin(async move {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, bytes BLOB NOT NULL)",
-            )?;
             for name in ["identity_seed", "kek"] {
                 let mut fresh = [0u8; 32];
                 getrandom::fill(&mut fresh).expect("the browser has entropy");
-                tx.execute(
-                    "INSERT OR IGNORE INTO secret (name, bytes) VALUES (?1, ?2)",
-                    (name, fresh.to_vec()),
-                )
-                .await?;
+                secrets_unit::insert_secret_if_absent(tx, name.to_owned(), fresh.to_vec()).await?;
             }
             Ok::<_, SqlError>(())
         })
@@ -113,18 +108,9 @@ async fn secrets(db: &WebDb) -> ([u8; 32], [u8; 32]) {
     .expect("the secrets are made");
     let reader = db.begin_read().await.expect("a snapshot opens");
     let read = async |name: &str| -> [u8; 32] {
-        reader
-            .query(
-                "SELECT bytes FROM secret WHERE name = ?1",
-                (name.to_owned(),),
-            )
+        secrets_unit::secret_bytes(&reader, name.to_owned())
             .await
-            .expect("the secret reads")
-            .rows
-            .first()
             .expect("the secret was made above")
-            .get::<Vec<u8>>("bytes")
-            .expect("a blob")
             .try_into()
             .expect("a secret is 32 bytes")
     };
