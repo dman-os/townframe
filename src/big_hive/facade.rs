@@ -243,6 +243,39 @@ impl std::fmt::Debug for Seed {
 /// decides where each lives (a keyring natively, the host's own table in a browser) and the
 /// database holds none of them. The hive owns the embedder from `open` on, because it asks long
 /// after.
+///
+/// # What production decides, and what has a default
+///
+/// Every method but one has no default, because each is a decision the hive cannot make for the
+/// embedder and a wrong guess loses data or security:
+///
+/// - **Where the secrets live** ([`seed`](Self::seed), [`keks`](Self::keks)). The seed of an
+///   individual is its identity and its signing key; the key-encryption keys wrap the secret
+///   columns of the keyhive store. Both must come back the same on every start (a changed seed is
+///   another individual, and a lost key-encryption key leaves the stored secrets unreadable for
+///   good), and neither is ever written to [`db`](Self::db). A keyring that is locked, or holds
+///   nothing for `who`, answers [`KeyUnavailable`], which [`BigHive::register_individual`] and
+///   [`BigHive::serve`] pass on: the individual is not registered or served until it can.
+/// - **Where the data lives** ([`db`](Self::db)), already migrated to the schemas of
+///   [`BigHive::migrations`]: the hive never creates or migrates the database, so the embedder
+///   chooses the file (or the browser's origin-private store) and when it is upgraded.
+/// - **Entropy** ([`rng`](Self::rng)): a cryptographically secure generator, fresh for each use.
+///   Keyhive draws prekeys, leaf keys and every document's key from it. A seeded generator is for
+///   a simulation only, where it is what makes a run replay.
+/// - **Time** ([`clock`](Self::clock), [`wall`](Self::wall)): the monotonic clock every timer and
+///   machine reads (the process's own, in production; a virtual one in a simulation) and the wall
+///   clock two nodes compare handshake stamps by, which must be close to the peers'.
+///
+/// The one default is [`observer`](Self::observer): nobody listens. A simulation overrides it to
+/// record a trace; production leaves it unless it wants one.
+///
+/// What [`Config`] decides is separate and has defaults for every field (`Config::default()`):
+/// the Hub's grace periods, the coordinator's, keyhive's idle time, the retry backoff, the
+/// group-part worker's chunks, and [`automerge_heads_scope`](Config::automerge_heads_scope)
+/// (every document). The one field whose default a production embedder usually replaces is
+/// [`actor_base`](Config::actor_base): `None` gives each view an actor unique to the process,
+/// which a reader of a change cannot map back to an individual and which is not stable across
+/// restarts, so a caller that attributes changes by their actor chooses its own.
 pub trait Embedder: Send + Sync + 'static {
     /// The database, with every schema of [`BigHive::migrations`] applied.
     type Db: SqliteDb;
@@ -251,9 +284,11 @@ pub trait Embedder: Send + Sync + 'static {
     /// The entropy keyhive draws on (prekeys, leaf keys, a document's key).
     type Rng: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static;
 
+    /// The database the hive runs on, already migrated: see the
+    /// [trait docs](Self#what-production-decides-and-what-has-a-default).
     fn db(&self) -> Self::Db;
 
-    /// The injected time every machine and timer reads.
+    /// The injected time every machine and timer reads: monotonic and local to this process.
     fn clock(&self) -> Clock;
 
     /// The wall clock: seconds since the Unix epoch, which a handshake and an ephemeral message
@@ -268,7 +303,7 @@ pub trait Embedder: Send + Sync + 'static {
         crate::Observer::default()
     }
 
-    /// Fresh randomness, made for each use.
+    /// Fresh randomness, made for each use: cryptographically secure in production.
     fn rng(&self) -> Self::Rng;
 
     /// The seed of `who`: asked when `who` is registered and each time its keyhive is opened,
@@ -278,7 +313,8 @@ pub trait Embedder: Send + Sync + 'static {
     fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>>;
 
     /// The key-encryption keys that wrap the data-encryption keys of `who`'s secrets: the same
-    /// keys every time for the same individual.
+    /// keys every time for the same individual (a rotation keeps the versions it has not yet
+    /// re-wrapped, [`KekSource`]).
     fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Self::Keks, KeyUnavailable>>;
 }
 
