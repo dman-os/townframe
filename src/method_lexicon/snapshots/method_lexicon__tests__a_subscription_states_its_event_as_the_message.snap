@@ -81,6 +81,10 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
           "name": "InvalidValue"
         },
         {
+          "description": "A datum whose slot carries meaning (a dpath claim's slot is its dpath) was written under a\nslot that does not spell one.",
+          "name": "InvalidSlot"
+        },
+        {
           "name": "ValueTooLarge"
         },
         {
