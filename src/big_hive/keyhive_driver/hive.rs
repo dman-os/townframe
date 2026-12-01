@@ -106,6 +106,7 @@ use crate::translate::Write;
 
 pub(super) mod ops;
 pub(crate) mod sibling;
+pub(super) mod closure;
 use ops::Applied;
 use ops::Operation;
 
@@ -880,6 +881,7 @@ where
             "the embedder's key for an individual is that individual's"
         );
         let store = SqliteKeyhiveStore::new(self.db.clone(), who, keks);
+        closure::prune(self, who, &store).await?;
         let routed = store.routed(self.shared.clone());
         let capture = Capture::default();
         let sibling = self
@@ -1760,6 +1762,7 @@ where
             .await
             .map_err(fault)?;
         let op = Operation::decode(op);
+        let op = closure::apply(self, who, &inst, op).await?;
         let found_doc = match &op {
             Operation::Found { doc, .. } => *doc,
             _ => None,

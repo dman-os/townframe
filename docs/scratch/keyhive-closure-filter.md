@@ -1,9 +1,9 @@
 # Keyhive closure filter: keep only what lies in a local individual's closure
 
-Status: design, not built. Written against `07cf3bb04` (`stack/automata-157-stranger-ingest`).
+Status: built on `stack/automata-159-closure-filter` (`keyhive_driver/hive/closure.rs`). Designed against `07cf3bb04`.
 Owner: the automata lane (prod-readiness), C78.
 Date: 2026-12-01
-Updated: 2026-12-01
+Updated: 2026-12-01 (built; operator decisions below)
 Scope: option B of ADR 005 section 2 for big_hive: what a hive keeps of the keyhive events a peer
 hands it. Options A (solicited-only ingest), C (budgets) and D (dropping never-resolvable ops)
 are later and are not designed here, except where this filter leaves a residue they take.
@@ -159,8 +159,10 @@ individual owning 50 documents (the reach):
   reads are free until a certificate lands, which is a later optimisation, not needed at these
   numbers.
 
-## Open questions for the operator
+## Decisions (operator, 2026-12-01)
 
-1. Per-ingesting-individual reach (recommended) or union over the hive's individuals?
-2. Prune stored pending events outside the reach at open (a one-off), or leave them to D?
-3. The residue (claims on us with no proof) waits for C and D: acceptable for the first cut?
+1. **The ingesting individual's reach**, not the union: local sibling sync (lane 139, branch 158) spreads kept events to the siblings they concern in process. Stated at the filter's site (`closure::apply`).
+2. **Stored pending events outside the reach are pruned once at open**, in one write transaction with the reads that decide it (`closure::prune`, from `Hive::inst`, before keyhive loads them). Pinned by `pending_events_outside_the_closure_are_dropped_at_open`.
+3. **The residue is accepted**: proof-less claims on us wait for the growth budgets (C81) and the pending-event GC. Documented at the site (`closure` module docs, "What this does not bound").
+
+`LockedOp::Ingest` carries the session's peer (`peer: [u8; 32]`), `Handle::ingest` takes it, `Access::ingest_events` passes the frame's sender.

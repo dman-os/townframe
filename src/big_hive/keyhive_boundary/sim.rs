@@ -296,6 +296,7 @@ impl Sim {
         let op = match slot.and_then(|slot| self.slots[slot]) {
             Some(from) => LockedOp::Ingest {
                 from,
+                peer: [0; 32],
                 events: payload,
             },
             None => LockedOp::Membership(payload),
