@@ -33,7 +33,7 @@ static HEAP: CountingAllocator = CountingAllocator;
 
 /// Off until a test in this module turns it on, so the rest of the binary pays one relaxed load
 /// per allocation.
-static COUNTING: AtomicBool = AtomicBool::new(false);
+pub(crate) static COUNTING: AtomicBool = AtomicBool::new(false);
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 /// Bytes allocated and not yet freed since counting started. A block allocated before counting
 /// and freed after drives it below zero, so only differences of it mean anything.
@@ -224,12 +224,12 @@ fn live() -> i64 {
 }
 
 /// What one awaited operation allocated and how long it took.
-struct Usage {
-    wall: Duration,
-    allocations: u64,
+pub(crate) struct Usage {
+    pub(crate) wall: Duration,
+    pub(crate) allocations: u64,
 }
 
-async fn measure<T>(work: impl Future<Output = T>) -> (T, Usage) {
+pub(crate) async fn measure<T>(work: impl Future<Output = T>) -> (T, Usage) {
     let before = ALLOCATIONS.load(Relaxed);
     let start = Instant::now();
     let out = Box::pin(work).await;
@@ -305,7 +305,7 @@ pub(crate) struct Cost {
 pub(crate) struct Probe {
     start: Instant,
     cpu: u64,
-    allocations: u64,
+    pub(crate) allocations: u64,
     sql: [u64; 5],
     hold: [u64; 3],
     restarts: u64,

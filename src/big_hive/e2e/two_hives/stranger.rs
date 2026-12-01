@@ -118,3 +118,123 @@ async fn stranger_cannot_park_pending_events_on_a_peer() {
          (cgka ops, certificates, pending events); its handler said: {handled}"
     );
 }
+
+/// What the closure filter of `docs/scratch/keyhive-closure-filter.md` would add to an ingest, set
+/// against what the ingest costs today. A victim of `locals` individuals, each founding `owned`
+/// documents (its reach), is handed a stranger's batch of `founded` documents (3 events each, or
+/// so). Reported, not asserted, as `census_*` of `e2e::costs` are: run with
+///
+/// ```text
+/// cargo nextest run --release -p big_hive --no-capture -E 'test(/census_closure_filter/)'
+/// ```
+#[tokio::test]
+async fn census_closure_filter_cost() {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use beekem::operation::CgkaOperation;
+    use keyhive_crypto::identifier::Identifier;
+    use keyline::delegation::Delegation;
+    use sqlite_rs::SqliteDb as _;
+
+    use crate::e2e::costs::COUNTING;
+    use crate::e2e::costs::measure;
+
+    let owned = 50;
+    for locals in [1_u8, 10] {
+        for founded in [10_usize, 100] {
+            let seeds: Vec<u8> = (0..locals).map(|n| 100 + n).collect();
+            let victim = Site::open(&seeds).await;
+            for i in 0..seeds.len() {
+                for _ in 0..owned {
+                    victim.create(i).await;
+                }
+            }
+            let stranger = Site::open(&[200]).await;
+            link_undeclared(&stranger, 0, &victim, 0).await;
+            for _ in 0..founded {
+                stranger.create(0).await;
+            }
+            stranger.settled().await;
+            victim.settled().await;
+            let events = stranger.nodes[0].keyhive_events().await;
+            let k = events.len();
+
+            COUNTING.store(true, Relaxed);
+            // today: the whole batch is ingested and stored
+            let (_, ingest) =
+                measure(deliver_unsolicited(&stranger, &victim, events.clone())).await;
+            // the filter's reads: the reach of every local individual, in one snapshot
+            let db = victim.db();
+            let ((reach, _), reads) = measure(async {
+                let tx = db.begin_read().await.unwrap();
+                let mut reach = BTreeSet::new();
+                for who in &victim.who {
+                    reach.extend(
+                        keyline_sqlite::positive_reach_in(&tx, (*who).into())
+                            .await
+                            .unwrap(),
+                    );
+                    reach.insert((*who).into());
+                }
+                <Database as sqlite_rs::SqliteDb>::end_read(tx)
+                    .await
+                    .unwrap();
+                (reach, ())
+            })
+            .await;
+            // the filter's fixpoint: decode the batch, extend the reach through the batch's own
+            // delegations until nothing moves, and keep what names a subject in it
+            let (kept, fixpoint) = measure(async {
+                let mut reach: BTreeSet<Identifier> = reach.clone();
+                let mut delegations = Vec::new();
+                let mut docs = Vec::new();
+                for bytes in &events {
+                    match StaticEvent::<Ref>::decode(bytes).expect("decodes") {
+                        StaticEvent::Delegated(signed) => {
+                            let d: Delegation = signed.encoded().decode().expect("decodes");
+                            delegations.push((d.subject, Identifier::from(d.audience)));
+                        }
+                        StaticEvent::CgkaOperation(signed) => {
+                            let op: CgkaOperation = signed.encoded().decode().expect("decodes");
+                            docs.push(Identifier::from(op.doc_id));
+                        }
+                        _ => {}
+                    }
+                }
+                loop {
+                    let before = reach.len();
+                    for (subject, audience) in &delegations {
+                        if reach.contains(audience) {
+                            reach.insert(*subject);
+                        }
+                    }
+                    if reach.len() == before {
+                        break;
+                    }
+                }
+                delegations
+                    .iter()
+                    .filter(|(s, _)| reach.contains(s))
+                    .count()
+                    + docs.iter().filter(|d| reach.contains(*d)).count()
+            })
+            .await;
+            COUNTING.store(false, Relaxed);
+            eprintln!(
+                "COST closure filter, {locals} local individuals owning {owned} docs each, \
+                 batch of {k} events: ingest today {:?} / {} allocations; reach reads ({} subjects) \
+                 {:?} / {} allocations; decode + fixpoint {:?} / {} allocations ({kept} kept)",
+                ingest.wall,
+                ingest.allocations,
+                reach.len(),
+                reads.wall,
+                reads.allocations,
+                fixpoint.wall,
+                fixpoint.allocations,
+            );
+            stranger.shutdown().await;
+            victim.shutdown().await;
+        }
+    }
+}
