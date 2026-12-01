@@ -30,7 +30,7 @@ async fn read_now(
         panic!("the hive holds the document");
     };
     handle
-        .with_document_read(move |doc| {
+        .read(move |doc| {
             doc.get(ROOT, key)
                 .expect("a read of a key")
                 .map(|(value, _)| value.into_string().expect("a string value"))
@@ -55,10 +55,10 @@ async fn a_document_granted_to_b(
         .into_ready(doc)
         .expect("a holds it");
     handle
-        .with_document(move |tx| {
+        .edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, value)?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)

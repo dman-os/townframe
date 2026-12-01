@@ -69,10 +69,10 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
             .into_ready(doc)
             .expect("the hive holds it");
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("the write commits");
     }

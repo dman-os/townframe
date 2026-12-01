@@ -266,10 +266,10 @@ impl Site {
             panic!("the hive holds the document");
         };
         handle
-            .with_document(move |tx| {
+            .edit(big_hive::DocEdit::plain(move |tx| {
                 tx.put(ROOT, key, value)?;
                 Ok(())
-            })
+            }))
             .await
             .expect("the hive writes");
     }
@@ -289,7 +289,7 @@ impl Site {
                 return false;
             };
             read = handle
-                .with_document_read(move |doc| {
+                .read(move |doc| {
                     doc.get(ROOT, key)
                         .expect("a read of a key")
                         .map(|(value, _)| value.into_string().expect("a string value"))

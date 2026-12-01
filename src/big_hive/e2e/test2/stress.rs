@@ -13,7 +13,7 @@
 //! # The laws judged after each quiet phase
 //!
 //! - **Convergence.** Every pair of nodes that may read a document (by the script's own access
-//!   model) agrees on its materialized heads and on its value ([`BigDocHandle::with_document_read`]),
+//!   model) agrees on its materialized heads and on its value ([`BigDocHandle::read`]),
 //!   and every one has caught up to what is stored ([`BigHive::doc_head_state`]: published frontier
 //!   at the tree's revision). Equal heads imply equal values.
 //! - **Tree parity.** Every node that stands on a document and is joined to a reader by a chain
@@ -230,7 +230,7 @@ async fn observe(node: &Acting, doc: DocumentId, with_tokens: bool) -> Result<Ob
     };
     let read = tokio::time::timeout(
         PROBE,
-        handle.with_document_read(move |doc| {
+        handle.read(move |doc| {
             let mut value = String::new();
             for key in doc.keys(ROOT) {
                 for (found, id) in doc.get_all(ROOT, &key).expect("a read of a key") {

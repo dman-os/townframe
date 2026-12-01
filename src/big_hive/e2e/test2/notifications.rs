@@ -37,7 +37,7 @@ async fn handle(node: &Node, doc: DocumentId) -> Handle {
 /// The heads of the handle's document now, sorted as a [`Notified`]'s are not promised to be.
 async fn heads(handle: &Handle) -> Vec<ChangeHash> {
     let mut heads = handle
-        .with_document_read(|doc| doc.get_heads())
+        .read(|doc| doc.get_heads())
         .await
         .expect("the node reads its own copy");
     heads.sort();
@@ -57,7 +57,7 @@ async fn next(events: &mut broadcast::Receiver<Notified>) -> Notified {
 /// Write `key` through `handle` and return the heads the document stands at once it commits.
 async fn put(handle: &Handle, key: &'static str) -> Vec<ChangeHash> {
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "value"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "value")))
         .await
         .expect("the write commits");
     heads(handle).await
@@ -87,7 +87,7 @@ async fn a_local_write_is_heard_once_in_order_as_local() {
         expected.push(put(&handle, key).await);
     }
     handle
-        .with_document(|_tx| Ok(()))
+        .edit(crate::DocEdit::plain(|_tx| Ok(())))
         .await
         .expect("an empty transaction commits");
     for key in ["four", "five"] {

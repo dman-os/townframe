@@ -119,7 +119,7 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     until_stores_what_the_owner_does(&relay, &a, doc).await;
 
     let handle = relay.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let read = handle.with_document_read(|doc| doc.get_heads()).await;
+    let read = handle.read(|doc| doc.get_heads()).await;
     assert!(
         matches!(read, Err(Rejected::Unreadable)),
         "a node with only Relay standing does not read the document"

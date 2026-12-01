@@ -29,7 +29,7 @@ async fn a_handle_held_across_a_reconnect_sees_what_arrives_after_it() {
     super::super::nodes::until(
         "the handle held across the reconnect reads it",
         async || {
-            held.with_document_read(|doc| {
+            held.read(|doc| {
                 use automerge::ReadDoc as _;
                 doc.get(automerge::ROOT, "while-apart").unwrap().is_some()
             })

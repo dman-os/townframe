@@ -473,7 +473,9 @@ async fn write(node: &Node, doc: DocumentId) {
         .into_ready(doc)
         .expect("the node holds the document");
     handle
-        .with_document(move |tx| tx.put(ROOT, format!("k{n}"), "v"))
+        .edit(crate::DocEdit::plain(move |tx| {
+            tx.put(ROOT, format!("k{n}"), "v")
+        }))
         .await
         .expect("the write commits");
 }
@@ -507,10 +509,7 @@ async fn a_documents_payload_is_sealed_so_a_relay_forwards_what_it_cannot_read()
     until("the reader holds what the owner wrote", async || {
         let handle = reader.get_doc(&doc).await.unwrap().into_ready(doc);
         let Ok(handle) = handle else { return false };
-        handle
-            .with_document_read(|doc| doc.get_heads().len())
-            .await
-            .is_ok()
+        handle.read(|doc| doc.get_heads().len()).await.is_ok()
     })
     .await;
 

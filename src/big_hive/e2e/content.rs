@@ -27,7 +27,7 @@ pub(super) async fn read(
                 hive.get_doc(doc).await.expect("the hive is not draining")
             {
                 let value = handle
-                    .with_document_read(move |doc| {
+                    .read(move |doc| {
                         doc.get(ROOT, key)
                             .expect("a read of a key")
                             .map(|(value, _)| value.into_string().expect("a string value"))
@@ -60,10 +60,10 @@ async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
         .into_ready(doc)
         .expect("a holds it");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "before", "the grant")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
@@ -71,10 +71,10 @@ async fn what_a_wrote_before_granting_b_is_read_by_b_once_it_connects() {
         .expect("a grants b");
     // a second write, after the grant: the key it is encrypted under is a later epoch
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "after", "the grant")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes again");
 
@@ -104,10 +104,10 @@ async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follow
         .into_ready(doc)
         .expect("a holds it");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "first", "write")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -136,10 +136,10 @@ async fn a_document_is_missing_until_granted_and_what_a_writes_afterwards_follow
         .await
         .expect("a grants the third party");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "rotated", "write")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes under the new epoch");
     assert_eq!(read(b, &doc, "rotated").await.as_deref(), Some("write"));
@@ -166,10 +166,10 @@ async fn a_revocation_stops_what_b_may_pull() {
         .await
         .expect("a grants b");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "granted", "write")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     assert_eq!(read(b, &doc, "granted").await.as_deref(), Some("write"));
@@ -214,10 +214,10 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
         .into_ready(doc)
         .expect("a holds it");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "k", "v")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     let (part_of_a, part_of_b) = (
@@ -312,10 +312,10 @@ async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
 
     const KEYS: [&str; 6] = ["w0", "w1", "w2", "w3", "w4", "w5"];
     for (round, key) in KEYS.into_iter().enumerate() {
-        let write = handle.with_document(move |tx| {
+        let write = handle.edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, "raced")?;
             Ok(())
-        });
+        }));
         // every other round the third party is removed again, so the epoch keeps moving
         let membership = async {
             if round % 2 == 0 {
@@ -333,7 +333,7 @@ async fn a_write_racing_a_membership_change_is_read_by_a_and_by_b() {
         // a reads its own writes: the author's reload opens them
         let own = tokio::time::timeout(
             Duration::from_secs(30),
-            handle.with_document_read(move |doc| {
+            handle.read(move |doc| {
                 doc.get(ROOT, key)
                     .expect("a read of a key")
                     .map(|(value, _)| value.into_string().expect("a string value"))
@@ -383,10 +383,10 @@ async fn run_episodes(
         .into_ready(doc)
         .expect("a holds it");
     handle
-        .with_document(|tx| {
+        .edit(crate::DocEdit::plain(|tx| {
             tx.put(ROOT, "base", "a")?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     let mut held = None;
@@ -412,10 +412,10 @@ async fn run_episodes(
         let written = tokio::time::timeout(Duration::from_secs(30), async move {
             loop {
                 let tried = held
-                    .with_document(move |tx| {
+                    .edit(crate::DocEdit::plain(move |tx| {
                         tx.put(ROOT, key, "b")?;
                         Ok(())
-                    })
+                    }))
                     .await;
                 if tried.is_ok() {
                     return;
@@ -452,7 +452,7 @@ async fn run_episodes(
             _ => panic!("a lost its own document"),
         };
         let seen = held
-            .with_document_read(move |doc| {
+            .read(move |doc| {
                 EPISODE_KEYS
                     .into_iter()
                     .take(count)

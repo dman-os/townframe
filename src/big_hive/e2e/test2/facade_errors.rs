@@ -159,13 +159,13 @@ async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
     let doc = a.create_doc().await.unwrap();
     write(&a, doc, "title", "one").await;
     let handle = a.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let past = handle.with_document_read(|d| d.get_heads()).await.unwrap();
+    let past = handle.read(|d| d.get_heads()).await.unwrap();
     write(&a, doc, "title", "two").await;
     let saved = handle.export().await.unwrap();
 
     // a readable document answers a read that does not wait, as any read
     let title = handle
-        .try_with_document_read(|d| {
+        .try_read(|d| {
             d.get(ROOT, "title")
                 .unwrap()
                 .map(|(v, _)| v.as_str().unwrap().to_owned())
@@ -176,7 +176,7 @@ async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
 
     // at the past heads: the old value, and whatever the closure scribbles is rolled back
     let seen = handle
-        .with_document_read_at(past, |tx| {
+        .read_at(past, |tx| {
             let seen = tx
                 .get(ROOT, "title")
                 .unwrap()
@@ -194,17 +194,14 @@ async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
         "the document's bytes are untouched"
     );
     let after = handle
-        .try_with_document_read_at(
-            handle.with_document_read(|d| d.get_heads()).await.unwrap(),
-            |tx| {
-                (
-                    tx.get(ROOT, "scribble").unwrap().is_none(),
-                    tx.get(ROOT, "title")
-                        .unwrap()
-                        .map(|(v, _)| v.as_str().unwrap().to_owned()),
-                )
-            },
-        )
+        .try_read_at(handle.read(|d| d.get_heads()).await.unwrap(), |tx| {
+            (
+                tx.get(ROOT, "scribble").unwrap().is_none(),
+                tx.get(ROOT, "title")
+                    .unwrap()
+                    .map(|(v, _)| v.as_str().unwrap().to_owned()),
+            )
+        })
         .await
         .unwrap();
     assert_eq!(after, (true, Some("two".to_owned())));
@@ -217,9 +214,7 @@ async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
         .hash
         .unwrap();
     assert_eq!(
-        handle
-            .with_document_read_at(vec![other], |_| panic!("not run"))
-            .await,
+        handle.read_at(vec![other], |_| panic!("not run")).await,
         Err(crate::ReadError::UnknownHeads(vec![other]))
     );
     drop(handle);
