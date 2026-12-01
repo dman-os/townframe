@@ -97,6 +97,7 @@ pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T { // INSTR
     INSTR_NS[slot].fetch_add(u64::try_from(started.elapsed().as_nanos()).unwrap(), std::sync::atomic::Ordering::Relaxed); // INSTR
     out // INSTR
 } // INSTR
+#[cfg(test)] // INSTR: only the e2e cost harness reads the counters
 pub(crate) fn instr_snapshot() -> Vec<u64> { // INSTR
     INSTR_NS.iter().map(|slot| slot.load(std::sync::atomic::Ordering::Relaxed)).collect() // INSTR
 } // INSTR
