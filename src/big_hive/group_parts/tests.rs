@@ -121,7 +121,7 @@ impl<D: SqliteDb> World<D> {
                 db,
                 Arc::new(web_time::Instant::now),
                 Rng::os(),
-                GroupPartPolicy,
+                GroupPartPolicy::default(),
             )
             .await
             .unwrap()
@@ -648,7 +648,7 @@ async fn a_large_change_rescans_the_part_and_it_is_ready_again_at_the_end() {
         db.clone(),
         Arc::new(web_time::Instant::now),
         Rng::os(),
-        GroupPartPolicy,
+        GroupPartPolicy::default(),
     )
     .await
     .unwrap();

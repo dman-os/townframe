@@ -37,7 +37,7 @@ async fn verdict(
     who: Identifier,
 ) -> Verdict {
     let snapshot = world.db.begin_read().await.unwrap();
-    let verdict = GroupPartPolicy
+    let verdict = GroupPartPolicy::default()
         .verdict(&snapshot, part, &PeerKey::new(&who.to_bytes()))
         .await
         .unwrap();

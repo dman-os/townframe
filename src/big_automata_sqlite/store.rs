@@ -118,6 +118,18 @@ impl<D: SqliteDb, P: Clone> SqlitePartStore<D, P> {
         &self.policy
     }
 
+    /// This store as another policy reads it: the same database, log watch and long-poll hub (a
+    /// commit through either wakes the polls of both), asking `policy`.
+    pub fn with_policy<Q>(&self, policy: Q) -> SqlitePartStore<D, Q> {
+        SqlitePartStore {
+            db: self.db.clone(),
+            wakeups: Arc::clone(&self.wakeups),
+            polls: self.polls.clone(),
+            rng: self.rng.clone(),
+            policy,
+        }
+    }
+
     /// Start a write transaction. It holds the database's writer until it ends.
     pub async fn begin(&self) -> Res<SqlitePartTx<D>> {
         let tx = self.db.begin_write().await?;

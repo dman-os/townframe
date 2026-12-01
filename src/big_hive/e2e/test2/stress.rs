@@ -80,6 +80,8 @@
 //! - **No cross-individual leakage.** No individual with no standing opens an ephemeral payload
 //!   published on a document's topic ([`Cluster::whisper`]), and an individual's demand set names
 //!   only what it took interest in itself ([`Cluster::probe_interest`]).
+//! - **Closure.** What an endpoint lists to a remote it can also serve to that remote
+//!   ([`Cluster::probe_listing`]).
 //! - **Hub keys are (peer, individual) (P9).** Ending one connection (a hang-up, a retired
 //!   connection, an individual that stopped serving) leaves every other live connection with its
 //!   session on both ends ([`Cluster::check_sessions_stand`]), and at every quiet each live
@@ -1695,6 +1697,44 @@ impl Cluster {
         self.probe_interest();
     }
 
+    /// **Closure** (audit 142, F1): what an endpoint lists to a remote it can also serve to that
+    /// remote. Every document the endpoint of a serving individual lists in the part of another
+    /// individual (another hive: siblings are never connected) is one the serving individual
+    /// itself holds `Relay` or more over, which is what its tree policy asks before it serves the
+    /// fetch that follows the listing. A listing that outruns that links the individual to its
+    /// siblings (the peer is shown what only a sibling holds) and leaves the peer fetching what
+    /// is refused for ever.
+    ///
+    /// Why the models missed it: every model assumed one individual per hive, where the node is
+    /// the identity and what a hive lists is what the node serves. The part store is the hive's,
+    /// so the leak exists only with siblings; and no earlier law read what a peer is *shown* on an
+    /// endpoint (they read documents, demand sets and payloads), nor what a stuck driver retries
+    /// (a pulled document the peer already held is settled by the heads-equality shortcut).
+    async fn probe_listing(&self) {
+        for node in 0..self.seats.len() {
+            if !self.who(node).serving() {
+                continue;
+            }
+            for peer in 0..self.seats.len() {
+                if self.host_of(peer) == self.host_of(node) {
+                    continue;
+                }
+                let listed = self.who(node).listed_to(self.id(peer)).await;
+                for doc in listed {
+                    let held = self
+                        .who(node)
+                        .agent_access_on(self.id(node), doc.into())
+                        .await;
+                    if !held.is_some_and(|power| power >= Power::Relay) {
+                        self.fail(format!(
+                            "individual {node} lists {doc:?} to individual {peer} with standing {held:?} of its own"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     /// No cross-individual leakage of interest: the demand set of an individual names only
     /// documents it took interest in itself, whatever its siblings asked for.
     fn probe_interest(&self) {
@@ -1745,6 +1785,7 @@ impl Cluster {
         if self.step.is_multiple_of(5) {
             self.probe_leaks().await;
             self.probe_interest();
+            self.probe_listing().await;
         }
     }
 

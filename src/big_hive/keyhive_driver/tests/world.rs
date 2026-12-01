@@ -200,7 +200,7 @@ impl<D: SqliteDb> World<D> {
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            GroupPartPolicy,
+            GroupPartPolicy::default(),
         )
         .await
         .unwrap();

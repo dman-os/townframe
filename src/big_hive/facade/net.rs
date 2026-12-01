@@ -121,6 +121,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::GroupPartPolicy;
 use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::translate::Directory as _;
@@ -2124,9 +2125,13 @@ impl<D: SqliteDb> ServingNode<D> {
 
     /// The part store, for the embedder to bind to its RPC server (`big_automata_rpc` hosts a
     /// `ReplayService` over it; a test hosts an `InProcessServer`): what a connected peer pulls our
-    /// parts from.
+    /// parts from. It is the hive's one store read as this individual: what it lists a peer is what
+    /// the individual could also serve that peer ([`GroupPartPolicy`] is two-sided), so a peer of
+    /// one individual learns nothing of the documents only a sibling holds.
     pub fn part_store(&self) -> HivePartStore<D> {
-        self.peers.parts.clone()
+        self.peers
+            .parts
+            .with_policy(GroupPartPolicy::serving(self.peers.me.into()))
     }
 
     /// Dial `peer` over `transport`, an open byte transport to it: sign the handshake as this node
