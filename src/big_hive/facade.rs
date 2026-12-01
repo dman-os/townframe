@@ -173,6 +173,7 @@ use crate::translate::Directory;
 use crate::translate::Genesis;
 use crate::translate::Translator;
 
+mod admission;
 mod connection;
 mod content;
 pub(crate) mod directory;
@@ -185,6 +186,8 @@ use directory::DocDirectory;
 use net::Connections;
 use net::SlotRounds;
 
+pub use admission::AcceptLimits;
+pub use admission::Admission;
 pub use connection::Connection;
 pub use connection::Ended;
 pub use content::Backoff;
@@ -326,6 +329,8 @@ pub struct Config {
     pub keyhive: crate::keyhive_driver::Config,
     /// How fast the content path retries a part pull or a tree pull that failed.
     pub backoff: Backoff,
+    /// How many connections each serving node accepts ([`ServingNode::admit`]).
+    pub accept: AcceptLimits,
     /// The automerge actor each view of a document is written under, which the embedder chooses:
     /// big_cabinet uses the individual's key and a tag of the document id, so that its
     /// attribution gate can read the individual back out of a change. It must be the same every
@@ -787,6 +792,7 @@ pub struct BigHive<D: SqliteDb> {
     /// Told what a handle answered its caller ([`crate::observe`]).
     observer: crate::Observer,
     backoff: Backoff,
+    accept: AcceptLimits,
     trees: crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
     keyline: SqliteKeyline<(), D>,
     /// The nodes serving the hive's individuals, which the Hub's network and rounds and the
@@ -972,6 +978,7 @@ impl<D: SqliteDb> BigHive<D> {
             rng,
             observer,
             backoff: config.backoff,
+            accept: config.accept,
             trees,
             keyline: SqliteKeyline::new(db.clone()),
             slot,
@@ -1258,6 +1265,7 @@ impl<D: SqliteDb> BigHive<D> {
             rng,
             observer,
             backoff,
+            accept: _,
             trees,
             keyline,
             slot,

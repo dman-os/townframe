@@ -200,7 +200,7 @@ impl Prober {
                 ),
                 Nonce::random(),
             ),
-            relay.accept(theirs, NoParts),
+            relay.accept(relay.admit().unwrap(), theirs, NoParts),
         );
         let (authenticated, ()) = dialed.expect("the prober dials the endpoint");
         assert_eq!(

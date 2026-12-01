@@ -687,6 +687,7 @@ where
             b.acting().local_peer_id()
         ),
         b.node().accept(
+            b.node().admit().unwrap(),
             theirs,
             wrap_acceptor(Client::to(a.node(), b.acting().local_peer_id()))
         )
