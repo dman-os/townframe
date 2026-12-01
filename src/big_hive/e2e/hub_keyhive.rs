@@ -38,7 +38,8 @@ const SEED: [u8; 32] = [9; 32];
 
 pub(super) static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
-        workers: std::env::var("BIG_HIVE_COSTS_WORKERS").map_or(2, |workers| workers.parse().expect("a count")), // INSTR
+        workers: std::env::var("BIG_HIVE_COSTS_WORKERS")
+            .map_or(2, |workers| workers.parse().expect("a count")), // INSTR
         ..RuntimeConfig::default()
     })
 });

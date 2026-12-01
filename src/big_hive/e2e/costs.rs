@@ -841,7 +841,10 @@ async fn arrivals(
             "{} documents never arrived",
             waiting.len()
         );
-        tokio::time::sleep(Duration::from_millis(sizes("BIG_HIVE_COSTS_POLL_MS", &[1])[0] as u64)).await; // INSTR
+        tokio::time::sleep(Duration::from_millis(
+            sizes("BIG_HIVE_COSTS_POLL_MS", &[1])[0] as u64,
+        ))
+        .await; // INSTR
     }
     let mut times: Vec<Duration> = at.into_values().collect();
     times.sort();
