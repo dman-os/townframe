@@ -8,6 +8,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_individual.sql", sql: include_str!("migrations/002_individual.sql") },
     Migration { version: 3, name: "003_learned_key.sql", sql: include_str!("migrations/003_learned_key.sql") },
+    Migration { version: 4, name: "004_append_only.sql", sql: include_str!("migrations/004_append_only.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
