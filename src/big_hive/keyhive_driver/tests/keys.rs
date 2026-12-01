@@ -854,3 +854,74 @@ async fn two_editors_writing_checkpoints_at_once_settle_in_one_round() {
         "each editor's checkpoint rotates once and nothing else does: {before} operations became {after}"
     );
 }
+
+/// The same change written twice, with a membership change between: keyhive derives a different
+/// key for the same content reference under the new epoch, and both writes commit. The tree
+/// holds the first ciphertext (a commit it already holds is not stored again), so the content
+/// key kept for the reference must be the first one, the key of the ciphertext that is stored;
+/// the second ciphertext is never stored, and its key is not the stored content's. A store that
+/// kept the latest key would pair the stored ciphertext with a key that does not open it.
+#[tokio::test]
+async fn a_change_written_again_under_a_later_epoch_keeps_the_key_of_the_ciphertext_the_tree_holds()
+{
+    let world = World::on(fresh_db().await).await;
+    let scene = world.founded().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    let exec = executor(&world);
+    let change = Author::new().change("w");
+    driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        handle.ingest(SOURCE, &intro).await.unwrap();
+
+        let first = handle
+            .prepare_encrypt(DOC, vec![change.clone()])
+            .await
+            .unwrap();
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &first))
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(first.token, true);
+
+        // the epoch moves, and the same change is written again under it
+        handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(scene.doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        let second = handle
+            .prepare_encrypt(DOC, vec![change.clone()])
+            .await
+            .unwrap();
+        let [(_, first_ref, first_key)] = &first.rows.content_keys[..] else {
+            panic!("one content key");
+        };
+        let [(_, second_ref, second_key)] = &second.rows.content_keys[..] else {
+            panic!("one content key");
+        };
+        assert_eq!(first_ref, second_ref, "the same content reference");
+        assert_ne!(
+            first_key, second_key,
+            "a new epoch derives a new key for it, which is why the store must say which one stands"
+        );
+        let verdict = exec
+            .execute(plan(world.us, scene.doc, &second))
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Committed(_)));
+        handle.settle(second.token, true);
+
+        // what the tree holds is the first ciphertext, and the key kept opens it
+        let opened = handle
+            .decrypt(DOC, vec![sealed(&change, &first)])
+            .await
+            .unwrap();
+        assert_eq!(opened, vec![Opened::Plain(change.bytes.clone())]);
+    })
+    .await;
+}
