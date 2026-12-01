@@ -810,7 +810,7 @@ where
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         let instr_inst = instr_start.elapsed(); // INSTR
         let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
@@ -1099,7 +1099,7 @@ where
             .prepared
             .remove(&token)
             .expect("an apply is issued for a preparation that is held");
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         // In the order they were prepared: each was prepared as if the ones before it were applied.
         for content in contents {
