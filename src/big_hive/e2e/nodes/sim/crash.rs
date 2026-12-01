@@ -72,8 +72,8 @@ async fn dies_while_linked(sim: &Sim, pair: &mut Pair, victim_is_b: bool, arm: A
     let link = pair.connect_over(sim).await;
     let faults = victim.embedder().faults().clone();
     until("the process dies", async || faults.crashed()).await;
-    // the connection goes with the process: the survivor learns it from the network
-    link.close();
+    // the connection went with the process, at the instant it died
+    assert!(link.is_dead(), "the dead process's link dropped with it");
     let victim = if victim_is_b {
         &mut pair.b
     } else {
@@ -230,7 +230,7 @@ async fn a_dies_at_a_grant(world: World, fault: Fault) {
     // the caller dies with the process, unanswered
     grant.abort();
     assert!(grant.await.expect_err("never answered").is_cancelled());
-    link.close();
+    assert!(link.is_dead(), "the dead process's link dropped with it");
     pair.a.kill().await;
 
     let held = pair.a.keyhive_events_for(b_id).await;

@@ -58,6 +58,7 @@ use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
+use super::super::hub_keyhive::Db;
 use super::super::hub_keyhive::Env;
 use super::super::hub_keyhive::TestEmbedder;
 use super::super::rounds::Pair;
@@ -187,6 +188,8 @@ impl Transport<Sendable> for SimTransport {
 pub(in crate::e2e) struct SimRpc {
     inner: Client,
     route: Route,
+    /// The caller's database: once its process has died it makes no call.
+    caller: Db,
 }
 
 impl SimRpc {
@@ -196,6 +199,9 @@ impl SimRpc {
         &self,
         call: impl Fn() -> F,
     ) -> BigSyncRpcResult<T> {
+        if self.caller.crashed() {
+            futures::future::pending::<()>().await;
+        }
         self.route
             .cross(call)
             .await
@@ -386,6 +392,12 @@ impl Sim {
         }
         let (ours, theirs) = route.pipe();
         let handle = ours.clone();
+        // A node whose process dies sends no more frames and its links drop: the survivor learns
+        // it from the network, as it would of a dead host.
+        for peer in [dialer.faults(), acceptor.faults()] {
+            let link = handle.clone();
+            peer.on_crash(move || link.close());
+        }
         let (made, accepted) = try_link_through(
             dialer,
             acceptor,
@@ -394,10 +406,12 @@ impl Sim {
             |client| SimRpc {
                 inner: client,
                 route: route.clone(),
+                caller: dialer.faults(),
             },
             |client| SimRpc {
                 inner: client,
                 route: route.rev(),
+                caller: acceptor.faults(),
             },
         )
         .await
