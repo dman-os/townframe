@@ -1330,3 +1330,37 @@ fn a_pending_retry_does_not_outlive_the_connection_or_the_hub() {
     assert!(rounds_started(&flush(&mut h, later)).is_empty());
     assert_eq!(h.rounds_next_due(), None);
 }
+
+/// A round that failed for want of the peer's contact card is not retried on a backoff, since no
+/// backoff supplies a card; the card's receipt (a notification of the peer) starts the round. A
+/// retry task that an earlier failure left is dropped with it.
+#[test]
+fn a_round_with_no_contact_card_waits_for_the_card_and_not_for_a_backoff() {
+    let t0 = Instant::now();
+    let mut h = hub();
+    h.peer_connected(1, 0, 1);
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    flush(&mut h, t0);
+    assert_eq!(h.retries.next_due(), None, "no retry is owed");
+    assert!(rounds_started(&flush(&mut h, t0 + Duration::from_secs(3600))).is_empty());
+
+    // the card arrives
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0 + Duration::from_secs(3600)))[..] else {
+        panic!("the card starts the round");
+    };
+
+    // a failure that left a retry task behind, and then a missing card: the task goes
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::PeerFailed));
+    assert!(h.retries.next_due().is_some());
+    h.keyhive_wanted(&1, &0, None);
+    let [call] = rounds_started(&flush(&mut h, t0))[..] else {
+        panic!("one round");
+    };
+    h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
+    assert_eq!(h.retries.next_due(), None);
+}

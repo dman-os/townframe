@@ -1740,9 +1740,18 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         card: &ContactCard,
     ) -> Result<(), MembershipError> {
+        let by = self.acting(by);
         self.keyhive
-            .receive_contact_card(self.acting(by), OUT_OF_BAND, card)
-            .await
+            .receive_contact_card(by, OUT_OF_BAND, card)
+            .await?;
+        // A round with the peer that failed for want of this card (`RoundFailure::NoContactCard`)
+        // is not retried on a backoff: it waits for the card, and this is what it waits for. A
+        // notification of the peer starts a round if it is connected, and is dropped if it is not.
+        self.hub.keyhive_changed(
+            PeerId::new(Identifier::from(card.id()).to_bytes()),
+            PeerId::new(Identifier::from(by).to_bytes()),
+        );
+        Ok(())
     }
 
     /// The power `agent` effectively holds over `resource` (a document or group, by its
