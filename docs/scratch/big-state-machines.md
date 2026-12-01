@@ -4,6 +4,7 @@ Status: Research input (rounds 1-2: big_blobs, big_cabinet, big_node, big_nodule
 big_cartridges, big_sync (+ big_sync_core), and a boot-path walk). Read-only mapping from `git show`
 of the refs below; nothing was built, run or committed. Items marked (inferred) were not read
 directly from code.
+Owner: nodules lane
 Scope: every actor, worker, singleton task, phased ledger, retry/park loop, lease, cache that must
 match disk, reconcile loop and multi-step protocol across await points in the crates above.
 big_repo, big_dispatch and the remaining crates come in later rounds (A's inventory covers big_repo).
