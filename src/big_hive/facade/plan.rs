@@ -144,11 +144,10 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     ///   writer, so anything else it waits for (a lock, a channel, the network, another of the
     ///   hive's calls) stalls every write of the hive, and a call into the hive that needs the
     ///   writer waits for it for ever.
-    /// - **Re-runnable**: it is `Fn`, because a plan whose document's key epoch moved before its
-    ///   commit is encrypted again and committed again. The attempt that finds the epoch moved
-    ///   stops before the rows (they run after every check of the plan), so the closure runs in
-    ///   the attempts that get that far, and the transaction of one that then fails is rolled
-    ///   back with its writes: only the attempt that commits leaves its rows.
+    /// - **Re-runnable**: it is `Fn`, and it runs again on every attempt that reaches COMMIT; an
+    ///   attempt that finds a document's key epoch moved stops before it (the plan is then
+    ///   encrypted again and committed again). A closure of an attempt that then fails is rolled
+    ///   back with its transaction, so only the attempt that commits leaves its rows.
     /// - **The caller's own tables only**, in the same database the hive runs on
     ///   (`node.sqlite`): never the hive's own tables, which the plan has just written in this
     ///   transaction and which a statement of the closure could corrupt.
@@ -283,7 +282,7 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn write_docs<E: Send + 'static>(
         &self,
         plan: Plan<D, E>,
-    ) -> Result<PlanOutputs, PlanError<E>> {
+    ) -> Result<PlanOutputs, PlanError<E, E>> {
         let Plan {
             writes,
             documents,
@@ -346,17 +345,21 @@ impl<D: SqliteDb> BigHive<D> {
         };
         self.observer
             .record("plan.commit", &(documents, answered.is_ok()));
-        let answer = answered.map_err(|error| match error {
-            PlanError::Rows(None) => PlanError::Rows(Some(
-                rows_failure
-                    .and_then(|failure| failure.lock().expect("never held across a panic").take())
-                    .expect("rows that refused left their error"),
-            )),
-            error => error.map_aborted(|typed| {
-                *typed
-                    .downcast::<E>()
-                    .expect("a typed failure is the plan's own")
-            }),
+        let answer = answered.map_err(|error| {
+            error
+                .map_aborted(|typed| {
+                    *typed
+                        .downcast::<E>()
+                        .expect("a typed failure is the plan's own")
+                })
+                .map_rows(|()| {
+                    // the closure that refused left the error it refused with
+                    rows_failure
+                        .and_then(|failure| {
+                            failure.lock().expect("never held across a panic").take()
+                        })
+                        .expect("rows that refused left their error")
+                })
         })?;
         assert_eq!(
             answer.iter().map(|(doc, _)| *doc).collect::<Vec<_>>(),

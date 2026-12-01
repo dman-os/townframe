@@ -49,7 +49,7 @@ async fn try_write(
     doc: DocumentId,
     key: &'static str,
     value: &'static str,
-) -> Result<(), PlanError<std::convert::Infallible>> {
+) -> Result<(), PlanError<std::convert::Infallible, std::convert::Infallible>> {
     let handle = node
         .get_doc(&doc)
         .await
