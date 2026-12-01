@@ -1979,7 +1979,10 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// its persist (see the [module docs](self)), and a refused or failed write is an error value.
     /// A closure that needs the document unchanged since an earlier read has to check the heads
     /// itself, or write at them ([`DocEdit::at`]).
-    pub async fn with_document<R, F>(&self, operation: F) -> Result<R, PlanError<Infallible>>
+    pub async fn with_document<R, F>(
+        &self,
+        operation: F,
+    ) -> Result<R, PlanError<Infallible, Infallible>>
     where
         R: Send + 'static,
         F: FnOnce(
@@ -1999,7 +2002,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
     /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
     /// [module docs](self) on what a write is now.
-    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E>>
+    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
@@ -2016,11 +2019,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
             &(self.individual, self.document_id, answered.is_ok()),
         );
         let mut answer = answered.map_err(|error| {
-            error.map_aborted(|typed| {
-                *typed
-                    .downcast::<E>()
-                    .expect("a typed failure is the edit's own")
-            })
+            error
+                .map_aborted(|typed| {
+                    *typed
+                        .downcast::<E>()
+                        .expect("a typed failure is the edit's own")
+                })
+                .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
         let (doc, out) = answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, self.doc, "the plan was of this document");
@@ -2034,7 +2039,10 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the document's tree, a sedimentree commit per change), and answered once that is durable.
     /// A burst is all or nothing: after an error none of it landed. Changes the document already
     /// holds are a no-op, so sending a burst again is safe.
-    pub async fn ingest(&self, changes: Vec<automerge::Change>) -> Result<(), PlanError<Output>> {
+    pub async fn ingest(
+        &self,
+        changes: Vec<automerge::Change>,
+    ) -> Result<(), PlanError<Output, Infallible>> {
         let answered = self
             .hive
             .hub
@@ -2045,7 +2053,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
             "handle.ingest",
             &(self.individual, self.document_id, answered.is_ok()),
         );
-        let answer = answered?;
+        let answer = answered.map_err(|error| {
+            error.map_rows(|()| unreachable!("a write of one document carries no rows"))
+        })?;
         assert_eq!(answer.len(), 1, "a plan answers each of its documents");
         Ok(())
     }

@@ -170,8 +170,14 @@ impl Default for Config {
 }
 
 /// Why a plan did not commit. Nothing was changed.
+///
+/// `R` is what the caller's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with:
+/// the caller's own error in what [`write_docs`](crate::BigHive::write_docs) answers (`PlanError<E, E>`),
+/// `()` inside the hive, where the coordinator knows only that they refused and the facade holds
+/// the error, and [`Infallible`](std::convert::Infallible) in the answers of a write of one
+/// document, which carries no rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PlanError<O> {
+pub enum PlanError<O, R = ()> {
     /// A document could not prepare its part.
     Refused { doc: DocId, why: Rejected<O> },
     /// Keyhive refused to encrypt the change of `doc`: the writer may not write it.
@@ -189,15 +195,14 @@ pub enum PlanError<O> {
     /// stored.
     FoundingRefused,
     /// The plan's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with the caller's own
-    /// error, given back as it was. Nothing was stored. The coordinator reports it as `None`,
-    /// and the facade, which holds the error, fills it in.
-    Rows(Option<O>),
+    /// error, given back as it was. Nothing was stored.
+    Rows(R),
 }
 
-impl<O> PlanError<O> {
+impl<O, R> PlanError<O, R> {
     /// The same error with the caller's own failure ([`Rejected::Aborted`]) turned into another
     /// type.
-    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> PlanError<P> {
+    pub fn map_aborted<P>(self, convert: impl FnOnce(O) -> P) -> PlanError<P, R> {
         match self {
             PlanError::Refused { doc, why } => PlanError::Refused {
                 doc,
@@ -208,7 +213,20 @@ impl<O> PlanError<O> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::FoundingRefused => PlanError::FoundingRefused,
-            PlanError::Rows(typed) => PlanError::Rows(typed.map(convert)),
+            PlanError::Rows(rows) => PlanError::Rows(rows),
+        }
+    }
+
+    /// The same error with what the rows failed with turned into another type.
+    pub fn map_rows<S>(self, convert: impl FnOnce(R) -> S) -> PlanError<O, S> {
+        match self {
+            PlanError::Refused { doc, why } => PlanError::Refused { doc, why },
+            PlanError::Denied { doc } => PlanError::Denied { doc },
+            PlanError::Failed => PlanError::Failed,
+            PlanError::Stale { doc } => PlanError::Stale { doc },
+            PlanError::AlreadyFounded => PlanError::AlreadyFounded,
+            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
         }
     }
 }
@@ -505,7 +523,7 @@ impl<O> Coordinator<O> {
         };
         let error = match stop {
             CommitStop::FoundingRefused => PlanError::FoundingRefused,
-            CommitStop::RowsAborted => PlanError::Rows(None),
+            CommitStop::RowsAborted => PlanError::Rows(()),
         };
         self.abort(plan, error, None);
     }

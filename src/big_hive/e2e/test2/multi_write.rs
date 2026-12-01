@@ -465,7 +465,7 @@ async fn a_plans_rows_that_fail_give_their_error_back_and_found_nothing() {
         plan.with_rows(|_| Box::pin(async { Err("the caller's own") }));
         assert_eq!(
             hive.write_docs(plan).await.err(),
-            Some(PlanError::Rows(Some("the caller's own"))),
+            Some(PlanError::Rows("the caller's own")),
             "founding: {founding}"
         );
         assert_eq!(read(&hive, a, d1, "k").await, None, "founding: {founding}");
