@@ -33,37 +33,23 @@ use crate::keys::BlobKey;
 use crate::sql;
 use crate::sqlite::queries;
 
-/// One index range of the log, carrying the rows whose rev is past `lo`.
+/// One index range query of the log. A route-shaped arm carries every route of its kind, so a
+/// round over thousands of routes is a few statements and not a statement per route.
 pub enum Arm<'a> {
     AllMembers,
-    /// A part route: the part's member rows.
-    Part {
-        part: &'a PartKey,
-        lo: Rev,
-    },
-    /// An object route: the object's member rows in every part.
-    Object {
-        obj: &'a ObjKey,
-        lo: Rev,
-    },
-    /// An object route of a principal: the object's member rows in `parts`, the ones of its
-    /// parts the policy granted it (a statement's worth of them: a route over more is several
-    /// arms).
-    ObjectIn {
-        obj: &'a ObjKey,
-        lo: Rev,
-        parts: Vec<PartKey>,
-    },
+    /// The part routes: each part's member rows past its `lo`.
+    Parts(Vec<(&'a PartKey, Rev)>),
+    /// The object routes: each object's member rows in every part, past its `lo`.
+    Objects(Vec<(&'a ObjKey, Rev)>),
+    /// The object routes of a principal: each `(object, lo, part)` is one of the object's parts the
+    /// policy granted it, and the arm carries the object's member rows in those parts.
+    ObjectsIn(Vec<(&'a ObjKey, Rev, PartKey)>),
 }
 
-impl Arm<'_> {
-    fn lo(&self) -> Rev {
-        match self {
-            Arm::AllMembers => 0,
-            Arm::Part { lo, .. } | Arm::Object { lo, .. } | Arm::ObjectIn { lo, .. } => *lo,
-        }
-    }
-}
+/// The part routes one statement joins. Each is a subselect of its own, so each stops at the
+/// page's size however deep its backlog is (a part can be far behind), and a compound select
+/// holds at most 500 of them.
+const PARTS_PER_STATEMENT: usize = 200;
 
 type LogEntryRow = Entry<LogKey, LogEntry>;
 
@@ -75,7 +61,21 @@ fn member_value(live: i64, added_at: i64) -> Option<LogEntry> {
     })
 }
 
-/// The arm's rows in `(max(after, arm lo), hi]`, at most `limit`, in `(rev, key)` order.
+type MemberRow = (Vec<u8>, Vec<u8>, i64, i64, i64);
+
+fn member_entry((obj, part, rev, live, added_at): MemberRow) -> LogEntryRow {
+    LogEntryRow {
+        key: LogKey::Member {
+            obj: ObjKey::from_blob(&obj),
+            part: PartKey::from_blob(&part),
+        },
+        rev: sql::rev_from_sql(rev),
+        value: member_value(live, added_at),
+    }
+}
+
+/// The arm's rows in `(max(after, route lo), hi]`, at most `limit` per statement, in
+/// `(rev, key)` order within one.
 async fn fetch(
     x: &impl QueryExecutor,
     arm: &Arm<'_>,
@@ -83,79 +83,134 @@ async fn fetch(
     hi: Rev,
     limit: usize,
 ) -> Res<Vec<LogEntryRow>> {
-    let lo = after.max(arm.lo());
-    if lo >= hi {
+    if after >= hi {
         return Ok(Vec::new());
     }
-    let (lo, hi, limit) = (sql::rev_bound(lo), sql::rev_bound(hi), sql::limit(limit));
-    Ok(match arm {
-        Arm::AllMembers => queries::all_member_rows(x, lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| LogEntryRow {
-                key: LogKey::Member {
-                    obj: ObjKey::from_blob(&row.obj_key),
-                    part: PartKey::from_blob(&row.part_key),
-                },
-                rev: sql::rev_from_sql(row.rev),
-                value: member_value(row.live, row.added_at),
-            })
-            .collect(),
-        Arm::Part { part, .. } => queries::route_part_rows(x, part.blob(), lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| LogEntryRow {
-                key: LogKey::Member {
-                    obj: ObjKey::from_blob(&row.obj_key),
-                    part: (*part).clone(),
-                },
-                rev: sql::rev_from_sql(row.rev),
-                value: member_value(row.live, row.added_at),
-            })
-            .collect(),
-        Arm::Object { obj, .. } => queries::route_object_rows(x, obj.blob(), lo, hi, limit)
-            .await?
-            .into_iter()
-            .map(|row| object_entry(obj, row.part_key, row.rev, row.live, row.added_at))
-            .collect(),
-        Arm::ObjectIn { obj, parts, .. } => {
-            let mut query = Sql::new(
-                "SELECT part_key
-                      , rev
-                      , live
-                      , added_at
-                   FROM big_automata_members
-                  WHERE obj_key = ",
+    let (hi_rev, hi, limit) = (hi, sql::rev_bound(hi), sql::limit(limit));
+    let past = |lo: Rev| sql::rev_bound(after.max(lo));
+    let mut rows = Vec::new();
+    match arm {
+        Arm::AllMembers => {
+            rows.extend(
+                queries::all_member_rows(x, past(0), hi, limit)
+                    .await?
+                    .into_iter()
+                    .map(|row| LogEntryRow {
+                        key: LogKey::Member {
+                            obj: ObjKey::from_blob(&row.obj_key),
+                            part: PartKey::from_blob(&row.part_key),
+                        },
+                        rev: sql::rev_from_sql(row.rev),
+                        value: member_value(row.live, row.added_at),
+                    }),
             );
-            query.bind(obj.blob());
-            query.push(" AND rev > ");
-            query.bind(lo);
-            query.push(" AND rev <= ");
-            query.bind(hi);
-            query.push(" AND part_key IN ");
-            query.bind_list(parts.iter().map(|part| part.blob()));
-            query.push(" ORDER BY rev, part_key LIMIT ");
-            query.bind(limit);
-            query
-                .query(x)
-                .await?
-                .all::<(Vec<u8>, i64, i64, i64)>()?
-                .into_iter()
-                .map(|(part, rev, live, added_at)| object_entry(obj, part, rev, live, added_at))
-                .collect()
         }
-    })
-}
-
-fn object_entry(obj: &ObjKey, part: Vec<u8>, rev: i64, live: i64, added_at: i64) -> LogEntryRow {
-    LogEntryRow {
-        key: LogKey::Member {
-            obj: obj.clone(),
-            part: PartKey::from_blob(&part),
-        },
-        rev: sql::rev_from_sql(rev),
-        value: member_value(live, added_at),
+        Arm::Parts(routes) => {
+            let routes = routes
+                .iter()
+                .filter(|(_, lo)| after.max(*lo) < hi_rev)
+                .collect::<Vec<_>>();
+            for chunk in routes.chunks(PARTS_PER_STATEMENT) {
+                let mut query = Sql::new("");
+                for (at, (part, lo)) in chunk.iter().enumerate() {
+                    query.push(if at == 0 { "" } else { " UNION ALL " });
+                    query.push(
+                        "SELECT * FROM (SELECT obj_key
+                                              , part_key
+                                              , rev
+                                              , live
+                                              , added_at
+                                           FROM big_automata_members
+                                          WHERE part_key = ",
+                    );
+                    query.bind(part.blob());
+                    query.push(" AND rev > ");
+                    query.bind(past(*lo));
+                    query.push(" AND rev <= ");
+                    query.bind(hi);
+                    query.push(" ORDER BY rev, obj_key LIMIT ");
+                    query.bind(limit);
+                    query.push(")");
+                }
+                rows.extend(
+                    query
+                        .query(x)
+                        .await?
+                        .all::<MemberRow>()?
+                        .into_iter()
+                        .map(member_entry),
+                );
+            }
+        }
+        Arm::Objects(routes) => {
+            for chunk in sql::chunk_rows(routes.iter().collect::<Vec<_>>(), 2, 3) {
+                let mut query = Sql::new("WITH r(obj_key, lo) AS (");
+                sql::push_values(
+                    &mut query,
+                    chunk.iter().map(|(obj, lo)| (obj.blob(), past(*lo))),
+                );
+                query.push(
+                    ") SELECT m.obj_key
+                            , m.part_key
+                            , m.rev
+                            , m.live
+                            , m.added_at
+                         FROM r
+                         JOIN big_automata_members AS m
+                           ON m.obj_key = r.obj_key
+                        WHERE m.rev > r.lo
+                          AND m.rev <= ",
+                );
+                query.bind(hi);
+                query.push(" ORDER BY m.rev, m.obj_key, m.part_key LIMIT ");
+                query.bind(limit);
+                rows.extend(
+                    query
+                        .query(x)
+                        .await?
+                        .all::<MemberRow>()?
+                        .into_iter()
+                        .map(member_entry),
+                );
+            }
+        }
+        Arm::ObjectsIn(routes) => {
+            for chunk in sql::chunk_rows(routes.iter().collect::<Vec<_>>(), 3, 2) {
+                let mut query = Sql::new("WITH r(obj_key, part_key, lo) AS (");
+                sql::push_values(
+                    &mut query,
+                    chunk
+                        .iter()
+                        .map(|(obj, lo, part)| (obj.blob(), part.blob(), past(*lo))),
+                );
+                query.push(
+                    ") SELECT m.obj_key
+                            , m.part_key
+                            , m.rev
+                            , m.live
+                            , m.added_at
+                         FROM r
+                         JOIN big_automata_members AS m
+                           ON m.obj_key = r.obj_key
+                          AND m.part_key = r.part_key
+                        WHERE m.rev > r.lo
+                          AND m.rev <= ",
+                );
+                query.bind(hi);
+                query.push(" ORDER BY m.rev, m.obj_key, m.part_key LIMIT ");
+                query.bind(limit);
+                rows.extend(
+                    query
+                        .query(x)
+                        .await?
+                        .all::<MemberRow>()?
+                        .into_iter()
+                        .map(member_entry),
+                );
+            }
+        }
     }
+    Ok(rows)
 }
 
 /// The first `limit` rows of the arms together, in `(rev, key)` order, each row once (a row on
@@ -243,17 +298,20 @@ pub async fn read_selected(
 ) -> Res<()> {
     let arms = match selector {
         LogSelector::All => vec![Arm::AllMembers],
-        LogSelector::Routes(routes) => routes
-            .parts
-            .iter()
-            .map(|(part, lo)| Arm::Part { part, lo: *lo })
-            .chain(
-                routes
-                    .objects
-                    .iter()
-                    .map(|(obj, lo)| Arm::Object { obj, lo: *lo }),
-            )
-            .collect(),
+        LogSelector::Routes(routes) => {
+            let mut arms = Vec::new();
+            if !routes.parts.is_empty() {
+                arms.push(Arm::Parts(
+                    routes.parts.iter().map(|(part, lo)| (part, *lo)).collect(),
+                ));
+            }
+            if !routes.objects.is_empty() {
+                arms.push(Arm::Objects(
+                    routes.objects.iter().map(|(obj, lo)| (obj, *lo)).collect(),
+                ));
+            }
+            arms
+        }
     };
     (page.entries, page.through) = read_arms(x, &arms, after, until, limits).await?;
     Ok(())

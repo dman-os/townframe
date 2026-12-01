@@ -40,15 +40,21 @@ use crate::sqlite::queries;
 /// Each object route's verdict, and what it carries: permitted while the policy grants the
 /// object itself, or the object is a live member of a part the policy grants. The latter carries
 /// its member rows (removals included) in every granted part it has a row in, the former in
-/// every part it has a row in, each statement-sized group of them an arm.
+/// every part it has a row in. The rows to read come back as `(object, bound, part)`, one per
+/// granted part of each permitted route, for a single batched arm.
 async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
     x: &X,
     judge: &mut Judge<'_, P, X>,
     routes: &'a LogRoutes,
-    arms: &mut Vec<Arm<'a>>,
+    arm: &mut Vec<(&'a ObjKey, Rev, PartKey)>,
 ) -> Res<Vec<ReadVerdict>> {
     let objs = routes.objects.keys().collect::<Vec<_>>();
     let member_parts = read::member_parts(x, &objs).await?;
+    // Every verdict the loop below needs, asked in one call each however many routes there are.
+    judge.prefetch_objects(objs.iter().copied()).await?;
+    judge
+        .prefetch_parts(member_parts.values().flatten().map(|(part, _)| part))
+        .await?;
     let mut verdicts = Vec::with_capacity(objs.len());
     for (obj, lo) in &routes.objects {
         let owned = judge.object_verdict(obj).await?.is_granted();
@@ -68,14 +74,7 @@ async fn object_routes<'a, P: AccessPolicy<X>, X: QueryExecutor>(
             ReadVerdict::Denied
         });
         if permitted {
-            // The object's key and the two bounds ride beside the parts of each statement.
-            for parts in sql::chunk_rows(granted, 1, 3) {
-                arms.push(Arm::ObjectIn {
-                    obj,
-                    lo: *lo,
-                    parts,
-                });
-            }
+            arm.extend(granted.into_iter().map(|part| (obj, *lo, part)));
         }
     }
     Ok(verdicts)
@@ -102,39 +101,64 @@ pub async fn read_authorized<P: AccessPolicy<X>, X: QueryExecutor>(
 
     page.parts.clear();
     page.generations.clear();
+    judge.prefetch_parts(routes.parts.keys()).await?;
     for part in routes.parts.keys() {
-        let verdict = ReadVerdict::from(judge.verdict(part).await?);
-        page.parts.push(verdict);
-        page.generations.push(match verdict {
-            ReadVerdict::Permitted => queries::part_row(x, part.blob())
-                .await?
-                .map_or_else(Generation::default, |row| {
-                    sql::generation_from_sql(&row.generation)
-                }),
-            _ => Generation::default(),
-        });
+        page.parts
+            .push(ReadVerdict::from(judge.verdict(part).await?));
     }
-    let mut arms = Vec::new();
-    page.objects = object_routes(x, judge, routes, &mut arms).await?;
+    let permitted = routes
+        .parts
+        .keys()
+        .zip(&page.parts)
+        .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
+        .map(|(part, _)| part)
+        .collect::<Vec<_>>();
+    let lives = read::part_generations(x, &permitted).await?;
+    page.generations
+        .extend(
+            routes
+                .parts
+                .keys()
+                .zip(&page.parts)
+                .map(|(part, verdict)| match verdict {
+                    ReadVerdict::Permitted => lives.get(part).copied().unwrap_or_default(),
+                    _ => Generation::default(),
+                }),
+        );
+    let mut objects_in = Vec::new();
+    page.objects = object_routes(x, judge, routes, &mut objects_in).await?;
 
     if after == until {
         // The empty window: verdicts only.
         page.rows.entries.clear();
         page.rows.through = until;
     } else {
-        arms.extend(
-            routes
-                .parts
-                .iter()
-                .zip(&page.parts)
-                .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
-                .map(|((part, lo), _)| Arm::Part { part, lo: *lo }),
-        );
+        let mut arms = Vec::new();
+        if !permitted.is_empty() {
+            arms.push(Arm::Parts(
+                routes
+                    .parts
+                    .iter()
+                    .zip(&page.parts)
+                    .filter(|(_, verdict)| **verdict == ReadVerdict::Permitted)
+                    .map(|((part, lo), _)| (part, *lo))
+                    .collect(),
+            ));
+        }
+        if !objects_in.is_empty() {
+            arms.push(Arm::ObjectsIn(objects_in));
+        }
         (page.rows.entries, page.rows.through) =
             log::read_arms(x, &arms, after, until, limits).await?;
         // A part's rows are the same for every reader of the store: the policy drops those of the
         // objects it does not list to this one (the individual serving the read lacks standing).
         // The window's end stays: a row dropped here is not one the reader is owed.
+        judge
+            .prefetch_listed(page.rows.entries.iter().map(|entry| {
+                let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
+                obj
+            }))
+            .await?;
         let mut kept = Vec::with_capacity(page.rows.entries.len());
         for entry in std::mem::take(&mut page.rows.entries) {
             let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
@@ -181,6 +205,9 @@ pub async fn part_summaries<P: AccessPolicy<X>, X: QueryExecutor>(
     judge: &mut Judge<'_, P, X>,
     parts: &[(PartKey, Rev)],
 ) -> Res<Vec<Option<PartSummary>>> {
+    judge
+        .prefetch_parts(parts.iter().map(|(part, _)| part))
+        .await?;
     let mut summaries = Vec::with_capacity(parts.len());
     for (part, since) in parts {
         if !judge.grants(part).await? {
@@ -220,6 +247,12 @@ pub async fn readable_obj_states<P: AccessPolicy<X>, X: QueryExecutor>(
     objs: &[ObjKey],
 ) -> Res<Vec<Option<ObjState>>> {
     let mut states = read::obj_states(x, objs).await?;
+    // The policy is asked about every part and object these states name in one call each.
+    judge
+        .prefetch_parts(states.iter().flatten().flat_map(|state| state.parts.iter()))
+        .await?;
+    judge.prefetch_objects(objs).await?;
+    judge.prefetch_listed(objs).await?;
     let mut readable_states = Vec::with_capacity(states.len());
     for (obj, state) in objs.iter().zip(&mut states) {
         let Some(mut state) = state.take().filter(|state| state.content.is_some()) else {

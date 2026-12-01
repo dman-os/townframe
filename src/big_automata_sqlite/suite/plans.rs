@@ -204,13 +204,17 @@ impl OkvBackend for RecordingOkvBackend {
     }
 }
 
-/// A scan of the batch's own rows: a `VALUES` list, the `json_each` of a bound key set, or the CTE of the part count update.
+/// A scan of the batch's own rows: a `VALUES` list, the `json_each` of a bound key set, the CTE of the
+/// part count update, the route batch (`r`) a log read joins the member rows to, or the output of
+/// one of the part routes' subselects (each of those is itself a `SEARCH` on the part's index).
 fn batch_sized(detail: &str) -> bool {
     detail.contains("CONSTANT ROW")
         || detail.contains("json_each")
         || detail.contains("VALUES CLAUSE")
         || detail == "SCAN delta"
         || detail == "SCAN touched"
+        || detail == "SCAN r"
+        || detail.starts_with("SCAN (subquery-")
 }
 
 #[test]

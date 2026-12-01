@@ -217,46 +217,6 @@ pub async fn partless_objects(db: &impl crate::sqlite_rs_alias::QueryExecutor, a
     set.all()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RouteObjectRowsRow {
-    pub part_key: Vec<u8>,
-    pub rev: i64,
-    pub live: i64,
-    pub added_at: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for RouteObjectRowsRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(RouteObjectRowsRow { part_key: row.get::<Vec<u8>>("part_key")?, rev: row.get::<i64>("rev")?, live: row.get::<i64>("live")?, added_at: row.get::<i64>("added_at")? })
-    }
-}
-
-pub const ROUTE_OBJECT_ROWS_SQL: &str = include_str!("queries/route_object_rows.sql");
-pub async fn route_object_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, obj_key: Vec<u8>, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<RouteObjectRowsRow>> {
-    let set = db.query(ROUTE_OBJECT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(obj_key), crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RoutePartRowsRow {
-    pub obj_key: Vec<u8>,
-    pub rev: i64,
-    pub live: i64,
-    pub added_at: i64,
-}
-impl crate::sqlite_rs_alias::FromRow for RoutePartRowsRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(RoutePartRowsRow { obj_key: row.get::<Vec<u8>>("obj_key")?, rev: row.get::<i64>("rev")?, live: row.get::<i64>("live")?, added_at: row.get::<i64>("added_at")? })
-    }
-}
-
-pub const ROUTE_PART_ROWS_SQL: &str = include_str!("queries/route_part_rows.sql");
-pub async fn route_part_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<RoutePartRowsRow>> {
-    let set = db.query(ROUTE_PART_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
-    set.all()
-}
-
 pub const SET_META_REV_SQL: &str = include_str!("queries/set_meta_rev.sql");
 pub async fn set_meta_rev(db: &impl crate::sqlite_rs_alias::Executor, rev: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_META_REV_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(rev)]).await

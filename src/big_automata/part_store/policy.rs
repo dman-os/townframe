@@ -118,6 +118,66 @@ pub trait AccessPolicy<Tx: ?Sized>: Send + Sync {
     ) -> impl Future<Output = Res<bool>> + Send {
         async { Ok(true) }
     }
+
+    /// [`verdict`](Self::verdict) for every one of `parts`, in order. A round asks for all of its
+    /// parts at once, so a policy that spends a statement per verdict spends one for the round by
+    /// overriding this. The default asks one at a time.
+    fn verdicts(
+        &self,
+        tx: &Tx,
+        parts: &[&PartKey],
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Vec<Verdict>>> + Send
+    where
+        Tx: Sync,
+    {
+        async move {
+            let mut verdicts = Vec::with_capacity(parts.len());
+            for part in parts {
+                verdicts.push(self.verdict(tx, part, principal).await?);
+            }
+            Ok(verdicts)
+        }
+    }
+
+    /// [`object_verdict`](Self::object_verdict) for every one of `objs`, in order (see
+    /// [`verdicts`](Self::verdicts)).
+    fn object_verdicts(
+        &self,
+        tx: &Tx,
+        objs: &[&ObjKey],
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Vec<Verdict>>> + Send
+    where
+        Tx: Sync,
+    {
+        async move {
+            let mut verdicts = Vec::with_capacity(objs.len());
+            for obj in objs {
+                verdicts.push(self.object_verdict(tx, obj, principal).await?);
+            }
+            Ok(verdicts)
+        }
+    }
+
+    /// [`lists`](Self::lists) for every one of `objs`, in order (see [`verdicts`](Self::verdicts)).
+    fn lists_many(
+        &self,
+        tx: &Tx,
+        objs: &[&ObjKey],
+        principal: &PeerKey,
+    ) -> impl Future<Output = Res<Vec<bool>>> + Send
+    where
+        Tx: Sync,
+    {
+        async move {
+            let mut listed = Vec::with_capacity(objs.len());
+            for obj in objs {
+                listed.push(self.lists(tx, obj, principal).await?);
+            }
+            Ok(listed)
+        }
+    }
 }
 
 /// What a policy change may have moved, for the polls it can wake
@@ -232,5 +292,84 @@ impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized> Judge<'a, P, Tx> {
 
     pub fn grants_now(&mut self, part: &PartKey) -> Res<bool> {
         Ok(self.verdict_now(part)?.is_granted())
+    }
+}
+
+/// Prefetching a round's verdicts in one policy call each, so that the per-key asks that follow
+/// are memo hits.
+impl<'a, P: AccessPolicy<Tx> + ?Sized, Tx: ?Sized + Sync> Judge<'a, P, Tx> {
+    /// Judge every part of `parts` the memo does not hold yet, in one [`AccessPolicy::verdicts`].
+    pub async fn prefetch_parts<'k>(
+        &mut self,
+        parts: impl IntoIterator<Item = &'k PartKey>,
+    ) -> Res<()> {
+        let mut asked: Vec<&PartKey> = parts
+            .into_iter()
+            .filter(|part| !self.memo.contains_key(*part))
+            .collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let verdicts = self
+            .policy
+            .verdicts(self.tx, &asked, self.principal)
+            .await?;
+        assert_eq!(verdicts.len(), asked.len(), "one verdict per part asked");
+        for (part, verdict) in asked.into_iter().zip(verdicts) {
+            self.memo.insert(part.clone(), verdict);
+        }
+        Ok(())
+    }
+
+    /// [`prefetch_parts`](Self::prefetch_parts) for [`AccessPolicy::object_verdicts`].
+    pub async fn prefetch_objects<'k>(
+        &mut self,
+        objs: impl IntoIterator<Item = &'k ObjKey>,
+    ) -> Res<()> {
+        let mut asked: Vec<&ObjKey> = objs
+            .into_iter()
+            .filter(|obj| !self.object_memo.contains_key(*obj))
+            .collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let verdicts = self
+            .policy
+            .object_verdicts(self.tx, &asked, self.principal)
+            .await?;
+        assert_eq!(verdicts.len(), asked.len(), "one verdict per object asked");
+        for (obj, verdict) in asked.into_iter().zip(verdicts) {
+            self.object_memo.insert(obj.clone(), verdict);
+        }
+        Ok(())
+    }
+
+    /// [`prefetch_parts`](Self::prefetch_parts) for [`AccessPolicy::lists_many`].
+    pub async fn prefetch_listed<'k>(
+        &mut self,
+        objs: impl IntoIterator<Item = &'k ObjKey>,
+    ) -> Res<()> {
+        let mut asked: Vec<&ObjKey> = objs
+            .into_iter()
+            .filter(|obj| !self.listed_memo.contains_key(*obj))
+            .collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let listed = self
+            .policy
+            .lists_many(self.tx, &asked, self.principal)
+            .await?;
+        assert_eq!(listed.len(), asked.len(), "one answer per object asked");
+        for (obj, listed) in asked.into_iter().zip(listed) {
+            self.listed_memo.insert(obj.clone(), listed);
+        }
+        Ok(())
     }
 }

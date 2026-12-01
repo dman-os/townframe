@@ -2,6 +2,7 @@
 
 use big_automata::part_store::ObjState;
 use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::part::PayloadDigest;
 use sqlite_rs::QueryExecutor;
@@ -129,4 +130,28 @@ pub async fn partless_objects(
         .iter()
         .map(|obj| ObjKey::from_blob(obj))
         .collect())
+}
+
+/// The generation of each of `parts` the store holds a row for, in a statement per batch.
+pub async fn part_generations(
+    x: &impl QueryExecutor,
+    parts: &[&PartKey],
+) -> Res<BTreeMap<PartKey, Generation>> {
+    let mut found = BTreeMap::new();
+    for chunk in sql::chunk_rows(parts.to_vec(), 1, 0) {
+        let mut query = Sql::new(
+            "SELECT part_key
+                  , generation
+               FROM big_automata_parts
+              WHERE part_key IN ",
+        );
+        query.bind_list(chunk.iter().map(|part| part.blob()));
+        for (part, generation) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
+            found.insert(
+                PartKey::from_blob(&part),
+                sql::generation_from_sql(&generation),
+            );
+        }
+    }
+    Ok(found)
 }

@@ -26,6 +26,7 @@ mod cursors;
 mod invariants;
 mod okv;
 mod plans;
+mod replay_scale;
 mod stress;
 
 pub(crate) type Store = SqlitePartStore<Database>;
