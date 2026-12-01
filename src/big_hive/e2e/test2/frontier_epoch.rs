@@ -30,12 +30,12 @@ use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::until;
 use super::write;
+use crate::BigHive;
 use crate::executor::Frontier;
 use crate::facade::directory::frontier_key;
 use crate::facade::directory::object_key;
 use crate::scope::group_part;
 use sqlite_rs::Database;
-use crate::BigHive;
 
 /// A [`Walk`] over one document's frontier object that records every row it reads, in the order
 /// the walk computes its jobs.
@@ -298,7 +298,10 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             BigHive::<Database>::frontier_all_part(),
         ];
         let page = read(LogRoutes {
-            parts: frontier_parts.iter().map(|part| (part.clone(), 0)).collect(),
+            parts: frontier_parts
+                .iter()
+                .map(|part| (part.clone(), 0))
+                .collect(),
             objects: [(object.clone(), 0)].into(),
         })
         .await;
@@ -312,7 +315,10 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             page.objects
         );
         assert!(page.rows.entries.is_empty(), "a frontier route read rows");
-        assert!(page.payloads.is_empty(), "a frontier route served a payload");
+        assert!(
+            page.payloads.is_empty(),
+            "a frontier route served a payload"
+        );
 
         // the synced part serves the tree object (once the grant has put it there), and no row
         // of it names a frontier object
@@ -321,15 +327,10 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             objects: Default::default(),
         };
         until("the peer's part lists the tree object", async || {
-            read(own_routes())
-                .await
-                .rows
-                .entries
-                .iter()
-                .any(|entry| {
-                    let LogKey::Member { obj, .. } = &entry.key;
-                    *obj == object_key(doc)
-                })
+            read(own_routes()).await.rows.entries.iter().any(|entry| {
+                let LogKey::Member { obj, .. } = &entry.key;
+                *obj == object_key(doc)
+            })
         })
         .await;
         let page = read(own_routes()).await;
