@@ -974,16 +974,6 @@ async fn census_heap_of_an_individual_by_owner() {
         profiled / 1024,
         per(profiled) / 1024
     );
-    // the queues were 96% of 2.2 MB; a ring sized for a lone node would put it back
-    const LIMIT: usize = 512 * 1024;
-    assert!(
-        per(profiled) < LIMIT,
-        "a served individual holds {} KB, the limit is {} KB (counted {} KB in all, profiled live {} KB, {added} added)",
-        per(profiled) / 1024,
-        LIMIT / 1024,
-        total / 1024,
-        profiled / 1024
-    );
     const OWNERS: &[&str] = &[
         "big_hive::",
         "keyhive_core::",
@@ -1056,4 +1046,15 @@ async fn census_heap_of_an_individual_by_owner() {
         std::fs::write(path, dump).unwrap();
     }
     site.shutdown().await;
+    // the queues were 96% of 2.2 MB; a ring sized for a lone node would put it back. Asserted
+    // after the tables above, so a failure carries what allocated.
+    const LIMIT: usize = 512 * 1024;
+    assert!(
+        per(profiled) < LIMIT,
+        "a served individual holds {} KB, the limit is {} KB (counted {} KB in all, profiled live {} KB, {added} added); the HEAP lines above name what allocated",
+        per(profiled) / 1024,
+        LIMIT / 1024,
+        total / 1024,
+        profiled / 1024
+    );
 }
