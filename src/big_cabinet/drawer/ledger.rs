@@ -208,8 +208,8 @@ fn storage(error: SqlError) -> DrawersError {
 }
 
 fn now_micros() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    n0_future::time::SystemTime::now()
+        .duration_since(n0_future::time::SystemTime::UNIX_EPOCH)
         .expect("the clock is after the epoch")
         .as_micros() as i64
 }

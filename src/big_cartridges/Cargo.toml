@@ -27,6 +27,7 @@ sqlite_rs.workspace = true
 # encoding
 bytes.workspace = true
 futures.workspace = true
+n0-future.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

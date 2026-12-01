@@ -50,6 +50,7 @@ zeroize = "1"
 #
 # streams
 futures.workspace = true
+n0-future.workspace = true
 # errors and durable authority state
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
