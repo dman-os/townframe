@@ -22,6 +22,7 @@ use keyline::power::Power;
 use sqlite_rs::Database;
 use subduction_core::transport::Transport;
 
+use super::hub_keyhive::Db;
 use super::hub_keyhive::TestEmbedder;
 use super::nodes::Client;
 use super::nodes::Node;
@@ -38,9 +39,9 @@ mod stranger;
 /// registered and each served.
 pub(super) struct Site {
     embedder: Arc<TestEmbedder>,
-    pub(super) hive: Arc<BigHive<Database>>,
+    pub(super) hive: Arc<BigHive<Db>>,
     pub(super) who: Vec<IndividualId>,
-    nodes: Vec<ServingNode<Database>>,
+    nodes: Vec<ServingNode<Db>>,
 }
 
 impl Site {
@@ -123,7 +124,7 @@ impl Site {
 
     /// The database the site's hive runs on.
     pub(super) fn db(&self) -> Database {
-        self.embedder.db()
+        self.embedder.database()
     }
 
     /// The `i`th individual as peers and Keyline name it.
@@ -526,7 +527,7 @@ async fn a_peer_over_the_per_peer_limit_and_a_node_over_its_total_are_refused_an
 
 /// The public keys of every key pair each individual of `site` holds, from the rows.
 async fn key_pairs(site: &Site) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
-    let rows = crate::sqlite::queries::key_pair_publics(&site.embedder.db())
+    let rows = crate::sqlite::queries::key_pair_publics(&site.embedder.database())
         .await
         .expect("the key pairs are listed");
     let mut by: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
