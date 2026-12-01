@@ -425,6 +425,14 @@ impl crate::cipher::Cipher for Mine {
         self.handle.settle(token, applied);
     }
 
+    async fn commit_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<crate::translate::Write>,
+    ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
+        self.handle.commit_plan(op, writes).await
+    }
+
     async fn decrypt(
         &self,
         doc: DocId,

@@ -91,13 +91,16 @@ use super::codec::Membership;
 use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
+use crate::executor::Executed;
 use crate::executor::KeyhiveRows;
+use crate::executor::Stop;
 use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
 use crate::translate::Genesis;
+use crate::translate::Write;
 
 pub(super) mod ops;
 use ops::Applied;
@@ -271,31 +274,45 @@ pub struct Embedding<D: SqliteDb, S, R> {
 /// What a [`Founder`] wrote, kept by the run until its transaction commits.
 pub type Written = Box<dyn std::any::Any + Send>;
 
-/// Where a founded document's first history is written: into the founding's own transaction, so
-/// that the document and its content commit together or not at all. The keyhive run has already
-/// encrypted the history under the document's founding epoch (it must, under the exclusive lock,
-/// because the document does not exist for anyone before the commit); the founder seals the
-/// ciphertexts into the sedimentree's signed commits and fragments, and writes them, the tree's
-/// heads and the document's first frontier with the stores' own writers
+/// What a locked operation writes in its own transaction, besides the rows keyhive's run makes:
+/// carried beside the operation, not inside its payload, because the machine does not look
+/// inside an operation and these are large and already in memory.
+#[derive(Default)]
+pub struct Attached {
+    /// The first history of the document the operation founds.
+    pub genesis: Option<Genesis>,
+    /// The writes of the plan the operation is part of, already encrypted: they commit in the
+    /// operation's transaction, so the operation and the plan are one commit. A founding that
+    /// finds its document made (an earlier attempt's whole founding stands) takes none and is
+    /// refused.
+    pub writes: Vec<Write>,
+}
+
+/// Where the rows a locked run's transaction carries besides keyhive's own are written: into that
+/// transaction, so that they commit with the run or not at all. A founded document's first
+/// history is one (the keyhive run has already encrypted it under the document's founding epoch,
+/// which it must do under the exclusive lock because the document does not exist for anyone
+/// before the commit), and the writes of the plan the founding is part of are the others. The
+/// founder seals the ciphertexts into the sedimentree's signed commits and fragments, and writes
+/// them, the tree's heads and the documents' frontiers with the stores' own writers
 /// ([`Executor::write_into`](crate::executor::Executor::write_into)). The facade's is the
 /// [`SqliteBackend`](crate::backend::SqliteBackend), whose translator and executor make the
 /// rows of every other write.
 pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
-    /// Write the commits, fragments, tree and frontier of `genesis`, encrypted as `prepared`,
-    /// for the founded view `doc`, into `tx`. The caller commits `tx`, then hands what this
-    /// returned to [`committed`](Self::committed). A failure is the store's, and the caller's
-    /// transaction is rolled back.
+    /// Write the commits, fragments, trees and frontiers of `writes` into `tx`. The caller
+    /// commits `tx`, then hands what this returned to [`committed`](Self::committed). A document
+    /// whose epoch moved since its content was encrypted stops it ([`Stop::Stale`]); either way
+    /// the caller's transaction is rolled back.
     fn write<'a>(
         &'a self,
         tx: &'a mut SqlitePartTx<D>,
-        doc: DocId,
-        genesis: Genesis,
-        prepared: crate::cipher::Prepared,
-    ) -> BoxFuture<'a, Result<Written, Box<dyn Error + Send + Sync>>>;
+        writes: Vec<Write>,
+    ) -> BoxFuture<'a, Result<Written, Stop>>;
 
     /// The transaction `written` was written in is durable, and the part store's commit drew
-    /// `parts_rev`: the stores' observers move (the tree's change feed, its caches).
-    fn committed(&self, written: Written, parts_rev: Option<big_automata_rpc_core::Rev>);
+    /// `parts_rev`: the stores' observers move (the tree's change feed, its caches). Answers
+    /// what each document's tree reported.
+    fn committed(&self, written: Written, parts_rev: Option<big_automata_rpc_core::Rev>) -> Executed;
 }
 
 /// How the part store names the access feed's object and part. The key scheme is the embedder's;
@@ -534,6 +551,12 @@ struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng
     prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
+    /// What each document's tree reported of the last locked operation whose commit landed, if it
+    /// wrote documents (see [`Attached::writes`]), until the driver answers its caller with it.
+    executed: Option<Executed>,
+    /// The document whose epoch moved under the last locked operation that was stopped for it,
+    /// until the driver answers its caller with it.
+    stale: Option<DocId>,
 }
 
 /// The keyhive instances of the hive (one per individual that is in use, opened when first
@@ -640,6 +663,8 @@ where
                     cap: event_memory,
                 },
                 locked: None,
+                executed: None,
+                stale: None,
             }),
             shared_calls: AtomicUsize::new(0),
             exclusive: AtomicBool::new(false),
@@ -1535,7 +1560,7 @@ where
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
-        genesis: Option<Genesis>,
+        attached: Attached,
     ) -> Result<Ran, Fail> {
         self.note("run");
         let inst = self.inst(who).await?;
@@ -1559,6 +1584,14 @@ where
             Operation::Found { doc, .. } => *doc,
             _ => None,
         };
+        let Attached {
+            genesis,
+            writes: mut attached_writes,
+        } = attached;
+        assert!(
+            attached_writes.is_empty() && genesis.is_none() || found_doc.is_some(),
+            "only a document founding carries writes"
+        );
 
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
@@ -1603,6 +1636,13 @@ where
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
+        // a founding that finds its document made is an earlier attempt's whole founding, which
+        // wrote its plan with it: this plan's writes cannot be applied to what that left
+        if matches!(founded, Some(Founded::Document { created: false, .. }))
+            && !attached_writes.is_empty()
+        {
+            return Err(Fail::Refused);
+        }
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
         let (sealed, genesis_events) = self
             .encrypt_genesis(&inst, genesis, founded, &mut reported)
@@ -1653,16 +1693,27 @@ where
         self.write_feed(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
         ops::write_name(&tx, who, naming, founded).await?;
-        // The document's first history joins the transaction that makes the document, after the
-        // name makes (which the tree's author check reads in this transaction).
-        let written = match (sealed, found_doc, &self.founder) {
-            (Some((genesis, prepared)), Some(doc), Some(founder)) => Some(
-                founder
-                    .write(&mut tx, doc, genesis, prepared)
-                    .await
-                    .map_err(fault)?,
-            ),
-            _ => None,
+        // The document's first history and the writes of its plan join the transaction that makes
+        // the document, after the name makes (which the tree's author check reads in this
+        // transaction).
+        let mut writes = Vec::with_capacity(attached_writes.len() + 1);
+        if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
+            writes.push(genesis.write(doc, prepared));
+        }
+        writes.append(&mut attached_writes);
+        let written = match (writes.is_empty(), &self.founder) {
+            (false, Some(founder)) => match founder.write(&mut tx, writes).await {
+                Ok(written) => Some(written),
+                Err(Stop::Stale(doc)) => {
+                    // the run is refused, which rolls it back and reopens the instances (it
+                    // founded in memory); the caller learns which document moved
+                    self.state.lock().expect("never held across a panic").stale = Some(doc);
+                    return Err(Fail::Refused);
+                }
+                Err(Stop::Fault(error)) => return Err(fault(error)),
+            },
+            (false, None) => panic!("a hive with no founder founds no content"),
+            (true, _) => None,
         };
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
@@ -2078,10 +2129,15 @@ where
         let parts_rev = tx.commit().await.map_err(fault)?;
         self.routed_keyline.committed_routed();
         if let Some(written) = written {
-            self.founder
+            let executed = self
+                .founder
                 .as_ref()
                 .expect("what a founder wrote is committed by it")
                 .committed(written, parts_rev);
+            self.state
+                .lock()
+                .expect("never held across a panic")
+                .executed = Some(executed);
         }
         let inst = self
             .open_inst(who)
@@ -2093,6 +2149,25 @@ where
         // after the commit is durable, so a test that waits for it waits for the rows
         self.note("commit");
         Ok(())
+    }
+
+    /// What the writes of the locked operation that just committed reported, if it wrote any.
+    pub(crate) fn take_executed(&self) -> Option<Executed> {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .executed
+            .take()
+    }
+
+    /// The document whose epoch moved under the locked operation that was just refused, if that
+    /// is why it was.
+    pub(crate) fn take_stale(&self) -> Option<DocId> {
+        self.state
+            .lock()
+            .expect("never held across a panic")
+            .stale
+            .take()
     }
 
     /// Whatever is open goes: the shared transaction if the run had not finished, or the part

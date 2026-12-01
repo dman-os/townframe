@@ -519,6 +519,9 @@ impl Sim {
                 assert_eq!(committed, 0, "plan {plan} was denied and committed (law 5)");
             }
             Err(PlanError::Failed) => {}
+            Err(PlanError::AlreadyFounded) => {
+                unreachable!("the facade answers it before a plan is submitted")
+            }
             Err(PlanError::Stale { .. }) => {
                 assert_eq!(committed, 0, "plan {plan} was stale and committed (law 7)");
             }
@@ -544,6 +547,12 @@ impl Sim {
 
     /// Submit a plan over the documents of `mask`, each part as `parts` says.
     pub fn submit(&mut self, mask: usize, parts: &[Part]) -> Ticket {
+        self.submit_with(mask, parts, false)
+    }
+
+    /// [`submit`](Self::submit), for a plan that also commits a locked keyhive operation if
+    /// `keyhive_op`.
+    pub fn submit_with(&mut self, mask: usize, parts: &[Part], keyhive_op: bool) -> Ticket {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let mut docs = vec![];
@@ -556,7 +565,7 @@ impl Sim {
             docs.push(doc);
             writes.push((doc as DocId, self.work(doc, part)));
         }
-        let plan = self.coordinator.submit(ticket, writes);
+        let plan = self.coordinator.submit(ticket, writes, keyhive_op);
         self.order.push(plan);
         self.plans.insert(
             plan,

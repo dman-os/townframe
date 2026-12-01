@@ -280,6 +280,19 @@
 //! (it judges the signature of the commit, never the automerge actor inside it) lets an imported
 //! history by any actors materialize.
 //!
+//! **A founding in a plan.** The same run can also carry the writes of a plan
+//! ([`Attached::writes`], [`Cipher::commit_plan`](crate::cipher::Cipher::commit_plan)): documents
+//! of other views, already encrypted by the shared path and already held by the caller, whose
+//! commits, fragments, trees and frontiers the founder writes into the founding's transaction
+//! after the founding's own rows. The founding and the plan are one commit. Lock order is the
+//! keyhive lock first (the run), then the plan's documents (held since before they prepared).
+//! Founding a document moves no other document's epoch, so those encryptions stay good; the run
+//! still checks each write's epoch inside the transaction, as any commit does, and a document
+//! that moved stops everything: the run is refused (rolled back, instances reopened) and the
+//! caller learns which document ([`PlanStop::Stale`]) to encrypt it again. A plan whose
+//! founding finds its document made takes none of this: it is refused, because that founding was
+//! an earlier attempt's whole plan.
+//!
 //! # Telling peers
 //!
 //! [`Command::Notify`] becomes a [`Notice`] on the hub's channel. Which events a session may be
@@ -376,6 +389,7 @@ use crate::coordinator::DocId;
 use crate::document::CallId;
 use crate::document::Instant;
 use crate::document::Outcome;
+use crate::executor::Executed;
 use crate::keyhive_boundary::Command;
 use crate::keyhive_boundary::Ended;
 use crate::keyhive_boundary::EventId;
@@ -388,6 +402,7 @@ use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_boundary::Step;
 use crate::translate::Genesis;
+use crate::translate::Write;
 
 mod access;
 mod codec;
@@ -408,6 +423,7 @@ pub use codec::EpochKey;
 pub use codec::Founded;
 pub use codec::Founding;
 pub use codec::Membership;
+pub use hive::Attached;
 pub use hive::Embedding;
 pub use hive::Founder;
 pub use hive::Individuals;
@@ -456,6 +472,52 @@ pub enum MembershipError {
     /// landed is for the next start to find out.
     #[error("the hive is draining")]
     Draining,
+}
+
+/// What a locked operation answers its caller with once its transaction committed: what a
+/// founding made, and what the writes it carried reported ([`Attached::writes`]).
+pub(crate) struct Committed {
+    founded: Option<Founded>,
+    executed: Option<Executed>,
+}
+
+/// Why a locked operation did not commit, as the loop reports it.
+pub(crate) enum Stopped {
+    Refused,
+    /// A document of the operation's writes had its key epoch moved since it was encrypted.
+    Stale(DocId),
+}
+
+/// Why a locked operation did not answer, as its caller sees it.
+enum LockedError {
+    Refused,
+    Stale(DocId),
+    Draining,
+}
+
+/// Why [`Cipher::commit_plan`] did not commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanStop {
+    /// Keyhive refused the operation. Nothing changed.
+    Refused,
+    /// A document of the plan had its key epoch moved since it was encrypted: nothing was
+    /// stored, and the document is encrypted again.
+    Stale(DocId),
+    /// The driver ended before it answered, because the hive is ending.
+    Draining,
+}
+
+fn found_op(
+    doc: DocId,
+    reserved: Option<ed25519_dalek::SigningKey>,
+    founding: &Founding,
+) -> LockedOp {
+    LockedOp::Found {
+        doc: Some(doc),
+        spec: founding.encode(codec::FoundKind::Document {
+            reserved: reserved.map(|key| key.to_bytes()),
+        }),
+    }
 }
 
 /// What the loop tells the hub.
@@ -530,9 +592,9 @@ enum Input {
         /// The individual that runs it.
         by: IndividualId,
         op: LockedOp,
-        /// The first history of the document the operation founds.
-        genesis: Option<Box<Genesis>>,
-        reply: oneshot::Sender<Result<Option<Founded>, Refused>>,
+        /// What the operation writes in its own transaction (see [`Attached`]).
+        attached: Option<Box<Attached>>,
+        reply: oneshot::Sender<Result<Committed, Stopped>>,
     },
     Evict(DocId),
     SessionOpened {
@@ -659,7 +721,7 @@ impl Handle {
             running: None,
             deferred: Vec::new(),
             founding: None,
-            genesis: BTreeMap::new(),
+            attached: BTreeMap::new(),
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -712,7 +774,7 @@ impl Handle {
         by: IndividualId,
         change: Membership,
     ) -> Result<(), MembershipError> {
-        self.locked(by, LockedOp::Membership(change.encode()), None)
+        self.locked_plain(by, LockedOp::Membership(change.encode()))
             .await
             .map(|_| ())
     }
@@ -725,13 +787,12 @@ impl Handle {
         from: SessionId,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
-        self.locked(
+        self.locked_plain(
             by,
             LockedOp::Ingest {
                 from,
                 events: codec::encode_events(events),
             },
-            None,
         )
         .await
         .map(|_| ())
@@ -761,20 +822,64 @@ impl Handle {
         founding: &Founding,
         genesis: Option<Genesis>,
     ) -> Result<Founded, MembershipError> {
-        let kind = codec::FoundKind::Document {
-            reserved: reserved.map(|key| key.to_bytes()),
-        };
-        Ok(self
+        let committed = self
             .locked(
                 by,
-                LockedOp::Found {
-                    doc: Some(doc),
-                    spec: founding.encode(kind),
+                found_op(doc, reserved, founding),
+                Attached {
+                    genesis,
+                    writes: Vec::new(),
                 },
-                genesis,
             )
-            .await?
-            .expect("a founding answers what it made"))
+            .await
+            .map_err(|stopped| match stopped {
+                LockedError::Refused => MembershipError::Refused,
+                LockedError::Draining => MembershipError::Draining,
+                LockedError::Stale(_) => unreachable!("a founding with no writes has no epoch"),
+            })?;
+        Ok(committed.founded.expect("a founding answers what it made"))
+    }
+
+    /// Found the document of `op` and commit `writes` (a plan's other documents, already
+    /// encrypted, see [`crate::cipher::PlanOp`]) in the same transaction: the founding's locked
+    /// run writes them through the [`Founder`] after its own rows, so the founding and the plan
+    /// are one commit. The founding holds the exclusive lock first, and the plan's documents are
+    /// already held by the caller (lock order: keyhive, then documents).
+    ///
+    /// A document of `writes` whose key epoch moved since it was encrypted fails the whole
+    /// operation as [`Stale`](PlanStop::Stale), with nothing stored and the founding undone.
+    async fn found_with_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<Write>,
+    ) -> Result<Executed, PlanStop> {
+        let crate::cipher::PlanOp::Found(foundation) = op;
+        let crate::cipher::Foundation {
+            by,
+            doc,
+            reserved,
+            founding,
+            genesis,
+        } = &**foundation;
+        let committed = self
+            .locked(
+                *by,
+                found_op(*doc, Some(reserved.clone()), founding),
+                Attached {
+                    // cloned: a plan that is stale is run again with the same founding
+                    genesis: genesis.clone(),
+                    writes,
+                },
+            )
+            .await
+            .map_err(|stopped| match stopped {
+                LockedError::Refused => PlanStop::Refused,
+                LockedError::Stale(doc) => PlanStop::Stale(doc),
+                LockedError::Draining => PlanStop::Draining,
+            })?;
+        Ok(committed
+            .executed
+            .expect("a plan's writes are reported by the commit that carried them"))
     }
 
     /// Found a group as `by`, with its coparents and initial members, in one transaction.
@@ -784,13 +889,12 @@ impl Handle {
         founding: &Founding,
     ) -> Result<keyhive_core::principal::group::id::GroupId, MembershipError> {
         let founded = self
-            .locked(
+            .locked_plain(
                 by,
                 LockedOp::Found {
                     doc: None,
                     spec: founding.encode(codec::FoundKind::Group),
                 },
-                None,
             )
             .await?
             .expect("a founding answers what it made");
@@ -810,45 +914,62 @@ impl Handle {
         from: SessionId,
         card: &keyhive_core::contact_card::ContactCard,
     ) -> Result<(), MembershipError> {
-        self.locked(
+        self.locked_plain(
             by,
             LockedOp::ContactCard {
                 from,
                 card: card.to_bytes(),
             },
-            None,
         )
         .await
         .map(|_| ())
     }
 
-    /// Run `op` as `by`. `genesis` is the first history of the document a founding makes, which
-    /// the run encrypts and writes in the founding's transaction. It travels beside the
+    /// A locked operation that writes nothing of its own beside what its run makes: a
+    /// membership change, an ingest, a contact card, a group's founding.
+    async fn locked_plain(
+        &self,
+        by: IndividualId,
+        op: LockedOp,
+    ) -> Result<Option<Founded>, MembershipError> {
+        self.locked(by, op, Attached::default())
+            .await
+            .map(|committed| committed.founded)
+            .map_err(|stopped| match stopped {
+                LockedError::Refused => MembershipError::Refused,
+                LockedError::Draining => MembershipError::Draining,
+                LockedError::Stale(_) => unreachable!("an operation with no writes has no epoch"),
+            })
+    }
+
+    /// Run `op` as `by`, with `attached` written in its transaction. It travels beside the
     /// operation, not inside its payload: the machine does not look inside a founding, and a
     /// history is large and already in memory.
     async fn locked(
         &self,
         by: IndividualId,
         op: LockedOp,
-        genesis: Option<Genesis>,
-    ) -> Result<Option<Founded>, MembershipError> {
+        attached: Attached,
+    ) -> Result<Committed, LockedError> {
         let (reply, answer) = oneshot::channel();
-        let genesis = genesis.map(Box::new);
+        let attached =
+            (attached.genesis.is_some() || !attached.writes.is_empty()).then(|| Box::new(attached));
         if !self.request(Input::Locked {
             by,
             op,
-            genesis,
+            attached,
             reply,
         }) {
-            return Err(MembershipError::Draining);
+            return Err(LockedError::Draining);
         }
         match answer.await {
-            Ok(Ok(founded)) => Ok(founded),
-            Ok(Err(Refused)) => Err(MembershipError::Refused),
+            Ok(Ok(committed)) => Ok(committed),
+            Ok(Err(Stopped::Refused)) => Err(LockedError::Refused),
+            Ok(Err(Stopped::Stale(doc))) => Err(LockedError::Stale(doc)),
             // The loop ended with the call unanswered: the hive is shutting down, or the store
             // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
             // not a condition for the caller.
-            Err(oneshot::Canceled) => Err(MembershipError::Draining),
+            Err(oneshot::Canceled) => Err(LockedError::Draining),
         }
     }
 
@@ -990,6 +1111,14 @@ impl Handle {
 
 /// The Keyhive boundary as the Document and Write coordinator drivers use it.
 impl Cipher for Handle {
+    async fn commit_plan(
+        &self,
+        op: &crate::cipher::PlanOp,
+        writes: Vec<Write>,
+    ) -> Result<Executed, PlanStop> {
+        self.found_with_plan(op, writes).await
+    }
+
     async fn prepare_encrypt(
         &self,
         doc: DocId,
@@ -1040,7 +1169,7 @@ enum Waiter {
         reply: oneshot::Sender<Option<EpochKey>>,
     },
     Serve(oneshot::Sender<Result<Served, crate::cipher::Refused>>),
-    Locked(oneshot::Sender<Result<Option<Founded>, Refused>>),
+    Locked(oneshot::Sender<Result<Committed, Stopped>>),
 }
 
 /// The documents the machines know by a small integer: each is a view of one keyhive document by
@@ -1120,7 +1249,7 @@ enum Call {
         refill: bool,
         named: BTreeMap<DocId, DocumentId>,
         mine: BTreeSet<DocId>,
-        genesis: Option<Genesis>,
+        attached: Attached,
     },
     Commit,
     Rollback,
@@ -1280,8 +1409,8 @@ where
             refill,
             named,
             mine,
-            genesis,
-        } => Answer::Run(hive.run(who, op, refill, &named, &mine, genesis).await),
+            attached,
+        } => Answer::Run(hive.run(who, op, refill, &named, &mine, attached).await),
         Call::Commit => Answer::Commit(hive.commit().await),
         Call::Rollback => Answer::Rollback(hive.rollback().await),
         Call::Reopen => Answer::Reopen(hive.reopen()),
@@ -1442,7 +1571,7 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
     /// The first histories of the documents being founded, by the name each is founded under,
     /// from the request until the run that takes it.
-    genesis: BTreeMap<DocId, Genesis>,
+    attached: BTreeMap<DocId, Attached>,
     /// The documents the locked operation that is committing moved (see [`Notice::EpochMoved`]),
     /// from its run until its commit lands or fails.
     moved: Vec<DocId>,
@@ -1762,17 +1891,17 @@ where
             Input::Locked {
                 by,
                 op,
-                genesis,
+                attached,
                 reply,
             } => {
                 let ticket = self.ask();
-                if let Some(genesis) = genesis {
+                if let Some(attached) = attached {
                     let LockedOp::Found { doc: Some(doc), .. } = &op else {
-                        panic!("a first history comes with a document founding");
+                        panic!("a first history and a plan's writes come with a document founding");
                     };
                     // kept by the name the founding is made under, which names no other
                     // operation, until its run takes it
-                    let held = self.genesis.insert(*doc, *genesis);
+                    let held = self.attached.insert(*doc, *attached);
                     assert!(held.is_none(), "a document is founded once at a time");
                 }
                 self.waiters.insert(ticket, Waiter::Locked(reply));
@@ -2070,8 +2199,17 @@ where
                 };
                 // what a founding made goes to its caller with the verdict, and only with a good one
                 let founded = self.founding.take().map(|(founded, _)| founded);
+                let executed = self.hive.take_executed();
+                let stale = self.hive.take_stale();
+                let answer = match result {
+                    Ok(()) => Ok(Committed { founded, executed }),
+                    Err(Refused) => Err(match stale {
+                        Some(doc) => Stopped::Stale(doc),
+                        None => Stopped::Refused,
+                    }),
+                };
                 // a dropped caller has no use for the verdict
-                if reply.send(result.map(|()| founded)).is_err() {
+                if reply.send(answer).is_err() {
                     tracing::debug!(ticket, "the caller dropped its locked operation");
                 }
             }
@@ -2226,9 +2364,11 @@ where
             Command::Begin { call } => (call, Call::Begin(who), false),
             Command::Run { call, op, refill } => {
                 self.running = Some(who);
-                let genesis = match &op {
-                    Some(LockedOp::Found { doc: Some(doc), .. }) => self.genesis.remove(doc),
-                    _ => None,
+                let attached = match &op {
+                    Some(LockedOp::Found { doc: Some(doc), .. }) => {
+                        self.attached.remove(doc).unwrap_or_default()
+                    }
+                    _ => Attached::default(),
                 };
                 (
                     call,
@@ -2238,7 +2378,7 @@ where
                         refill,
                         named: self.names.documents(),
                         mine: self.names.of(who),
-                        genesis,
+                        attached,
                     },
                     false,
                 )

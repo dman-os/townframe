@@ -142,6 +142,7 @@ use super::ToDoc;
 use super::Waiter;
 use crate::backend::Backend;
 use crate::cipher::Cipher;
+use crate::cipher::PlanOp;
 use crate::coordinator::Answer;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
@@ -708,11 +709,25 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// Before either route runs, every document is checked for write standing
     /// ([`Catalog::writable`]): one the acting individual may not write refuses the whole plan
     /// with [`PlanError::Denied`], with nothing prepared or stored.
-    pub async fn submit(&self, mut writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+        self.submit_with(writes, None).await
+    }
+
+    /// [`submit`](Self::submit) for a plan that also commits a locked keyhive operation in its
+    /// transaction ([`PlanOp`]): the operation takes the keyhive lock first and the plan's
+    /// documents are held by then (lock order: keyhive, then documents). A plan with an operation
+    /// always goes to the coordinator, whatever the number of its documents. The operation's own
+    /// documents are not the plan's: they are not demanded, checked for write standing or
+    /// answered.
+    pub async fn submit_with(
+        &self,
+        mut writes: Vec<(DocId, Work<O>)>,
+        op: Option<PlanOp>,
+    ) -> Result<Answer<O>, Draining> {
         #[cfg(test)]
-        let delegate = writes.len() == 1 && !self.through_coordinator;
+        let delegate = writes.len() == 1 && op.is_none() && !self.through_coordinator;
         #[cfg(not(test))]
-        let delegate = writes.len() == 1;
+        let delegate = writes.len() == 1 && op.is_none();
         if delegate {
             let (doc, work) = writes.pop().expect("one write");
             let held = self.open(doc).await?;
@@ -746,7 +761,7 @@ impl<O, P, L> HubHandle<O, P, L> {
         if let Some(doc) = self.unwritable(&docs).await {
             return Ok(Err(PlanError::Denied { doc }));
         }
-        let answer = self.plans.submit(writes).await;
+        let answer = self.plans.submit(writes, op).await;
         drop(held);
         Ok(answer)
     }

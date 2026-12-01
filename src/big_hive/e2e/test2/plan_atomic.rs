@@ -152,3 +152,133 @@ async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
         "most writes of the plan are the transaction's own: {died_before_the_commit} of {total}"
     );
 }
+
+/// The same law for a plan that also founds a document with content: at any write of its
+/// transaction, after a restart the document exists with all of its content exactly when the
+/// edit of the other document landed.
+#[tokio::test]
+async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at_all() {
+    use crate::executor::suite::dump;
+    use crate::executor::suite::flaky::Break;
+
+    let history = super::founding::forked_history();
+    let heads = super::founding::sorted_heads(&history);
+
+    /// Run the plan, answering whether it did before the armed write was reached.
+    async fn run(
+        hive: &std::sync::Arc<Hive>,
+        control: &crate::executor::suite::flaky::Control,
+        me: keyhive_core::principal::individual::id::IndividualId,
+        doc: DocumentId,
+        born: crate::DocReservation,
+        history: automerge::Automerge,
+    ) -> bool {
+        let task = {
+            let hive = std::sync::Arc::clone(hive);
+            tokio::spawn(async move {
+                let DocLookup::Ready(handle) = hive
+                    .get_doc(me, &doc, OpenOptions::default())
+                    .await
+                    .unwrap()
+                else {
+                    panic!("the hive holds the document");
+                };
+                let mut plan = Plan::new(&hive);
+                plan.edit(&handle, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
+                plan.found(
+                    me,
+                    NewDoc {
+                        content: Some(history),
+                        reservation: Some(born),
+                        ..NewDoc::default()
+                    },
+                )
+                .unwrap();
+                hive.write_docs(plan).await.expect("the plan commits");
+            })
+        };
+        tokio::select! {
+            done = task => {
+                done.expect("a plan that no write broke commits");
+                true
+            }
+            () = control.reached.notified() => {
+                hive.crash();
+                tokio::task::yield_now().await;
+                false
+            }
+        }
+    }
+
+    let embedder = Shaky::new().await;
+    let me = embedder.individual();
+    let control = std::sync::Arc::clone(&embedder.db.control);
+    let total = {
+        let hive = settled(&embedder).await;
+        let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
+        control.disarm();
+        assert!(
+            run(
+                &hive,
+                &control,
+                me,
+                doc,
+                hive.reserve_doc(),
+                history.clone()
+            )
+            .await
+        );
+        control.writes()
+    };
+    assert!(total > 10, "a founding with content writes many statements");
+
+    let embedder = Shaky::new().await;
+    let control = std::sync::Arc::clone(&embedder.db.control);
+    let mut died_before_the_commit = 0;
+    for at in 0..total {
+        let hive = settled(&embedder).await;
+        let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
+        let before = dump(&embedder.db.inner).await;
+        let born = hive.reserve_doc();
+        control.arm(at, Break::Hang);
+        let answered = run(&hive, &control, me, doc, born.clone(), history.clone()).await;
+        control.disarm();
+        let stored = dump(&embedder.db.inner).await;
+        drop(hive);
+
+        let hive = settled(&embedder).await;
+        let edited = value(&hive, me, doc).await.is_some();
+        let founded = hive.doc_ids().contains(&born.id());
+        assert_eq!(
+            edited, founded,
+            "the edit and the founding stand or fall together (write {at} of {total})"
+        );
+        if founded {
+            let DocLookup::Ready(handle) = hive
+                .get_doc(me, &born.id(), OpenOptions::default())
+                .await
+                .unwrap()
+            else {
+                panic!("the hive holds what it founded");
+            };
+            let mut got = handle
+                .with_document_read(|doc| doc.get_heads())
+                .await
+                .expect("the founded document reads");
+            got.sort();
+            assert_eq!(got, heads, "all of the content (write {at} of {total})");
+        } else {
+            assert!(!answered, "a plan that answered founded");
+            assert!(
+                stored == before,
+                "nothing of the plan is left by a death at write {at} of {total}"
+            );
+            died_before_the_commit += 1;
+        }
+        drop(hive);
+    }
+    assert!(
+        died_before_the_commit > total / 4,
+        "most writes of the plan are the transaction's own: {died_before_the_commit} of {total}"
+    );
+}
