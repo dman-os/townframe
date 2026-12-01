@@ -19,6 +19,7 @@ use keyline::test_utils::conformance::r;
 use proptest::prelude::*;
 use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb;
 
 use super::RUNTIME;
@@ -251,28 +252,39 @@ fn the_migration_numbers_existing_rows_in_identity_order() {
         let db = RUNTIME
             .ephemeral(&MIGRATIONS[..2])
             .expect("a database at migration 002");
-        let zeros = "00".repeat(31);
+        // A digest is 32 bytes: the number, then zeros.
+        let digest_of = |digest: u8| {
+            let mut bytes = vec![0_u8; 32];
+            bytes[0] = digest;
+            bytes
+        };
         let row = |kind: u8, digest: u8| {
-            let (audience, subject, power, revoke) = if kind == 0 {
-                ("zeroblob(32)", "zeroblob(32)", "1", "NULL")
+            let mut sql = Sql::new(
+                "INSERT INTO keyline_certificates (kind, digest, issuer, audience, subject, power, revoke, signed) VALUES (",
+            );
+            sql.bind(i64::from(kind))
+                .push(", ")
+                .bind(digest_of(digest))
+                .push(", zeroblob(32), ");
+            sql.push(if kind == 0 {
+                "zeroblob(32), zeroblob(32), 1, NULL"
             } else {
-                ("NULL", "NULL", "NULL", "zeroblob(32)")
-            };
-            format!(
-                "INSERT INTO keyline_certificates (kind, digest, issuer, audience, subject, power, revoke, signed) \
-                 VALUES ({kind}, x'{digest:02x}{zeros}', zeroblob(32), {audience}, {subject}, {power}, {revoke}, x'00')"
-            )
+                "NULL, NULL, NULL, zeroblob(32)"
+            });
+            sql.push(", x'00')");
+            sql
         };
         for (kind, digest) in [(1, 9), (0, 7), (0, 3), (1, 1)] {
-            db.execute(&row(kind, digest), ()).await.unwrap();
+            row(kind, digest).execute(&db).await.unwrap();
         }
         db.execute_batch(MIGRATIONS[2].sql).await.unwrap();
         let seq = |kind: u8, digest: u8| {
             let db = db.clone();
-            let sql = format!(
-                "SELECT seq FROM keyline_certificates WHERE kind = {kind} AND digest = x'{digest:02x}{zeros}'"
-            );
-            async move { db.query(&sql, ()).await.unwrap().one::<i64>().unwrap() }
+            let mut sql = Sql::new("SELECT seq FROM keyline_certificates WHERE kind = ");
+            sql.bind(i64::from(kind))
+                .push(" AND digest = ")
+                .bind(digest_of(digest));
+            async move { sql.query(&db).await.unwrap().one::<i64>().unwrap() }
         };
         // delegations first (kind 0), each kind by digest
         assert_eq!(

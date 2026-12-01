@@ -196,6 +196,7 @@ async fn peek(node: &Node, doc: DocumentId, key: &'static str) -> Option<String>
 /// that a plaintext left in a commit, a fragment, a keyhive row or anywhere else is found. The
 /// scan is of the values as SQLite stores them (text and blobs).
 async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
+    use sqlite_rs::Sql;
     use sqlite_rs::SqlValue;
 
     let db = node.db();
@@ -203,8 +204,9 @@ async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
         .await
         .expect("the database lists its tables");
     for name in tables {
-        let rows = db
-            .query(&format!("SELECT * FROM \"{name}\""), ())
+        let rows = Sql::new("SELECT * FROM ")
+            .ident(&name)
+            .query(&db)
             .await
             .expect("the database reads a table");
         for row in rows.rows {

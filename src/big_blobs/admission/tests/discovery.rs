@@ -1214,11 +1214,17 @@ async fn identical_snapshots_do_not_rewrite_claims_edges_or_pair_generations() -
         ("big_blobs_discovery_slots", &["UPDATE", "DELETE"][..]),
     ] {
         for operation in operations {
-            sql.execute_batch(&format!(
-                "CREATE TRIGGER reject_noop_{table}_{operation} BEFORE {operation} ON {table}
-                 BEGIN SELECT RAISE(ABORT, 'unchanged discovery fact rewritten'); END;"
-            ))
-            .await?;
+            // The operation is one of three fixed keywords, so it is pushed as text; the names
+            // go through the builder's identifier check.
+            sqlite_rs::Sql::new("CREATE TRIGGER ")
+                .ident(&format!("reject_noop_{table}_{operation}"))
+                .push(" BEFORE ")
+                .push(operation)
+                .push(" ON ")
+                .ident(table)
+                .push(" BEGIN SELECT RAISE(ABORT, 'unchanged discovery fact rewritten'); END;")
+                .execute(&sql)
+                .await?;
         }
     }
     admission.rearm_discovery().await?;

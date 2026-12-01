@@ -207,19 +207,16 @@ impl<D: SqliteDb> SqliteOkv<D> {
             // get `ORDER BY rev, key` for free, which reads every entry of the window and
             // probes the set once for each: a cost of the table, not of the key set. The
             // primary key of a WITHOUT ROWID table is the table itself, named like an autoindex.
-            let mut query = Sql::new(if matches!(selector, Selector::Keys(_)) {
+            let mut query = Sql::new(
                 "SELECT key
                       , rev
                       , value
-                   FROM big_automata_okv_entries INDEXED BY sqlite_autoindex_big_automata_okv_entries_1
-                  WHERE namespace_id = "
-            } else {
-                "SELECT key
-                      , rev
-                      , value
-                   FROM big_automata_okv_entries
-                  WHERE namespace_id = "
-            });
+                   FROM big_automata_okv_entries",
+            );
+            if matches!(selector, Selector::Keys(_)) {
+                query.push(" INDEXED BY sqlite_autoindex_big_automata_okv_entries_1");
+            }
+            query.push("\n                  WHERE namespace_id = ");
             query.bind(self.namespace);
             match &last_seen {
                 None => query.push(" AND rev > ").bind(sql::rev_to_sql(after)),
@@ -334,7 +331,7 @@ impl<D: SqliteDb> OkvStore for SqliteOkv<D> {
             .collect();
         sql::execute_values(
             &tx.tx,
-            "INSERT INTO big_automata_okv_entries (namespace_id, key, rev, value) ",
+            Sql::new("INSERT INTO big_automata_okv_entries (namespace_id, key, rev, value) "),
             rows,
             4,
             " ON CONFLICT (namespace_id, key) DO UPDATE SET

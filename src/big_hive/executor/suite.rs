@@ -47,6 +47,7 @@ use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::RuntimeConfig;
+use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::SqliteRuntime;
 
@@ -476,8 +477,9 @@ pub(crate) async fn dump(db: &impl QueryExecutor) -> Vec<(String, Vec<String>)> 
     let tables = crate::sqlite::queries::data_table_names(db).await.unwrap();
     let mut out = Vec::new();
     for table in tables {
-        let mut rows: Vec<String> = db
-            .query(&format!("SELECT * FROM \"{table}\""), ())
+        let mut rows: Vec<String> = Sql::new("SELECT * FROM ")
+            .ident(&table)
+            .query(db)
             .await
             .unwrap()
             .rows

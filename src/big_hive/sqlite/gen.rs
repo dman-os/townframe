@@ -456,6 +456,46 @@ pub async fn touch_tree(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TreeCommitRowsRow {
+    pub commit_id: Vec<u8>,
+    pub digest: Vec<u8>,
+    pub signed: Vec<u8>,
+    pub blob: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for TreeCommitRowsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(TreeCommitRowsRow { commit_id: row.get::<Vec<u8>>("commit_id")?, digest: row.get::<Vec<u8>>("digest")?, signed: row.get::<Vec<u8>>("signed")?, blob: row.get::<Vec<u8>>("blob")? })
+    }
+}
+
+pub const TREE_COMMIT_ROWS_SQL: &str = include_str!("queries/tree_commit_rows.sql");
+pub async fn tree_commit_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<TreeCommitRowsRow>> {
+    let set = db.query(TREE_COMMIT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeFragmentRowsRow {
+    pub fragment_head: Vec<u8>,
+    pub digest: Vec<u8>,
+    pub signed: Vec<u8>,
+    pub blob: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for TreeFragmentRowsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(TreeFragmentRowsRow { fragment_head: row.get::<Vec<u8>>("fragment_head")?, digest: row.get::<Vec<u8>>("digest")?, signed: row.get::<Vec<u8>>("signed")?, blob: row.get::<Vec<u8>>("blob")? })
+    }
+}
+
+pub const TREE_FRAGMENT_ROWS_SQL: &str = include_str!("queries/tree_fragment_rows.sql");
+pub async fn tree_fragment_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Vec<TreeFragmentRowsRow>> {
+    let set = db.query(TREE_FRAGMENT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct TreeItemsRow {
     pub kind: i64,
     pub head: Vec<u8>,

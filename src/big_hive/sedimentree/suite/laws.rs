@@ -5,6 +5,7 @@ use future_form::Sendable;
 use futures::executor::block_on;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::Database;
+use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb;
 use subduction_core::minimized_tree_store::MinimizedTreeStore;
 use subduction_core::minimized_tree_store::Populate;
@@ -86,7 +87,9 @@ async fn fragment_heads(store: &Store, tree: u8) -> Vec<CommitId> {
 /// How many rows the tables physically hold, by a count of their own, not through the store.
 async fn physical_rows(db: &Database) -> (i64, i64) {
     let count = async |table: &str| {
-        db.query(&format!("SELECT count(*) AS n FROM {table}"), ())
+        Sql::new("SELECT count(*) AS n FROM ")
+            .ident(table)
+            .query(db)
             .await
             .unwrap()
             .rows[0]

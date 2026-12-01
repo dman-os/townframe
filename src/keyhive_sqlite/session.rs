@@ -172,17 +172,17 @@ fn cgka_op(digest: &[u8], signed: &[u8]) -> Result<Arc<Verified<CgkaOperation>>,
 }
 
 /// Run `INSERT ... VALUES` for `rows` in statements that stay under SQLite's variable limit.
-/// `head` is the statement up to and including `VALUES `.
+/// `head` is a builder holding the statement up to and including `VALUES `.
 async fn insert_rows<R: sqlite_rs::BindTuple>(
     tx: &impl Executor,
-    head: &str,
+    head: Sql,
     width: usize,
     rows: Vec<R>,
     tail: &str,
 ) -> Result<(), Error> {
     let mut rows = rows.into_iter().peekable();
     while rows.peek().is_some() {
-        let mut sql = Sql::new(head);
+        let mut sql = head.clone();
         for (index, row) in rows.by_ref().take(MAX_PARAMS / width).enumerate() {
             if index != 0 {
                 sql.push(", ");
@@ -200,13 +200,13 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
     /// `(digest, signed)`, chunked under the variable limit.
     async fn by_digests(
         &self,
-        select: &str,
+        select: Sql,
         key: Vec<u8>,
         digests: Vec<Vec<u8>>,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
         let mut found = Vec::new();
         for chunk in digests.chunks(MAX_PARAMS - 1) {
-            let mut sql = Sql::new(select);
+            let mut sql = select.clone();
             sql.bind(key.clone()).push(" AND digest IN ");
             sql.bind_list(chunk.iter().cloned());
             found.extend(sql.query(self.tx).await?.all::<(Vec<u8>, Vec<u8>)>()?);
@@ -289,7 +289,8 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
         digests: &[Digest<KeyOp>],
     ) -> Result<Vec<Arc<KeyOp>>, Error> {
         let who = individual_bytes(who);
-        let select = "SELECT digest\n     , signed\n  FROM kh_prekey_op\n WHERE individual_id = ";
+        let select =
+            Sql::new("SELECT digest\n     , signed\n  FROM kh_prekey_op\n WHERE individual_id = ");
         let found = self
             .by_digests(select, who.clone(), digests_bytes(digests))
             .await?;
@@ -384,7 +385,7 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
         doc: DocumentId,
         digests: &[Digest<CgkaOperation>],
     ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
-        let select = "SELECT digest\n     , signed\n  FROM kh_cgka_op\n WHERE doc_id = ";
+        let select = Sql::new("SELECT digest\n     , signed\n  FROM kh_cgka_op\n WHERE doc_id = ");
         let found = self
             .by_digests(select, document_bytes(doc), digests_bytes(digests))
             .await?;
@@ -551,7 +552,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ";
+        let head = Sql::new(
+            "INSERT OR IGNORE INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 6, rows, "").await
     }
 
@@ -571,7 +574,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ";
+        let head = Sql::new(
+            "INSERT OR IGNORE INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, "").await
     }
 
@@ -591,7 +596,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ";
+        let head = Sql::new(
+            "INSERT OR IGNORE INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, "").await?;
         let edges = ops
             .iter()
@@ -603,7 +610,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 })
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ";
+        let head = Sql::new(
+            "INSERT OR IGNORE INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, edges, "").await
     }
 
@@ -680,7 +689,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = "INSERT OR IGNORE INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ";
+        let head = Sql::new(
+            "INSERT OR IGNORE INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, "").await
     }
 

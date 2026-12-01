@@ -215,9 +215,7 @@ fn every_statement_is_served_by_an_index() {
                 .map(|(_, lines)| lines.join("\n"))
                 .unwrap_or_else(|| panic!("never ran: {prefix}"))
         };
-        let ids = plan_prefix(
-            "SELECT kind, digest, signed FROM keyline_certificates WHERE (kind, digest) IN",
-        );
+        let ids = plan_prefix(crate::closure::ids_select().as_parts().0);
         assert!(ids.contains("PRIMARY KEY (kind=? AND digest=?)"), "{ids}");
         for (name, sql) in [
             ("is_disputed", queries::IS_DISPUTED_SQL),
