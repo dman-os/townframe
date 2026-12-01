@@ -181,23 +181,20 @@ fn a_secret_row_moved_to_another_key_does_not_open() {
         let hive = Reopenable::new();
         fill(&hive.store).await;
         let moved: Ref = [0xAB; 32];
-        hive.db
-            .execute(
-                "UPDATE kh_content_key SET content_ref = ? WHERE doc_id = ? AND content_ref = ?",
-                (
-                    keyhive_codec::traits::Encode::encode(&moved)
-                        .as_bytes()
-                        .to_vec(),
-                    keyhive_crypto::identifier::Identifier::from(POOL.docs[0])
-                        .to_bytes()
-                        .to_vec(),
-                    keyhive_codec::traits::Encode::encode(&POOL.refs[0])
-                        .as_bytes()
-                        .to_vec(),
-                ),
-            )
-            .await
-            .unwrap();
+        queries::move_content_key_ref(
+            &hive.db,
+            keyhive_codec::traits::Encode::encode(&moved)
+                .as_bytes()
+                .to_vec(),
+            keyhive_crypto::identifier::Identifier::from(POOL.docs[0])
+                .to_bytes()
+                .to_vec(),
+            keyhive_codec::traits::Encode::encode(&POOL.refs[0])
+                .as_bytes()
+                .to_vec(),
+        )
+        .await
+        .unwrap();
         let Err(Error::Secret { source, .. }) =
             KeyhiveStore::<Local, Ref>::get_cached_content_key(&hive.store, POOL.docs[0], &moved)
                 .await
@@ -234,10 +231,7 @@ fn a_modified_operation_row_is_an_error() {
         assert!(matches!(source, StoredFault::Identity), "{source}");
 
         // A frame that is not one at all.
-        hive.db
-            .execute("UPDATE kh_cgka_op SET signed = X'00' WHERE seq = 1", ())
-            .await
-            .unwrap();
+        queries::garble_first_cgka_frame(&hive.db).await.unwrap();
         let Err(Error::Stored { source, .. }) =
             KeyhiveStore::<Local, Ref>::load_cgka_ops(&hive.store, pool.docs[0]).await
         else {

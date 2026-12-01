@@ -67,13 +67,7 @@ pub(crate) async fn assert_invariants(db: &Database) {
         .collect();
     assert!(revs.iter().all(|rev| *rev > 0));
 
-    for tree in column(
-        db,
-        "SELECT tree_id FROM sedimentree_trees WHERE live = 1",
-        "tree_id",
-    )
-    .await
-    {
+    for tree in crate::sqlite::queries::live_tree_ids(db).await.unwrap() {
         let hex = tree
             .iter()
             .map(|byte| format!("{byte:02x}"))

@@ -183,24 +183,16 @@ fn a_secret_row_copied_to_another_individual_does_not_open() {
         assert!(matches!(source, SecretFault::NoDek { .. }), "{source}");
 
         // With the DEKs copied as well (the wrap is bound to A too), the seal still refuses.
-        db.execute(
-            "INSERT INTO kh_dek SELECT ?, dek_id, dek_version, algorithm, nonce, wrapped_dek, kek_version FROM kh_dek WHERE individual_id = ?",
-            (to.clone(), from.clone()),
-        )
-        .await
-        .unwrap();
+        queries::copy_deks_to_individual(&db, to.clone(), from.clone())
+            .await
+            .unwrap();
         let Err(Error::Secret { source, .. }) = kv!(load_key_pairs(&b)).await.map(|_| ()) else {
             panic!("a copied row and DEK opened");
         };
         assert!(matches!(source, SecretFault::Open), "{source}");
 
         // Content keys, likewise.
-        db.execute(
-            "UPDATE kh_content_key SET individual_id = ? WHERE individual_id = ?",
-            (to, from),
-        )
-        .await
-        .unwrap();
+        queries::move_content_keys(&db, to, from).await.unwrap();
         let Err(Error::Secret { source, .. }) =
             kv!(get_cached_content_key(&b, POOL.docs[0], &POOL.refs[0])).await
         else {

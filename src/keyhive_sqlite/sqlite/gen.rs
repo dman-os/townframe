@@ -94,6 +94,11 @@ pub async fn copy_cgka_frame_over_first_row(db: &impl crate::sqlite_rs_alias::Ex
     db.execute(COPY_CGKA_FRAME_OVER_FIRST_ROW_SQL, &[]).await
 }
 
+pub const COPY_DEKS_TO_INDIVIDUAL_SQL: &str = include_str!("queries/copy_deks_to_individual.sql");
+pub async fn copy_deks_to_individual(db: &impl crate::sqlite_rs_alias::Executor, to_individual: Vec<u8>, from_individual: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(COPY_DEKS_TO_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(to_individual), crate::sqlite_rs_alias::IntoValue::into_value(from_individual)]).await
+}
+
 pub const DEK_COUNT_OF_CONTENT_KEY_SQL: &str = include_str!("queries/dek_count_of_content_key.sql");
 pub async fn dek_count_of_content_key(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(DEK_COUNT_OF_CONTENT_KEY_SQL, &[]).await?;
@@ -192,6 +197,11 @@ pub async fn documents(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlRe
     set.all()
 }
 
+pub const GARBLE_FIRST_CGKA_FRAME_SQL: &str = include_str!("queries/garble_first_cgka_frame.sql");
+pub async fn garble_first_cgka_frame(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(GARBLE_FIRST_CGKA_FRAME_SQL, &[]).await
+}
+
 pub const INDIVIDUAL_INSERT_SQL: &str = include_str!("queries/individual_insert.sql");
 pub async fn individual_insert(db: &impl crate::sqlite_rs_alias::Executor, individual_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INDIVIDUAL_INSERT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await
@@ -264,6 +274,16 @@ pub async fn lose_a_cgka_edge(db: &impl crate::sqlite_rs_alias::Executor) -> Sql
 pub const LOSE_A_PREKEY_OP_SQL: &str = include_str!("queries/lose_a_prekey_op.sql");
 pub async fn lose_a_prekey_op(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(LOSE_A_PREKEY_OP_SQL, &[]).await
+}
+
+pub const MOVE_CONTENT_KEY_REF_SQL: &str = include_str!("queries/move_content_key_ref.sql");
+pub async fn move_content_key_ref(db: &impl crate::sqlite_rs_alias::Executor, content_ref: Vec<u8>, doc_id: Vec<u8>, from_content_ref: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(MOVE_CONTENT_KEY_REF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(content_ref), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(from_content_ref)]).await
+}
+
+pub const MOVE_CONTENT_KEYS_SQL: &str = include_str!("queries/move_content_keys.sql");
+pub async fn move_content_keys(db: &impl crate::sqlite_rs_alias::Executor, to_individual: Vec<u8>, from_individual: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(MOVE_CONTENT_KEYS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(to_individual), crate::sqlite_rs_alias::IntoValue::into_value(from_individual)]).await
 }
 
 pub const MOVE_KEY_PAIR_ROWS_SQL: &str = include_str!("queries/move_key_pair_rows.sql");
