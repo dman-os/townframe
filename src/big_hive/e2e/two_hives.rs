@@ -22,6 +22,7 @@ use keyline::power::Power;
 use sqlite_rs::Database;
 use subduction_core::transport::Transport;
 
+use super::hub_keyhive::Db;
 use super::hub_keyhive::TestEmbedder;
 use super::nodes::Client;
 use super::nodes::Node;
@@ -29,7 +30,6 @@ use super::nodes::until;
 use super::rounds::Cuttable;
 use crate::BigHive;
 use crate::DocLookup;
-use crate::Embedder as _;
 use crate::ServingNode;
 
 mod interest;
@@ -38,9 +38,9 @@ mod interest;
 /// registered and each served.
 pub(super) struct Site {
     embedder: Arc<TestEmbedder>,
-    pub(super) hive: Arc<BigHive<Database>>,
+    pub(super) hive: Arc<BigHive<Db>>,
     pub(super) who: Vec<IndividualId>,
-    nodes: Vec<ServingNode<Database>>,
+    nodes: Vec<ServingNode<Db>>,
 }
 
 impl Site {
@@ -123,7 +123,7 @@ impl Site {
 
     /// The database the site's hive runs on.
     pub(super) fn db(&self) -> Database {
-        self.embedder.db()
+        self.embedder.database()
     }
 
     /// The `i`th individual as peers and Keyline name it.
@@ -479,7 +479,7 @@ async fn law_8_a_peer_connected_to_two_individuals_of_a_hive_holds_two_independe
 async fn key_pairs(site: &Site) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
     let rows = site
         .embedder
-        .db()
+        .database()
         .query("SELECT individual_id, public_key FROM kh_key_pair", ())
         .await
         .expect("the key pairs are listed");

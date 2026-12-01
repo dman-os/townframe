@@ -17,6 +17,7 @@ use keyhive_crypto::identifier::Identifier;
 use keyhive_sqlite::Kek;
 use keyline::power::Power;
 use sqlite_rs::Database;
+use sqlite_rs::FaultyDb;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
 use std::sync::Arc;
@@ -33,6 +34,9 @@ use crate::document::OpError;
 use crate::document::Rejected;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::tests::world::peer;
+
+/// The database every simulated and e2e hive stores in: the real one behind the fault injector, which passes everything through until a test arms it.
+pub(super) type Db = FaultyDb<Database>;
 
 const SEED: [u8; 32] = [9; 32];
 
@@ -71,7 +75,7 @@ impl Env {
 /// A node's storage and secrets: one database that outlives the hives opened on it, and the seeds
 /// of the individuals its tests make (which a real embedder keeps in a keyring).
 pub(super) struct TestEmbedder {
-    db: Database,
+    db: Db,
     seeds: std::sync::Mutex<std::collections::BTreeMap<IndividualId, [u8; 32]>>,
     env: Env,
 }
@@ -91,10 +95,20 @@ impl TestEmbedder {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         Arc::new(Self {
-            db,
+            db: FaultyDb::new(db),
             seeds: Default::default(),
             env,
         })
+    }
+
+    /// The database the hive stored in, which no fault touches: to look at what is in the file.
+    pub(super) fn database(&self) -> Database {
+        self.db.inner().clone()
+    }
+
+    /// The fault injector over the database: arm a crash on a commit, ask whether it fired.
+    pub(super) fn faults(&self) -> &Db {
+        &self.db
     }
 
     /// The individual whose seed is `[seed; 32]`, which the embedder now holds.
@@ -109,11 +123,11 @@ impl TestEmbedder {
 }
 
 impl Embedder for TestEmbedder {
-    type Db = Database;
+    type Db = FaultyDb<Database>;
     type Keks = Kek;
     type Rng = rand_chacha::ChaCha20Rng;
 
-    fn db(&self) -> Database {
+    fn db(&self) -> FaultyDb<Database> {
         self.db.clone()
     }
 
@@ -346,7 +360,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     let doc = hive.create_doc().await.expect("the hive founds a document");
     let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
 
-    let rev = async |hive: &std::sync::Arc<BigHive<Database>>| {
+    let rev = async |hive: &std::sync::Arc<BigHive<Db>>| {
         hive.doc_head_state(&doc).await.expect("held").tree_rev
     };
     let first = crate::e2e::author_chain(&["a", "b", "c", "d", "e"]);
@@ -374,7 +388,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     held.ingest(vec![]).await.unwrap();
     assert_eq!(rev(&hive).await, before);
 
-    async fn keys(held: &crate::BigDocHandle<Database>) -> Vec<String> {
+    async fn keys(held: &crate::BigDocHandle<Db>) -> Vec<String> {
         held.with_document_read(|doc| {
             let mut keys: Vec<String> = doc.keys(ROOT).collect();
             keys.sort();
@@ -497,7 +511,7 @@ fn cabinet_node_key(actor: &automerge::ActorId) -> Option<[u8; 32]> {
 /// handle on a document it is an admin of.
 async fn evicting_admin(
     embedder: &Arc<TestEmbedder>,
-) -> (Acting, DocumentId, crate::BigDocHandle<Database>) {
+) -> (Acting, DocumentId, crate::BigDocHandle<Db>) {
     let mut config = Config::default();
     config.hub.document.machine.idle_ttl = std::time::Duration::from_millis(5);
     config.hub.hub.interest_grace = std::time::Duration::from_millis(5);
@@ -511,9 +525,7 @@ async fn evicting_admin(
 }
 
 /// The actor and the commit message of every change of the document, oldest first.
-async fn authors(
-    held: &crate::BigDocHandle<Database>,
-) -> Vec<(automerge::ActorId, Option<String>)> {
+async fn authors(held: &crate::BigDocHandle<Db>) -> Vec<(automerge::ActorId, Option<String>)> {
     held.with_document_read(|doc| {
         doc.get_changes(&[])
             .iter()
@@ -643,7 +655,7 @@ async fn a_write_at_heads_keeps_its_commit_message_and_unheld_heads_are_refused(
 
 /// The change committed with the message "branch" is found by it, as crash recovery finds a
 /// change, and depends on `first` and on nothing else. Answers how many heads the document has.
-async fn assert_branch(held: &crate::BigDocHandle<Database>, first: &[ChangeHash]) -> usize {
+async fn assert_branch(held: &crate::BigDocHandle<Db>, first: &[ChangeHash]) -> usize {
     let (heads, deps) = held
         .with_document_read(|doc| {
             let branch = doc

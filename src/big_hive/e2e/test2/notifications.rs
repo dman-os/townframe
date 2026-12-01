@@ -20,6 +20,7 @@ use keyline::power::Power;
 use tokio::sync::broadcast;
 
 use super::super::content::read;
+use super::super::hub_keyhive::Db;
 use super::super::nodes::Node;
 use super::super::nodes::link;
 use super::super::nodes::until;
@@ -28,7 +29,7 @@ use crate::BigDocHandle;
 use crate::document::Origin;
 use crate::document::driver::Notified;
 
-type Handle = BigDocHandle<sqlite_rs::Database>;
+type Handle = BigDocHandle<Db>;
 
 async fn handle(node: &Node, doc: DocumentId) -> Handle {
     node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap()

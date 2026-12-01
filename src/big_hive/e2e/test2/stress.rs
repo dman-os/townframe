@@ -130,6 +130,7 @@ use rand08::rngs::StdRng;
 use rand08::seq::SliceRandom;
 use tokio::time::Instant;
 
+use super::super::hub_keyhive::Db;
 use super::super::hub_keyhive::TestEmbedder;
 use super::super::nodes::Acting;
 use super::super::nodes::Host;
@@ -379,7 +380,7 @@ struct Cluster {
     /// The documents each individual holds interest in through a handle it keeps, and every
     /// (individual, document) the script ever took interest for: what an individual's demand set
     /// may name ([`Cluster::probe_interest`]).
-    interested: Vec<(usize, usize, crate::BigDocHandle<sqlite_rs::Database>)>,
+    interested: Vec<(usize, usize, crate::BigDocHandle<Db>)>,
     ever_interested: BTreeSet<(usize, usize)>,
     /// The commit messages of writes an individual with no standing attempted: no reader may ever
     /// hold one ([`Cluster::probe_isolation`]).
@@ -1049,7 +1050,7 @@ impl Cluster {
         self.ledgers[doc].tokens.insert(token, owner);
     }
 
-    async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<sqlite_rs::Database> {
+    async fn handle(&self, node: usize, doc: usize) -> crate::BigDocHandle<Db> {
         let id = self.ledgers[doc].id;
         self.who(node)
             .get_doc(&id)
@@ -1329,11 +1330,7 @@ impl Cluster {
         node: usize,
         doc: usize,
         count: usize,
-    ) -> (
-        crate::BigDocHandle<sqlite_rs::Database>,
-        Vec<automerge::Change>,
-        Vec<String>,
-    ) {
+    ) -> (crate::BigDocHandle<Db>, Vec<automerge::Change>, Vec<String>) {
         let handle = self.handle(node, doc).await;
         let bytes = handle
             .export()
@@ -1712,7 +1709,7 @@ impl Cluster {
             return;
         }
         let acting = self.who(node);
-        let hive: &std::sync::Arc<crate::BigHive<sqlite_rs::Database>> = &acting;
+        let hive: &std::sync::Arc<crate::BigHive<Db>> = &acting;
         let DocLookup::Ready(handle) = hive
             .get_doc(acting.me, &id, crate::OpenOptions::interested())
             .await

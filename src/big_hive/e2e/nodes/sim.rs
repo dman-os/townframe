@@ -76,6 +76,8 @@ use crate::PeerRpc;
 use crate::WallClock;
 use crate::facade::NetError;
 
+mod crash;
+
 /// What one node says into the world's trace.
 struct Tap {
     recorder: Recorder,
