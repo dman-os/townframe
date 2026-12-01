@@ -1365,6 +1365,16 @@ where
                     .map(|(content_ref, key)| ((doc, content_ref), key)),
             );
         let stored = self.store_keys(&inst, doc, &keys, &learned_out).await;
+        tracing::info!(
+            ?doc,
+            who = ?who,
+            items = items.len(),
+            opened = plains.iter().filter(|plain| plain.is_some()).count(),
+            kept_keys = keys.len(),
+            learned = learned_out.len(),
+            verdict = ?verdict.as_ref().err(),
+            "INSTR decrypt batch"
+        ); // INSTR
 
         verdict?;
         stored?;
