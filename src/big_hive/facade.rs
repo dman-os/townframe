@@ -303,7 +303,7 @@ pub struct Config {
     /// Which group parts' documents the hive materializes and publishes heads for, to begin with;
     /// [`BigHive::set_automerge_heads_scope`] changes it while the hive runs. See [`crate::scope`].
     pub automerge_heads_scope: GroupScope,
-    /// How the worker that derives declared parts' membership chunks its work.
+    /// How the worker that derives indexed group parts' membership chunks its work.
     pub group_parts: crate::group_parts::Config,
 }
 
@@ -1136,36 +1136,40 @@ impl<D: SqliteDb> BigHive<D> {
         self.parts.clone()
     }
 
-    /// Declare these principals as partitions: each one's part, the one keyed by its 32 bytes,
-    /// is served to the peers the Keyline gives standing over the principal
-    /// ([`GroupPartPolicy`]), and to no one else. Idempotent, one transaction. A failure of the
-    /// database is a panic.
+    /// Index and serve the group part of each of these principals: the part keyed by its 32
+    /// bytes, whose members are the documents the principal stands over, kept as a durable index
+    /// of the Keyline and of the trees this node holds, and served to the peers the Keyline gives
+    /// standing over the principal ([`GroupPartPolicy`]) and to no one else. It is the index and
+    /// not the want: it asks nothing of peers, which an [`Interest`] in
+    /// [`Subject::GroupPart`] does (a runtime fetch that lapses with its lease, where this lasts
+    /// until [`unindex_group_parts`](Self::unindex_group_parts)). Idempotent, one transaction. A
+    /// failure of the database is a panic.
     ///
-    /// A part is served only once it is `Ready`. A declaration is `Backfilling`: the group-part
+    /// A part is served only once it is `Ready`. An index starts `Backfilling`: the group-part
     /// worker ([`crate::group_parts`]) derives its membership from the Keyline and the trees this
-    /// node holds in short transactions, and the chunk that reaches the heads the declaration
+    /// node holds in short transactions, and the chunk that reaches the heads the index
     /// saw sets `Ready` and tells the parked polls. [`group_parts_ready`](Self::group_parts_ready)
     /// waits for that.
-    pub async fn declare(&self, principals: &[Identifier]) {
+    pub async fn index_group_parts(&self, principals: &[Identifier]) {
         crate::declared::write(&self.parts, principals, Some(PartitionState::Backfilling)).await;
         self.group_parts.wake();
     }
 
-    /// Wait until every declared part is `Ready` and the group-part worker has worked through
-    /// everything committed before this call: the membership of the declared parts is then the
+    /// Wait until every indexed group part is `Ready` and the group-part worker has worked through
+    /// everything committed before this call: the membership of the indexed parts is then the
     /// function of the Keyline and the trees this node holds ([`crate::group_parts`]). A caller
     /// that reads or serves a part right after a change waits for this first. It is also what a
-    /// caller waits on after a revocation or a [`declare`](Self::declare): the worker then
-    /// has the revoked members removed, or the declared part backfilled, when this returns.
+    /// caller waits on after a revocation or a [`index_group_parts`](Self::index_group_parts): the worker then
+    /// has the revoked members removed, or the indexed part backfilled, when this returns.
     pub async fn group_parts_ready(&self) {
         self.group_parts.ready().await;
     }
 
-    /// Undeclare these principals: their parts are no longer served (a peer's route to one is
+    /// Stop indexing these principals' group parts: they are no longer served (a peer's route to one is
     /// refused, and keeps its cursor), and the worker drops them (every row, no tombstone) with
-    /// the declaration. A part declared again is a new generation, which a client that held the
+    /// the declaration. A part indexed again is a new generation, which a client that held the
     /// old one restarts from 0 when it decides again. Idempotent, one transaction.
-    pub async fn undeclare(&self, principals: &[Identifier]) {
+    pub async fn unindex_group_parts(&self, principals: &[Identifier]) {
         crate::declared::write(&self.parts, principals, None).await;
         self.group_parts.wake();
     }

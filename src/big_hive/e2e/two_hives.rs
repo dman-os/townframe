@@ -226,8 +226,8 @@ where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
     // each serves the part of the principal that pulls it: the same parts are declared on both
-    a.hive.declare(&[b.id(j)]).await;
-    b.hive.declare(&[a.id(i)]).await;
+    a.hive.index_group_parts(&[b.id(j)]).await;
+    b.hive.index_group_parts(&[a.id(i)]).await;
     connect(a, i, b, j, ours, theirs).await;
 }
 
