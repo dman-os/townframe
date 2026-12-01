@@ -405,3 +405,74 @@ async fn a_founding_plan_whose_edited_document_moves_epoch_is_encrypted_again() 
     drop(h1);
     hive.shutdown().await;
 }
+
+/// A plan whose founding keyhive refuses (a parent nobody knows) answers the shared leaf
+/// `Refused`, as `create_doc` does (`CreateError::Refused`), and not `Failed`: the caller retries
+/// a failure and corrects a refusal. Nothing of the plan is stored: its edit is not either.
+#[tokio::test]
+async fn a_plan_whose_founding_is_refused_answers_refused_and_stores_nothing() {
+    let (hive, who) = hive_of(&[1]).await;
+    let a = who[0];
+    let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
+    let h1 = open(&hive, a, d1).await;
+    let stranger = keyhive_crypto::identifier::Identifier::from(
+        &ed25519_dalek::SigningKey::from_bytes(&[93; 32]),
+    );
+
+    let mut plan = Plan::new(&hive);
+    plan.edit(&h1, put("k", "edited"));
+    let born = plan
+        .found(
+            a,
+            NewDoc {
+                parents: vec![stranger],
+                ..NewDoc::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        hive.write_docs(plan).await.err(),
+        Some(PlanError::FoundingRefused)
+    ));
+    assert!(!hive.doc_ids().contains(&born), "nothing was founded");
+    assert_eq!(
+        read(&hive, a, d1, "k").await,
+        None,
+        "the edit did not commit"
+    );
+    drop(h1);
+    hive.shutdown().await;
+}
+
+/// The error of a plan's rows is given back as it was, and aborts the plan with its founding:
+/// the document is not founded and the edit is not committed.
+#[tokio::test]
+async fn a_plans_rows_that_fail_give_their_error_back_and_found_nothing() {
+    let (hive, who) = hive_of(&[1]).await;
+    let a = who[0];
+    let d1 = hive.create_doc(a, NewDoc::default()).await.unwrap();
+    let h1 = open(&hive, a, d1).await;
+
+    for founding in [false, true] {
+        let mut plan = Plan::<_, &'static str>::new(&hive);
+        plan.edit(
+            &h1,
+            DocEdit::<(), &'static str>::new(|tx| {
+                tx.put(ROOT, "k", "edited").map_err(OpError::Automerge)
+            }),
+        );
+        let born = founding.then(|| plan.found(a, NewDoc::default()).unwrap());
+        plan.with_rows(|_| Box::pin(async { Err("the caller's own") }));
+        assert_eq!(
+            hive.write_docs(plan).await.err(),
+            Some(PlanError::Rows(Some("the caller's own"))),
+            "founding: {founding}"
+        );
+        assert_eq!(read(&hive, a, d1, "k").await, None, "founding: {founding}");
+        if let Some(born) = born {
+            assert!(!hive.doc_ids().contains(&born), "nothing was founded");
+        }
+    }
+    drop(h1);
+    hive.shutdown().await;
+}

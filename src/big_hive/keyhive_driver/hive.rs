@@ -93,6 +93,7 @@ use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::Executed;
 use crate::executor::KeyhiveRows;
+use crate::executor::Rows;
 use crate::executor::Stop;
 use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
@@ -128,6 +129,8 @@ pub(crate) enum Fail {
     /// A document of a locked operation's plan writes had its key epoch moved since it was
     /// encrypted. The operation is refused, and the caller is told which document.
     Stale(DocId),
+    /// The caller's rows ([`crate::executor::Rows`]) refused; nothing was stored.
+    RowsAborted,
 }
 
 /// A store failure, after checking it is not contention.
@@ -289,6 +292,8 @@ pub struct Attached {
     /// finds its document made (an earlier attempt's whole founding stands) takes none and is
     /// refused.
     pub writes: Vec<Write>,
+    /// The caller's own rows, written in the same transaction after the plan's ([`Rows`]).
+    pub rows: Option<Rows>,
 }
 
 impl Attached {
@@ -318,18 +323,22 @@ impl Attached {
         tx: &mut SqlitePartTx<D>,
         sealed: Option<(Genesis, crate::cipher::Prepared)>,
         found_doc: Option<DocId>,
-        mut writes: Vec<Write>,
+        Attached {
+            mut writes, rows, ..
+        }: Attached,
     ) -> Result<Option<Written>, Fail> {
         if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
             writes.insert(0, genesis.write(doc, prepared));
         }
         if writes.is_empty() {
+            assert!(rows.is_none(), "a plan with rows has writes");
             return Ok(None);
         }
         let founder = founder.expect("a hive with no founder founds no content");
-        match founder.write(tx, writes).await {
+        match founder.write(tx, writes, rows).await {
             Ok(written) => Ok(Some(written)),
             Err(Stop::Stale(doc)) => Err(Fail::Stale(doc)),
+            Err(Stop::Rows) => Err(Fail::RowsAborted),
             Err(Stop::Fault(error)) => Err(fault(error)),
         }
     }
@@ -354,6 +363,7 @@ pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
         &'a self,
         tx: &'a mut SqlitePartTx<D>,
         writes: Vec<Write>,
+        rows: Option<Rows>,
     ) -> BoxFuture<'a, Result<Written, Stop>>;
 
     /// The transaction `written` was written in is durable, and the part store's commit drew
@@ -1613,7 +1623,7 @@ where
         refill: bool,
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
-        attached: Attached,
+        mut attached: Attached,
     ) -> Result<Ran, Fail> {
         self.note("run");
         let inst = self.inst(who).await?;
@@ -1681,10 +1691,8 @@ where
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
         attached.check(found_doc, founded)?;
-        let Attached {
-            genesis,
-            writes: attached_writes,
-        } = attached;
+        // what is left of `attached` (the plan's writes and rows) joins the transaction below
+        let genesis = attached.genesis.take();
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
         let (sealed, genesis_events) = self
             .encrypt_genesis(&inst, genesis, founded, &mut reported)
@@ -1743,7 +1751,7 @@ where
             &mut tx,
             sealed,
             found_doc,
-            attached_writes,
+            attached,
         )
         .await?;
         #[cfg(test)]

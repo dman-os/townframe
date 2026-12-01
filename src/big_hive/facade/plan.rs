@@ -41,6 +41,16 @@
 //! encryptions. Membership changes on existing principals are not part of a plan; they run as
 //! their own operation.
 //!
+//! # The caller's rows in a plan
+//!
+//! [`Plan::with_rows`] adds a closure of SQL on the plan's own commit transaction, run after the
+//! plan's checks and rows and before COMMIT, so the caller's own rows (an index of the documents
+//! it writes, a ledger of the plan) commit with the plan or not at all. An error from it aborts
+//! the whole plan ([`PlanError::Rows`], with the caller's error as it was). It holds the hive's
+//! single writer, so it is SQL on the given transaction and nothing else; it is `Fn` because the
+//! plan may be committed again after a key epoch moved; and it touches the caller's tables only,
+//! in the same database. The method's docs state each of these where the caller reads them.
+//!
 //! # What a plan may not name
 //!
 //! A document once: two entries for one document, or for two views of one document (they share
@@ -50,6 +60,7 @@
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use keyhive_core::principal::document::id::DocumentId;
 use sqlite_rs::SqliteDb;
@@ -66,9 +77,11 @@ use crate::cipher::PlanOp;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::document::Work;
+use crate::executor::Rows;
 use crate::hub::driver::Spawn as _;
 use crate::translate::Genesis;
 use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use sedimentree_core::depth::CountLeadingZeroBytes;
@@ -93,7 +106,18 @@ pub struct Plan<D: SqliteDb, E = Infallible> {
     documents: Vec<DocumentId>,
     /// The document the plan founds in its transaction, if any.
     founding: Option<Founding>,
+    /// The caller's own rows, written in the plan's transaction ([`Plan::with_rows`]).
+    rows: Option<PlanRows<D, E>>,
     failure: PhantomData<fn() -> E>,
+}
+
+/// The caller's rows of a plan and the error they last gave: the machines carry the first
+/// erased, and a refusal of it is answered with the second ([`PlanError::Rows`]).
+struct PlanRows<D: SqliteDb, E> {
+    rows: Rows,
+    /// What the closure failed with in the last run, taken when the plan answers.
+    failure: Arc<Mutex<Option<E>>>,
+    database: PhantomData<fn() -> D>,
 }
 
 impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
@@ -104,8 +128,52 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             writes: Vec::new(),
             documents: Vec::new(),
             founding: None,
+            rows: None,
             failure: PhantomData,
         }
+    }
+
+    /// Also run `rows` inside the plan's own commit transaction: after the plan's checks (every
+    /// document's epoch, the founding's keyhive rules) and every row of the plan, and before
+    /// COMMIT. Its writes commit with the plan or go with its rollback, and an `Err` from it
+    /// aborts the whole plan: no document changes, no founding, none of its rows, and
+    /// [`write_docs`](BigHive::write_docs) answers [`PlanError::Rows`] with the error as it was.
+    ///
+    /// What the closure may do, and what it is held to:
+    /// - **Only SQL on the transaction it is given**, awaited in place: it holds the hive's single
+    ///   writer, so anything else it waits for (a lock, a channel, the network, another of the
+    ///   hive's calls) stalls every write of the hive, and a call into the hive that needs the
+    ///   writer waits for it for ever.
+    /// - **Re-runnable**: it is `Fn`, because a plan whose document's key epoch moved before its
+    ///   commit is encrypted again and committed again. The attempt that finds the epoch moved
+    ///   stops before the rows (they run after every check of the plan), so the closure runs in
+    ///   the attempts that get that far, and the transaction of one that then fails is rolled
+    ///   back with its writes: only the attempt that commits leaves its rows.
+    /// - **The caller's own tables only**, in the same database the hive runs on
+    ///   (`node.sqlite`): never the hive's own tables, which the plan has just written in this
+    ///   transaction and which a statement of the closure could corrupt.
+    ///
+    /// At most one per plan: a second call replaces the first.
+    pub fn with_rows<F>(&mut self, rows: F)
+    where
+        F: for<'a> Fn(&'a D::Write) -> BoxFuture<'a, Result<(), E>> + Send + Sync + 'static,
+    {
+        let failure = Arc::new(Mutex::new(None));
+        let keep = Arc::clone(&failure);
+        let rows = Rows::new::<D>(move |tx| {
+            let attempt = rows(tx);
+            let keep = Arc::clone(&keep);
+            Box::pin(async move {
+                attempt.await.map_err(|error| {
+                    *keep.lock().expect("never held across a panic") = Some(error);
+                })
+            })
+        });
+        self.rows = Some(PlanRows {
+            rows,
+            failure,
+            database: PhantomData,
+        });
     }
 
     /// An entry that makes `edit` on the live document of `handle` as its individual, and answers
@@ -220,14 +288,19 @@ impl<D: SqliteDb> BigHive<D> {
             writes,
             documents,
             founding,
+            rows,
             ..
         } = plan;
+        let (rows, rows_failure) = match rows {
+            Some(PlanRows { rows, failure, .. }) => (Some(rows), Some(failure)),
+            None => (None, None),
+        };
         assert!(!writes.is_empty(), "a plan writes something");
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
         let answered = match founding {
             None => self
                 .hub
-                .submit(writes)
+                .submit_with(writes, None, rows)
                 .await
                 .expect("the hive cannot drain while a handle is held"),
             Some(Founding {
@@ -256,7 +329,7 @@ impl<D: SqliteDb> BigHive<D> {
                 // pieces it needs and not the hive, which may be shut down once it answers
                 self.loops.documents.spawn(async move {
                     let answered = hub
-                        .submit_with(writes, Some(op))
+                        .submit_with(writes, Some(op), rows)
                         .await
                         .expect("the hive cannot drain while a handle is held");
                     match &answered {
@@ -273,12 +346,17 @@ impl<D: SqliteDb> BigHive<D> {
         };
         self.observer
             .record("plan.commit", &(documents, answered.is_ok()));
-        let answer = answered.map_err(|error| {
-            error.map_aborted(|typed| {
+        let answer = answered.map_err(|error| match error {
+            PlanError::Rows(None) => PlanError::Rows(Some(
+                rows_failure
+                    .and_then(|failure| failure.lock().expect("never held across a panic").take())
+                    .expect("rows that refused left their error"),
+            )),
+            error => error.map_aborted(|typed| {
                 *typed
                     .downcast::<E>()
                     .expect("a typed failure is the plan's own")
-            })
+            }),
         })?;
         assert_eq!(
             answer.iter().map(|(doc, _)| *doc).collect::<Vec<_>>(),

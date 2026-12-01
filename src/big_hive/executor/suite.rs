@@ -287,6 +287,7 @@ pub(crate) fn committed(verdict: Verdict) -> Executed {
     match verdict {
         Verdict::Committed(executed) => executed,
         Verdict::Stale { doc } => panic!("the plan was stale on document {doc}"),
+        Verdict::RowsAborted => panic!("the plan's rows refused"),
     }
 }
 

@@ -274,6 +274,45 @@ impl<T: ContentRef> Default for KeyhiveRows<T> {
     }
 }
 
+/// Rows of the caller's own tables, written in a plan's own commit transaction (see
+/// [`Plan::with_rows`](crate::Plan::with_rows)): erased over the database, which only the
+/// executor that runs it knows. It runs after every check and every row of the plan, before the
+/// commit, so its writes commit with the plan or go with its rollback. It answers `Err` to abort
+/// the plan, whatever the caller's own reason was (the caller keeps that).
+#[derive(Clone)]
+pub struct Rows(Arc<dyn std::any::Any + Send + Sync>);
+
+type RowsFn<D> = Arc<
+    dyn for<'a> Fn(&'a <D as SqliteDb>::Write) -> futures::future::BoxFuture<'a, Result<(), ()>>
+        + Send
+        + Sync,
+>;
+
+impl Rows {
+    pub fn new<D: SqliteDb>(
+        run: impl for<'a> Fn(&'a D::Write) -> futures::future::BoxFuture<'a, Result<(), ()>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(Arc::new(run) as RowsFn<D>))
+    }
+
+    async fn run<D: SqliteDb>(&self, tx: &D::Write) -> Result<(), ()> {
+        let run = self
+            .0
+            .downcast_ref::<RowsFn<D>>()
+            .expect("the rows are of the database the executor runs on");
+        run(tx).await
+    }
+}
+
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Rows")
+    }
+}
+
 /// Everything one transaction writes.
 pub struct CommitPlan<T: ContentRef, W> {
     pub docs: Vec<DocCommit>,
@@ -285,6 +324,8 @@ pub struct CommitPlan<T: ContentRef, W> {
     /// written through another's store.
     pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
     pub parts: PartRows,
+    /// The caller's own rows, written last, in this transaction ([`Rows`]).
+    pub rows: Option<Rows>,
 }
 
 impl<T: ContentRef, W> CommitPlan<T, W> {
@@ -295,6 +336,7 @@ impl<T: ContentRef, W> CommitPlan<T, W> {
             certificates: Vec::new(),
             keyhive: BTreeMap::new(),
             parts: PartRows::default(),
+            rows: None,
         }
     }
 
@@ -395,6 +437,8 @@ impl Executed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Committed(Executed),
+    /// The caller's rows ([`Rows`]) refused: nothing was written.
+    RowsAborted,
     /// A document's key epoch moved since its content was encrypted; nothing was written.
     Stale {
         doc: DocId,
@@ -447,6 +491,8 @@ fn at<E: Into<Box<dyn Error + Send + Sync>>>(stage: Stage) -> impl FnOnce(E) -> 
 /// What stops an execution before its commit.
 pub enum Stop {
     Stale(DocId),
+    /// The caller's rows ([`Rows`]) refused.
+    Rows,
     Fault(Fault),
 }
 
@@ -660,6 +706,7 @@ where
                     let cause = match &stop {
                         Stop::Fault(fault) => fault.to_string(),
                         Stop::Stale(doc) => format!("document {doc} was stale"),
+                        Stop::Rows => "the caller's rows refused".to_owned(),
                     };
                     return Err(Fault::new(
                         Stage::Rollback,
@@ -668,6 +715,7 @@ where
                 }
                 return match stop {
                     Stop::Stale(doc) => Ok(Verdict::Stale { doc }),
+                    Stop::Rows => Ok(Verdict::RowsAborted),
                     Stop::Fault(fault) => Err(fault),
                 };
             }
@@ -724,23 +772,12 @@ where
             certificates,
             keyhive,
             mut parts,
+            rows,
         } = plan;
         let x = tx.executor();
 
         // Validation first, over the plan's own documents only.
-        for doc in &docs {
-            let Some(if_epoch) = doc.if_epoch else {
-                continue;
-            };
-            let now = (self.stores)(doc.individual)
-                .session(x)
-                .doc_epoch(doc.keyhive_doc)
-                .await
-                .map_err(at(Stage::Epoch))?;
-            if now != if_epoch {
-                return Err(Stop::Stale(doc.doc));
-            }
-        }
+        self.check_epochs(x, &docs).await?;
 
         let staged_certificates = if certificates.is_empty() {
             None
@@ -871,12 +908,37 @@ where
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
             reports[refused].frontier = FrontierOutcome::OutOfScope;
         }
+        // last: the caller's rows see the plan's own as written, and nothing of the plan's checks
+        // follows them
+        if let Some(rows) = rows {
+            rows.run::<D>(tx.executor())
+                .await
+                .map_err(|()| Stop::Rows)?;
+        }
 
         Ok(Written {
             batch,
             certificates: staged_certificates,
             docs: reports,
         })
+    }
+
+    /// A document whose epoch is not the one its content was encrypted under stops the write.
+    async fn check_epochs(&self, x: &D::Write, docs: &[DocCommit]) -> Result<(), Stop> {
+        for doc in docs {
+            let Some(if_epoch) = doc.if_epoch else {
+                continue;
+            };
+            let now = (self.stores)(doc.individual)
+                .session(x)
+                .doc_epoch(doc.keyhive_doc)
+                .await
+                .map_err(at(Stage::Epoch))?;
+            if now != if_epoch {
+                return Err(Stop::Stale(doc.doc));
+            }
+        }
+        Ok(())
     }
 
     /// Each changed tree's local arrival marker (law 8), joined to the plan's own part rows: the
