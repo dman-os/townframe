@@ -180,6 +180,7 @@ pub(crate) mod directory;
 mod interest;
 mod net;
 mod plan;
+mod spawn;
 mod sync;
 
 use directory::DocDirectory;
@@ -197,14 +198,14 @@ pub use interest::OpenOptions;
 pub use interest::Subject;
 pub use net::NetError;
 pub use net::NodeEphemeral;
-#[cfg(test)]
-pub(crate) use net::NodeSpawn;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
 pub use plan::Plan;
 pub use plan::PlanOutputs;
 pub use plan::Slot;
+#[cfg(test)]
+pub(crate) use spawn::NodeSpawn;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
 pub use sync::SyncKeyhiveError;
