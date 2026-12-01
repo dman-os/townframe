@@ -1393,3 +1393,25 @@ impl<C: Cipher + 'static> World<C> {
         self.cipher
     }
 }
+
+/// A founding plan's writes go through the backend's own translator and executor, as in the
+/// facade; the fault injection of [`Faulty`] does not reach them.
+impl crate::keyhive_driver::Founder<Database> for Faulty {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut big_automata_sqlite::SqlitePartTx<Database>,
+        writes: Vec<crate::translate::Write>,
+        rows: Option<crate::executor::Rows>,
+    ) -> futures::future::BoxFuture<'a, Result<crate::keyhive_driver::Written, crate::executor::Stop>>
+    {
+        self.inner.write(tx, writes, rows)
+    }
+
+    fn committed(
+        &self,
+        written: crate::keyhive_driver::Written,
+        parts_rev: Option<Rev>,
+    ) -> crate::executor::Executed {
+        self.inner.committed(written, parts_rev)
+    }
+}

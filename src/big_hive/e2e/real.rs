@@ -38,8 +38,14 @@ impl Keyhive {
     /// what it was asked ([`Watched`]).
     pub(crate) async fn start(
         docs: &[u8],
+        founding: bool,
     ) -> (Self, Arc<Rig<Database>>, Arc<Watched<Mine>>, TestDirectory) {
-        let world = KeyhiveWorld::on(fresh_db().await).await;
+        let db = fresh_db().await;
+        let world = if founding {
+            KeyhiveWorld::on_founding(db).await
+        } else {
+            KeyhiveWorld::on(db).await
+        };
         let (handle, notices, run) = Handle::attach(
             quick(),
             crate::keyhive_driver::Config::default().idle,
@@ -94,8 +100,23 @@ impl Keyhive {
 impl World<Watched<Mine>> {
     /// A hive on the real keyhive whose node has founded documents `docs`.
     pub(crate) async fn real(docs: &[u8]) -> Self {
-        let (keyhive, rig, cipher, directory) = Keyhive::start(docs).await;
+        Self::real_on(docs, false).await
+    }
+
+    /// [`real`](Self::real) for a test of a plan that founds a document: the keyhive's hive writes a
+    /// founding's content through this world's backend, as the facade's does.
+    pub(crate) async fn real_founding(docs: &[u8]) -> Self {
+        Self::real_on(docs, true).await
+    }
+
+    async fn real_on(docs: &[u8], founding: bool) -> Self {
+        let (keyhive, rig, cipher, directory) = Keyhive::start(docs, founding).await;
         let mut world = Self::with(keyhive.world.db.clone(), rig, cipher, directory).await;
+        if let Some(cell) = &keyhive.world.founder {
+            cell.set(world.backend.clone() as Arc<dyn crate::keyhive_driver::Founder<Database>>)
+                .ok()
+                .expect("a founder is bound once");
+        }
         world.keyhive = Some(keyhive);
         world
     }
@@ -136,6 +157,10 @@ pub(crate) struct Watched<C> {
     /// Every [`Plain`] a preparation was handed, in order: what the cipher was told to name as
     /// predecessors.
     pub plains: Mutex<Vec<(DocId, Plain)>>,
+    /// Work to run once, right after the next encryption of a document has been answered and
+    /// before the caller hears of it: the point between a plan's encryption and its locked run
+    /// at which keyhive can move the document's epoch (see [`Watched::after_encrypting`]).
+    after_encrypting: Mutex<BTreeMap<DocId, futures::future::BoxFuture<'static, ()>>>,
 }
 
 impl<C> Watched<C> {
@@ -146,7 +171,24 @@ impl<C> Watched<C> {
             settled: Mutex::default(),
             opened: Mutex::default(),
             plains: Mutex::default(),
+            after_encrypting: Mutex::default(),
         }
+    }
+
+    /// Run `work` once, between the next encryption of `doc` being answered and the caller hearing
+    /// of it. A membership change made there moves the document's epoch after its encryption and
+    /// before whatever commits it, which keyhive cannot be made to do on demand otherwise.
+    pub(crate) fn after_encrypting(
+        &self,
+        doc: DocId,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let planted = self
+            .after_encrypting
+            .lock()
+            .unwrap()
+            .insert(doc, Box::pin(work));
+        assert!(planted.is_none(), "one hook per document at a time");
     }
 
     /// Every encryption was settled, exactly once.
@@ -204,6 +246,10 @@ impl<C: Cipher + Sync> Cipher for Watched<C> {
             .lock()
             .unwrap()
             .extend(asked.into_iter().map(|plain| (doc, plain)));
+        let hook = self.after_encrypting.lock().unwrap().remove(&doc);
+        if let Some(hook) = hook {
+            hook.await;
+        }
         Ok(prepared)
     }
 

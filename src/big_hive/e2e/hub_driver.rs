@@ -397,7 +397,7 @@ impl HubWorld<Watched<crate::keyhive_driver::tests::world::Mine>> {
     /// A hive on the real keyhive, whose node has founded the documents `docs` and is told by the
     /// keyhive driver when an epoch moves, as the composition does.
     pub(crate) async fn real(config: Config, docs: &[u8]) -> Self {
-        let (mut keyhive, rig, cipher, directory) = super::real::Keyhive::start(docs).await;
+        let (mut keyhive, rig, cipher, directory) = super::real::Keyhive::start(docs, false).await;
         let mut world = Self::with(
             keyhive.world.db.clone(),
             rig,
