@@ -858,3 +858,55 @@ async fn an_endpoint_lists_a_peer_only_what_it_can_serve_it() {
         host.shutdown().await;
     }
 }
+
+/// **Absent interest** (audit 142, F3): interest in a document the hive does not hold yet becomes
+/// `Ready` for every individual with standing once the hive holds it, whichever individual's
+/// connection brought it. A is connected to P1 only; P2 takes interest in D while the hive holds
+/// nothing, so the interest is named by the keyhive id, which looked only for a view of P2's own,
+/// and the only view the arrival makes is P1's.
+///
+/// Why the models missed it: every model assumed one individual per hive, where "the hive holds
+/// the document" and "the individual holds it" are one fact, so an arrival satisfied every
+/// interest in it. The stress takes interest only through `get_doc` on a document the individual
+/// already has a view of (never an absent one), and `get_doc` registers a view on demand, which
+/// the interest handle did not.
+#[tokio::test]
+async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibling() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp) = (host(&[1]).await, host(&[2, 3]).await);
+    let (a, p1, p2) = (ha.seat(0), hp.seat(0), hp.seat(1));
+    introduce(&a, &p1).await;
+    introduce(&a, &p2).await;
+    let doc = a.create_doc().await.expect("A founds a document");
+    for who in [&p1, &p2] {
+        a.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("A grants");
+    }
+    write_as(&a, doc, "k").await;
+
+    let mut interest = hp
+        .hive()
+        .interest(p2.me, crate::Subject::Document(doc))
+        .await
+        .expect("the hive runs");
+    assert_eq!(
+        interest.availability().await,
+        crate::hub::Availability::Missing,
+        "the hive holds nothing of the document yet"
+    );
+    link(&a, &p1).await;
+    until("P1 reads what A wrote", async || reads(&p1, doc).await).await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), interest.ready())
+        .await
+        .expect("P2's interest is met by what arrived through P1")
+        .expect("the hive runs");
+    drop(interest);
+    for host in [ha, hp] {
+        host.shutdown().await;
+    }
+}
