@@ -118,7 +118,7 @@ async fn a_relay_only_node_follows_the_tree_and_never_materializes_it() {
     write(&a, doc, "third", "wrote").await;
     until_stores_what_the_owner_does(&relay, &a, doc).await;
 
-    let handle = relay.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = relay.get_doc(&doc).await.unwrap();
     let read = handle.read(|doc| doc.get_heads()).await;
     assert!(
         matches!(read, Err(Rejected::Unreadable)),

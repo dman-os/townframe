@@ -498,7 +498,6 @@ use keyline::power::Power;
 use super::hub_keyhive::SQLITE;
 use super::two_hives::Site;
 use super::two_hives::link;
-use crate::DocLookup;
 use crate::NewDoc;
 
 /// The phase timings are `tracing` lines: they print when `RUST_LOG_TEST` asks for them.
@@ -614,14 +613,11 @@ async fn census_an_individual_costs_this_much_before_it_holds_a_document() {
 
 /// One put on `doc` as the individual.
 async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
-    let DocLookup::Ready(handle) = site
+    let handle = site
         .hive
         .get_doc(site.who[i], &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     handle
         .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
         .await
@@ -697,17 +693,11 @@ async fn census_a_write_and_a_burst_on_one_document() {
     sequential.instr("burst of 100, one after another", BURST);
 
     // at once: every write is in flight before the first commits
-    let handle = {
-        let DocLookup::Ready(handle) = site
-            .hive
-            .get_doc(site.who[0], &doc, crate::OpenOptions::default())
-            .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
-        handle
-    };
+    let handle = site
+        .hive
+        .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+        .await
+        .unwrap();
     let probe = Probe::start();
     join_all((0..BURST).map(|ordinal| {
         let handle = &handle;

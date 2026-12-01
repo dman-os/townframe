@@ -158,7 +158,7 @@ async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
     let a = Node::open(1).await;
     let doc = a.create_doc().await.unwrap();
     write(&a, doc, "title", "one").await;
-    let handle = a.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = a.get_doc(&doc).await.unwrap();
     let past = handle.read(|d| d.get_heads()).await.unwrap();
     write(&a, doc, "title", "two").await;
     let saved = handle.export().await.unwrap();

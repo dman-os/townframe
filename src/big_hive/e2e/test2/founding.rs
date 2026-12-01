@@ -105,7 +105,7 @@ async fn a_document_founded_with_content_holds_all_of_it_and_a_peer_reads_it() {
         peek(&a, doc, "joined").await.as_deref(),
         Some("by actor three")
     );
-    let handle = a.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = a.get_doc(&doc).await.unwrap();
     let actors = handle
         .read(|doc| {
             doc.get_changes(&[])
@@ -476,13 +476,10 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             )
             .await
             .expect("the retry commits");
-        let crate::DocLookup::Ready(handle) = hive
+        let handle = hive
             .get_doc(me, &id, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
-            panic!("the hive holds what it founded");
-        };
+            .unwrap();
         let mut heads = handle
             .read(|doc| doc.get_heads())
             .await

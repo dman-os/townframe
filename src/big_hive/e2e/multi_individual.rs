@@ -47,7 +47,6 @@ use super::nodes::Acting;
 use super::nodes::Node;
 use super::nodes::link;
 use super::nodes::until;
-use crate::DocLookup;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata::sync::rpc::RpcError;
 use big_automata_rpc_core::replay::CloseSession;
@@ -268,12 +267,7 @@ struct Scene {
 }
 
 async fn write(owner: &Node, doc: DocumentId, key: &'static str) {
-    let handle = owner
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("the owner holds it");
+    let handle = owner.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, "value")?;
@@ -505,12 +499,7 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
     let hive = Acting::open(&embedder, 5).await;
     let doc = hive.create_doc().await.expect("founds a document");
     {
-        let handle = hive
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("holds it");
+        let handle = hive.get_doc(&doc).await.unwrap();
         handle
             .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
@@ -527,9 +516,7 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
         [hive.me],
         "the individual is loaded, not made again"
     );
-    let DocLookup::Ready(handle) = hive.get_doc(&doc).await.unwrap() else {
-        panic!("the document survived the restart");
-    };
+    let handle = hive.get_doc(&doc).await.unwrap();
     let read = handle
         .read(|doc| {
             use automerge::ReadDoc;
@@ -574,13 +561,10 @@ pub(super) async fn read(
     doc: DocumentId,
     key: &'static str,
 ) -> Option<String> {
-    let DocLookup::Ready(handle) = hive
+    let handle = hive
         .get_doc(by, &doc, crate::OpenOptions::default())
         .await
-        .expect("the hive runs")
-    else {
-        panic!("the hive holds the document");
-    };
+        .expect("the hive runs");
     handle
         .read(move |doc| {
             use automerge::ReadDoc;
@@ -650,13 +634,10 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
 
     // A writes in its view, and B's view reads it: a change of the shared tree reaches every
     // view of the document
-    let DocLookup::Ready(through_a) = hive
+    let through_a = hive
         .get_doc(a, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("A holds the document");
-    };
+        .unwrap();
     assert_eq!(through_a.individual(), a);
     through_a
         .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_a", "1")))
@@ -668,13 +649,10 @@ async fn two_individuals_of_one_hive_have_a_view_each_of_a_shared_document() {
     .await;
 
     // B writes in its own, and A's view reads that
-    let DocLookup::Ready(through_b) = hive
+    let through_b = hive
         .get_doc(b, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("B holds the document");
-    };
+        .unwrap();
     assert_eq!(through_b.individual(), b);
     through_b
         .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "from_b", "2")))
@@ -705,13 +683,10 @@ async fn an_individual_without_standing_does_not_read_the_document() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [a, c] = [who[0], who[1]];
     let doc = hive.create_doc(a, crate::NewDoc::default()).await.unwrap();
-    let DocLookup::Ready(through_a) = hive
+    let through_a = hive
         .get_doc(a, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("A holds the document");
-    };
+        .unwrap();
     through_a
         .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "secret", "x")))
         .await
@@ -719,13 +694,10 @@ async fn an_individual_without_standing_does_not_read_the_document() {
 
     // C holds the hive's copy of the tree and the Keyline, and has no standing: it is handed a
     // view that refuses it
-    let DocLookup::Ready(through_c) = hive
+    let through_c = hive
         .get_doc(c, &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document, whoever asks");
-    };
+        .unwrap();
     let refused = through_c
         .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "y")))
         .await;
@@ -792,11 +764,9 @@ async fn a_peer_of_a_sibling_reads(link_late: bool) {
 
 /// Whether the individual reads the document's key `k` now.
 async fn reads(who: &Acting, doc: DocumentId) -> bool {
-    let DocLookup::Ready(handle) = who.get_doc(&doc).await.unwrap() else {
-        return false;
-    };
+    let handle = who.get_doc(&doc).await.unwrap();
     handle
-        .read(|doc| {
+        .try_read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k").unwrap().is_some()
         })
@@ -805,12 +775,7 @@ async fn reads(who: &Acting, doc: DocumentId) -> bool {
 }
 
 async fn write_as(who: &Acting, doc: DocumentId, key: &'static str) {
-    let handle = who
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("it holds the document");
+    let handle = who.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "value")))
         .await

@@ -28,7 +28,6 @@ use super::nodes::Node;
 use super::nodes::until;
 use super::rounds::Cuttable;
 use crate::BigHive;
-use crate::DocLookup;
 use crate::Embedder as _;
 use crate::ServingNode;
 
@@ -154,14 +153,11 @@ impl Site {
     }
 
     pub(super) async fn write(&self, i: usize, doc: DocumentId, key: &'static str) {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
+            .unwrap();
         handle
             .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
             .await
@@ -175,14 +171,15 @@ impl Site {
         doc: DocumentId,
         key: &'static str,
     ) -> Result<Option<String>, ()> {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
+            .unwrap();
+        // not held is `Err`; a held document is waited for while it hydrates
+        if !handle.is_held().await {
             return Err(());
-        };
+        }
         handle
             .read(move |doc| {
                 doc.get(ROOT, key)
@@ -199,14 +196,11 @@ impl Site {
 
     /// The actors of every change of `doc` the `i`th individual's view holds.
     async fn actors(&self, i: usize, doc: DocumentId) -> BTreeSet<automerge::ActorId> {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .hive
             .get_doc(self.who[i], &doc, crate::OpenOptions::default())
             .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
+            .unwrap();
         handle
             .read(|doc| {
                 doc.get_changes(&[])
@@ -330,14 +324,11 @@ async fn two_hives_with_two_individuals_each_converge_through_crossing_grants_re
     // b2 holds read only: its write is refused locally, and a change it authored regardless
     // (the refusal lifted for the test) is read by no other view, since a change whose author
     // never held Edit is withheld (backend.rs)
-    let DocLookup::Ready(handle) = h2
+    let handle = h2
         .hive
         .get_doc(h2.who[B2], &d2, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     let refused = handle
         .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "intrusion", "v")))
         .await;
@@ -578,14 +569,11 @@ async fn law_9_a_burst_of_concurrent_writes_from_two_individuals_uses_distinct_a
             }
         }
     }
-    let DocLookup::Ready(handle) = site
+    let handle = site
         .hive
         .get_doc(site.who[0], &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     let seqs = handle
         .read(|doc| {
             let mut seqs: BTreeMap<automerge::ActorId, Vec<u64>> = BTreeMap::new();

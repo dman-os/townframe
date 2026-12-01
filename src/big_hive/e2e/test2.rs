@@ -50,12 +50,7 @@ async fn try_write(
     key: &'static str,
     value: &'static str,
 ) -> Result<(), PlanError<std::convert::Infallible, std::convert::Infallible>> {
-    let handle = node
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("the node holds the document");
+    let handle = node.get_doc(&doc).await.unwrap();
     handle
         .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
         .await
@@ -115,7 +110,7 @@ async fn until_converged(nodes: &[&Node], doc: DocumentId) {
 
 /// How many keys the root of `node`'s copy of `doc` holds.
 async fn key_count(node: &Node, doc: DocumentId) -> usize {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = node.get_doc(&doc).await.unwrap();
     handle
         .read(|doc| doc.keys(ROOT).count())
         .await
@@ -126,7 +121,7 @@ async fn key_count(node: &Node, doc: DocumentId) -> usize {
 /// fragments (a change whose hash has a leading zero byte is a boundary, about one in 256), and
 /// return how many changes that took. The metric is automerge's own and is no knob.
 async fn write_until_fragments(node: &Node, doc: DocumentId, fragments: usize) -> usize {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = node.get_doc(&doc).await.unwrap();
     let mut written = 0_usize;
     while node.doc_head_state(&doc).await.unwrap().fragments < fragments {
         let key = format!("k{written}");
@@ -181,7 +176,10 @@ impl<'a> Wire<'a> {
 /// The string at `key` of the node's copy of `doc` as it is now, without waiting for anything to
 /// arrive: `None` if the node does not hold the document or the key is not there.
 async fn peek(node: &Node, doc: DocumentId, key: &'static str) -> Option<String> {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).ok()?;
+    let handle = node.get_doc(&doc).await.unwrap();
+    if !handle.is_held().await {
+        return None;
+    }
     handle
         .read(move |doc| {
             doc.get(ROOT, key)
@@ -236,7 +234,7 @@ async fn stored_anywhere(node: &Node, needle: &[u8]) -> bool {
 /// The heads of `node`'s copy of `doc`, sorted, once it reads at all (a read of a document that is
 /// not yet readable here waits for it).
 async fn heads(node: &Node, doc: DocumentId) -> Vec<automerge::ChangeHash> {
-    let handle = node.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let handle = node.get_doc(&doc).await.unwrap();
     let mut heads = handle
         .read(|doc| doc.get_heads())
         .await

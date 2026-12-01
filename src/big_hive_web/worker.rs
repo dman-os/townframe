@@ -58,7 +58,6 @@ use automerge::ReadDoc as _;
 use automerge::transaction::Transactable as _;
 use big_hive::BigHive;
 use big_hive::Config;
-use big_hive::DocLookup;
 use big_hive::NewDoc;
 use big_hive::OpenOptions;
 use big_hive::ServingNode;
@@ -262,13 +261,10 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     ];
     let mut held = Vec::new();
     for doc in docs {
-        let DocLookup::Ready(handle) = hive
+        let handle = hive
             .get_doc(me, &doc, OpenOptions::default())
             .await
-            .expect("the hive runs")
-        else {
-            panic!("a document just founded is ready");
-        };
+            .expect("the hive runs");
         held.push(handle);
     }
     let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
@@ -501,16 +497,16 @@ async fn answer_storage(
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive
+            let held = hive
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
-                .expect("the hive runs")
-            else {
+                .expect("the hive runs");
+            if held.availability().await == big_hive::Availability::Missing {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
                 };
-            };
+            }
             held.edit(big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
                 .await
                 .expect("the write commits");
@@ -521,16 +517,16 @@ async fn answer_storage(
                 Ok(doc) => doc,
                 Err(error) => return Reply::Refused { id, error },
             };
-            let DocLookup::Ready(held) = hive
+            let held = hive
                 .get_doc(me, &doc, OpenOptions::default())
                 .await
-                .expect("the hive runs")
-            else {
+                .expect("the hive runs");
+            if held.availability().await == big_hive::Availability::Missing {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
                 };
-            };
+            }
             let value = held
                 .read(move |doc| {
                     doc.get(ROOT, key)
