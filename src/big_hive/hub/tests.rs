@@ -1406,7 +1406,11 @@ fn a_peer_connected_as_every_principal_of_a_hive_has_a_session_as_each() {
     let peers = u8::try_from(total / 2 + 1).unwrap();
     for peer in 0..peers {
         for principal in 0..2 {
-            h.peer_connected(peer, principal, u64::from(peer) * 2 + u64::from(principal) + 1);
+            h.peer_connected(
+                peer,
+                principal,
+                u64::from(peer) * 2 + u64::from(principal) + 1,
+            );
         }
     }
     assert_eq!(
@@ -1435,7 +1439,11 @@ fn a_card_taken_as_one_principal_starts_the_rounds_of_the_peer_that_wait_for_it(
     h.keyhive_wanted(&1, &0, None);
     h.keyhive_wanted(&1, &1, None);
     let calls = rounds_started(&flush(&mut h, t0));
-    assert_eq!(calls.len(), 2, "a round for each of the two principals asked");
+    assert_eq!(
+        calls.len(),
+        2,
+        "a round for each of the two principals asked"
+    );
     for call in calls {
         h.round_done(t0, call, RoundResult::Failed(RoundFailure::NoContactCard));
     }

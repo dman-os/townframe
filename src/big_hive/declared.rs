@@ -107,11 +107,7 @@ impl GroupPartPolicy {
 
     /// Whether the individual that serves the read, if any, holds standing over `document`
     /// that serves.
-    async fn serves_document<X: QueryExecutor>(
-        &self,
-        tx: &X,
-        document: Identifier,
-    ) -> Res<bool> {
+    async fn serves_document<X: QueryExecutor>(&self, tx: &X, document: Identifier) -> Res<bool> {
         let Some(local) = self.serving else {
             return Ok(true);
         };

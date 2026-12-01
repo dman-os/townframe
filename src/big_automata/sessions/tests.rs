@@ -285,7 +285,10 @@ fn sessions_caps_hold_and_defaults_take_no_slot() {
         vec![(1, 0), (1, 7), (1, 8), (2, 0), (2, 7), (3, 0)],
         "every default is dialed, and the total of 3 is spent on the others, two to a peer"
     );
-    assert!(s.counted(&1, &7) && !s.counted(&1, &0), "a default takes no slot");
+    assert!(
+        s.counted(&1, &7) && !s.counted(&1, &0),
+        "a default takes no slot"
+    );
     for command in out {
         let SC::Dial { call, .. } = command else {
             panic!()
