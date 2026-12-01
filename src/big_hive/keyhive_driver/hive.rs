@@ -104,6 +104,7 @@ use crate::translate::Genesis;
 use crate::translate::Write;
 
 pub(super) mod ops;
+pub(super) mod sibling;
 use ops::Applied;
 use ops::Operation;
 
@@ -490,6 +491,8 @@ pub(crate) struct Ran {
     pub founded: Option<Founded>,
     /// The name the founded document is known by, to keep once the commit lands.
     pub naming: Option<(DocId, DocumentId)>,
+    /// What the run leaves for the sibling index when its commit lands (local sibling sync).
+    pub landed: sibling::Landed,
 }
 
 /// What an encryption leaves for the commit that carries it, beside the machine's [`Prepared`]:
@@ -517,19 +520,25 @@ pub(crate) enum Decrypted {
 struct Events {
     next: EventId,
     subjects: BTreeMap<EventId, Identifier>,
+    /// What each event touches, for local sibling sync: its subject, and for a delegation or a
+    /// revocation everything the subject reaches positively (a CGKA operation touches its
+    /// document alone).
+    touch: BTreeMap<EventId, BTreeSet<Identifier>>,
     order: VecDeque<EventId>,
     cap: usize,
 }
 
 impl Events {
-    fn register(&mut self, subject: Identifier) -> EventId {
+    fn register(&mut self, subject: Identifier, touch: BTreeSet<Identifier>) -> EventId {
         self.next += 1;
         let id = self.next;
         self.subjects.insert(id, subject);
+        self.touch.insert(id, touch);
         self.order.push_back(id);
         while self.order.len() > self.cap {
             let oldest = self.order.pop_front().expect("over the cap, so not empty");
             self.subjects.remove(&oldest);
+            self.touch.remove(&oldest);
         }
         id
     }
@@ -611,6 +620,9 @@ struct State<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng
     prepared: BTreeMap<u64, (IndividualId, Preparation)>,
     events: Events,
     locked: Option<Locked<D>>,
+    /// Individuals whose instance was opened holding waiting events, until the driver asks for
+    /// them to be retried (local sibling sync).
+    reopened_pending: Vec<IndividualId>,
 }
 
 /// The keyhive instances of the hive (one per individual that is in use, opened when first
@@ -713,10 +725,12 @@ where
                 events: Events {
                     next: 0,
                     subjects: BTreeMap::new(),
+                    touch: BTreeMap::new(),
                     order: VecDeque::new(),
                     cap: event_memory,
                 },
                 locked: None,
+                reopened_pending: Vec::new(),
             }),
             shared_calls: AtomicUsize::new(0),
             exclusive: AtomicBool::new(false),
@@ -802,7 +816,17 @@ where
             }
         }
         .map_err(fault)?;
-        let persisted_pending = keyhive.pending_event_hashes().await.into_iter().collect();
+        let persisted_pending: HashSet<_> =
+            keyhive.pending_event_hashes().await.into_iter().collect();
+        // an instance opened with waiting events replays them once (nothing else would until its
+        // next ingest, and what they wait for may have landed through a sibling meanwhile)
+        if !persisted_pending.is_empty() {
+            self.state
+                .lock()
+                .expect("never held across a panic")
+                .reopened_pending
+                .push(who);
+        }
         let inst = Arc::new(Inst {
             keyhive,
             capture,
@@ -1089,7 +1113,10 @@ where
         let mut state = self.state.lock().expect("never held across a panic");
         let events = ops
             .into_iter()
-            .map(|op_doc| state.events.register(op_doc.into()))
+            .map(|op_doc| {
+                let subject: Identifier = op_doc.into();
+                state.events.register(subject, BTreeSet::from([subject]))
+            })
             .collect();
         Ok((
             contents,
@@ -1413,7 +1440,7 @@ where
             .lock()
             .expect("never held across a panic")
             .events
-            .register(subject)
+            .register(subject, BTreeSet::from([subject]))
     }
 
     /// The individuals whose instance is open.
@@ -1621,6 +1648,7 @@ where
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
         mut attached: Attached,
+        index: &sibling::Index,
     ) -> Result<Ran, Fail> {
         self.note("run");
         let inst = self.inst(who).await?;
@@ -1707,6 +1735,7 @@ where
         let standing_after = self
             .standing_after(version_before, &affected, &standing_before)
             .await?;
+        let reach = sibling::rebuilt(self, version_before, index).await?;
         let hydrated = inst.loaded(&named, mine, found_doc).await;
 
         // Close the shared transaction: from here the part store owns it, and everything below
@@ -1756,6 +1785,7 @@ where
             return Err(Fail::Refused);
         }
 
+        let landed = sibling::landed(reach, &pending_now, &durable);
         let mut events = self.register(&durable).await?;
         events.extend(genesis_events.into_iter().map(|event| (event, None)));
         let prekeys = keyhive.individual().prekeys().await.len();
@@ -1776,6 +1806,7 @@ where
             moved,
             founded,
             naming,
+            landed,
         })
     }
 
@@ -1947,7 +1978,11 @@ where
             ) => {
                 subjects.insert((*resource).into());
             }
-            Operation::Ingest { events, .. } => {
+            Operation::Ingest { .. } | Operation::Retry => {
+                let events: &[StaticEvent<Ref>] = match op {
+                    Operation::Ingest { events, .. } => events,
+                    _ => &[],
+                };
                 for event in events.iter().chain(&keyhive.pending_events().await) {
                     match event {
                         StaticEvent::Delegated(signed) => {
@@ -2135,12 +2170,22 @@ where
                 Event::PrekeysExpanded(_) | Event::PrekeyRotated(_) => None,
             };
             if let Some(subject) = subject {
+                // a membership event touches what its subject reaches too: who reads those moved
+                let mut touch = BTreeSet::from([subject]);
+                if matches!(event, Event::Delegated(_) | Event::Revoked(_)) {
+                    touch.extend(
+                        self.routed_keyline
+                            .positive_reach_of(subject)
+                            .await
+                            .map_err(fault)?,
+                    );
+                }
                 let id = self
                     .state
                     .lock()
                     .expect("never held across a panic")
                     .events
-                    .register(subject);
+                    .register(subject, touch);
                 named.push((id, *from));
             }
         }

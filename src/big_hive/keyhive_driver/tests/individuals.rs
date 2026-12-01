@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
@@ -384,6 +385,134 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
             named,
             vec![true],
             "the revocation names the document the hive published a frontier of"
+        );
+    })
+    .await;
+}
+
+/// F5 of the multi-individual audit: an event that waits on a dependency waits in the instance
+/// that ingested it, and the dependency arrives through a sibling (the Keyline and the rows the two
+/// share hold it at once). The waiting event is applied when its own instance next ingests,
+/// not when what it waits for lands, and a peer does not send it again while it is listed as
+/// waiting (`our_pending`), so with nothing else to ingest it stays.
+#[tokio::test]
+async fn an_event_waiting_in_one_individual_is_applied_when_a_sibling_ingests_what_it_waits_for() {
+    use crate::keyhive_boundary::ServeRequest;
+    use crate::keyhive_boundary::Served;
+
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let scene = world.founded().await;
+    driven(&world, quick(), async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        let pending = async |handle: &Mine| {
+            let Served::PendingEventHashes(pending) = handle
+                .serve(ServeRequest::PendingEventHashes)
+                .await
+                .unwrap()
+            else {
+                panic!("PendingEventHashes answers PendingEventHashes");
+            };
+            pending
+        };
+        // what a delegation of the founder's is a dependency of, ingested without it by A
+        let at = scene
+            .events
+            .iter()
+            .position(|event| matches!(event, StaticEvent::Delegated(_)))
+            .expect("the founder delegated to us");
+        let (dependency, rest): (Vec<_>, Vec<_>) = scene
+            .events
+            .iter()
+            .cloned()
+            .enumerate()
+            .partition(|(index, _)| *index == at);
+        let rest: Vec<_> = rest.into_iter().map(|(_, event)| event).collect();
+        let dependency: Vec<_> = dependency.into_iter().map(|(_, event)| event).collect();
+        a_handle.ingest(SOURCE, &rest).await.unwrap();
+        assert!(
+            !pending(&a_handle).await.is_empty(),
+            "without the delegation, something of what A ingested waits for it"
+        );
+
+        // the delegation arrives through B: the rows and the Keyline hold it now
+        b_handle.ingest(SOURCE, &dependency).await.unwrap();
+        let settled = tokio::time::timeout(Duration::from_secs(3), async {
+            while !pending(&a_handle).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            settled.is_ok(),
+            "A's waiting events still wait for what B ingested"
+        );
+        crate::keyhive_driver::hive::sibling::waiting_events_are_a_fixpoint(&world.hive)
+            .await
+            .expect("no open instance holds a waiting event the rows resolve");
+    })
+    .await;
+}
+
+/// The same with A's instance closed when B's ingest lands: nothing is asked of a closed sibling,
+/// and when A's instance opens again (here by a read) it replays the waiting events it loads
+/// once, without an ingest of its own, since what they wait for is in the rows.
+#[tokio::test]
+async fn an_instance_reopened_with_waiting_events_replays_them() {
+    use crate::keyhive_boundary::ServeRequest;
+    use crate::keyhive_boundary::Served;
+
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let scene = world.founded().await;
+    let idle = Duration::from_millis(20);
+    driven_idle(&world, quick(), idle, async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        let pending = async |handle: &Mine| {
+            let Served::PendingEventHashes(pending) = handle
+                .serve(ServeRequest::PendingEventHashes)
+                .await
+                .unwrap()
+            else {
+                panic!("PendingEventHashes answers PendingEventHashes");
+            };
+            pending
+        };
+        let at = scene
+            .events
+            .iter()
+            .position(|event| matches!(event, StaticEvent::Delegated(_)))
+            .expect("the founder delegated to us");
+        let rest: Vec<_> = scene
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != at)
+            .map(|(_, event)| event.clone())
+            .collect();
+        a_handle.ingest(SOURCE, &rest).await.unwrap();
+        assert!(
+            !pending(&a_handle).await.is_empty(),
+            "without the delegation, something of what A ingested waits for it"
+        );
+
+        // A's instance closes with its waiting events, and the delegation arrives through B
+        until(async || !world.hive.open_instances().contains(&world.us)).await;
+        b_handle
+            .ingest(SOURCE, &[scene.events[at].clone()])
+            .await
+            .unwrap();
+
+        // A opens again (the read does it) holding what it waited with, and replays it once
+        let settled = tokio::time::timeout(Duration::from_secs(3), async {
+            while !pending(&a_handle).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            settled.is_ok(),
+            "A's instance opened with waiting events and never replayed them"
         );
     })
     .await;

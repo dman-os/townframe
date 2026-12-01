@@ -501,7 +501,7 @@ impl Sim {
                     ) => Some(u64::from_be_bytes(
                         bytes.clone().try_into().expect("ticket"),
                     )),
-                    None => None,
+                    Some(LockedOp::Retry) | None => None,
                 };
                 let ended = if refuse && !cancelled {
                     Ended::Refused
