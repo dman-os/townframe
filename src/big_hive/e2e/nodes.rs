@@ -476,6 +476,34 @@ impl Seat<'_> {
             })
             .collect()
     }
+
+    /// Of the documents `listed` to `peer` by an earlier [`listed_to`](Self::listed_to), those
+    /// this individual's endpoint still lists after it was seen to hold no standing over them
+    /// that serves (`Relay` or more). A listing is judged when it is read, so a document listed
+    /// just before this individual's standing was revoked is retracted by the next read: the law
+    /// is that the endpoint stops listing once it holds no standing, not that no read ever
+    /// straddles the revocation. A document of `listed` whose standing is gone and that the
+    /// endpoint still lists is a listing the standing does not back.
+    pub(super) async fn listed_without_standing(
+        &self,
+        peer: Identifier,
+        listed: Vec<DocumentId>,
+    ) -> Vec<(DocumentId, Option<Power>)> {
+        let mut unbacked = vec![];
+        for doc in listed {
+            let held = self
+                .hive
+                .agent_access_on(self.local_peer_id(), doc.into())
+                .await;
+            if held.is_some_and(|power| power >= Power::Relay) {
+                continue;
+            }
+            if self.listed_to(peer).await.contains(&doc) {
+                unbacked.push((doc, held));
+            }
+        }
+        unbacked
+    }
 }
 
 impl std::ops::Deref for Seat<'_> {

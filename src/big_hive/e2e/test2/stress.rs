@@ -1710,6 +1710,21 @@ impl Cluster {
     /// so the leak exists only with siblings; and no earlier law read what a peer is *shown* on an
     /// endpoint (they read documents, demand sets and payloads), nor what a stuck driver retries
     /// (a pulled document the peer already held is settled by the heads-equality shortcut).
+    ///
+    /// **A revocation in flight is not a leak** (audit 143b): an endpoint judges a listing when
+    /// the part is read, so a read just before the serving individual's standing was revoked (the
+    /// keyhive event of the removal lands asynchronously) lists a document that the next read
+    /// retracts. The law therefore fails a listing only if the endpoint still lists the document
+    /// *after* the individual was seen to hold no standing over it
+    /// ([`listed_without_standing`](super::super::nodes::Seat::listed_without_standing)); it first
+    /// read the listing and the standing as two moments and failed on the revocation between them
+    /// (seed 20135: a group member removed from the group of the document, individual 1 listing it
+    /// to individual 3).
+    ///
+    /// Why the models missed that: the checks of the simulation read a quiet hive, and the
+    /// stress law ran after each step with the keyline events of the step still arriving at the
+    /// siblings; with one individual a listing and its standing are one store written by one
+    /// task, with several the standing moves under the probe.
     async fn probe_listing(&self) {
         for node in 0..self.seats.len() {
             if !self.who(node).serving() {
@@ -1720,16 +1735,14 @@ impl Cluster {
                     continue;
                 }
                 let listed = self.who(node).listed_to(self.id(peer)).await;
-                for doc in listed {
-                    let held = self
-                        .who(node)
-                        .agent_access_on(self.id(node), doc.into())
-                        .await;
-                    if !held.is_some_and(|power| power >= Power::Relay) {
-                        self.fail(format!(
-                            "individual {node} lists {doc:?} to individual {peer} with standing {held:?} of its own"
-                        ));
-                    }
+                let unbacked = self
+                    .who(node)
+                    .listed_without_standing(self.id(peer), listed)
+                    .await;
+                if let Some((doc, held)) = unbacked.first() {
+                    self.fail(format!(
+                        "individual {node} lists {doc:?} to individual {peer} with standing {held:?} of its own"
+                    ));
                 }
             }
         }

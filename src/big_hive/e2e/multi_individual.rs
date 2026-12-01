@@ -910,3 +910,68 @@ async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibli
         host.shutdown().await;
     }
 }
+
+/// **Listing law** (audit 143b): an endpoint retracts a listing when the individual that serves it
+/// loses its standing, and a listing read just before the loss is not a listing the standing does
+/// not back. B founds D and grants A and P2; P2's endpoint lists D to A. The listing is read, then
+/// B revokes P2 and P2 learns it: a listing of D read before the revocation is stale, the next
+/// read does not list D (no row outlives the standing), and `listed_without_standing` accepts the
+/// stale listing, which a check of the standing now against that listing would fail.
+///
+/// Why missed: see the law of the stress (`probe_listing`): it read the listing and the standing
+/// as two moments, and neither the simulation (a quiet hive) nor the stress with one individual
+/// (listing and standing one store, one task) had a standing move between them.
+#[tokio::test]
+async fn an_endpoint_retracts_a_listing_once_its_individual_loses_standing() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    use super::nodes::introduce;
+    let host =
+        async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
+    let (ha, hp, hb) = (host(&[1]).await, host(&[2]).await, host(&[4]).await);
+    let (a, p2, b) = (ha.seat(0), hp.seat(0), hb.seat(0));
+    link(&b, &p2).await;
+    link(&a, &p2).await;
+    introduce(&b, &a).await;
+    let doc = b.create_doc().await.expect("B founds a document");
+    for who in [&a, &p2] {
+        b.grant_doc_access(doc, who.local_peer_id(), Power::Read)
+            .await
+            .expect("B grants");
+    }
+    write_as(&b, doc, "k").await;
+    until("P2 reads what B wrote", async || reads(&p2, doc).await).await;
+    let a_id = a.local_peer_id();
+    until("P2's endpoint lists D to A", async || {
+        p2.listed_to(a_id).await == [doc]
+    })
+    .await;
+    let stale = p2.listed_to(a_id).await;
+    assert!(
+        p2.listed_without_standing(a_id, stale.clone())
+            .await
+            .is_empty(),
+        "a listing P2 has standing for is backed"
+    );
+
+    b.revoke_doc_access(doc, p2.local_peer_id())
+        .await
+        .expect("B revokes P2");
+    until("P2 learns it holds no standing over D", async || {
+        p2.agent_access_on(p2.local_peer_id(), doc.into())
+            .await
+            .is_none_or(|power| power < Power::Relay)
+    })
+    .await;
+    assert!(
+        !p2.listed_to(a_id).await.contains(&doc),
+        "the endpoint retracts D once P2 holds no standing over it"
+    );
+    assert!(
+        p2.listed_without_standing(a_id, stale).await.is_empty(),
+        "a listing read before the revocation is stale, not unbacked"
+    );
+    for host in [ha, hp, hb] {
+        host.shutdown().await;
+    }
+}
