@@ -258,7 +258,7 @@ fn sessions_default_is_never_idle_and_shared_closes_after_the_grace() {
 }
 
 #[test]
-fn sessions_caps_hold_and_defaults_come_first() {
+fn sessions_caps_hold_and_defaults_take_no_slot() {
     let now = Instant::now();
     let mut s = Sessions::new(cfg());
     for peer in 1u8..=3 {
@@ -278,20 +278,23 @@ fn sessions_caps_hold_and_defaults_come_first() {
             _ => panic!(),
         })
         .collect();
+    let mut dialed = dials.clone();
+    dialed.sort();
     assert_eq!(
-        dials,
-        vec![(1, 0), (2, 0), (3, 0)],
-        "total is 3 and the defaults won it"
+        dialed,
+        vec![(1, 0), (1, 7), (1, 8), (2, 0), (2, 7), (3, 0)],
+        "every default is dialed, and the total of 3 is spent on the others, two to a peer"
     );
+    assert!(s.counted(&1, &7) && !s.counted(&1, &0), "a default takes no slot");
     for command in out {
         let SC::Dial { call, .. } = command else {
             panic!()
         };
         s.dialed(now, call, true);
     }
-    assert_eq!(s.phase(&1, &7), Some(Phase::Wanted { admitted: false }));
+    assert_eq!(s.phase(&2, &8), Some(Phase::Wanted { admitted: false }));
     // releasing a session that never held a slot frees nothing
-    s.release(1, 7);
+    s.release(3, 7);
     assert!(sflush(&mut s, now).is_empty());
 }
 
@@ -418,7 +421,7 @@ fn instantiated_for_blob_hashes_and_public_keys() {
 }
 
 /// P9: one peer connected as two of our principals holds two sessions that come and go
-/// independently, and the per-peer cap counts both.
+/// independently, and neither takes a slot of the caps.
 #[test]
 fn p9_a_peer_connected_as_two_principals_holds_two_independent_sessions() {
     let now = Instant::now();
