@@ -802,8 +802,8 @@ async fn a_founder_reads_its_own_document_after_a_co_hosted_individual_wrote_fir
 }
 
 /// Shutdown is the reverse of construction, whatever interleaving the other tasks take at its
-/// start: the group-part worker ends on the hive's stop, and not on its wakers being dropped
-/// first (the first panic of a parallel run of `e2e::ephemeral::*` was
+/// start: the group-part worker ends on the hive's stop, and its wakers outlive it (dropped first,
+/// the worker panics on the closed channel; the first panic of a parallel run of `e2e::ephemeral::*` was
 /// "the group-part worker outlives the hive"). The current-thread runtime plus the hive's
 /// `settle_before_stop` runs every task between taking the hive apart and signalling the stop,
 /// which a multi-thread run does only when a worker thread happens to be free.

@@ -1160,8 +1160,12 @@ async fn run<D: SqliteDb>(
             Event::Done(outcome) => worker.feed(outcome),
             // a declaration changed: read the table again
             Event::Input(Some(())) => worker.dirty = true,
-            // the hive stops the worker, or has dropped every waker
-            Event::Input(None) | Event::Extra(_) => break,
+            // the hive holds a waker until the worker has ended, so a closed channel is an
+            // invariant break and not a stop: only the stop signal ends the worker
+            Event::Input(None) => panic!(
+                "the hive dropped the group-part worker's wakers before it stopped the worker"
+            ),
+            Event::Extra(_) => break,
             // a walk's backoff ended: its flush runs at the top of the loop
             Event::Timer => {}
         }
