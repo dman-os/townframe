@@ -10,6 +10,9 @@ workspace = true
 path = "lib.rs"
 
 [features]
+default = ["listeners"]
+# Unix-socket, descriptor-socket and TCP listeners that serve the node's router (`Listeners`, `Config::listeners`). Off for builds with no sockets, such as the browser.
+listeners = ["tokio/net"]
 # Publishing cartridge fixtures through a booted node (`BigNode::publish_fixture`).
 test-support = ["big_cartridges_core/test-support"]
 
@@ -42,7 +45,7 @@ utils_rs.workspace = true
 #
 # misc
 futures.workspace = true
-tokio = { workspace = true, features = ["net", "sync", "rt", "time", "macros"] }
+tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 async-trait.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true
