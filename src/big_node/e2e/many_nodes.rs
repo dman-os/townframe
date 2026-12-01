@@ -83,7 +83,13 @@ impl Fleet {
                 &[],
                 "_sqlite_rs_migrations",
             );
-            config(Arc::clone(&self.secrets[index]), sql, storage)
+            let mut config = config(Arc::clone(&self.secrets[index]), sql, storage);
+            // Its database outlives the node, and with it the blob pairs the core cartridge's
+            // handler artifact recorded: the blob store they point into must outlive it too.
+            config.blob_storage = big_blobs::Storage::filesystem(home.join("blobs"))
+                .await
+                .unwrap();
+            config
         } else {
             let storage = if SHARED_MEMORY_REPO.contains(&index) {
                 big_repo::Storage {

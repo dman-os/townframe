@@ -2139,12 +2139,17 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
     let sql_path = directory.path().join("cabinet.sqlite");
     let boot = async || {
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-        let config = config(
+        let mut config = config(
             Arc::clone(&secrets),
             runtime.database(&sql_path, &[], "_sqlite_rs_migrations"),
             big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None)
                 .unwrap(),
         );
+        // The database outlives the node and records the core cartridge's handler artifact as a
+        // blob pair, so the blob store it points into must outlive the node too.
+        config.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
+            .await
+            .unwrap();
         BigNode::boot(config).await.unwrap()
     };
     let operator = |node: &BigNode| Authorization::identity(node.authority.root);
