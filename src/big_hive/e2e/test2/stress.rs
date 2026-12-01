@@ -67,6 +67,16 @@
 //! - **Isolation.** An individual that never had standing over a document neither reads it nor
 //!   writes it, even when a sibling of its hive holds it, and what it tried to write is held by no
 //!   reader ([`Cluster::intrude`], and every settle).
+//! - **What a hive learns, its individuals tell** ([`Cluster::check_hive_tells_its_peers`]).
+//!   Every hive that stands on a document and is joined to its owner by a chain of hives that
+//!   stand on it holds, in its (one) Keyline, the power the model computes for every individual
+//!   over it, revocations included, however many individuals the hives have and through which
+//!   of them each link runs. Why this was missed: every model, law and conformance graph of the
+//!   keyhive boundary is per keyhive instance (one individual's machine), and the convergence
+//!   laws above judge documents, so nothing owned liveness *across* the individuals of a hive.
+//!   A hive that learned events through one individual's connection never told them to the peer
+//!   of a sibling that was that peer's only path, because a commit was queued only for the
+//!   sessions of the machine that made it.
 //! - **No cross-individual leakage.** No individual with no standing opens an ephemeral payload
 //!   published on a document's topic ([`Cluster::whisper`]), and an individual's demand set names
 //!   only what it took interest in itself ([`Cluster::probe_interest`]).
@@ -1775,6 +1785,7 @@ impl Cluster {
         loop {
             self.step += 1;
             let mut pending = self.check_model_matches_keyhive().await;
+            pending.extend(self.check_hive_tells_its_peers(members).await);
             // Hub keys are (peer, individual) (P9): a connection that is held and alive has its
             // session on both ends, whatever else the individuals of either hive do
             for (&(a, b), wires) in &self.links {
@@ -1874,6 +1885,40 @@ impl Cluster {
                     wrong.push(format!(
                         "d{doc}: the owner (node {owner}) says node {node} holds {said:?}, the model says {expected:?}"
                     ));
+                }
+            }
+        }
+        wrong
+    }
+
+    /// The law "what a hive learns, its individuals tell": for each document, every individual of
+    /// `members` that stands on it and is in its owner's component (joined to the owner through
+    /// individuals that stand on it, a hive's individuals joined to each other) sits in a hive
+    /// whose Keyline holds the model's power of every individual over it. A hive's individuals
+    /// share one Keyline, so this is the hive having learned what the owner's hive knows, which
+    /// only the connections of *some* of its individuals may have carried; the others'
+    /// connections have to tell their peers what arrived through them.
+    async fn check_hive_tells_its_peers(&self, members: &[usize]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (doc, ledger) in self.ledgers.iter().enumerate() {
+            let owner = self.acl.docs[doc].owner;
+            let component = self
+                .components(doc, members)
+                .into_iter()
+                .find(|group| group.contains(&owner))
+                .unwrap_or_default();
+            for &holder in component.iter().filter(|&&node| !self.is_relay(node)) {
+                for node in 0..self.seats.len() {
+                    let said = self
+                        .who(holder)
+                        .agent_access_on(self.id(node), Identifier::from(ledger.id))
+                        .await;
+                    let expected = self.acl.effective(doc, node);
+                    if said != expected {
+                        wrong.push(format!(
+                            "d{doc}: node {holder} (in the owner's component) says node {node} holds {said:?}, the model says {expected:?}: its hive was not told"
+                        ));
+                    }
                 }
             }
         }

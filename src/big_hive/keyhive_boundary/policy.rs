@@ -253,6 +253,13 @@ impl KeyhiveBoundary {
         events: impl IntoIterator<Item = (EventId, Option<SessionId>)>,
     ) {
         let echo = self.planted_echo();
+        let events: Vec<_> = events.into_iter().collect();
+        if events.is_empty() {
+            return;
+        }
+        self.pending.push(Command::Told {
+            events: events.iter().map(|(event, _)| *event).collect(),
+        });
         for (event, source) in events {
             for (session, peer) in &mut self.peers {
                 if Some(*session) == source && !echo {
