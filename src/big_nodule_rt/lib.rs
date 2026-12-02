@@ -13,6 +13,7 @@
 //! depend on the blob service's shape.
 
 mod egress;
+mod net;
 pub use egress::DispatchEgress;
 pub use egress::NoduleEgress;
 
@@ -101,6 +102,10 @@ pub struct RuntimeExecutor {
     store: Arc<dyn HandlerStore>,
     runtime: Arc<dyn Runtime>,
     egress: Arc<dyn NoduleEgress>,
+    /// The node's switch for `NetTarget::HOST_LOOPBACK`: only when it is on does that name, for
+    /// the ports a cartridge holds a `grant/net` for, reach `127.0.0.1`. A guest's own `127.0.0.1`
+    /// and `localhost` never do.
+    allow_host_loopback: bool,
     /// What `ensure` started, by cartridge. Never locked across an await: `ensure` and `retire`
     /// are only called from the nodule service's state actor, one at a time.
     hosted: Mutex<BTreeMap<CartridgeId, Running>>,
@@ -122,11 +127,13 @@ pub fn boot(
     store: Arc<dyn HandlerStore>,
     egress: Arc<dyn NoduleEgress>,
     runtime: Arc<dyn Runtime>,
+    allow_host_loopback: bool,
 ) -> Arc<RuntimeExecutor> {
     Arc::new(RuntimeExecutor {
         store,
         runtime,
         egress,
+        allow_host_loopback,
         hosted: Mutex::default(),
     })
 }
@@ -148,6 +155,7 @@ impl RuntimeExecutor {
                         signer: spec.actor.capability,
                         missing_authority: spec.missing_authority.clone(),
                     },
+                    self.allow_host_loopback,
                 )),
                 max_body_octets: MAX_BODY_OCTETS,
                 working_mount: None,
