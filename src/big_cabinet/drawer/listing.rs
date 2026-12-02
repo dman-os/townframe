@@ -55,6 +55,10 @@ use std::sync::Arc;
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::views::EntryKind;
+use big_cabinet_core::drawer::views::EntryState;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_hive::certificates::Touched;
 use keyhive_core::principal::document::id::DocumentId;
@@ -78,25 +82,6 @@ const DELISTED: &str = "delisted";
 const CURATORS: &str = "curators";
 const MANAGERS: &str = "managers";
 const OWNERS: &str = "owners";
-
-/// How a listed doc belongs to the drawer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryKind {
-    /// Rooted in the drawer's node and attested by a curator.
-    Owned,
-    /// Supplied into the drawer by a curator (into Shared, or as a delegation to the Drawer node
-    /// of a doc rooted elsewhere).
-    Shared,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryState {
-    Listed,
-    /// A current curator hides it. Members still reach it.
-    Delisted,
-    /// Its signer stopped standing in Curators, at this certificate position.
-    Lapsed { at: u64 },
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -274,6 +259,42 @@ impl Listing {
             .collect())
     }
 
+    /// Where the certificate sequence stands, as the listing reads it now.
+    pub(crate) async fn head(&self) -> Result<u64, ListingError> {
+        let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
+            .expect("a stored cursor is not negative");
+        Ok(self.hive.certificates_after(cursor, 1).await.head)
+    }
+
+    /// How `who` stands in a followed drawer now: an owner if they hold Admin over its Owners
+    /// role, else a member at the level they hold over the Drawer node, else `None`.
+    pub(crate) async fn standing(
+        &self,
+        who: Identifier,
+        drawer: DrawerId,
+    ) -> Result<Option<Standing>, ListingError> {
+        let nodes = self.nodes(&bytes(node(drawer.node()))).await?;
+        if let Some(owners) = nodes.get(OWNERS)
+            && self.hive.standing(*owners, &[who]).await[0] >= Some(keyline::power::Power::Admin)
+        {
+            return Ok(Some(Standing::Owner));
+        }
+        let Some(drawer_node) = nodes.get(DRAWER) else {
+            return Ok(None);
+        };
+        Ok(match self.hive.standing(*drawer_node, &[who]).await[0] {
+            Some(keyline::power::Power::Read) => Some(Standing::Member {
+                level: MemberLevel::Read,
+            }),
+            Some(keyline::power::Power::Edit | keyline::power::Power::Admin) => {
+                Some(Standing::Member {
+                    level: MemberLevel::Edit,
+                })
+            }
+            Some(keyline::power::Power::Relay) | None => None,
+        })
+    }
+
     /// Drop a lapsed entry the user has seen. Another state is left alone.
     pub(crate) async fn dismiss(&self, drawer: DrawerId, doc: &DocId) -> Result<(), ListingError> {
         let doc = Identifier::from_bytes(doc.to_bytes32().expect("a doc id is 32 bytes"))
@@ -438,7 +459,7 @@ mod tests {
     use crate::drawer::descriptor_doc;
     use crate::drawer::found::NewDrawer;
     use crate::drawer::found::found_drawer;
-    use crate::drawer::members::Level;
+    use big_cabinet_core::drawer::views::MemberLevel as Level;
     use crate::drawer::test_hive::hive_with_db;
     use big_cabinet_core::drawer::node::DocKind;
     use big_hive::MembershipBatch;
@@ -505,9 +526,7 @@ mod tests {
         .await
         .unwrap();
         let reference = founded.reference;
-        let mut open = OpenDrawer::open(&hive, owner, reference.clone()).await.unwrap();
-        open.ensure_shared().await.unwrap();
-        open.ensure_delisted().await.unwrap();
+        let open = OpenDrawer::open(&hive, owner, reference.clone()).await.unwrap();
         open.add_curator(Identifier::from(alice)).await.unwrap();
         open.add_curator(Identifier::from(carla)).await.unwrap();
         // Curators hold no read over Meta (the standard drawer gives it to Members and Relays), so a

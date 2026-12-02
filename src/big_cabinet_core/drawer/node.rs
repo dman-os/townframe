@@ -145,16 +145,19 @@ pub enum RoleKind {
 }
 
 impl RoleKind {
-    /// The roles a drawer is created with: the ones every drawer needs to be administered, read
-    /// and listed. Shared, Sensitive, Links and Delisted are added when a drawer first uses them
-    /// (adding a role later is minting a key and a few grants, and changes nothing existing).
-    pub const FOUNDING: [RoleKind; 6] = [
+    /// The roles a drawer is created with: the ones every drawer needs to be administered, read,
+    /// listed and added to. Sensitive and Links are added when a drawer first uses them (adding a
+    /// role later is minting a key and a few grants, and changes nothing existing, but only an
+    /// owner can write the descriptor that names it).
+    pub const FOUNDING: [RoleKind; 8] = [
         Self::Owners,
         Self::MemberManagers,
         Self::Members,
         Self::Curators,
         Self::Relays,
         Self::Meta,
+        Self::Shared,
+        Self::Delisted,
     ];
 }
 

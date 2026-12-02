@@ -38,6 +38,7 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::views::MemberLevel as Level;
 use big_hive::MembershipBatch;
 use big_hive::OpenOptions;
 use big_hive::Plan;
@@ -55,20 +56,10 @@ use super::descriptor_doc;
 use super::found::key;
 use crate::hive::Hive;
 
-/// What a member may do in the drawer's content: a membership carries one of these, never more
-/// (a drawer has one participant role, with the level per membership).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Level {
-    Read,
-    Edit,
-}
-
-impl Level {
-    fn power(self) -> Power {
-        match self {
-            Self::Read => Power::Read,
-            Self::Edit => Power::Edit,
-        }
+fn power_of(level: Level) -> Power {
+    match level {
+        Level::Read => Power::Read,
+        Level::Edit => Power::Edit,
     }
 }
 
@@ -216,7 +207,7 @@ impl OpenDrawer {
     pub(crate) async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
-        batch.add(who, group(members), level.power());
+        batch.add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
@@ -260,7 +251,7 @@ impl OpenDrawer {
         let mut batch = MembershipBatch::new();
         batch
             .revoke(who, group(members), true)
-            .add(who, group(members), level.power());
+            .add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
@@ -276,13 +267,13 @@ impl OpenDrawer {
             .hive
             .agent_access_on(Identifier::from(self.by), identifier(members))
             .await;
-        if own < Some(level.power()) {
+        if own < Some(power_of(level)) {
             return Err(DrawerError::Denied {
                 needs: RoleKind::Members,
             });
         }
         let mut batch = MembershipBatch::new();
-        batch.add(who, group(members), level.power());
+        batch.add(who, group(members), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
@@ -302,7 +293,7 @@ impl OpenDrawer {
             self.reference.drawer.node()
         };
         let mut batch = MembershipBatch::new();
-        batch.add(identifier(parent.node()), group(target), level.power());
+        batch.add(identifier(parent.node()), group(target), power_of(level));
         self.commit(batch).await.map(drop)
     }
 
@@ -340,41 +331,6 @@ impl OpenDrawer {
         self.commit_rewriting(batch, next).await
     }
 
-    /// Mint a role node the drawer did not found with, rooted in `roots`, and record it in the
-    /// descriptor, in one plan. A role that exists is left alone.
-    async fn mint_role(&mut self, role: RoleKind, roots: Roots) -> Result<(), DrawerError> {
-        if self.descriptor.role(&role).is_some() {
-            return Ok(());
-        }
-        let reserved = self.hive.reserve_group();
-        let mut batch = MembershipBatch::new();
-        batch.found_group(roots, Some(&reserved));
-        let mut next = self.descriptor.clone();
-        next.roles.push(RoleEntry {
-            role,
-            node: key(reserved.id()),
-            extra: Default::default(),
-        });
-        self.commit_rewriting(batch, next).await
-    }
-
-    /// Found the Shared node on first use: the Drawer node is its root audience at Edit, so
-    /// everyone in the drawer reaches what is supplied into it. Nobody holds Admin over it and it
-    /// never rotates.
-    pub(crate) async fn ensure_shared(&mut self) -> Result<(), DrawerError> {
-        let drawer = Principal::Id(identifier(self.reference.drawer.node()));
-        self.mint_role(RoleKind::Shared, Roots::Explicit(vec![(drawer, Power::Edit)]))
-            .await
-    }
-
-    /// Found the Delisted node on first use: a node a curator delegates a doc to in order to hide
-    /// it from the listing. Nobody administers it.
-    pub(crate) async fn ensure_delisted(&mut self) -> Result<(), DrawerError> {
-        let drawer = Principal::Id(identifier(self.reference.drawer.node()));
-        self.mint_role(RoleKind::Delisted, Roots::Explicit(vec![(drawer, Power::Read)]))
-            .await
-    }
-
     /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
     /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
     /// counts while `by` stands in Curators.
@@ -382,6 +338,26 @@ impl OpenDrawer {
         let mut batch = MembershipBatch::new();
         batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
         self.commit(batch).await.map(drop)
+    }
+
+    /// Supply `doc` into the Shared role, signed by `by` riding their own standing over the doc.
+    /// The doc stays rooted where it is and its owner can pull the supply. The role must exist
+    /// (founded with the drawer).
+    pub(crate) async fn supply(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let shared = self.role(RoleKind::Shared)?;
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(shared), doc, Power::Edit);
+        self.commit(batch).await.map(drop)
+    }
+
+    /// Whether `by` currently stands in Curators, the signature the listing counts.
+    pub(crate) async fn is_curator(&self) -> Result<bool, DrawerError> {
+        let curators = self.role(RoleKind::Curators)?;
+        Ok(self
+            .hive
+            .standing(identifier(curators), &[Identifier::from(self.by)])
+            .await[0]
+            .is_some())
     }
 
     /// A curator hides a doc from the listing: a delegation of it to the Delisted node. It does not

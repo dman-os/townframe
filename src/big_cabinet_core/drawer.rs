@@ -8,6 +8,7 @@
 
 pub mod listing;
 pub mod node;
+pub mod views;
 pub mod protocol;
 
 use serde::Deserialize;

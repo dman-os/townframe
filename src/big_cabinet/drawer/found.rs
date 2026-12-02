@@ -8,6 +8,7 @@
 //!                    │ admin ▶ MemberManagers ──admin──▶ Members, Curators
 //!                    │ admin ▶ Relays
 //!                    └ edit ▶ Meta ◀── Members, Curators, Relays (read)
+//! Shared, Delisted: empty nodes rooted in the Drawer (edit, read)
 //! Members, Curators ──edit──▶ Drawer      Relays ──relay──▶ Drawer
 //! Descriptor ──edit──▶ Meta               Drawer ──relay──▶ Descriptor (discovery edge)
 //! ```
@@ -93,13 +94,13 @@ pub(crate) struct FoundedDrawer {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FoundError<E> {
+pub(crate) enum FoundError<E: std::fmt::Debug> {
     /// The plan did not commit; nothing of the drawer was stored.
     #[error("the hive did not commit the plan founding the drawer: {0:?}")]
     Plan(PlanError<Infallible, Infallible>),
     /// The caller could not build the descriptor's content.
-    #[error("the descriptor's content could not be built")]
-    Content(#[source] E),
+    #[error("the descriptor's content could not be built: {0:?}")]
+    Content(E),
     #[error("the descriptor's content cannot be stored as commits")]
     Unstorable,
 }
@@ -111,13 +112,13 @@ pub(super) fn key(group: GroupId) -> GroupKey {
 /// Found a drawer as `by`. `content` builds the descriptor doc's first history from the descriptor
 /// it must state: staging a signed datum is the caller's (the service layer holds the capability
 /// that signs), and this layer only decides what the descriptor says and where it is rooted.
-pub(crate) async fn found_drawer<E>(
+pub(crate) async fn found_drawer<E: std::fmt::Debug>(
     hive: &Arc<Hive>,
     by: IndividualId,
     new: NewDrawer,
     content: impl FnOnce(&DrawerDescriptor) -> Result<Automerge, E>,
 ) -> Result<FoundedDrawer, FoundError<E>> {
-    let [owners, meta, member_managers, members, curators, relays, drawer] =
+    let [owners, meta, member_managers, members, curators, relays, drawer, shared, delisted] =
         std::array::from_fn(|_| hive.reserve_group());
     let descriptor_doc = hive.reserve_doc();
 
@@ -128,6 +129,8 @@ pub(crate) async fn found_drawer<E>(
         (RoleKind::Curators, &curators),
         (RoleKind::Relays, &relays),
         (RoleKind::Meta, &meta),
+        (RoleKind::Shared, &shared),
+        (RoleKind::Delisted, &delisted),
     ]
     .into_iter()
     .map(|(role, reservation)| (role, key(reservation.id())))
@@ -168,6 +171,18 @@ pub(crate) async fn found_drawer<E>(
     let drawer_ref = batch.found_group(
         Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
         Some(&drawer),
+    );
+    // Shared and Delisted are founded with the drawer, not on first use: only an owner may write
+    // the descriptor that names them, and a plain member adding a shared doc is not one. Both
+    // are empty nodes; the Drawer node is Shared's root audience at Edit (everyone in the drawer
+    // reaches what is supplied into it), and nobody administers either.
+    batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Edit)]),
+        Some(&shared),
+    );
+    batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Read)]),
+        Some(&delisted),
     );
     batch
         .add(curators_ref, drawer_ref, Power::Edit)

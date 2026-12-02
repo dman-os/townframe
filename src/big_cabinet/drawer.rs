@@ -35,6 +35,8 @@ mod discovery;
 #[allow(dead_code)]
 mod found;
 mod get;
+#[allow(dead_code)]
+mod host;
 mod grant;
 mod keys;
 mod known;

@@ -6,11 +6,30 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_drawer_listing_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_listing.sql", sql: include_str!("migrations/001_listing.sql") },
+    Migration { version: 2, name: "002_known.sql", sql: include_str!("migrations/002_known.sql") },
 ];
 
 pub const CLEAR_NODES_SQL: &str = include_str!("queries/clear_nodes.sql");
 pub async fn clear_nodes(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(CLEAR_NODES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultDrawerRow {
+    pub drawer: Vec<u8>,
+    pub descriptor: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for DefaultDrawerRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(DefaultDrawerRow { drawer: row.get::<Vec<u8>>("drawer")?, descriptor: row.get::<Vec<u8>>("descriptor")? })
+    }
+}
+
+pub const DEFAULT_DRAWER_SQL: &str = include_str!("queries/default_drawer.sql");
+pub async fn default_drawer(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Option<DefaultDrawerRow>> {
+    let set = db.query(DEFAULT_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
+    set.optional()
 }
 
 pub const DISMISS_LAPSED_SQL: &str = include_str!("queries/dismiss_lapsed.sql");
@@ -65,6 +84,32 @@ pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<
     set.optional()
 }
 
+pub const FORGET_LAPSED_SQL: &str = include_str!("queries/forget_lapsed.sql");
+pub async fn forget_lapsed(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FORGET_LAPSED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownDrawersRow {
+    pub drawer: Vec<u8>,
+    pub descriptor: Vec<u8>,
+    pub realm_default: bool,
+    pub standing: String,
+    pub lapsed_at: Option<i64>,
+}
+impl crate::sqlite_rs_alias::FromRow for KnownDrawersRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(5)?;
+        Ok(KnownDrawersRow { drawer: row.get::<Vec<u8>>("drawer")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
+    }
+}
+
+pub const KNOWN_DRAWERS_SQL: &str = include_str!("queries/known_drawers.sql");
+pub async fn known_drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Vec<KnownDrawersRow>> {
+    let set = db.query(KNOWN_DRAWERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
+    set.all()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeOfRow {
     pub drawer: Vec<u8>,
@@ -117,9 +162,24 @@ pub async fn put_node(db: &impl crate::sqlite_rs_alias::Executor, node: Vec<u8>,
     db.execute(PUT_NODE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(node), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(role)]).await
 }
 
+pub const REMEMBER_DRAWER_SQL: &str = include_str!("queries/remember_drawer.sql");
+pub async fn remember_drawer(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>, drawer: Vec<u8>, descriptor: Vec<u8>, realm_default: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(REMEMBER_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm_default)]).await
+}
+
+pub const SET_DEFAULT_DRAWER_SQL: &str = include_str!("queries/set_default_drawer.sql");
+pub async fn set_default_drawer(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>, drawer: Vec<u8>, descriptor: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_DEFAULT_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor)]).await
+}
+
 pub const SET_POSITION_SQL: &str = include_str!("queries/set_position.sql");
 pub async fn set_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
+}
+
+pub const SET_STANDING_SQL: &str = include_str!("queries/set_standing.sql");
+pub async fn set_standing(db: &impl crate::sqlite_rs_alias::Executor, standing: String, lapsed_at: Option<i64>, individual: Vec<u8>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(SET_STANDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(standing), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at), crate::sqlite_rs_alias::IntoValue::into_value(individual), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const TRACK_DRAWER_SQL: &str = include_str!("queries/track_drawer.sql");
