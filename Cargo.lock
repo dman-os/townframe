@@ -2898,6 +2898,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wash-runtime",
+ "wasm_rt_wasmtime",
  "wasmtime-wasi",
  "wit-bindgen 0.62.0",
 ]
@@ -4122,6 +4123,7 @@ dependencies = [
  "sqlite_rs",
  "tokio",
  "ui",
+ "wasm_rt_wasmtime",
 ]
 
 [[package]]

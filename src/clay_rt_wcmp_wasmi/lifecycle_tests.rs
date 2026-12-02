@@ -25,7 +25,7 @@ impl Wasmi {
     /// raw-WIT fixture of the engine-only scenarios.
     async fn load_fixture(name: &str) -> Self {
         Self(
-            WcmpPackage::from_env(name)
+            WcmpPackage::from_env(&engine().unwrap(), name)
                 .await
                 .unwrap_or_else(|error| panic!("prepared {name} component is valid: {error}")),
         )

@@ -27,6 +27,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+wasm_rt_wasmtime = { workspace = true }
 ciborium.workspace = true
 clay_guest_session = { workspace = true, features = ["test-utils"] }
 serde_json.workspace = true
