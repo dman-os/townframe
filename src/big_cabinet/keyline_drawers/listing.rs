@@ -76,6 +76,10 @@ pub mod sqlite {
 /// Certificates read per [`Listing::step`].
 const PAGE: usize = 256;
 
+/// Commits a slow consumer of [`Listing::subscribe_moves`] may fall behind by before it is told to read
+/// everything again.
+const MOVES_BACKLOG: usize = 256;
+
 const DRAWER: &str = "drawer";
 const SHARED: &str = "shared";
 const DELISTED: &str = "delisted";
@@ -118,6 +122,9 @@ pub struct Listing {
     /// Advances whenever the worker writes or removes a row, so a consumer of [`Self::entries`]
     /// learns that what a drawer lists may have changed.
     changes: tokio::sync::watch::Sender<u64>,
+    /// The docs each commit wrote or removed a row for, so a consumer that keeps something per doc
+    /// reads those and not every drawer ([`Self::subscribe_moves`]).
+    moves: tokio::sync::broadcast::Sender<Arc<[DocId]>>,
 }
 
 fn bytes(id: Identifier) -> Vec<u8> {
@@ -151,6 +158,7 @@ impl Listing {
             db,
             index,
             changes: tokio::sync::watch::channel(0).0,
+            moves: tokio::sync::broadcast::channel(MOVES_BACKLOG).0,
         })
     }
 
@@ -161,6 +169,25 @@ impl Listing {
     /// [`Self::entries`], never a record of what changed.
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// The docs of each commit that wrote or removed a row of a drawer's listing. A receiver that lags
+    /// is told so and reads the listing whole: the docs it missed are not named again.
+    pub fn subscribe_moves(&self) -> tokio::sync::broadcast::Receiver<Arc<[DocId]>> {
+        self.moves.subscribe()
+    }
+
+    /// The drawers that list `doc` (not delisted) now.
+    pub async fn drawers_listing(&self, doc: &DocId) -> Result<Vec<DrawerId>, ListingError> {
+        Ok(sqlite::visible_drawers_with_doc(&self.db, doc.as_bytes().to_vec())
+            .await?
+            .into_iter()
+            .map(|drawer| {
+                DrawerId::new(GroupKey(
+                    drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+                ))
+            })
+            .collect())
     }
 
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
@@ -475,7 +502,7 @@ impl Listing {
         let written = !moved.is_empty();
         if written {
             self.index
-                .listing_moved(&mut tx, moved)
+                .listing_moved(&mut tx, moved.iter().cloned())
                 .await
                 .map_err(|error| ListingError::Index(format!("{error:#}")))?;
         }
@@ -487,6 +514,8 @@ impl Listing {
         if written {
             self.index.listing_committed();
             self.changes.send_modify(|changes| *changes += 1);
+            // Whoever follows the moves is not owed one: with no receiver there is nobody to tell.
+            drop(self.moves.send(moved.into()));
         }
         Ok(())
     }

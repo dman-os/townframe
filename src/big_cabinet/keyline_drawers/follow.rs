@@ -6,8 +6,12 @@
 //!
 //! The listing is driven, not spawned ([`super::listing`]), and a certificate that arrives from a peer
 //! (a doc supplied into the drawer, a member admitted) moves no row until something catches it up. This
-//! is the node's driver: it wakes when the hive moves ([`BigHive::moves`]) or the listing does, reads
-//! the drawers (which catches the listing up) and settles its interests on what they list.
+//! is the node's driver: the hive moves for every write and lease ([`BigHive::moves`]), and each of
+//! them catches the listing up, which is a read of the certificate head when nothing arrived.
+//!
+//! What a drawer lists is read once, whole; after that the follower settles only the docs a commit of
+//! the listing names ([`Listing::subscribe_moves`]), so a write costs what it moved and not what the
+//! drawers hold.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -15,15 +19,98 @@ use std::future::Future;
 use std::sync::Arc;
 
 use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
 use big_hive::Subject;
 use sqlite_rs::Database;
+use tokio::sync::broadcast::error::RecvError;
 
 use super::host::HostError;
 use super::host::KeylineDrawers;
 use crate::hive::Acting;
 use crate::hive::Hive;
+
+struct Following {
+    drawers: Arc<KeylineDrawers>,
+    hive: Arc<Hive>,
+    by: keyhive_core::principal::individual::id::IndividualId,
+    /// The descriptor docs of the drawers the individual stands in.
+    descriptors: BTreeMap<DrawerId, Interest<Database>>,
+    /// The listed docs the node holds an interest in.
+    docs: BTreeMap<DocId, Interest<Database>>,
+}
+
+impl Following {
+    async fn want(&self, doc: &DocId) -> Interest<Database> {
+        let document = crate::hive::document_id(doc).expect("a listed doc id is a document id");
+        self.hive
+            .interest(self.by, Subject::Document(document))
+            .await
+            .expect("the hive outlives the follower")
+    }
+
+    /// Reads every drawer and settles the interests on what they list now.
+    async fn everything(&mut self) -> Result<(), HostError> {
+        let mut wanted = BTreeSet::new();
+        let mut descriptors = BTreeSet::new();
+        for view in self.drawers.list_drawers(self.by).await? {
+            if matches!(view.standing, Standing::Lapsed { .. }) {
+                continue;
+            }
+            descriptors.insert(view.drawer.drawer);
+            if !self.descriptors.contains_key(&view.drawer.drawer) {
+                let interest = self.want(&view.drawer.descriptor).await;
+                self.descriptors.insert(view.drawer.drawer, interest);
+            }
+            wanted.extend(view.docs.into_iter().map(|listed| listed.doc));
+        }
+        self.descriptors.retain(|drawer, _| descriptors.contains(drawer));
+        self.docs.retain(|doc, _| wanted.contains(doc));
+        for doc in wanted {
+            if !self.docs.contains_key(&doc) {
+                let interest = self.want(&doc).await;
+                self.docs.insert(doc, interest);
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles the docs a commit of the listing named. A drawer gained or lost since the last read
+    /// moves what every doc of it means to this node, so it is read whole instead.
+    async fn moved(&mut self, moved: &[DocId]) -> Result<(), HostError> {
+        let held: BTreeSet<DrawerId> = self
+            .drawers
+            .held_drawers(self.by)
+            .await?
+            .into_iter()
+            .map(|reference| reference.drawer)
+            .collect();
+        if held != self.descriptors.keys().copied().collect() {
+            return self.everything().await;
+        }
+        for doc in moved {
+            let listed = self
+                .drawers
+                .listing()
+                .drawers_listing(doc)
+                .await?
+                .into_iter()
+                .any(|drawer| held.contains(&drawer));
+            match (listed, self.docs.contains_key(doc)) {
+                (true, false) => {
+                    let interest = self.want(doc).await;
+                    self.docs.insert(doc.clone(), interest);
+                }
+                (false, true) => {
+                    self.docs.remove(doc);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Follows the drawers `acting` stands in until `cancelled`: an interest in each document they list
 /// and in each descriptor, dropped when the drawer stops listing it or the individual stops standing
@@ -35,54 +122,29 @@ pub async fn follow(
     cancelled: impl Future<Output = ()>,
 ) -> Result<(), HostError> {
     tokio::pin!(cancelled);
-    let by = acting.for_node();
-    let mut listing = drawers.listing().subscribe();
-    let mut moves = hive.moves();
-    let mut held: BTreeMap<DocId, Interest<Database>> = BTreeMap::new();
+    let mut moves = drawers.listing().subscribe_moves();
+    let mut hive_moves = hive.moves();
+    let mut following = Following {
+        by: acting.for_node(),
+        drawers: Arc::clone(&drawers),
+        hive,
+        descriptors: BTreeMap::new(),
+        docs: BTreeMap::new(),
+    };
+    following.everything().await?;
     loop {
-        let mut wanted = BTreeSet::new();
-        for view in drawers.list_drawers(by).await? {
-            if matches!(view.standing, Standing::Lapsed { .. }) {
-                continue;
-            }
-            wanted.insert(DocId::new(
-                view.drawer
-                    .descriptor
-                    .to_bytes32()
-                    .expect("a descriptor id is 32 bytes"),
-            ));
-            wanted.extend(view.docs.into_iter().map(|listed| listed.doc));
-        }
-        held.retain(|doc, _| wanted.contains(doc));
-        for doc in wanted {
-            if !held.contains_key(&doc) {
-                let document =
-                    crate::hive::document_id(&doc).expect("a listed doc id is a document id");
-                let interest = hive
-                    .interest(by, Subject::Document(document))
-                    .await
-                    .expect("the hive outlives the follower");
-                held.insert(doc, interest);
-            }
-        }
-        // Waits for the listing to move. The hive moves for every write and lease, so a move only
-        // brings the listing up to date (a read of the certificate head when nothing arrived):
-        // reading every drawer on each of them would make a write cost what the drawers hold.
-        loop {
-            tokio::select! {
-                biased;
-                () = &mut cancelled => return Ok(()),
-                changed = listing.changed() => {
-                    changed.expect("the listing outlives the follower");
-                    break;
-                }
-                changed = moves.changed() => {
-                    changed.expect("the hive outlives the follower");
-                    drawers.listing().catch_up().await?;
-                    if listing.has_changed().expect("the listing outlives the follower") {
-                        break;
-                    }
-                }
+        tokio::select! {
+            biased;
+            () = &mut cancelled => return Ok(()),
+            batch = moves.recv() => match batch {
+                Ok(moved) => following.moved(&moved).await?,
+                // The docs it missed are not named again.
+                Err(RecvError::Lagged(_)) => following.everything().await?,
+                Err(RecvError::Closed) => unreachable!("the listing outlives the follower"),
+            },
+            changed = hive_moves.changed() => {
+                changed.expect("the hive outlives the follower");
+                drawers.listing().catch_up().await?;
             }
         }
     }

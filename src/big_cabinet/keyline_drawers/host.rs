@@ -295,6 +295,25 @@ impl KeylineDrawers {
         Ok(views)
     }
 
+    /// The drawers `by` stands in now, without what they list: [`Self::list_drawers`] for a caller that
+    /// keeps something per drawer and reads the docs another way ([`Listing::subscribe_moves`]).
+    pub async fn held_drawers(&self, by: IndividualId) -> Result<Vec<DrawerRef>, HostError> {
+        self.listing.catch_up().await?;
+        let mut held = Vec::new();
+        for row in sqlite::known_drawers(&self.db, bytes(by)).await? {
+            let drawer = DrawerId::new(big_cabinet_core::drawer::GroupKey(
+                row.drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+            ));
+            if self.listing.standing(Identifier::from(by), drawer).await?.is_some() {
+                held.push(DrawerRef {
+                    drawer,
+                    descriptor: doc_of(&row.descriptor),
+                });
+            }
+        }
+        Ok(held)
+    }
+
     /// Stop showing a drawer `by` lost standing in. Any other drawer is left alone.
     pub async fn dismiss(&self, by: IndividualId, drawer: DrawerId) -> Result<(), HostError> {
         sqlite::forget_lapsed(&self.db, bytes(by), drawer_bytes(drawer)).await?;

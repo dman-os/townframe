@@ -205,3 +205,9 @@ pub async fn tracked(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResu
     let set = db.query(TRACKED_SQL, &[]).await?;
     set.all()
 }
+
+pub const VISIBLE_DRAWERS_WITH_DOC_SQL: &str = include_str!("queries/visible_drawers_with_doc.sql");
+pub async fn visible_drawers_with_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(VISIBLE_DRAWERS_WITH_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
+    set.all()
+}
