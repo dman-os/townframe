@@ -452,6 +452,12 @@ pub struct Config {
     /// How long an individual's keyhive instance stays open with nothing to do before it is
     /// closed (it opens again, from the rows, when it is next asked for). Nothing is closed that
     /// has a call, a preparation or a locked operation out.
+    ///
+    /// The default is 30 s. Closing frees little (an open instance holds about 60 KB, and closing
+    /// frees only about 7 KB of it; the rest is shared state), and a reopen costs the next call
+    /// about 7 ms and a dozen statements, whatever the closure's size (the census in
+    /// `e2e/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
+    /// a burst of work, which 30 s comfortably covers.
     pub idle: Duration,
     /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
     pub observer: crate::Observer,
@@ -462,7 +468,7 @@ impl Default for Config {
         Self {
             boundary: crate::keyhive_boundary::Config::default(),
             event_memory: 4096,
-            idle: Duration::from_secs(300),
+            idle: Duration::from_secs(30),
             observer: crate::Observer::default(),
         }
     }
