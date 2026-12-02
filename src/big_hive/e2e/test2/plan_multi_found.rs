@@ -304,8 +304,9 @@ async fn a_new_drawer_that_fails_at_a_write_leaves_nothing() {
     let embedder = Shaky::new().await;
     let me = embedder.individual();
     let control = embedder.db.clone();
-    let events =
-        async |hive: &Arc<BigHive<sqlite_rs::FaultyDb<Database>>>| hive.keyhive_events_for(me, Identifier::from(me)).await;
+    let events = async |hive: &Arc<BigHive<sqlite_rs::FaultyDb<Database>>>| {
+        hive.keyhive_events_for(me, Identifier::from(me)).await
+    };
 
     // how many statements the plan writes, and what it adds to the keyhive
     let (total, grown) = {
@@ -400,7 +401,7 @@ async fn a_plan_of_empty_foundings_commits_or_aborts_with_its_rows() {
     let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     // rows that refuse take the foundings with them
-    let mut plan = Plan::<Database, &'static str>::new(&hive);
+    let mut plan = Plan::<Db, &'static str>::new(&hive);
     let refused = [
         plan.found(creator, NewDoc::default()).unwrap(),
         plan.found(creator, NewDoc::default()).unwrap(),
@@ -413,7 +414,7 @@ async fn a_plan_of_empty_foundings_commits_or_aborts_with_its_rows() {
     assert!(refused.iter().all(|doc| !hive.doc_ids().contains(doc)));
 
     // rows that succeed run once and commit with the documents
-    let mut plan = Plan::<Database, &'static str>::new(&hive);
+    let mut plan = Plan::<Db, &'static str>::new(&hive);
     let born = [
         plan.found(creator, NewDoc::default()).unwrap(),
         plan.found(creator, NewDoc::default()).unwrap(),
