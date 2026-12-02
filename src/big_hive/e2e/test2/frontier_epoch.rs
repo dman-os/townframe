@@ -282,7 +282,7 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
                 .read_authorized(
                     &reader_key,
                     &routes,
-                    0,
+                    &Cursor::whole(0),
                     head,
                     Limits {
                         max_entries: std::num::NonZeroUsize::MAX,
@@ -303,9 +303,9 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         let page = read(LogRoutes {
             parts: frontier_parts
                 .iter()
-                .map(|part| (part.clone(), 0))
+                .map(|part| (part.clone(), Cursor::whole(0)))
                 .collect(),
-            objects: [(object.clone(), 0)].into(),
+            objects: [(object.clone(), Cursor::whole(0))].into(),
         })
         .await;
         assert!(
@@ -326,7 +326,7 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         // the synced part serves the tree object (once the grant has put it there), and no row
         // of it names a frontier object
         let own_routes = || LogRoutes {
-            parts: [(own.clone(), 0)].into(),
+            parts: [(own.clone(), Cursor::whole(0))].into(),
             objects: Default::default(),
         };
         until("the peer's part lists the tree object", async || {
