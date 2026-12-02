@@ -57,7 +57,7 @@ subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "b
 subduction_composed = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", features = ["std"] }
 async-lock.workspace = true
 zeroize = "1"
-automerge = "0.12.0"
+automerge.workspace = true
 future_form.workspace = true
 thiserror.workspace = true
 serde.workspace = true
