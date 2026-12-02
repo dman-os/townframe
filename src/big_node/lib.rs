@@ -100,9 +100,10 @@ impl ExecutorDeps {
 /// Two nodes may be handed the same `SqliteRuntime` (it is a pool of workers). `sql` is not
 /// scoped (the hive's tables are in it), so each node needs a database of its own.
 pub struct Config {
-    /// The node identity seed: [`node_id`] names the node (secrets, logs) by it. The node's keyhive
-    /// individual is not this key but the authority's node key, which a verifier expects as the issuer
-    /// of attribution certificates.
+    /// The node identity seed, the node's one identity: the node id, its keyhive individual, its
+    /// subduction signer and the issuer of its attribution certificates (the authority's node key) are
+    /// this one key. The Iroh endpoint has a key of its own.  A database that holds another node key
+    /// refuses to boot.
     pub identity_seed: [u8; 32],
     /// The hive's tuning. The node sets `actor_base` itself.
     pub hive: big_hive::Config,
@@ -141,8 +142,8 @@ pub struct Config {
     pub upload_hold_grace: Option<std::time::Duration>,
 }
 
-/// A node's id: the public half of its identity seed in lowercase hex. It names the node's
-/// keyring entries; it is neither the keyhive individual nor the Iroh endpoint id. It is derivable before
+/// A node's id: the public half of its identity seed in lowercase hex, which is its keyhive
+/// individual (the id of a peer it dials or is dialed by). It is derivable before
 /// the node boots, which is what lets a host name per-node resources (keyring entries, the
 /// Unix socket) without opening the node.
 pub fn node_id(identity_seed: &[u8; 32]) -> String {
@@ -399,7 +400,7 @@ impl BigNode {
             let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
             let node_hive = hive::NodeHive::boot(
                 config.hive,
-                &authority.service.node_seed(),
+                &config.identity_seed,
                 &node_id,
                 &config.secrets,
                 config.sql.clone(),
@@ -648,7 +649,12 @@ fn register_built_ins(
 /// its stop.
 async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) -> Res<Authority> {
     let (authority, authority_stop) =
-        big_cabinet::authority::boot(&config.secrets, node_id, config.sql.clone()).await?;
+        big_cabinet::authority::boot(
+            &config.secrets,
+            node_id,
+            config.identity_seed,
+            config.sql.clone(),
+        ).await?;
     stop.stages.push(Stage::Service(authority_stop));
     Ok(authority)
 }

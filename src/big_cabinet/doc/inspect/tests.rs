@@ -72,7 +72,7 @@ impl Fixture {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node",
+            "test-node", [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await

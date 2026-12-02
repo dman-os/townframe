@@ -19,31 +19,6 @@ async fn node(
     BigNode::boot(cfg).await.unwrap()
 }
 
-/// A node restarted over what it keeps: the same database holds its authority (so the node key, and with it the
-/// individual, is the same) and the blob pairs of the core cartridge's artifact, so the blob stores they point
-/// into (`directory`) have to outlive the node as well, as they do in production.
-async fn node_on(
-    seed: u8,
-    secrets: Arc<SecretStore>,
-    sql: Database,
-    runtime: &Arc<SqliteRuntime>,
-    directory: &std::path::Path,
-    peers: PeersConfig,
-) -> (BigNode, StopToken) {
-    let mut cfg = config(secrets, sql);
-    cfg.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
-        .await
-        .unwrap();
-    cfg.blob_parts = runtime.database(
-        directory.join("blob-parts.sqlite"),
-        &[],
-        "_sqlite_rs_migrations",
-    );
-    cfg.identity_seed = [seed; 32];
-    cfg.peers = Some(peers);
-    BigNode::boot(cfg).await.unwrap()
-}
-
 fn loopback() -> PeersConfig {
     PeersConfig {
         loopback_only: true,
@@ -147,7 +122,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     );
     assert_eq!(
         info(&dialer).await.peers.unwrap().connected,
-        vec![data_encoding::HEXLOWER.encode(&dialed.contact_card().await.id().to_bytes())]
+        vec![dialed_info.node_id.clone()]
     );
 
     // No peers attachment: the node still says who it is.
@@ -179,17 +154,7 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
         ..Default::default()
     };
     let dialed_secrets = secrets().await;
-    let dialed_sql = runtime.ephemeral(&[]).unwrap();
-    let dialed_directory = tempfile::tempdir().unwrap();
-    let (dialed, dialed_stop) = node_on(
-        166,
-        Arc::clone(&dialed_secrets),
-        dialed_sql.clone(),
-        &runtime,
-        dialed_directory.path(),
-        pinned(),
-    )
-    .await;
+    let (dialed, dialed_stop) = node(166, Arc::clone(&dialed_secrets), &runtime, pinned()).await;
     let ticket = dialed.peers.as_ref().unwrap().node_ticket();
     let dialed_key = dialed.contact_card().await.id();
     let (dialer, dialer_stop) = node(
@@ -228,15 +193,7 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     let dialed_peer = peers.connected().await.unwrap()[0];
     shutdown(dialed, dialed_stop).await;
     peers.wait_disconnected(&dialed_peer).await;
-    let (again, again_stop) = node_on(
-        166,
-        dialed_secrets,
-        dialed_sql,
-        &runtime,
-        dialed_directory.path(),
-        pinned(),
-    )
-    .await;
+    let (again, again_stop) = node(166, dialed_secrets, &runtime, pinned()).await;
     let (peer, _) = connected(&mut events).await;
     assert_eq!(peer, dialed_peer);
     shutdown(again, again_stop).await;

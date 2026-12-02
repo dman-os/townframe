@@ -551,6 +551,22 @@ impl State {
     }
 }
 
+/// Fails when the registry's own write of a datum reads back rejected.
+fn refuse_rejected(read: &DatumsRead) -> Result<(), CartridgesError> {
+    match read
+        .datums
+        .iter()
+        .find_map(|(key, datum)| match datum {
+            DatumRead::Rejected { reason } => Some((key, reason)),
+            _ => None,
+        }) {
+        Some((key, reason)) => Err(CartridgesError::Storage(format!(
+            "the registry's own write of `{key}` was rejected: {reason}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 async fn read_doc(
     docs: &Client<DocsProtocol>,
     capability: CapId,
@@ -1524,6 +1540,11 @@ impl Registry {
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
         let receipt = self.write(&doc, datums, BTreeSet::new()).await?;
+        // A datum the registry just wrote under its own authority is accepted by its own gate; a
+        // rejection is an invariant break (the node's keys disagree), and the follower would never
+        // serve the document, so `stage` would wait for it for good.
+        let written = read_doc(&self.docs, self.capability, &doc).await?;
+        refuse_rejected(&written)?;
         Ok(receipt)
     }
 

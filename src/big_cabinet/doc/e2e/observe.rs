@@ -210,12 +210,6 @@ async fn a_sole_doc_poll_is_not_woken_by_writes_to_other_documents() {
     node.stop().await;
 }
 
-fn event_doc(event: &DatumEvent) -> &DocId {
-    match event {
-        DatumEvent::Datum { doc_id, .. } | DatumEvent::Leave { doc_id, .. } => doc_id,
-    }
-}
-
 /// The intxt waiting loop polls, handles the page and polls again with the `through` it was
 /// given, so between two calls nothing is held open. A write that lands in that gap must be
 /// delivered by the next call, exactly once.
