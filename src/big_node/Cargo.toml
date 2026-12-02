@@ -36,6 +36,7 @@ method_core.workspace = true
 secrets_rs.workspace = true
 service_client_native_rs.workspace = true
 service_utils_rs.workspace = true
+service_utils_native_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs.workspace = true
 

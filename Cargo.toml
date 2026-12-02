@@ -33,7 +33,7 @@ members = [
   "./src/service_client_core_rs/",
   "./src/service_client_native_rs/",
   "./src/service_port_host_rs",
-  "./src/service_utils_rs/",
+  "./src/service_utils_native_rs",
   "./src/sqlite_rs/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
@@ -81,6 +81,7 @@ exclude = [
   "src/wasm_utils_rs",
   "src/clay_rt_wcmp_web",
   "src/service_port_rs",
+  "src/service_utils_rs",
   "src/test_wflows",
   "src/btress_sysadmin",
   # Legacy daybook stack, kept in the tree but out of the workspace: it does not
@@ -128,6 +129,7 @@ service_client_core_rs = { path = "./src/service_client_core_rs", default-featur
 service_client_native_rs = { path = "./src/service_client_native_rs", default-features = false }
 service_utils_rs = { path = "./src/service_utils_rs", default-features = false }
 service_port_rs = { path = "./src/service_port_rs" }
+service_utils_native_rs = { path = "./src/service_utils_native_rs" }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }

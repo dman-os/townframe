@@ -905,7 +905,7 @@ async fn direct_irpc_and_xrpc_share_exact_heads_evidence_and_denials() {
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (http_task, http_shutdown) = xrpc::serve(listener, router.into_router()).await.unwrap();
+    let (http_task, http_shutdown) = service_utils_native_rs::serve(listener, router.into_router()).await.unwrap();
     let base = url::Url::parse(&format!("http://{address}/")).unwrap();
     let transports = [
         fixture.docs.client.clone(),

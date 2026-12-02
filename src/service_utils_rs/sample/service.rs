@@ -30,9 +30,9 @@ use tokio::sync::watch;
 /// Events a slow subscriber may fall behind by before it is told to reread.
 const EVENT_REPLAY_WINDOW: usize = 64;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub(crate) static TEST_TASK_MARKER: u64;
+    pub static TEST_TASK_MARKER: u64;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,9 +50,9 @@ pub struct SampleService {
     projection_watermark: watch::Sender<u64>,
     events: broadcast::Sender<SampleEvent>,
     spawner: Spawner,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     last_handler_task: Mutex<Option<u64>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     projector_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
@@ -78,9 +78,9 @@ impl SampleService {
             projection_watermark,
             events,
             spawner: spawner.clone(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             last_handler_task: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             projector_gate: Mutex::new(None),
         });
         let _task = spawner.spawn(Arc::clone(&service).projector(source_rx));
@@ -95,7 +95,7 @@ impl SampleService {
                 }
                 _ = self.spawner.cancelled() => return,
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 let gate = self.projector_gate.lock().expect("gate mutex").clone();
                 if let Some(gate) = gate {
@@ -175,21 +175,21 @@ impl SampleService {
         self.events.subscribe()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn record_handler_task(&self) {
         *self.last_handler_task.lock().expect("task mutex") =
             TEST_TASK_MARKER.try_with(|marker| *marker).ok();
     }
 
-    #[cfg(test)]
-    pub(crate) fn last_handler_task(&self) -> Option<u64> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn last_handler_task(&self) -> Option<u64> {
         *self.last_handler_task.lock().expect("task mutex")
     }
 
     /// Holds the projector before each interpretation until the returned
     /// semaphore grants a permit, so tests can pile up source changes.
-    #[cfg(test)]
-    pub(crate) fn block_projector(&self) -> Arc<tokio::sync::Semaphore> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn block_projector(&self) -> Arc<tokio::sync::Semaphore> {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *self.projector_gate.lock().expect("gate mutex") = Some(Arc::clone(&gate));
         gate
@@ -201,7 +201,7 @@ impl Handler<GetValue> for SampleService {
         &self,
         request: Envelope<GetValue>,
     ) -> Result<crate::ResponseEnvelope<GetValueOutput>, SampleError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.record_handler_task();
         Ok(GetValueOutput {
             snapshot: self.snapshot(),
@@ -217,7 +217,7 @@ impl Handler<PutValue> for SampleService {
         &self,
         request: Envelope<PutValue>,
     ) -> Result<crate::ResponseEnvelope<PutValueOutput>, SampleError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.record_handler_task();
         if request.params.value.is_empty() {
             return Err(SampleError::InvalidValue {
@@ -240,7 +240,7 @@ impl Handler<ReadState> for SampleService {
         &self,
         request: Envelope<ReadState>,
     ) -> Result<crate::ResponseEnvelope<StatePage>, SampleError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.record_handler_task();
         let snapshot = self.snapshot();
         Ok(StatePage {
@@ -256,7 +256,7 @@ impl Handler<SubscribeEvents> for SampleService {
         &self,
         request: Envelope<SubscribeEvents>,
     ) -> Result<crate::ResponseEnvelope<EventStream<SampleEvent, SampleError>>, SampleError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.record_handler_task();
         // Subscribe before reading so no interpretation lands between the
         // snapshot and the first live event.

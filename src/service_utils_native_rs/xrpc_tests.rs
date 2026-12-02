@@ -1,12 +1,15 @@
 //! Transport tests for the HTTP router, client, and TCP server. Shared
 //! fixtures live at the top; the Iroh wire reuses them from `iroh_wire`.
 
-use super::serve::AcceptFuture;
-use super::serve::ConnectionAcceptor;
-use super::serve::serve_with_acceptor;
-use super::*;
-use crate::context::HttpMetadata;
-use crate::context::RequestContext;
+use crate::serve::AcceptFuture;
+use crate::serve::ConnectionAcceptor;
+use crate::serve::serve_with_acceptor;
+use crate::*;
+use axum::http::StatusCode;
+use std::collections::BTreeMap;
+use service_utils_rs::xrpc::*;
+use service_utils_rs::context::HttpMetadata;
+use service_utils_rs::context::RequestContext;
 use axum::http::HeaderMap;
 use axum::http::HeaderValue;
 use axum::http::header;
@@ -1852,14 +1855,14 @@ async fn unsupported_subscription_is_explicit() {
 
 #[tokio::test]
 async fn websocket_subscription_streams_hosted_events() {
-    use crate::Route;
-    use crate::sample::PutValue;
-    use crate::sample::SampleProtocol;
-    use crate::sample::SubscribeEvents;
+    use service_utils_rs::Route;
+    use service_utils_rs::sample::PutValue;
+    use service_utils_rs::sample::SampleProtocol;
+    use service_utils_rs::sample::SubscribeEvents;
     use futures::StreamExt;
     use service_client_native_rs::Client;
     use service_client_native_rs::Transport;
-    let (sample, stop) = crate::sample::boot("initial");
+    let (sample, stop) = service_utils_rs::sample::boot("initial");
     let mut router = XrpcRouter::new(1024);
     SampleProtocol::mount(&mut router, Arc::clone(&sample.host)).expect("mount sample protocol");
     let listener = TcpListener::bind("127.0.0.1:0")

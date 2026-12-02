@@ -1,5 +1,5 @@
-use super::ws::WsIo;
-use super::ws::WsMessage;
+use service_client_core_rs::ws::WsIo;
+use service_client_core_rs::ws::WsMessage;
 use futures::StreamExt;
 use method_core::ByteBody;
 use method_core::MethodKind;

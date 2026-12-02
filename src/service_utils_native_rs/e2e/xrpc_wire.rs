@@ -3,14 +3,14 @@
 //! kind. The HTTP server and client themselves are tested in `xrpc::tests`.
 
 use super::Stack;
-use crate::ClientError;
-use crate::RequestContext;
-use crate::sample::GetValue;
-use crate::sample::PutValue;
-use crate::sample::SampleError;
-use crate::sample::SampleProtocol;
-use crate::xrpc::DOMAIN_ERROR_FIELD;
-use crate::xrpc::DOMAIN_ERROR_STATUS;
+use service_utils_rs::ClientError;
+use service_utils_rs::RequestContext;
+use service_utils_rs::sample::GetValue;
+use service_utils_rs::sample::PutValue;
+use service_utils_rs::sample::SampleError;
+use service_utils_rs::sample::SampleProtocol;
+use service_utils_rs::xrpc::DOMAIN_ERROR_FIELD;
+use service_utils_rs::xrpc::DOMAIN_ERROR_STATUS;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;

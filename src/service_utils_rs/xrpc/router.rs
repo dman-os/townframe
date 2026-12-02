@@ -39,8 +39,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
-use service_client_native_rs::xrpc::ws::WsIo;
-use service_client_native_rs::xrpc::ws::accept_key;
+use service_client_core_rs::ws::WsIo;
+use service_client_core_rs::ws::accept_key;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
 use std::collections::BTreeMap;
@@ -252,9 +252,9 @@ pub struct XrpcRouter {
     max_body_bytes: usize,
     admission: Arc<Semaphore>,
     long_poll_admission: Arc<Semaphore>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     body_drop_observer: Option<Arc<std::sync::atomic::AtomicBool>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     body_drop_notifier: Option<Arc<tokio::sync::Notify>>,
 }
 
@@ -309,9 +309,9 @@ impl XrpcRouter {
             max_body_bytes,
             admission: Arc::new(Semaphore::new(max_concurrent_handlers)),
             long_poll_admission: Arc::new(Semaphore::new(max_concurrent_long_polls)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             body_drop_observer: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             body_drop_notifier: None,
         }
     }
@@ -327,13 +327,13 @@ impl XrpcRouter {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_body_drop(&mut self, observer: Arc<std::sync::atomic::AtomicBool>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe_body_drop(&mut self, observer: Arc<std::sync::atomic::AtomicBool>) {
         self.body_drop_observer = Some(observer);
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_body_drop_notify(&mut self, notifier: Arc<tokio::sync::Notify>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn observe_body_drop_notify(&mut self, notifier: Arc<tokio::sync::Notify>) {
         self.body_drop_notifier = Some(notifier);
     }
 
@@ -493,13 +493,13 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct BodyDropGuard {
     observer: Arc<std::sync::atomic::AtomicBool>,
     notifier: Option<Arc<tokio::sync::Notify>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for BodyDropGuard {
     fn drop(&mut self) {
         self.observer
@@ -517,7 +517,7 @@ async fn dispatch(
     request: axum::extract::Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let _body_drop_guard = router
         .body_drop_observer
         .as_ref()
@@ -929,7 +929,7 @@ async fn dispatch_subscription(
         let Ok(upgraded) = on_upgrade.await else {
             return;
         };
-        let mut socket = WsIo::new(hyper_util::rt::TokioIo::new(upgraded), false);
+        let mut socket = WsIo::new(UpgradedIo(upgraded), false);
         let open = json!({ "open": { "metadata": metadata_out } });
         if socket.write_text(&open.to_string()).await.is_err() {
             return;
@@ -1123,4 +1123,53 @@ fn json_response(status: StatusCode, request_id: Option<uuid::Uuid>, body: Value
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
     response
+}
+
+/// A hyper-upgraded connection as the tokio I/O the WebSocket codec reads and writes. It is
+/// `hyper_util::rt::TokioIo` for the one type the router upgrades, without that crate's
+/// `tokio/net`, so the router builds where there is no socket API. Reads go through a scratch
+/// buffer: a WebSocket frame is small and this stays free of `unsafe`.
+struct UpgradedIo(hyper::upgrade::Upgraded);
+
+impl tokio::io::AsyncRead for UpgradedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let mut scratch = vec![0u8; buf.remaining()];
+        let mut read = hyper::rt::ReadBuf::new(&mut scratch);
+        match hyper::rt::Read::poll_read(Pin::new(&mut self.0), cx, read.unfilled()) {
+            std::task::Poll::Ready(Ok(())) => {
+                buf.put_slice(read.filled());
+                std::task::Poll::Ready(Ok(()))
+            }
+            std::task::Poll::Ready(Err(error)) => std::task::Poll::Ready(Err(error)),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for UpgradedIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        hyper::rt::Write::poll_write(Pin::new(&mut self.0), cx, data)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        hyper::rt::Write::poll_flush(Pin::new(&mut self.0), cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        hyper::rt::Write::poll_shutdown(Pin::new(&mut self.0), cx)
+    }
 }

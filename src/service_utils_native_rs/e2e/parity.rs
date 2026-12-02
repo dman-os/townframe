@@ -3,14 +3,14 @@
 //! metadata the handler observes.
 
 use super::Stack;
-use crate::ClientError;
-use crate::Envelope;
-use crate::HttpMetadata;
-use crate::RequestContext;
-use crate::sample::GetValue;
-use crate::sample::PutValue;
-use crate::sample::SampleError;
-use crate::sample::SubscribeEvents;
+use service_utils_rs::ClientError;
+use service_utils_rs::Envelope;
+use service_utils_rs::HttpMetadata;
+use service_utils_rs::RequestContext;
+use service_utils_rs::sample::GetValue;
+use service_utils_rs::sample::PutValue;
+use service_utils_rs::sample::SampleError;
+use service_utils_rs::sample::SubscribeEvents;
 use method_core::ContextError;
 use std::time::Duration;
 

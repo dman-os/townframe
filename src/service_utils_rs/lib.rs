@@ -72,7 +72,7 @@ pub use operation::Reply;
 pub use operation::ResponseEnvelope;
 pub use operation::ResponseMetadata;
 pub use operation::TransportContext;
-pub use service_client_native_rs as __client_native;
+pub use service_client_core_rs as __client_core;
 pub use service_core_rs::Protocol;
 pub use service_core_rs::ProtocolMethods;
 pub use service_core_rs::UnaryVisitor;
@@ -82,5 +82,3 @@ pub use service_core_rs::descriptor;
 pub use service_core_rs::service_method;
 pub use xrpc::XrpcRouter;
 
-#[cfg(test)]
-mod e2e;

@@ -1945,7 +1945,7 @@ async fn the_protocol_answers_alike_over_every_transport() {
         .await
         .expect("bind loopback listener");
     let address = listener.local_addr().expect("listener address");
-    let (http_task, http_shutdown) = xrpc::serve(listener, router.into_router())
+    let (http_task, http_shutdown) = service_utils_native_rs::serve(listener, router.into_router())
         .await
         .expect("start HTTP server");
     let base = url::Url::parse(&format!("http://{address}/")).expect("base URL");

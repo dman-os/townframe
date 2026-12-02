@@ -1465,6 +1465,7 @@ dependencies = [
  "serde_json",
  "service_client_core_rs",
  "service_client_native_rs",
+ "service_utils_native_rs",
  "service_utils_rs",
  "sqlite_rs",
  "subduction_iroh",
@@ -1688,6 +1689,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service_client_native_rs",
+ "service_utils_native_rs",
  "service_utils_rs",
  "sqlite_rs",
  "subduction_iroh",
@@ -3948,6 +3950,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "service_client_native_rs",
  "service_utils_rs",
  "shadow-rs",
  "sqlite_rs",
@@ -12582,14 +12585,17 @@ dependencies = [
 name = "service_client_core_rs"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "getrandom 0.3.4",
  "http",
+ "irpc",
  "method_core",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "service_core_rs",
+ "sha1",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
@@ -12615,7 +12621,6 @@ dependencies = [
  "serde_urlencoded",
  "service_client_core_rs",
  "service_core_rs",
- "sha1",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -12678,7 +12683,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "service_utils_rs"
+name = "service_utils_native_rs"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -12688,24 +12693,44 @@ dependencies = [
  "iroh",
  "irpc",
  "method_core",
- "mime",
  "opentelemetry",
  "opentelemetry_sdk",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "service_client_core_rs",
  "service_client_native_rs",
  "service_core_rs",
+ "service_utils_rs",
  "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "service_utils_rs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures",
+ "hyper",
+ "irpc",
+ "method_core",
+ "mime",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "service_client_core_rs",
+ "service_core_rs",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-opentelemetry",
- "tracing-subscriber",
- "url",
  "uuid",
 ]
 

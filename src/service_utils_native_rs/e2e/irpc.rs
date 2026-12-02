@@ -4,14 +4,14 @@
 
 use super::Stack;
 use super::wait_for_activity;
-use crate::ClientError;
-use crate::RequestContext;
-use crate::sample::GetValue;
-use crate::sample::PutValue;
-use crate::sample::SampleError;
-use crate::sample::SampleMessage;
-use crate::sample::SampleProtocol;
-use crate::sample::SubscribeEvents;
+use service_utils_rs::ClientError;
+use service_utils_rs::RequestContext;
+use service_utils_rs::sample::GetValue;
+use service_utils_rs::sample::PutValue;
+use service_utils_rs::sample::SampleError;
+use service_utils_rs::sample::SampleMessage;
+use service_utils_rs::sample::SampleProtocol;
+use service_utils_rs::sample::SubscribeEvents;
 use futures::future::join_all;
 use method_core::ContextError;
 use service_client_native_rs::Client;
@@ -203,10 +203,10 @@ async fn adapter_stop_cancels_in_flight_work_and_joins_it() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_admission_does_not_run_the_waiting_handler() {
-    let (sample, stop) = crate::sample::boot("initial");
+    let (sample, stop) = service_utils_rs::sample::boot("initial");
     let _gate = sample.service.block_projector();
-    let admission = crate::Admission::new(1, 1);
-    let (client, adapter_stop) = crate::IrpcAdapter::local::<_, SampleProtocol>(
+    let admission = service_utils_rs::Admission::new(1, 1);
+    let (client, adapter_stop) = service_utils_rs::IrpcAdapter::local::<_, SampleProtocol>(
         sample.host,
         std::sync::Arc::clone(&admission),
         2,
@@ -217,7 +217,7 @@ async fn expired_admission_does_not_run_the_waiting_handler() {
         let context = context.clone();
         async move {
             client
-                .rpc(crate::Envelope::new(
+                .rpc(service_utils_rs::Envelope::new(
                     context,
                     PutValue {
                         value: "first".into(),
@@ -228,7 +228,7 @@ async fn expired_admission_does_not_run_the_waiting_handler() {
     });
     wait_for_activity(&admission, |activity| activity.active_count() == 1).await;
     let response = client
-        .rpc(crate::Envelope::new(
+        .rpc(service_utils_rs::Envelope::new(
             RequestContext::root().with_time_budget(std::time::Duration::from_secs(5)),
             PutValue {
                 value: "never admitted".into(),

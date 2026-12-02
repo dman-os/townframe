@@ -1,8 +1,8 @@
 //! A Unix-domain-socket accept driver that reports the kernel's word on who connected.
 
-use super::PeerCredentials;
-use super::serve::AcceptFuture;
-use super::serve::ConnectionAcceptor;
+use service_utils_rs::xrpc::PeerCredentials;
+use crate::serve::AcceptFuture;
+use crate::serve::ConnectionAcceptor;
 
 /// Accepts connections on a Unix listener and reports each peer's [`PeerCredentials`]. It makes no
 /// admission decision: whoever serves the connections decides what a uid may do.

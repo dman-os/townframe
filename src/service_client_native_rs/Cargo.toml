@@ -32,7 +32,6 @@ uuid = { version = "1", features = ["v7"] }
 reqwest.workspace = true
 serde_urlencoded = "0.7"
 base64 = "0.22"
-sha1 = "0.10"
 iroh = { workspace = true, optional = true }
 hyper = { version = "1", features = ["http1", "client"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }

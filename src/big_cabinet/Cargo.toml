@@ -55,6 +55,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+service_utils_native_rs.workspace = true
 #
 # internal
 big_sync = { workspace = true, features = ["test-support"] }

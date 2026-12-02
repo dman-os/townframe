@@ -2,6 +2,7 @@
 name = "service_utils_rs"
 version.workspace = true
 edition.workspace = true
+workspace = "../wasm_utils_rs"
 
 [lints]
 workspace = true
@@ -10,9 +11,8 @@ workspace = true
 path = "lib.rs"
 
 [features]
-default = []
-# HTTP/1 XRPC served over Iroh connections, in addition to TCP.
-iroh-http = ["dep:iroh", "service_client_native_rs/iroh-http"]
+# Test hooks of the sample service, for the transport tests in service_utils_native_rs.
+test-support = []
 
 [dependencies]
 #
@@ -20,22 +20,20 @@ iroh-http = ["dep:iroh", "service_client_native_rs/iroh-http"]
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
-service_client_native_rs.workspace = true
 
 #
 # async
 futures.workspace = true
-tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "net", "io-util"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "io-util"] }
 tokio-util = { workspace = true, features = ["rt"] }
-irpc.workspace = true
+# Not `irpc.workspace`: see service_core_rs (the workspace entry keeps the native default features).
+irpc = { version = "0.17.0", default-features = false, features = ["derive"] }
 
 #
 # http
-axum = { workspace = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["server", "tokio"] }
+axum = { workspace = true, default-features = false, features = ["http1", "json", "query"] }
+hyper = { version = "1", default-features = false, features = ["http1"] }
 mime = "0.3"
-iroh = { workspace = true, optional = true }
 
 #
 # encoding
@@ -52,10 +50,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-url.workspace = true
-tempfile.workspace = true
+service_client_native_rs.workspace = true
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
-reqwest.workspace = true
 tokio = { workspace = true, features = ["full", "tracing"] }
-tracing-subscriber.workspace = true

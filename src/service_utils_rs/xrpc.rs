@@ -16,31 +16,13 @@ pub use service_core_rs::xrpc::XrpcDomainDetailsError;
 pub use service_core_rs::xrpc::XrpcErrorEnvelope;
 pub use service_core_rs::xrpc::domain_error_envelope;
 pub use service_core_rs::xrpc::error_name;
-#[cfg(feature = "iroh-http")]
-mod iroh;
 mod router;
-mod serve;
-#[cfg(test)]
-mod tests;
-#[cfg(unix)]
-mod unix;
 
-#[cfg(feature = "iroh-http")]
-pub use iroh::IrohXrpcProtocolHandler;
-#[cfg(feature = "iroh-http")]
-pub use iroh::iroh_protocol_handler;
 pub use router::XrpcFallbackHandler;
 pub use router::XrpcMethodHandler;
 pub use router::XrpcRegistrationError;
 pub use router::XrpcRouter;
 pub use router::XrpcSubscriptionHandler;
-pub use serve::AcceptFuture;
-pub use serve::ConnectionAcceptor;
-pub use serve::serve;
-pub use serve::serve_with_acceptor;
-pub use serve::serve_with_connection_limit;
-#[cfg(unix)]
-pub use unix::UnixConnectionAcceptor;
 
 /// The credentials the kernel holds for the process on the other end of a Unix socket:
 /// `SO_PEERCRED` on Linux, `getpeereid`/`LOCAL_PEERCRED` on macOS and the BSDs (tokio picks the

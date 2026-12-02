@@ -1,4 +1,4 @@
-use super::serve::expected_peer_error;
+use crate::serve::expected_peer_error;
 use axum::Router;
 use service_client_native_rs::xrpc::iroh::IrohHttpStream;
 use std::sync::Arc;
@@ -67,7 +67,7 @@ impl iroh::protocol::ProtocolHandler for IrohXrpcProtocolHandler {
         let router = self
             .router
             .clone()
-            .layer(axum::Extension(crate::TransportContext::Iroh {
+            .layer(axum::Extension(service_utils_rs::TransportContext::Iroh {
                 peer: connection.remote_id().to_string(),
             }));
         let mut shutdown = self.shutdown_state.clone();

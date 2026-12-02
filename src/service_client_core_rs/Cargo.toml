@@ -18,10 +18,14 @@ service_core_rs.workspace = true
 #
 # misc
 futures.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded = "0.7"
+base64 = "0.22"
+sha1 = "0.10"
+# Not `irpc.workspace`: see service_core_rs (the workspace entry keeps the native default features).
+irpc = { version = "0.17.0", default-features = false, features = ["derive"] }
 thiserror.workspace = true
 http.workspace = true
 uuid = "1"

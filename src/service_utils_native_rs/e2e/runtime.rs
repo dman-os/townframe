@@ -1,21 +1,21 @@
-use crate::Admission;
-use crate::ClientError;
-use crate::Envelope;
-use crate::Handler;
-use crate::Host;
-use crate::IrpcAdapter;
-use crate::RequestContext;
-use crate::ResponseEnvelope;
-use crate::ResponseMetadata;
-use crate::Route;
-use crate::StopToken;
-use crate::TraceContext;
-use crate::TransportContext;
-use crate::XrpcRouter;
-use crate::sample::GetValue;
-use crate::sample::SampleProtocol;
-use crate::sample::SampleService;
-use crate::sample::TEST_TASK_MARKER;
+use service_utils_rs::Admission;
+use service_utils_rs::ClientError;
+use service_utils_rs::Envelope;
+use service_utils_rs::Handler;
+use service_utils_rs::Host;
+use service_utils_rs::IrpcAdapter;
+use service_utils_rs::RequestContext;
+use service_utils_rs::ResponseEnvelope;
+use service_utils_rs::ResponseMetadata;
+use service_utils_rs::Route;
+use service_utils_rs::StopToken;
+use service_utils_rs::TraceContext;
+use service_utils_rs::TransportContext;
+use service_utils_rs::XrpcRouter;
+use service_utils_rs::sample::GetValue;
+use service_utils_rs::sample::SampleProtocol;
+use service_utils_rs::sample::SampleService;
+use service_utils_rs::sample::TEST_TASK_MARKER;
 use futures::StreamExt;
 use futures::stream;
 use method_core::ContextError;
@@ -76,7 +76,7 @@ impl Subscription for Feed {
     type Event = u64;
 }
 
-crate::service_protocol! {
+service_utils_rs::service_protocol! {
     enum Protocol => Message {
         unary { Probe(Probe) }
         stream { Feed(Feed) }
@@ -182,7 +182,7 @@ struct Runtime {
 
 impl Runtime {
     fn boot() -> Self {
-        let (sample, dependency_stop) = crate::sample::boot("initial");
+        let (sample, dependency_stop) = service_utils_rs::sample::boot("initial");
         let sample_service = Arc::clone(&sample.service);
         let service = Arc::new(ProbeService {
             dependency: Client::new(Transport::direct(sample.host)),
@@ -215,7 +215,7 @@ impl Runtime {
         Protocol::mount(&mut router, Arc::clone(&self.host)).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-        let (task, shutdown) = crate::xrpc::serve(listener, router.into_router())
+        let (task, shutdown) = crate::serve(listener, router.into_router())
             .await
             .unwrap();
         (
@@ -518,7 +518,7 @@ async fn iroh_identity_comes_from_the_connection_and_response_metadata_survives(
     let server_router = iroh::protocol::Router::builder(server.clone())
         .accept(
             service_client_native_rs::xrpc::IROH_XRPC_HTTP_ALPN,
-            crate::xrpc::iroh_protocol_handler(router.into_router(), 2, 2),
+            crate::iroh_protocol_handler(router.into_router(), 2, 2),
         )
         .spawn();
     let client = service_client_native_rs::xrpc::IrohXrpcClient::new(
@@ -531,7 +531,7 @@ async fn iroh_identity_comes_from_the_connection_and_response_metadata_survives(
         .execute_with_metadata::<Probe, Observation, ContextError>(
             Probe::XRPC,
             RequestContext::root(),
-            &crate::HttpMetadata::default(),
+            &service_utils_rs::HttpMetadata::default(),
             &Probe { nested: false },
         )
         .await

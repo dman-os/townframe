@@ -1,4 +1,5 @@
 use crate::xrpc::XrpcClient;
+use service_client_core_rs::InlineRoute;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use irpc::Channels;
@@ -25,11 +26,6 @@ use std::sync::Arc;
 
 /// The client service code stores: the core client over the native [`Transport`] of `Proto`.
 pub type Client<Proto> = service_client_core_rs::Client<Transport<Proto>>;
-
-/// Routes one protocol message into a host in-process, without a wire.
-pub trait InlineRoute<Proto: Service>: Send + Sync {
-    fn route_inline(self: Arc<Self>, message: Proto::Message) -> BoxFuture<'static, ()>;
-}
 
 pub enum Transport<Proto: Service> {
     /// Messages are handed to a host in this process.

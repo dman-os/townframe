@@ -28,7 +28,7 @@ use big_dispatch::Anonymous;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 #[cfg(unix)]
-use service_utils_rs::__client_native::DescriptorClient;
+use service_client_native_rs::DescriptorClient;
 use service_utils_rs::Body;
 use service_utils_rs::xrpc::DOMAIN_ERROR_FIELD;
 

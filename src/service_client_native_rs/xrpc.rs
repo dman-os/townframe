@@ -1,7 +1,6 @@
 mod client;
 #[cfg(feature = "iroh-http")]
 pub mod iroh;
-pub mod ws;
 
 pub use client::XrpcClient;
 #[cfg(feature = "iroh-http")]

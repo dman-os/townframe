@@ -15,3 +15,7 @@ pub use client::ClientStream;
 pub use client::Subscribed;
 pub use client::SubscriptionTransport;
 pub use client::UnaryTransport;
+pub mod inline;
+pub mod ws;
+
+pub use inline::InlineRoute;

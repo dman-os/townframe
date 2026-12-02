@@ -16,6 +16,6 @@ pub use fd::DescriptorClient;
 #[cfg(unix)]
 pub use fd::DescriptorClientError;
 pub use transport::Client;
-pub use transport::InlineRoute;
+pub use service_client_core_rs::InlineRoute;
 pub use transport::Transport;
 pub use xrpc::XrpcClient;

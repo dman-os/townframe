@@ -26,10 +26,10 @@ use big_dispatch::Anonymous;
 use big_dispatch::Edge;
 use big_dispatch_core::DispatchProtocol;
 use service_client_native_rs::Client;
-use service_utils_rs::xrpc::AcceptFuture;
-use service_utils_rs::xrpc::ConnectionAcceptor;
+use service_utils_native_rs::AcceptFuture;
+use service_utils_native_rs::ConnectionAcceptor;
 use service_utils_rs::xrpc::PeerCredentials;
-use service_utils_rs::xrpc::UnixConnectionAcceptor;
+use service_utils_native_rs::UnixConnectionAcceptor;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
@@ -98,7 +98,7 @@ impl Listener {
             .wrap_err_with(|| format!("binding {address}"))?;
         let bound = listener.local_addr()?;
         let router = big_dispatch::xrpc_router(dispatch, Anonymous::Refused, Edge::Tcp);
-        let (task, shutdown) = service_utils_rs::xrpc::serve_with_connection_limit(
+        let (task, shutdown) = service_utils_native_rs::serve_with_connection_limit(
             listener,
             router.into_router(),
             MAX_CONNECTIONS,
@@ -131,7 +131,7 @@ impl Listener {
         // learned without a syscall of its own.
         let owner_uid = std::fs::symlink_metadata(path)?.uid();
         let router = big_dispatch::xrpc_router(dispatch, Anonymous::Acts(operator), Edge::Unix);
-        let (task, shutdown) = service_utils_rs::xrpc::serve_with_acceptor(
+        let (task, shutdown) = service_utils_native_rs::serve_with_acceptor(
             OwnerOnly {
                 owner_uid,
                 inner: Some(UnixConnectionAcceptor::new(listener)),

@@ -3,15 +3,15 @@
 //! an HTTP server — and talks to it through `Client<SampleProtocol>` the way a
 //! consumer would, so a regression in any adapter shows up as a parity break.
 
-use crate::Admission;
-use crate::IrpcAdapter;
-use crate::ServerBinding;
-use crate::StopToken;
-use crate::XrpcRouter;
-use crate::sample::Sample;
-use crate::sample::SampleProtocol;
-use crate::sample::boot;
-use crate::xrpc;
+use service_utils_rs::Admission;
+use service_utils_rs::IrpcAdapter;
+use service_utils_rs::ServerBinding;
+use service_utils_rs::StopToken;
+use service_utils_rs::XrpcRouter;
+use service_utils_rs::sample::Sample;
+use service_utils_rs::sample::SampleProtocol;
+use service_utils_rs::sample::boot;
+use service_utils_rs::xrpc;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;
@@ -24,14 +24,14 @@ mod parity;
 mod runtime;
 mod xrpc_wire;
 
-crate::bind_service_protocol! {
-    struct SampleBinding for crate::sample::SampleProtocol => crate::sample::SampleMessage {
+service_utils_rs::bind_service_protocol! {
+    struct SampleBinding for service_utils_rs::sample::SampleProtocol => service_utils_rs::sample::SampleMessage {
         unary {
-            GetValue(crate::sample::GetValue),
-            PutValue(crate::sample::PutValue),
-            ReadState(crate::sample::ReadState)
+            GetValue(service_utils_rs::sample::GetValue),
+            PutValue(service_utils_rs::sample::PutValue),
+            ReadState(service_utils_rs::sample::ReadState)
         }
-        stream { SubscribeEvents(crate::sample::SubscribeEvents) }
+        stream { SubscribeEvents(service_utils_rs::sample::SubscribeEvents) }
     }
 }
 
@@ -72,7 +72,7 @@ impl Stack {
             .await
             .expect("bind loopback listener");
         let address = listener.local_addr().expect("listener address");
-        let (http_task, http_shutdown) = xrpc::serve(listener, router.into_router())
+        let (http_task, http_shutdown) = crate::serve(listener, router.into_router())
             .await
             .expect("start HTTP server");
         let http_base = Url::parse(&format!("http://{address}/")).expect("base URL");
@@ -116,7 +116,7 @@ impl Stack {
 }
 
 /// Blocks until the admission activity counters satisfy `done`.
-async fn wait_for_activity(admission: &Admission, done: impl Fn(&crate::TaskActivity) -> bool) {
+async fn wait_for_activity(admission: &Admission, done: impl Fn(&service_utils_rs::TaskActivity) -> bool) {
     let activity = admission.activity();
     while !done(&activity) {
         activity.wait_for_change().await;
