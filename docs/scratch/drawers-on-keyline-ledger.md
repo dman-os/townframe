@@ -329,6 +329,11 @@ tickets, `getNodeInfo` and ADR 056 drawer anchors.
   store, local bookkeeping (known drawers, mirror policy).
 - Must become per realm, or realms are linkable: the network endpoint (C35: one endpoint per contactable identity),
   the keyhive identity, doc and blob attribution (the port's acting-individual seam), grants (realm proxy groups).
+- **Endpoints (operator, 2026-12-02):** a connection's identity is its subduction handshake, signed as the
+  individual, not the iroh public key. So start with **one iroh endpoint shared by all of a node's individuals**; each
+  connection proves its individual in the handshake. The residual cost is network-level linkability (relays and
+  observers see one address for all of a node's realms). **C64 (what one more endpoint costs) is ours, later, as an
+  optimization**; per-individual endpoints (C35's full shape) follow if it is cheap.
 - **Rule: drawer anchors never name a per-node key.** An anchor listing this node's id in every drawer would link the
   user's realms; anchors name relays (mothers, whose keys are shared by many users) or per-realm endpoints.
 
