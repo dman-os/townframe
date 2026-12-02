@@ -3,3 +3,6 @@ role = "foundation"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs"]
 allow_external_api_types = false
+
+# The KEK provider is portable; its browser backend is the only wasm code.
+[builds.wasm32-unknown-unknown]
