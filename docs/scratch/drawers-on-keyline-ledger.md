@@ -287,6 +287,23 @@ revoke the old key's certificates); confirm there is nothing more upstream.
 - **Front-door invites must work fully offline** for the inviter and invitee (ticket local, front key self-add), with
   admission by a manager when online or provisionally by a device. The current design allows it.
 
+### Which realm acts on a document (operator, 2026-12-02; proposal for the tie-breaks)
+
+- The cabinet does not take an identity per API call; it resolves the acting realm from the document, and the actor is
+  that realm's device individual.
+- Resolution: a doc rooted in one of our realm proxies -> that realm. A doc in a drawer -> the realm proxy we hold
+  standing in that drawer through. Another person's doc -> the realm of ours through which that person (their drawer
+  or share) reaches us. Built as a doc -> realm index (datum-set style) once realm proxies exist; until then a resolver
+  seam returns the node's single individual.
+- **Tie-break proposal (a doc reachable through two of our realms):**
+  1. **Context first.** A request made inside a realm's context (the user is in that drawer's view, a nodule serving
+     that drawer) acts as that realm, even if another realm holds more standing. Acting through realm B on a doc
+     reached via realm A would link A and B for anyone holding the doc's closure, so we never cross realms silently.
+  2. Without context (background workers): the realm with the highest standing over the doc; then the realm whose
+     standing is oldest (first membership certificate); then the lowest realm id, so every node decides the same way.
+  3. A background act that would need Admin and finds it only through a realm other than the context's is refused and
+     surfaced, not silently performed through the other realm.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |
