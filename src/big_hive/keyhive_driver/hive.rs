@@ -491,7 +491,7 @@ fn name_founded<'a>(
     founded: Option<Founded>,
     affected: &mut BTreeSet<DocumentId>,
 ) -> (
-    Cow<'_, BTreeMap<DocId, DocumentId>>,
+    Cow<'a, BTreeMap<DocId, DocumentId>>,
     Option<(DocId, DocumentId)>,
 ) {
     let mut named = Cow::Borrowed(named);
