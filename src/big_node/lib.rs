@@ -467,6 +467,24 @@ impl BigNode {
             })
             .await?;
             stop.stages.push(Stage::Service(docs_stop));
+            // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
+            // interest of its own, so this follower asserts it for as long as the drawers list them.
+            let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
+            let cancel = follow_tasks.clone();
+            let (follow_drawers, follow_hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
+            follow_tasks
+                .spawn(async move {
+                    big_cabinet::keyline_drawers::follow::follow(
+                        follow_drawers,
+                        follow_hive,
+                        acting,
+                        cancel.cancelled(),
+                    )
+                    .await
+                    .unwrap()
+                })
+                .expect("a fresh stop token accepts tasks");
+            stop.stages.push(Stage::Service(follow_stop));
             // The blob workers follow every drawer the individual stands in (through the drawer host's listing), so they need no drawer named up front; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
             let blob_workers = blob_boot::boot(
                 blob_boot::BlobBoot {

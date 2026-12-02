@@ -118,6 +118,16 @@ async fn operator_capability(node: &BigNode, scope: DocScope) -> CapId {
 }
 
 async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope) -> CapId {
+    try_mint_capability(node, minter, scope).await.unwrap()
+}
+
+/// [`mint_capability`], or the refusal: a handle over a document the node does not stand in yet is
+/// refused at mint, not at the read.
+async fn try_mint_capability(
+    node: &BigNode,
+    minter: Authorization,
+    scope: DocScope,
+) -> Result<CapId, service_utils_rs::ClientError<big_cabinet_core::doc::DocsError>> {
     node.docs
         .client
         .call_with(
@@ -131,8 +141,7 @@ async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope)
             },
         )
         .await
-        .unwrap()
-        .capability_id
+        .map(|minted| minted.capability_id)
 }
 
 /// The placement of a document the node creates for itself: its default drawer, which the drawer

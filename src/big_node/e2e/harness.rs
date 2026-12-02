@@ -157,6 +157,13 @@ pub(super) struct Cluster {
     /// The drawers each node follows in its listing, by node index. A node that stops forgets
     /// them with its `Running`, and follows again when it next creates in the drawer.
     followed: std::sync::Mutex<BTreeSet<(usize, DrawerId)>>,
+    /// The drawers each node was admitted to, which it follows once the descriptor has reached it:
+    /// [`Cluster::until`] follows them as it waits, as a node that was invited would accept.
+    invited: std::sync::Mutex<Vec<(usize, SharedDrawer)>>,
+    /// The interests nodes hold in the descriptors of drawers they are waiting to follow: the hive
+    /// holds no interest of its own, so a node that wants a descriptor it does not have asks for it.
+    /// Dropped with the node that holds them.
+    interests: std::sync::Mutex<Vec<(usize, big_hive::Interest<Database>)>>,
     nicknames: Nicknames,
     commands: AtomicU64,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
@@ -175,6 +182,8 @@ impl Cluster {
             edges: Vec::new(),
             links: BTreeSet::new(),
             followed: Default::default(),
+            invited: Default::default(),
+            interests: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
             wake: Arc::default(),
@@ -294,6 +303,10 @@ impl Cluster {
             .lock()
             .unwrap()
             .retain(|(follower, _)| *follower != index);
+        self.interests
+            .lock()
+            .unwrap()
+            .retain(|(holder, _)| *holder != index);
         let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
         for pump in pumps {
             pump.abort();
@@ -388,6 +401,10 @@ impl Cluster {
     ) {
         self.change_members(owner, member, drawer, |who| MemberChange::AddMember { who, level })
             .await;
+        self.invited
+            .lock()
+            .unwrap()
+            .push((member, drawer.clone()));
     }
 
     /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
@@ -430,6 +447,36 @@ impl Cluster {
         CommandId::try_from(format!("{what}-{ordinal}")).unwrap()
     }
 
+    /// Node `index` asks the hive for `drawer`'s descriptor, once, until the node stops.
+    async fn want_descriptor(&self, index: usize, drawer: &SharedDrawer) {
+        let node = self.node(index);
+        let document = big_cabinet::hive::document_id(&drawer.reference.descriptor).unwrap();
+        let mut interests = self.interests.lock().unwrap();
+        if interests.iter().any(|(holder, interest)| {
+            *holder == index && *interest.subject() == big_hive::Subject::Document(document)
+        }) {
+            return;
+        }
+        drop(interests);
+        let interest = node
+            .hive
+            .interest(node.acting.for_node(), big_hive::Subject::Document(document))
+            .await
+            .unwrap();
+        self.interests.lock().unwrap().push((index, interest));
+    }
+
+    /// Every drawer a running node was admitted to and does not follow yet is followed if its
+    /// descriptor has arrived.
+    async fn follow_invited(&self) {
+        let invited = self.invited.lock().unwrap().clone();
+        for (index, drawer) in invited {
+            if self.is_running(index) {
+                self.follows(index, &drawer).await;
+            }
+        }
+    }
+
     /// Whether node `index` follows `drawer` in its listing, following it now when its descriptor
     /// has reached the node: only a followed drawer can be created in. `false` while the
     /// descriptor has not arrived.
@@ -444,6 +491,7 @@ impl Cluster {
             return true;
         }
         let node = self.node(index);
+        self.want_descriptor(index, drawer).await;
         match node
             .drawers
             .drawers
@@ -537,14 +585,20 @@ impl Cluster {
     /// not materialized it (a restarted node loads documents lazily).
     pub(super) async fn read_note(&self, index: usize, doc: &DocId) -> Option<Note> {
         let node = self.node(index);
-        let capability = capability(
+        let minted = try_mint_capability(
             node,
+            Authorization::identity(node.drawers_actor.capability),
             DocScope {
                 read: DocScope::read_all([doc.clone()]),
                 ..DocScope::default()
             },
         )
         .await;
+        let capability = match minted {
+            Ok(capability) => capability,
+            Err(ClientError::Method(big_cabinet_core::doc::DocsError::Denied)) => return None,
+            Err(error) => panic!("minting a read of {doc} on {}: {error:?}", self.members[index].nickname),
+        };
         match node
             .docs
             .client
@@ -707,7 +761,11 @@ impl Cluster {
     /// at once. There are no sleeps: a condition nothing will ever satisfy runs into nextest's
     /// hard timeout.
     pub(super) async fn until(&self, condition: impl AsyncFn(&Self) -> bool) {
-        while !condition(self).await {
+        loop {
+            self.follow_invited().await;
+            if condition(self).await {
+                return;
+            }
             self.wake.notified().await;
         }
     }
