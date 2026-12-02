@@ -532,7 +532,7 @@ fn callers_dump(op: &str) {
     }
 }
 
-fn sizes(variable: &str, default: &[usize]) -> Vec<usize> {
+pub(super) fn sizes(variable: &str, default: &[usize]) -> Vec<usize> {
     std::env::var(variable).map_or_else(
         |_| default.to_vec(),
         |value| {

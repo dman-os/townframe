@@ -531,6 +531,18 @@ async fn a_hive_opened_without_serving_reads_writes_and_restarts_with_no_network
 pub(super) async fn hive_of(
     seeds: &[u8],
 ) -> (std::sync::Arc<crate::BigHive<Db>>, Vec<IndividualId>) {
+    let (_, hive, who) = hive_on(seeds).await;
+    (hive, who)
+}
+
+/// [`hive_of`], and the embedder it runs on, which holds the database the hive stores in.
+pub(super) async fn hive_on(
+    seeds: &[u8],
+) -> (
+    std::sync::Arc<super::hub_keyhive::TestEmbedder>,
+    std::sync::Arc<crate::BigHive<Db>>,
+    Vec<IndividualId>,
+) {
     let embedder = super::hub_keyhive::TestEmbedder::new().await;
     let hive = crate::BigHive::open(std::sync::Arc::clone(&embedder), Node::config()).await;
     let mut who = Vec::new();
@@ -541,7 +553,7 @@ pub(super) async fn hive_of(
             .expect("the embedder holds the seed");
         who.push(individual);
     }
-    (hive, who)
+    (embedder, hive, who)
 }
 
 /// `by` takes `of`'s card, as a peer would be handed it out of band.
