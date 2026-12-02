@@ -481,6 +481,32 @@ struct Preparation {
 }
 
 /// What a locked run reports to the loop.
+/// A founded document is named to the hive in the operation that makes it, so what the run reports
+/// of it (that it is loaded, that its epoch and readers moved) is not missed; the name is kept once
+/// the commit lands. A founded group has no name to give, but its founder's standing is an access
+/// feed entry, so it joins `affected` too.
+fn name_founded<'a>(
+    named: &'a BTreeMap<DocId, DocumentId>,
+    found_doc: Option<DocId>,
+    founded: Option<Founded>,
+    affected: &mut BTreeSet<DocumentId>,
+) -> (
+    Cow<'_, BTreeMap<DocId, DocumentId>>,
+    Option<(DocId, DocumentId)>,
+) {
+    let mut named = Cow::Borrowed(named);
+    let mut naming = None;
+    if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
+        named.to_mut().insert(doc, id);
+        affected.insert(id);
+        naming = Some((doc, id));
+    }
+    if let Some(Founded::Group { id }) = founded {
+        affected.insert(DocumentId::from(Identifier::from(id)));
+    }
+    (named, naming)
+}
+
 /// What a locked run is given ([`Hive::run`]): the op (or only a refill), every view the machines
 /// know, the ones that are the runner's, the transaction it writes into, and what the driver's
 /// sibling index holds. One value, so the loop's `Call` carries it boxed and stays small.
@@ -1653,15 +1679,8 @@ where
     /// bookkeeping is over), and `mine` the ones that are `who`'s, which are the ones whose
     /// loaded-ness the report is about.
     pub(crate) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
-        let RunInputs {
-            op,
-            refill,
-            named,
-            mine,
-            mut attached,
-            index,
-        } = inputs;
-        let (named, mine, index) = (&named, &mine, &index);
+        let (op, refill, mut attached) = (inputs.op, inputs.refill, inputs.attached);
+        let (named, mine, index) = (&inputs.named, &inputs.mine, &inputs.index);
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
@@ -1711,19 +1730,7 @@ where
             handed_digests,
             founded,
         } = ops::apply(keyhive, op).await?;
-        // A founded document is named to the hive here, in the operation that makes it, so what the
-        // run reports of it (that it is loaded, that its epoch and readers moved) is not missed. The name is kept once the commit lands.
-        let mut named = Cow::Borrowed(named);
-        let mut naming = None;
-        if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
-            named.to_mut().insert(doc, id);
-            affected.insert(id);
-            naming = Some((doc, id));
-        }
-        // a founded group has no name to give, but its founder's standing is an access feed entry
-        if let Some(Founded::Group { id }) = founded {
-            affected.insert(DocumentId::from(Identifier::from(id)));
-        }
+        let (named, naming) = name_founded(named, found_doc, founded, &mut affected);
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
