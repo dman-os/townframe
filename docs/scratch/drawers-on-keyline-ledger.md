@@ -440,3 +440,16 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - #476 founded drawers with a device key in Owners; the realm-proxies lane (stack/node-138-realm-proxies) redoes it.
 - Open (operator): a node's canonical identity (the operator floated using the device's key in the user's
   configuration/device-management realm).
+
+### Realm proxies per direct grant (operator, 2026-12-02)
+
+- At least one realm proxy (group G, steward key S in the keyring, device key D per device) per drawer you hold a
+  **direct** grant on; founding a drawer counts. Proxies are never reused across directly granted drawers: if a
+  parent/child link later goes away, a shared proxy would link the two.
+- Access held only transitively (a child reached through a parent you are granted) uses the granting drawer's proxy.
+- Being granted both a parent and its child directly gives two proxies; the identity work (later) links several
+  proxies to one DID so members can corroborate they are the same person. Replaces "a family of drawers in one realm".
+- Acting realm: the rule in "Which realm acts on a document" above (doc -> realm index, context-first tie-breaks), not
+  ADR 066 §3's handle-scoped selection.
+- G+S+D is how big_hive realizes the Steward (only registered individuals sign; a group's founding key is spent). A
+  device key is never a document root.
