@@ -69,26 +69,37 @@ Not invented: no "device realm", no canonical node id. `identity_seed`/`node_id`
 | Boot | none signs: boot re-registers the realms in the index (reads seeds, no signing) | | ADR 066 section 3 (open is identity-free) |
 | Open an existing realm | keyring read of S/D seeds + `register_individual` (idempotent: "registering a registered individual changes nothing") | | `BigHive::register_individual` |
 | Authority: certify an actor | **D of the realm the write is in**, issued lazily per (actor, realm) | actor URL rooted at D's key | operator direction; ADR 067 section 2 "the attribution certificate must be issued by the drawer's identity, so actor keys never carry across drawers" |
-| Peer connection | the realm's D (connection identity is the keyhive identity) | | ADR 066 section 2 |
+| Peer connection | the realm D (connection identity = keyhive identity, from the subduction handshake) over the node's one shared endpoint | | ADR 066 section 2 (section 4 stale, see section 3) |
 
-## 3. Acting
+## 3. Acting (handle-scoped, no doc -> individual index)
 
-`Acting` stops holding one individual. It holds the realm index plus a way to load keys, and answers:
+ADR 066 section 3: there is no document-to-identity tag; the handle the caller acts through chooses which individual writes, and
+"which of my identities can see this doc" is a Keyline query at use time. So `Acting` holds no per-doc map. It is a realm book (the
+realm index plus key loading), and every call resolves from the context the caller already has:
 
-- `for_drawer(drawer) -> Realm { group: G, steward: S, device: D }` (index lookup; `Realm::admin()` = S, `Realm::write()` = D).
-- `for_doc(doc)`: ledger section "Which realm acts on a document" (resolve from the doc: rooted in one of our realms; else a drawer
-  that lists it and we stand in; context first when the request names a drawer, e.g. a placement `drawer <id>`). Built on the
-  listing's `drawers_with_doc` for now; ties: context, then default realm, then lowest id.
-- `for_holder`/`for_invocation(signer actor)`: the actor's realm (an actor certificate names its realm after the authority change),
-  then as `for_drawer`.
-- `default_realm()`: the person's default drawer's realm (existing "default drawer" decision). `for_node()` is deleted: callers
-  must name a realm (breaking change; about 25 call sites listed by `grep for_node`).
+- `realm(drawer) -> Realm { group: G, steward: S, device: D }` (`Realm::admin()` = S, `Realm::write()` = D).
+- A handle carries its realm: a drawer handle (`OpenDrawer`, a `HostScope` handle, a docs capability scoped to drawers) resolves through
+  `realm(drawer)`; `for_invocation(signer actor)` / `for_holder` read the realm off the actor (its certificate names the realm, stage 6);
+  a placement `drawer <id>` resolves the realm for creates.
+- A doc operation with no realm in its context (a bare read) asks Keyline: `BigHive::individuals_with_access(docs, power)` intersected
+  with this node's devices; pick the context's realm, else the default realm, else the lowest id. Nothing is indexed; `for_doc`
+  shrinks to that query.
+- `default_realm()`: the person's default drawer's realm (existing decision). `for_node()` is deleted (breaking): callers name a realm,
+  or take the default realm explicitly (node-local services act as the default realm, Q7).
+
+Review inputs folded in: the endpoint key is transport only and no keyhive principal; a node identity is neither a keyhive identity nor
+an actor (ADR 066 section 2), so nothing signs with `identity_seed`/the node id. ADR 066 section 4 (one endpoint per identity) is stale:
+the operator overrode it on 12-02 (one shared endpoint per node, identity from the subduction handshake, linkability accepted;
+`big_hive_iroh`); each realm's D is served over the shared endpoint. The uncommitted authority work in `.claude/worktrees/cgka-ladder`
+(read, not copied) has the shape planned for stage 6: no authority key, a lazily issued per-(actor, individual) attestation signed with
+the seed the individual keeps in the keyring, actor rows without a single certificate, an attestations migration, `UnknownIndividual`.
+I would key attestations by realm device and keep keyring naming as in section 1 (that draft uses service `big_cabinet.individual`).
 
 big_hive APIs used (all exist): `BigHive::reserve_group()`, `reserve_doc()`; `register_individual(&self, IndividualId) -> Result<(), KeyUnavailable>`;
 `individuals()`; `Embedder::seed(&self, IndividualId) -> BoxFuture<Result<Seed, KeyUnavailable>>` and `keks(who)` (today they
 `assert_eq!(who, self.individual)`: become a lookup through the realm index and `SecretStore::get_secret`); `MembershipBatch::found_group(Roots, Option<&GroupReservation>)`,
 `add`, `revoke`; `Roots::{Admins, Explicit}`; `Plan::memberships(by, batch)`, `Plan::found(by, NewDoc)`; `BigHive::serve(individual)`
-(one serving node per realm's D, ADR 066 section 5 "a connection per identity"). `SecretStore::{get_secret, set_secret, get_or_create_secret, delete_secret}`.
+(one serving node per realm D, over the shared endpoint). `SecretStore::{get_secret, set_secret, get_or_create_secret, delete_secret}`.
 Nothing new is needed in big_hive for the model above (questions Q2/Q3 name what would be nicer).
 
 ## 4. Stages (each checkable alone; targeted tests only, no workspace-wide runs)
@@ -141,3 +152,4 @@ Nothing new is needed in big_hive for the model above (questions Q2/Q3 name what
   Surface as an error from `OpenDrawer`/host handlers; plain writes by D need D only. Confirm D's seed may live in the same keyring (the ADR keeps D on the device).
 - **Q10 (what still uses the node id).** To be listed in the PR body: keyring entry names (seed, endpoint, KEK, wrapping key), `NodeInfo.node_id`,
   `delete_secrets`, the authority's sealed node key and its operator actor certificate (removed in stage 6), `NodeTicket`. Anything in that list that signs is removed; nothing else changes.
+- **Q11 (coordination).** The cgka-ladder worktree's authority change overlaps stage 6: rebase onto it if pushed, or is stage 6 mine alone?
