@@ -557,9 +557,10 @@ fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
             .ingest(chain.clone())
             .await
             .expect("the author's changes commit");
-        // the receipt's heads are the burst's own tip, answered with the commit
+        // the document machine answers the heads the burst left, with the commit (what the
+        // facade's receipt carries: `hub_keyhive` pins that end)
         assert_eq!(
-            ingested.heads,
+            ingested,
             vec![chain.last().expect("a chain of three").hash()],
             "ingest answers the heads the burst left"
         );
