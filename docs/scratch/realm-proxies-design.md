@@ -71,21 +71,25 @@ Not invented: no "device realm", no canonical node id. `identity_seed`/`node_id`
 | Authority: certify an actor | **D of the realm the write is in**, issued lazily per (actor, realm) | actor URL rooted at D's key | operator direction; ADR 067 section 2 "the attribution certificate must be issued by the drawer's identity, so actor keys never carry across drawers" |
 | Peer connection | the realm D (connection identity = keyhive identity, from the subduction handshake) over the node's one shared endpoint | | ADR 066 section 2 (section 4 stale, see section 3) |
 
-## 3. Acting (handle-scoped, no doc -> individual index)
+## 3. Acting: the ledger's "Which realm acts on a document" rule (operator 12-02, settled)
 
-ADR 066 section 3: there is no document-to-identity tag; the handle the caller acts through chooses which individual writes, and
-"which of my identities can see this doc" is a Keyline query at use time. So `Acting` holds no per-doc map. It is a realm book (the
-realm index plus key loading), and every call resolves from the context the caller already has:
+Decisions of the 12-02 review: G+S+D accepted (no fork change); realm granularity is **one proxy (G/S/D) per drawer this node holds a DIRECT
+grant on** (founding counts); a proxy is never reused across directly granted drawers (a later parent/child unlink would otherwise link them);
+access held only transitively (a child reached through a granted parent) uses the granting drawer's proxy. No optional-realm parameter, no multi-drawer
+realm; stitching proxies to a DID is later identity work. Node-local services act as the realm of what they touch (no default realm for them); per-individual
+KEKs; D seeds in the same keyring; stage 6 (authority) is mine; invitee realm founding = library call only. A device key is never a doc root (see Q3).
 
-- `realm(drawer) -> Realm { group: G, steward: S, device: D }` (`Realm::admin()` = S, `Realm::write()` = D).
-- A handle carries its realm: a drawer handle (`OpenDrawer`, a `HostScope` handle, a docs capability scoped to drawers) resolves through
-  `realm(drawer)`; `for_invocation(signer actor)` / `for_holder` read the realm off the actor (its certificate names the realm, stage 6);
-  a placement `drawer <id>` resolves the realm for creates.
-- A doc operation with no realm in its context (a bare read) asks Keyline: `BigHive::individuals_with_access(docs, power)` intersected
-  with this node's devices; pick the context's realm, else the default realm, else the lowest id. Nothing is indexed; `for_doc`
-  shrinks to that query.
-- `default_realm()`: the person's default drawer's realm (existing decision). `for_node()` is deleted (breaking): callers name a realm,
-  or take the default realm explicitly (node-local services act as the default realm, Q7).
+`Acting` resolves the acting realm **from the document**, as a doc -> realm index (datum-set style, a derived projection kept by a worker over
+the Keyline certificate sequence and the realm book):
+1. a doc rooted in one of our proxies -> that realm;
+2. a doc in a drawer -> the proxy we hold standing through in that drawer (the directly granted drawer's realm, or the granting drawer's for transitive access);
+3. another person's doc -> the realm of ours through which they reach us.
+Tie-breaks when a doc is reachable through several of our realms: **context first** (a request inside a realm's context, a drawer view or a nodule serving that
+drawer, acts as that realm even when another holds more standing; realms are never crossed silently); without context (background workers): highest standing,
+then oldest standing (first membership certificate), then lowest realm id; **a background act that needs Admin and finds it only through a non-context realm is
+refused and surfaced**, not performed through the other realm. Entry points: `for_doc(doc, context)`, `for_invocation(actor)` (actor -> realm by its attestation),
+`for_holder`, `for_drawer(drawer)` (drawer -> its realm directly); `for_node()` is deleted (breaking). The index lives in the realm book next to the listing
+(new tables, a migration, not blessed). `BigHive::individuals_with_access(docs, power)` is the Keyline side of rule 2/3.
 
 Review inputs folded in: the endpoint key is transport only and no keyhive principal; a node identity is neither a keyhive identity nor
 an actor (ADR 066 section 2), so nothing signs with `identity_seed`/the node id. ADR 066 section 4 (one endpoint per identity) is stale:
@@ -133,19 +137,19 @@ Nothing new is needed in big_hive for the model above (questions Q2/Q3 name what
 - **Q2 (CGKA leaves).** S and D are individuals with standing over every doc of the realm, so each gets a CGKA leaf; S's leaf is for
   a key that is offline most of the time. Is a leaf for S acceptable (cost: one extra leaf per doc, ADR 073 table "D x dev adds"),
   or must S not be a reader (a fork change: standing without a leaf)? Stage 1 measures it.
-- **Q3 (who is the root of a doc a device creates).** Docs are rooted at the Drawer node Edit plus `by` as Admin today (keyhive demands a root
+- **Q3 (REJECTED: device roots; GATE = stage 1).** D must never be a doc root. Stage 1 finds how D (Edit member of G) starts a doc's history with roots = Drawer node (and G if needed), no S per doc. Original text: Docs are rooted at the Drawer node Edit plus `by` as Admin today. 
   audience or an Admin to start history). With `by = D` that gives D Admin over docs, which contradicts "nobody holds Admin over a doc" (ADR 073
   section 4 rotation). Options: root `G` at Edit and D only needs to start history as an Edit member (does the fork allow it?), or D keeps Admin over its own docs. Stage 1 probes it.
-- **Q4 (realm granularity).** Each drawer a person founds is a new realm with its own G/S/D (ADR 067 section 2, ledger "the drawer is the realm")? Then a
+- **Q4 (ANSWERED 12-02): one proxy per directly granted drawer; see section 3.**
   person with 30 drawers holds 30 steward keys and 30 device keys in the keyring and a doc shared between two of their drawers reaches them through two realms
   (the tie-break above). Or one realm per person-context with several drawers inside it (ADR 073 text "each realm has one default drawer")? I implement the first unless told otherwise.
 - **Q5 (invitee).** An invitee admitted to drawer X first founds a realm for X (G', S', D') in a standalone group founding and hands G' to the inviter. That needs
   a no-drawer founding path and the invite/ticket (ADR 073 section 8) is "rebuilt with the identity work": do I build only the library call (`Realm::found_for(drawer)`)
   and leave tickets/front keys out? I propose yes.
-- **Q6 (actors and the docs service).** A `docs.create` carries a placement (`drawer <id>`) but a read/write of an existing doc carries no drawer; resolving the realm
+- **Q6 (superseded by section 3 index).** Actors: one attestation per (actor, realm device), stage 6.
   from the doc needs the doc->realm index (ledger: "built as a doc -> realm index once realm proxies exist"). Is a listing-based lookup (cached per doc) enough for now?
   Also: one actor path now has one certificate per realm; actor rows key on (path, realm). Does this lane own `open_actor`/`actor_url` changes (I assume yes, "node side")?
-- **Q7 (blob workers, nodule host, registry).** They call `for_node()` today: they become per-realm (default realm for node-local services; workers iterate realms).
+- **Q7 (ANSWERED 12-02): node-local services act as the realm of what they touch.**
   Is "node-local services act as the default realm" what you want, given ADR 073 drops node-local drawers that span realms?
 - **Q8 (KEKs).** Per-individual KEK entries as table above; ADR 067 itself warns the limit only holds if the embedder keeps them apart. Fine?
 - **Q9 (keyring unavailable).** Admin acts need S: when the keyring is locked, admin acts return `KeyUnavailable` (web nodes: unlock per act, ADR 073 section 7).
