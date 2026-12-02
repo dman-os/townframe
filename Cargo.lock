@@ -1522,6 +1522,7 @@ dependencies = [
  "big_cabinet",
  "big_cabinet_core",
  "big_hive",
+ "big_hive_iroh",
  "big_sync",
  "big_sync_core",
  "blake3",
