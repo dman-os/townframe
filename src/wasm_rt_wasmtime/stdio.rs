@@ -11,7 +11,6 @@
 //! [`LINE_OCTETS`], at most [`LINES_PER_SECOND`] lines per second become events (the rest are
 //! counted, and one event says how many were dropped), and the tail is a ring.
 
-use big_cartridges_core::CartridgeId;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::io;
@@ -38,7 +37,8 @@ const LINE_OCTETS: usize = 4 * 1024;
 const LINES_PER_SECOND: u32 = 100;
 
 /// The pipes of the running workloads, by workload id. A workload's entry is made before it is
-/// started and dropped once it is stopped, like the signers.
+/// started (wash asks for the stdio while starting it) and dropped once it is stopped; the workload
+/// handle keeps its own `Arc`, so a call still draining after the stop keeps its tails.
 pub(crate) type Pipes = Arc<Mutex<BTreeMap<String, Arc<WorkloadPipes>>>>;
 
 /// One workload's pair of streams.
@@ -48,10 +48,10 @@ pub(crate) struct WorkloadPipes {
 }
 
 impl WorkloadPipes {
-    pub(crate) fn new(cartridge: &CartridgeId) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         Self {
-            stdout: Arc::new(Pipe::new(cartridge.clone(), "stdout")),
-            stderr: Arc::new(Pipe::new(cartridge.clone(), "stderr")),
+            stdout: Arc::new(Pipe::new(label.to_owned(), "stdout")),
+            stderr: Arc::new(Pipe::new(label.to_owned(), "stderr")),
         }
     }
 
@@ -136,7 +136,7 @@ impl AsyncWrite for PipeWriter {
 
 /// One stream of one workload.
 struct Pipe {
-    cartridge: CartridgeId,
+    label: String,
     stream: &'static str,
     state: Mutex<PipeState>,
 }
@@ -153,9 +153,9 @@ struct PipeState {
 }
 
 impl Pipe {
-    fn new(cartridge: CartridgeId, stream: &'static str) -> Self {
+    fn new(label: String, stream: &'static str) -> Self {
         Self {
-            cartridge,
+            label,
             stream,
             state: Mutex::new(PipeState {
                 line: Vec::new(),
@@ -210,7 +210,7 @@ impl Pipe {
         state.lines_in_window += 1;
         tracing::info!(
             target: "guest",
-            cartridge = %self.cartridge,
+            workload = %self.label,
             stream = self.stream,
             cut,
             "{}",
@@ -222,7 +222,7 @@ impl Pipe {
         if dropped > 0 {
             tracing::warn!(
                 target: "guest",
-                cartridge = %self.cartridge,
+                workload = %self.label,
                 stream = self.stream,
                 dropped,
                 "guest output lines dropped over the rate limit"
@@ -244,12 +244,7 @@ mod tests {
     use super::*;
 
     fn pipe() -> Pipe {
-        Pipe::new(
-            big_cartridges_core::example_cartridge!("stdio-test")
-                .parse()
-                .unwrap(),
-            "stderr",
-        )
+        Pipe::new("stdio-test#0".to_owned(), "stderr")
     }
 
     #[test]

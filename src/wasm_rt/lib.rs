@@ -12,12 +12,17 @@
 //! wasmtime linker, a wcmp linker), so the engine-specific part of "link imports, instantiate,
 //! call, bound" lives behind one method per world and nothing engine-typed crosses the seam.
 //!
-//! Today there is one world, the nodule's `wasi:http/handler@0.3.0` ([`Runtime::load_http`]):
+//! Today there is one world here, the nodule's `wasi:http/handler@0.3.0` ([`Runtime::load_http`]):
 //! a request goes in, a response comes out, and the guest's outgoing `wasi:http/client` calls
-//! come back out through an [`Egress`] the loader supplies. Micros' `presentation-client`
-//! world gets its own method when `clay_rt_*` moves onto this layer; until then clay's runtimes
-//! take the same engine value through [`Runtime::engine`] and downcast it to the engine type
-//! they bind against.
+//! come back out through an [`Egress`] the loader supplies.
+//!
+//! Micros' `presentation-client` world is deliberately not a method of [`Runtime`]. Its binding
+//! code is the host side of clay (`clay_host` collections, documents, surfaces, capability
+//! leases), so a method for it would make this contract depend on clay and, to stay engine-neutral,
+//! would have to restate clay's whole host interface as engine-free traits. Instead `clay_rt_wasmtime`
+//! and `clay_rt_wcmp` stay the world bindings, and what is shared is the engine: they bind against
+//! the value [`Runtime::engine`] hands out (`wasmtime::Engine`, `wcmp::Engine`), so micros and
+//! nodules run on one engine per node and one configuration (`wasm_rt_wasmtime::engine_config`).
 //!
 //! # The wash decision
 //!
@@ -102,8 +107,9 @@ pub trait Runtime: MaybeSendSync + 'static {
 
     fn limits(&self) -> Limits;
 
-    /// The backend's engine value, for the runtimes of other worlds (clay's) that bind against
-    /// the same engine: `runtime.engine().downcast_ref::<wcmp::Engine>()`.
+    /// The engine itself, for the runtimes of other worlds (clay's) that bind against the same
+    /// one: a `wcmp::Engine` (`runtime.engine().downcast_ref::<wcmp::Engine>()`) or, for wasmtime, a
+    /// `wasmtime::Engine` (the one wash runs nodules on).
     fn engine(&self) -> &dyn Any;
 
     /// Compiles the component and links the nodule world's imports for it. The workload stops

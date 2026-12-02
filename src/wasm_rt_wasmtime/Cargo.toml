@@ -18,6 +18,7 @@ utils_rs.workspace = true
 #
 # wasm host
 wash-runtime.workspace = true
+wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 hyper.workspace = true
 

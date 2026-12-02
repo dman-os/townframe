@@ -5,6 +5,11 @@
 //! `Send + Sync` runtime handle and the driver; the composition root spawns the driver where the
 //! engine belongs (`tokio::spawn` natively, `spawn_local` in a browser) and hands the runtime to
 //! everything that hosts components.
+//!
+//! A [`Fault`](wasm_rt::Fault) from this backend carries no `stdout_tail` or `stderr_tail`: `wcmp_wasi`
+//! prints a guest's stdio straight to the process's own stdout and stderr (`wcmp_wasi::io::Console`)
+//! with no sink to hook, so a capture would first need that crate to take a writer per workload.
+//! The wasmtime backend fills them (`wasm_rt_wasmtime`'s stdio capture).
 
 mod driver;
 
