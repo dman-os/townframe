@@ -416,8 +416,31 @@ impl State {
     }
 
     /// Re-reads `doc` from the drawer at its current heads and folds it in.
+    ///
+    /// A document the drawer lists that is not locally available yet is skipped: its content has not
+    /// synced, which is the expected race, and the datum events that arrive with it fold it then.
     async fn refresh(&mut self, doc: &DocId) -> Result<(), CartridgesError> {
-        let read = read_doc(&self.docs, self.capability, doc).await?;
+        let read = match self
+            .docs
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability: self.capability,
+                    doc_id: doc.clone(),
+                    at: At::Current,
+                    datums: None,
+                    optimistic: false,
+                },
+            )
+            .await
+        {
+            Ok(read) => read,
+            Err(ClientError::Method(DocsError::DocNotFound { .. })) => {
+                tracing::debug!(%doc, "a document the registry drawer lists is not available yet; skipped");
+                return Ok(());
+            }
+            Err(error) => return Err(docs_error(error)),
+        };
         self.apply(doc.clone(), Some(&read)).await
     }
 
@@ -1553,10 +1576,9 @@ impl Registry {
     /// lands. Datum changes come from the index's poll of the identity tag (one indexed question
     /// across the node, whose answer is intersected with the drawer's listing); membership changes
     /// come from the listing, which is read after every wake-up. The registry's own writes ring
-    /// `nudge`. Runs until `cancelled`.
-    ///
-    /// A document another node lists in the drawer later is seen at the next wake-up (a datum
-    /// event or the end of the hold), because the listing worker publishes no change signal yet.
+    /// `nudge`, and a change the listing worker commits (whoever drives it) wakes the follower too.
+    /// A document another node lists in the drawer that no one has driven the worker over yet is seen
+    /// at the next datum event or the end of the hold. Runs until `cancelled`.
     pub(crate) async fn follow(
         &self,
         ready: oneshot::Sender<()>,
@@ -1575,12 +1597,17 @@ impl Registry {
         };
         tokio::pin!(cancelled);
         let (mut after, mut caught_up, mut ready) = (0, false, Some(ready));
+        let mut listing_changes = self.placement.drawers.listing().subscribe();
         let mut members = BTreeSet::new();
         loop {
             let page = tokio::select! {
                 biased;
                 _ = &mut cancelled => return Ok(()),
                 () = self.nudge.notified() => None,
+                changed = listing_changes.changed() => {
+                    changed.expect("the listing outlives the registry's follower");
+                    None
+                }
                 page = self.docs.call(RequestContext::root(), PollDatums {
                     capability: self.capability,
                     predicate: predicate.clone(),

@@ -109,6 +109,9 @@ struct Verdict {
 pub struct Listing {
     hive: Arc<Hive>,
     db: Database,
+    /// Advances whenever the worker writes or removes a row, so a consumer of [`Self::entries`]
+    /// learns that what a drawer lists may have changed.
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 fn bytes(id: Identifier) -> Vec<u8> {
@@ -136,7 +139,17 @@ impl Listing {
         Ok(Self {
             hive: Arc::clone(hive),
             db,
+            changes: tokio::sync::watch::channel(0).0,
         })
+    }
+
+    /// A signal that advances whenever a row of any drawer's listing is written or removed. The
+    /// worker is driven, not spawned ([module docs](self)), so it advances when whoever drives
+    /// [`Self::catch_up`] (every `KeylineDrawers` call that reads the listing, a consumer that
+    /// wakes on this) finds certificates it has not judged. It is a hint to re-read
+    /// [`Self::entries`], never a record of what changed.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
@@ -299,6 +312,7 @@ impl Listing {
         let doc = Identifier::from_bytes(doc.to_bytes32().expect("a doc id is 32 bytes"))
             .expect("a doc id is a valid key");
         sqlite::dismiss_lapsed(&self.db, bytes(node(drawer.node())), bytes(doc)).await?;
+        self.changes.send_modify(|changes| *changes += 1);
         Ok(())
     }
 
@@ -405,6 +419,7 @@ impl Listing {
         at: u64,
         cursor: Option<u64>,
     ) -> Result<(), ListingError> {
+        let mut written = false;
         let tx = self.db.begin_write().await?;
         for verdict in verdicts {
             let (drawer, doc) = (verdict.drawer, bytes(verdict.doc));
@@ -442,12 +457,16 @@ impl Listing {
                 lapsed_at,
             )
             .await?;
+            written = true;
         }
         if let Some(cursor) = cursor {
             sqlite::set_position(&tx, i64::try_from(cursor).expect("a cursor fits an integer"))
                 .await?;
         }
         tx.commit().await?;
+        if written {
+            self.changes.send_modify(|changes| *changes += 1);
+        }
         Ok(())
     }
 }
