@@ -950,13 +950,42 @@ impl DatumSetStore {
                 .map_err(|error| ferr!("{error:?}"))??
         };
         let Some(Slots {
-            slots,
-            replace_all,
+            mut slots,
+            mut replace_all,
             wanted,
         }) = first
         else {
             return Ok(None);
         };
+        if previous
+            .as_ref()
+            .is_some_and(|state| state.heads == work.state.heads)
+        {
+            // Only the key epoch moved: the projection is a full one (a baseline is only valid at
+            // its epoch), but the document states what it stated, so what the index already holds
+            // is not written again. A consumer following the frontier sees a revision only for a
+            // datum that changed.
+            let stored: BTreeMap<DatumKey, (Vec<ChangeHash>, Vec<ChangeHash>, u64)> = self
+                .query(DatumSetQuery::Doc(work.doc_id.clone()))
+                .await?
+                .into_iter()
+                .map(|record| {
+                    (
+                        record.route.datum_key,
+                        (record.doc_heads, record.datum_heads, record.clock),
+                    )
+                })
+                .collect();
+            slots.retain(|key, membership| match membership {
+                DatumMembership::Present {
+                    doc_heads,
+                    datum_heads,
+                    clock,
+                } => stored.get(key) != Some(&(doc_heads.clone(), datum_heads.clone(), *clock)),
+                DatumMembership::Removed { .. } => stored.contains_key(key),
+            });
+            replace_all = false;
+        }
         let Some(values) = self.hydrate(handle, heads, wanted).await? else {
             return Ok(None);
         };

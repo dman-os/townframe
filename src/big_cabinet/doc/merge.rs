@@ -100,7 +100,7 @@ impl DocsService {
                 return Err(DocsError::UnrelatedHistory);
             }
             check_delta(doc, &mut fork, &source_kinds, &target_kinds)?;
-            Ok(doc.get_changes_added(&fork))
+            Ok(crate::hive::in_causal_order(doc.get_changes_added(&fork)))
         })
         .await
         .and_then(|delta| delta);

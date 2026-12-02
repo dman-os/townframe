@@ -47,6 +47,36 @@ impl Acting {
     }
 }
 
+/// `changes` in causal order: every change after the ones it depends on. `get_changes_added`
+/// answers in the order it walked the history, which is not one; the hive takes a burst in causal
+/// order.
+pub(crate) fn in_causal_order(changes: Vec<automerge::Change>) -> Vec<automerge::Change> {
+    let mut remaining: std::collections::BTreeMap<_, _> = changes
+        .into_iter()
+        .map(|change| (change.hash(), change))
+        .collect();
+    let mut ordered = Vec::with_capacity(remaining.len());
+    let mut emitted = std::collections::BTreeSet::new();
+    while !remaining.is_empty() {
+        let ready: Vec<_> = remaining
+            .iter()
+            .filter(|(_, change)| {
+                change
+                    .deps()
+                    .iter()
+                    .all(|dep| emitted.contains(dep) || !remaining.contains_key(dep))
+            })
+            .map(|(hash, _)| *hash)
+            .collect();
+        assert!(!ready.is_empty(), "the changes of a document are acyclic");
+        for hash in ready {
+            emitted.insert(hash);
+            ordered.push(remaining.remove(&hash).expect("a ready change is remaining"));
+        }
+    }
+    ordered
+}
+
 /// The keyhive identity of a cabinet document. A `DocId` that is not 32 bytes of a valid key is
 /// no document of any hive, which a caller that took it from a request answers as an invalid id.
 pub fn document_id(doc: &DocId) -> Result<DocumentId, DocsError> {
@@ -170,6 +200,11 @@ pub(crate) mod test_support {
         }
 
         pub(crate) async fn shutdown(self) {
+            // the tasks of a stopped service let go of the hive as they end, a moment after the stop
+            // returns; a reference that never goes is a leak, and the test runner's timeout says so
+            while Arc::strong_count(&self.hive) > 1 {
+                tokio::task::yield_now().await;
+            }
             self.hive.shutdown().await;
         }
 
@@ -202,7 +237,7 @@ pub(crate) mod test_support {
             let before = fork.clone();
             let answer = edit(&mut fork);
             let mut heads = handle
-                .ingest(before.get_changes_added(&fork))
+                .ingest(super::in_causal_order(before.get_changes_added(&fork)))
                 .await
                 .unwrap()
                 .heads;
