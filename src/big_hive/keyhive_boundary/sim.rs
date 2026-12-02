@@ -516,8 +516,9 @@ impl Sim {
                     _ => None,
                 };
                 let founds = match &op {
-                    Some(LockedOp::Found { doc, .. } | LockedOp::Batch { doc, .. }) => *doc,
-                    _ => None,
+                    Some(LockedOp::Found { doc, .. }) => doc.iter().copied().collect(),
+                    Some(LockedOp::Batch { docs, .. }) => docs.clone(),
+                    _ => Vec::new(),
                 };
                 self.o.ran(ticket, card, founds, refill, &ended);
                 self.m.ran(call, ended);
@@ -597,15 +598,16 @@ impl Sim {
         // the machine holds a founded document loaded whether or not the report lists it, so the
         // sim's driver leaves it out; the founding moves its epoch all the same
         self.tx_docs = hydrated.clone();
-        let hydrated = match op {
-            Some(
-                LockedOp::Found { doc: Some(doc), .. } | LockedOp::Batch { doc: Some(doc), .. },
-            ) => {
-                self.tx_docs.push(*doc);
-                hydrated.into_iter().filter(|d| d != doc).collect()
-            }
-            _ => hydrated,
+        let founds: Vec<DocId> = match op {
+            Some(LockedOp::Found { doc, .. }) => doc.iter().copied().collect(),
+            Some(LockedOp::Batch { docs, .. }) => docs.clone(),
+            _ => Vec::new(),
         };
+        self.tx_docs.extend(founds.iter().copied());
+        let hydrated = hydrated
+            .into_iter()
+            .filter(|d| !founds.contains(d))
+            .collect();
         let prekeys = if refill {
             self.m.config.prekey_floor + self.draw(3)
         } else {

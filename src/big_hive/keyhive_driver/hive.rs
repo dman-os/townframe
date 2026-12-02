@@ -148,6 +148,9 @@ pub(crate) enum Fail {
     /// Keyhive refused the step of a plan's membership batch at this position (see
     /// [`Batch`](super::codec::Batch)). Nothing was stored.
     Membership(usize),
+    /// Keyhive refused the founding at this position among the documents a plan founds (a root it
+    /// does not know, a founder that cannot start the document's history ...). Nothing was stored.
+    Founding(usize),
     /// Keyhive would not encrypt the plan's change of this document (the plan's author may not
     /// write it once the batch is applied). Nothing was stored.
     Denied(DocId),
@@ -362,8 +365,9 @@ pub type Written = Box<dyn std::any::Any + Send>;
 /// inside an operation and these are large and already in memory.
 #[derive(Default)]
 pub struct Attached {
-    /// The first history of the document the operation founds.
-    pub genesis: Option<Genesis>,
+    /// The first history of each document the operation founds, in founding order (`None`: an empty
+    /// document). Empty when it founds none.
+    pub genesis: Vec<Option<Genesis>>,
     /// The writes of the plan the operation is part of, already encrypted: they commit in the
     /// operation's transaction, so the operation and the plan are one commit. A founding that
     /// finds its document made (an earlier attempt's whole founding stands) takes none and is
@@ -454,18 +458,20 @@ impl Attached {
         Ok(told)
     }
 
-    /// Whether the operation that founded `found_doc` (made `founded`) may carry these.
+    /// Whether the operation that founded `found_docs` (made `founded`) may carry these.
     /// A founding that finds its document made is an earlier attempt's whole founding, which wrote
     /// its plan with it: this plan's writes cannot be applied to what that left, so it is refused.
-    fn check(&self, found_doc: Option<DocId>, founded: Option<Founded>) -> Result<(), Fail> {
+    fn check(&self, found_docs: &[DocId], founded: &[Founded]) -> Result<(), Fail> {
         // (a batch plan's entries are encrypted by its run, so they come with no founding)
         assert!(
-            self.writes.is_empty() && self.genesis.is_none()
-                || found_doc.is_some()
+            self.writes.is_empty() && self.genesis.iter().all(Option::is_none)
+                || !found_docs.is_empty()
                 || !self.unsealed.is_empty(),
             "only a document founding or a batch carries writes"
         );
-        if matches!(founded, Some(Founded::Document { created: false, .. }))
+        if founded
+            .iter()
+            .any(|founded| matches!(founded, Founded::Document { created: false, .. }))
             && !(self.writes.is_empty() && self.unsealed.is_empty())
         {
             return Err(Fail::Refused);
@@ -473,7 +479,7 @@ impl Attached {
         Ok(())
     }
 
-    /// Write a founding's first history (`sealed`, the document `found_doc` it is of) and its plan's
+    /// Write the first histories of a founding (`sealed`, each with the document it is of) and its plan's
     /// `writes` into `tx` through the founder, if there is anything to write. A document of the
     /// writes whose epoch moved refuses the run ([`Fail::Stale`]): it is rolled back, the
     /// instances reopened (the founding happened in memory), and the caller learns which
@@ -481,15 +487,18 @@ impl Attached {
     async fn write_into<D: SqliteDb>(
         founder: Option<&dyn Founder<D>>,
         tx: &mut SqlitePartTx<D>,
-        sealed: Option<(Genesis, crate::cipher::Prepared)>,
-        found_doc: Option<DocId>,
+        sealed: Vec<(DocId, Genesis, crate::cipher::Prepared)>,
         Attached {
             mut writes, rows, ..
         }: Attached,
     ) -> Result<Option<Written>, Fail> {
-        if let (Some((genesis, prepared)), Some(doc)) = (sealed, found_doc) {
-            writes.insert(0, genesis.write(doc, prepared));
-        }
+        // the histories first, in founding order, then the plan's own writes
+        writes.splice(
+            0..0,
+            sealed
+                .into_iter()
+                .map(|(doc, genesis, prepared)| genesis.write(doc, prepared)),
+        );
         if writes.is_empty() {
             assert!(rows.is_none(), "a plan with rows has writes");
             return Ok(None);
@@ -660,18 +669,25 @@ pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::
 /// feed entry, so it joins `affected` too.
 fn name_founded(
     named: &mut Cow<'_, BTreeMap<DocId, DocumentId>>,
-    found_doc: Option<DocId>,
-    founded: Option<Founded>,
+    found_docs: &[DocId],
+    founded: &[Founded],
     affected: &mut BTreeSet<DocumentId>,
-) -> Option<(DocId, DocumentId)> {
-    let mut naming = None;
-    if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
-        named.to_mut().insert(doc, id);
-        affected.insert(id);
-        naming = Some((doc, id));
-    }
-    if let Some(Founded::Group { id }) = founded {
-        affected.insert(DocumentId::from(Identifier::from(id)));
+) -> Vec<(DocId, DocumentId)> {
+    // the documents among `founded` are the ones `found_docs` name, in the same order
+    let mut names = found_docs.iter();
+    let mut naming = Vec::with_capacity(found_docs.len());
+    for founded in founded {
+        match *founded {
+            Founded::Document { id, .. } => {
+                let doc = *names.next().expect("a founded document has its name");
+                named.to_mut().insert(doc, id);
+                affected.insert(id);
+                naming.push((doc, id));
+            }
+            Founded::Group { id } => {
+                affected.insert(DocumentId::from(Identifier::from(id)));
+            }
+        }
     }
     naming
 }
@@ -695,11 +711,11 @@ pub(crate) struct Ran {
     /// [`Notice::EpochMoved`]: super::Notice::EpochMoved
     pub moved: Vec<DocId>,
     /// What a founding made.
-    pub founded: Option<Founded>,
+    pub founded: Vec<Founded>,
     /// The groups a plan's batch founded, in the order of their steps.
     pub groups: BTreeMap<usize, GroupId>,
-    /// The name the founded document is known by, to keep once the commit lands.
-    pub naming: Option<(DocId, DocumentId)>,
+    /// The names the founded documents are known by, to keep once the commit lands.
+    pub naming: Vec<(DocId, DocumentId)>,
     /// What the run leaves for the sibling index when its commit lands (local sibling sync).
     pub landed: sibling::Landed,
 }
@@ -799,17 +815,52 @@ where
     S: Send + Sync + 'static,
     R: Send + Sync + 'static,
 {
+    /// One founded document's first history, encrypted (see [`Hive::encrypt_genesis`]).
+    async fn encrypt_genesis_of(
+        &self,
+        hive: &Hive<D, S, R>,
+        doc: DocumentId,
+        genesis: &Genesis,
+        reported: &mut Vec<Event<Ref>>,
+    ) -> Result<(crate::cipher::Prepared, Vec<EventId>), Fail> {
+        while let Some(event) = self.capture.pop_earliest().await {
+            reported.push(event);
+        }
+        let (contents, ciphertexts, events, held) =
+            hive.prepare(self, doc, &genesis.plains).await?;
+        for content in contents {
+            self.keyhive
+                .apply_prepared_encryption(content)
+                .await
+                .map_err(|error| match error {
+                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                    _ => Fail::Refused,
+                })?;
+        }
+        self.capture.clear().await;
+        let prepared = crate::cipher::Prepared {
+            // a founding settles nothing and validates no epoch
+            token: 0,
+            epoch: 0,
+            ciphertexts,
+            pcs_update_hashes: held.pcs_update_hashes,
+            rows: held.rows,
+            fragments: held.fragments,
+        };
+        Ok((prepared, events))
+    }
+
     /// Which of `named`'s documents this instance holds loaded: the views that are `mine`, and
-    /// `founded`, the view a founding in this run names.
+    /// `founded`, the views a founding in this run names.
     async fn loaded(
         &self,
         named: &BTreeMap<DocId, DocumentId>,
         mine: &BTreeSet<DocId>,
-        founded: Option<DocId>,
+        founded: &[DocId],
     ) -> Vec<DocId> {
         let views = named
             .iter()
-            .filter(|(doc, _)| mine.contains(doc) || founded == Some(**doc));
+            .filter(|(doc, _)| mine.contains(doc) || founded.contains(doc));
         let mut loaded = Vec::new();
         for (doc, keyhive_doc) in views {
             if self.keyhive.has_document(*keyhive_doc).await {
@@ -1361,48 +1412,40 @@ where
     async fn encrypt_genesis(
         &self,
         inst: &Inst<D, S, R>,
-        genesis: Option<Genesis>,
-        founded: Option<Founded>,
+        genesis: Vec<Option<Genesis>>,
+        found_docs: &[DocId],
+        founded: &[Founded],
         reported: &mut Vec<Event<Ref>>,
-    ) -> Result<(Option<(Genesis, crate::cipher::Prepared)>, Vec<EventId>), Fail> {
-        let Some(genesis) = genesis else {
-            return Ok((None, Vec::new()));
-        };
-        let Some(Founded::Document { id: doc, created }) = founded else {
-            panic!("a first history comes with a document founding");
-        };
-        assert!(
-            self.founder.is_some(),
-            "a hive with no founder founds no content"
+    ) -> Result<(Vec<(DocId, Genesis, crate::cipher::Prepared)>, Vec<EventId>), Fail> {
+        // the first histories, the names and the founded documents are in the same order
+        let documents = found_docs.iter().zip(
+            founded
+                .iter()
+                .filter(|founded| matches!(founded, Founded::Document { .. })),
         );
-        if !created {
-            return Ok((None, Vec::new()));
+        let mut sealed = Vec::new();
+        let mut events = Vec::new();
+        for ((name, founded), genesis) in documents.zip(genesis) {
+            let Some(genesis) = genesis else {
+                continue;
+            };
+            let Founded::Document { id: doc, created } = *founded else {
+                unreachable!("filtered to documents");
+            };
+            assert!(
+                self.founder.is_some(),
+                "a hive with no founder founds no content"
+            );
+            if !created {
+                continue;
+            }
+            let (prepared, held_events) = inst
+                .encrypt_genesis_of(self, doc, &genesis, reported)
+                .await?;
+            sealed.push((*name, genesis, prepared));
+            events.extend(held_events);
         }
-        while let Some(event) = inst.capture.pop_earliest().await {
-            reported.push(event);
-        }
-        let (contents, ciphertexts, events, held) =
-            self.prepare(inst, doc, &genesis.plains).await?;
-        for content in contents {
-            inst.keyhive
-                .apply_prepared_encryption(content)
-                .await
-                .map_err(|error| match error {
-                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                    _ => Fail::Refused,
-                })?;
-        }
-        inst.capture.clear().await;
-        let prepared = crate::cipher::Prepared {
-            // a founding settles nothing and validates no epoch
-            token: 0,
-            epoch: 0,
-            ciphertexts,
-            pcs_update_hashes: held.pcs_update_hashes,
-            rows: held.rows,
-            fragments: held.fragments,
-        };
-        Ok((Some((genesis, prepared)), events))
+        Ok((sealed, events))
     }
 
     /// Apply a preparation whose commit landed. Refused if the document's CGKA group changed
@@ -1888,7 +1931,7 @@ where
             .map_err(fault)?;
         let op = Operation::decode(op);
         let op = closure::apply(self, who, &inst, op).await?;
-        let found_doc = op.found_doc();
+        let found_docs = op.found_docs();
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
         // reads a document only if its subject has standing over the document in the positive
@@ -1918,7 +1961,7 @@ where
             groups,
         } = ops::apply(keyhive, op).await?;
         let mut named = Cow::Borrowed(named);
-        let naming = name_founded(&mut named, found_doc, founded, &mut affected);
+        let naming = name_founded(&mut named, &found_docs, &founded, &mut affected);
         affected.extend(
             groups
                 .values()
@@ -1927,12 +1970,12 @@ where
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
-        attached.check(found_doc, founded)?;
+        attached.check(&found_docs, &founded)?;
         // what is left of `attached` (the plan's writes and rows) joins the transaction below
-        let genesis = attached.genesis.take();
+        let genesis = std::mem::take(&mut attached.genesis);
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
         let (sealed, mut genesis_events) = self
-            .encrypt_genesis(&inst, genesis, founded, &mut reported)
+            .encrypt_genesis(&inst, genesis, &found_docs, &founded, &mut reported)
             .await?;
         // A batch plan's documents are encrypted here too, after the batch (see `Attached::seal`).
         genesis_events.extend(attached.seal(self, &inst, &named, &mut reported).await?);
@@ -1948,7 +1991,7 @@ where
             .standing_after(version_before, &affected, &standing_before)
             .await?;
         let reach = sibling::rebuilt(self, version_before, index).await?;
-        let hydrated = inst.loaded(&named, mine, found_doc).await;
+        let hydrated = inst.loaded(&named, mine, &found_docs).await;
 
         let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
 
@@ -1982,18 +2025,12 @@ where
         let standings = [&standing_before, &standing_after];
         self.write_feed(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
-        ops::write_name(&tx, who, naming, founded).await?;
+        ops::write_name(&tx, who, &naming, &founded).await?;
         // The document's first history and the writes of its plan join the transaction that makes
         // the document, after the name makes (which the tree's author check reads in this
         // transaction).
-        let written = Attached::write_into(
-            self.founder.as_deref(),
-            &mut tx,
-            sealed,
-            found_doc,
-            attached,
-        )
-        .await?;
+        let written =
+            Attached::write_into(self.founder.as_deref(), &mut tx, sealed, attached).await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);

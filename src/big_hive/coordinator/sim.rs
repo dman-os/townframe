@@ -530,7 +530,12 @@ impl Sim {
             Err(PlanError::Absent(_)) => {
                 unreachable!("the simulation names no handle")
             }
-            Err(PlanError::FoundingRefused | PlanError::Membership { .. } | PlanError::Rows(_)) => {
+            Err(
+                PlanError::FoundingRefused
+                | PlanError::Founding { .. }
+                | PlanError::Membership { .. }
+                | PlanError::Rows(_),
+            ) => {
                 unreachable!("the simulation submits no operation and no rows")
             }
             Err(PlanError::Stale { .. }) => {

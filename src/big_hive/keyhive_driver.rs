@@ -520,7 +520,8 @@ pub enum MembershipError {
 /// What a locked operation answers its caller with once its transaction committed: what a
 /// founding made, and what the writes it carried reported ([`Attached::writes`]).
 pub(crate) struct Committed {
-    founded: Option<Founded>,
+    /// What the founding made: its document or group, or the documents of a batch in order.
+    founded: Vec<Founded>,
     /// The groups a plan's batch founded, by the position of the step that founded each.
     groups: BTreeMap<usize, GroupId>,
     executed: Option<Executed>,
@@ -535,6 +536,8 @@ pub(crate) enum Stopped {
     Stale(DocId),
     /// Keyhive refused the step of a membership batch at this position.
     Membership(usize),
+    /// Keyhive refused the founding at this position among the documents a plan founds.
+    Founding(usize),
     /// Keyhive would not encrypt the plan's change of this document.
     Denied(DocId),
 }
@@ -545,6 +548,7 @@ enum LockedError {
     RowsAborted,
     Stale(DocId),
     Membership(usize),
+    Founding(usize),
     Denied(DocId),
     Draining,
 }
@@ -559,6 +563,9 @@ pub enum PlanStop {
     /// Keyhive refused the step of the plan's membership batch at this position. Nothing
     /// changed.
     Membership(usize),
+    /// Keyhive refused the founding at this position among the documents the plan founds. Nothing
+    /// changed.
+    Founding(usize),
     /// A document of the plan had its key epoch moved since it was encrypted: nothing was
     /// stored, and the document is encrypted again.
     Stale(DocId),
@@ -788,7 +795,8 @@ impl Handle {
             moved: Vec::new(),
             running: None,
             deferred: Vec::new(),
-            founding: None,
+            founded: Vec::new(),
+            founded_names: Vec::new(),
             founded_groups: BTreeMap::new(),
             executed: None,
             stopped: None,
@@ -903,7 +911,7 @@ impl Handle {
                 found_op(doc, reserved, founding),
                 Attached {
                     unsealed: Vec::new(),
-                    genesis,
+                    genesis: vec![genesis],
                     writes: Vec::new(),
                     rows: None,
                 },
@@ -915,9 +923,14 @@ impl Handle {
                 LockedError::Stale(_) => unreachable!("a founding with no writes has no epoch"),
                 LockedError::RowsAborted => unreachable!("a founding with no plan has no rows"),
                 LockedError::Membership(_) => unreachable!("a founding has no membership steps"),
+                LockedError::Founding(_) => unreachable!("a founding has no batch of documents"),
                 LockedError::Denied(_) => unreachable!("a founding's writes are encrypted already"),
             })?;
-        Ok(committed.founded.expect("a founding answers what it made"))
+        Ok(committed
+            .founded
+            .into_iter()
+            .next()
+            .expect("a founding answers what it made"))
     }
 
     /// Run the keyhive operation of a plan (see [`crate::cipher::PlanOp`]) and commit the plan's
@@ -954,7 +967,7 @@ impl Handle {
                     found_op(*doc, Some(reserved.clone()), founding),
                     Attached {
                         // cloned: a plan that is stale is run again with the same founding
-                        genesis: genesis.clone(),
+                        genesis: vec![genesis.clone()],
                         writes,
                         unsealed: Vec::new(),
                         rows,
@@ -962,26 +975,37 @@ impl Handle {
                 )
             }
             (PlanOp::Batch(batched), PlanEntries::Unsealed(unsealed)) => {
-                let document = batched.document.as_ref();
                 let batch = codec::Batch {
-                    document: document.map(|foundation| {
-                        (
-                            codec::FoundKind::Document {
-                                reserved: Some(foundation.reserved.to_bytes()),
-                            },
-                            foundation.founding.clone(),
-                        )
-                    }),
+                    documents: batched
+                        .documents
+                        .iter()
+                        .map(|foundation| {
+                            (
+                                codec::FoundKind::Document {
+                                    reserved: Some(foundation.reserved.to_bytes()),
+                                },
+                                foundation.founding.clone(),
+                            )
+                        })
+                        .collect(),
                     steps: batched.steps.clone(),
                 };
                 (
                     batched.by,
                     LockedOp::Batch {
-                        doc: document.map(|foundation| foundation.doc),
+                        docs: batched
+                            .documents
+                            .iter()
+                            .map(|foundation| foundation.doc)
+                            .collect(),
                         spec: batch.encode(),
                     },
                     Attached {
-                        genesis: document.and_then(|foundation| foundation.genesis.clone()),
+                        genesis: batched
+                            .documents
+                            .iter()
+                            .map(|foundation| foundation.genesis.clone())
+                            .collect(),
                         writes: Vec::new(),
                         unsealed,
                         rows,
@@ -997,6 +1021,7 @@ impl Handle {
                     LockedError::Refused => PlanStop::Refused,
                     LockedError::RowsAborted => PlanStop::RowsAborted,
                     LockedError::Membership(at) => PlanStop::Membership(at),
+                    LockedError::Founding(at) => PlanStop::Founding(at),
                     LockedError::Stale(doc) => PlanStop::Stale(doc),
                     LockedError::Denied(doc) => PlanStop::Denied(doc),
                     LockedError::Draining => PlanStop::Draining,
@@ -1065,13 +1090,16 @@ impl Handle {
     ) -> Result<Option<Founded>, MembershipError> {
         self.locked(by, op, Attached::default())
             .await
-            .map(|committed| committed.founded)
+            .map(|committed| committed.founded.into_iter().next())
             .map_err(|stopped| match stopped {
                 LockedError::Refused => MembershipError::Refused,
                 LockedError::Draining => MembershipError::Draining,
                 LockedError::Stale(_) => unreachable!("an operation with no writes has no epoch"),
                 LockedError::RowsAborted => unreachable!("an operation with no plan has no rows"),
                 LockedError::Membership(_) => unreachable!("a plain operation has no batch steps"),
+                LockedError::Founding(_) => {
+                    unreachable!("a plain operation has no batch of documents")
+                }
                 LockedError::Denied(_) => unreachable!("a plain operation encrypts nothing"),
             })
     }
@@ -1086,7 +1114,7 @@ impl Handle {
         attached: Attached,
     ) -> Result<Committed, LockedError> {
         let (reply, answer) = oneshot::channel();
-        let attached = (attached.genesis.is_some()
+        let attached = (attached.genesis.iter().any(Option::is_some)
             || !attached.writes.is_empty()
             || !attached.unsealed.is_empty()
             || attached.rows.is_some())
@@ -1105,6 +1133,7 @@ impl Handle {
             Ok(Err(Stopped::RowsAborted)) => Err(LockedError::RowsAborted),
             Ok(Err(Stopped::Stale(doc))) => Err(LockedError::Stale(doc)),
             Ok(Err(Stopped::Membership(at))) => Err(LockedError::Membership(at)),
+            Ok(Err(Stopped::Founding(at))) => Err(LockedError::Founding(at)),
             Ok(Err(Stopped::Denied(doc))) => Err(LockedError::Denied(doc)),
             // The loop ended with the call unanswered: the hive is shutting down, or the store
             // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
@@ -1487,6 +1516,7 @@ impl std::fmt::Debug for Done {
                 Err(Fail::Stale(_)) => "Stale",
                 Err(Fail::RowsAborted) => "RowsAborted",
                 Err(Fail::Membership(_)) => "Membership",
+                Err(Fail::Founding(_)) => "Founding",
                 Err(Fail::Denied(_)) => "Denied",
             }
         }
@@ -1789,9 +1819,11 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     rotating: BTreeMap<u64, Vec<DocumentId>>,
     /// The documents the apply in flight rotates, by its call.
     applying: BTreeMap<CallId, Vec<DocumentId>>,
-    /// What the founding that is running made, and the name its document will be known by once the
-    /// commit lands, from its run until its reply.
-    founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
+    /// What the founding that is running made, from its run until its reply.
+    founded: Vec<Founded>,
+    /// The names its documents will be known by once the commit lands, in founding order, from its
+    /// run until its reply.
+    founded_names: Vec<(DocId, DocumentId)>,
     /// The groups the batch that is running founded, from its run until its reply.
     founded_groups: BTreeMap<usize, GroupId>,
     /// What the writes of the locked operation that just committed reported, if it carried any,
@@ -2237,6 +2269,7 @@ where
                         | Fail::Stale(_)
                         | Fail::RowsAborted
                         | Fail::Membership(_)
+                        | Fail::Founding(_)
                         | Fail::Denied(_),
                     ) => {}
                     Err(Fail::Store(cause)) => {
@@ -2259,7 +2292,8 @@ where
                     self.ran_waiting = ran.landed.waiting;
                     self.ran_applied = ran.landed.applied;
                     self.moved = ran.moved;
-                    self.founding = ran.founded.map(|founded| (founded, ran.naming));
+                    self.founded = ran.founded;
+                    self.founded_names = ran.naming;
                     self.founded_groups = ran.groups;
                     ran.report
                 });
@@ -2270,11 +2304,11 @@ where
                 self.running = None;
                 let result = result.map(|executed| self.executed = executed);
                 let moved = std::mem::take(&mut self.moved);
-                if result.is_ok()
-                    && let Some((_, Some((doc, keyhive_doc)))) = &self.founding
-                {
-                    // from here the machines may ask about the document
-                    self.names.insert(*doc, *keyhive_doc, who);
+                // from here the machines may ask about the founded documents
+                if result.is_ok() && !self.founded_names.is_empty() {
+                    for (doc, keyhive_doc) in &self.founded_names {
+                        self.names.insert(*doc, *keyhive_doc, who);
+                    }
                     self.lane(who);
                 }
                 if result.is_ok() {
@@ -2426,6 +2460,7 @@ where
                 | Fail::Stale(_)
                 | Fail::RowsAborted
                 | Fail::Membership(_)
+                | Fail::Founding(_)
                 | Fail::Denied(_),
             ) => self.reach_wanted = true,
         }
@@ -2517,6 +2552,10 @@ where
             }
             Err(Fail::Membership(at)) => {
                 self.stopped = Some(Stopped::Membership(at));
+                Ended::Refused
+            }
+            Err(Fail::Founding(at)) => {
+                self.stopped = Some(Stopped::Founding(at));
                 Ended::Refused
             }
             Err(Fail::Denied(doc)) => {
@@ -2633,7 +2672,8 @@ where
                     panic!("a locked operation is answered to its caller");
                 };
                 // what a founding made goes to its caller with the verdict, and only with a good one
-                let founded = self.founding.take().map(|(founded, _)| founded);
+                let founded = std::mem::take(&mut self.founded);
+                self.founded_names.clear();
                 let groups = std::mem::take(&mut self.founded_groups);
                 let executed = self.executed.take();
                 let stopped = self.stopped.take();

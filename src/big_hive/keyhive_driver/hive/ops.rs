@@ -397,10 +397,9 @@ pub(super) enum Operation {
         kind: FoundKind,
         founding: Founding,
     },
-    /// A plan's keyhive steps ([`LockedOp::Batch`]); `doc` names the document it founds, if it
-    /// does.
+    /// A plan's keyhive steps ([`LockedOp::Batch`]); `docs` name the documents it founds, in order.
     Batch {
-        doc: Option<DocId>,
+        docs: Vec<DocId>,
         batch: Batch,
     },
     /// Replay the waiting events and hand in nothing ([`LockedOp::Retry`]).
@@ -423,8 +422,8 @@ impl Operation {
                     .expect("a card payload is a card the handle encoded"),
             },
             Some(LockedOp::Retry) => Self::Retry,
-            Some(LockedOp::Batch { doc, spec }) => Self::Batch {
-                doc,
+            Some(LockedOp::Batch { docs, spec }) => Self::Batch {
+                docs,
                 batch: Batch::decode(&spec),
             },
             Some(LockedOp::Found { doc, spec }) => {
@@ -446,8 +445,9 @@ pub(super) struct Applied {
     /// The events of an ingest that applied (to persist), and the digests of all it was handed.
     pub handed: Vec<Event<Ref>>,
     pub handed_digests: HashSet<Digest<Event<Ref>>>,
-    /// What a founding made.
-    pub founded: Option<Founded>,
+    /// What a founding made: the document or group of a founding, the documents of a batch in
+    /// the order they were founded.
+    pub founded: Vec<Founded>,
     /// The groups a batch's steps founded, by the step's position.
     pub groups: BTreeMap<usize, GroupId>,
 }
@@ -463,7 +463,7 @@ where
         source: None,
         handed: Vec::new(),
         handed_digests: HashSet::new(),
-        founded: None,
+        founded: Vec::new(),
         groups: BTreeMap::new(),
     };
     match op {
@@ -481,11 +481,11 @@ where
             applied.source = Some(from);
         }
         Operation::Found { kind, founding, .. } => {
-            applied.founded = Some(found(keyhive, kind, founding, &BTreeMap::new()).await?);
+            applied.founded = vec![found(keyhive, kind, founding, &BTreeMap::new()).await?];
         }
         Operation::Batch { batch: steps, .. } => {
-            let Batched { document, groups } = batch(keyhive, steps).await?;
-            applied.founded = document;
+            let Batched { documents, groups } = batch(keyhive, steps).await?;
+            applied.founded = documents;
             applied.groups = groups;
         }
     }
@@ -759,24 +759,29 @@ where
 pub(super) async fn write_name<D: SqliteDb>(
     tx: &big_automata_sqlite::SqlitePartTx<D>,
     who: IndividualId,
-    naming: Option<(DocId, DocumentId)>,
-    founded: Option<Founded>,
+    naming: &[(DocId, DocumentId)],
+    founded: &[Founded],
 ) -> Result<(), Fail> {
-    let (Some((doc, keyhive_doc)), Some(Founded::Document { created: true, .. })) =
-        (naming, founded)
-    else {
-        return Ok(());
-    };
-    let id = i64::try_from(doc).expect("an id fits a rowid");
-    let row = crate::sqlite::queries::register_document(
-        tx.executor(),
-        id,
-        keyhive_doc.to_bytes().to_vec(),
-        Identifier::from(who).to_bytes().to_vec(),
-    )
-    .await
-    .map_err(fault)?;
-    assert_eq!(row, id, "a founding's name is new");
+    // `naming` is the founded documents in order, and so are the documents among `founded`
+    let created = founded.iter().filter_map(|founded| match founded {
+        Founded::Document { created, .. } => Some(*created),
+        Founded::Group { .. } => None,
+    });
+    for ((doc, keyhive_doc), created) in naming.iter().zip(created) {
+        if !created {
+            continue;
+        }
+        let id = i64::try_from(*doc).expect("an id fits a rowid");
+        let row = crate::sqlite::queries::register_document(
+            tx.executor(),
+            id,
+            keyhive_doc.to_bytes().to_vec(),
+            Identifier::from(who).to_bytes().to_vec(),
+        )
+        .await
+        .map_err(fault)?;
+        assert_eq!(row, id, "a founding's name is new");
+    }
     Ok(())
 }
 
@@ -792,10 +797,10 @@ pub(super) async fn epochs<D: SqliteDb>(
     Ok(epochs)
 }
 
-/// What a [`Batch`] made: the document it founded, and each group a step founded, by the step's
+/// What a [`Batch`] made: the documents it founded, in order, and each group a step founded, by the step's
 /// position.
 pub(super) struct Batched {
-    pub document: Option<Founded>,
+    pub documents: Vec<Founded>,
     pub groups: BTreeMap<usize, GroupId>,
 }
 
@@ -817,7 +822,7 @@ where
     use keyhive_core::principal::group::RevokeMemberError;
     use keyhive_core::update::MembershipBatchError;
     use keyhive_core::update::MembershipChange;
-    let Batch { document, steps } = batch;
+    let Batch { documents, steps } = batch;
     let mut groups: BTreeMap<usize, GroupId> = BTreeMap::new();
     for (at, step) in steps.iter().enumerate() {
         let BatchStep::FoundGroup(roots) = step else {
@@ -834,10 +839,14 @@ where
             Err(other) => return Err(other),
         };
     }
-    let document = match document {
-        Some((kind, founding)) => Some(found(keyhive, kind, founding, &groups).await?),
-        None => None,
-    };
+    // in the order the caller wrote them; a document keyhive refuses is named by its position
+    let mut founded = Vec::with_capacity(documents.len());
+    for (at, (kind, founding)) in documents.into_iter().enumerate() {
+        match found(keyhive, kind, founding, &groups).await {
+            Err(Fail::Refused) => return Err(Fail::Founding(at)),
+            other => founded.push(other?),
+        }
+    }
     let principal = |who: Principal| match who {
         Principal::Id(id) => id,
         Principal::Founded(group) => Identifier::from(groups[&group.0]),
@@ -889,6 +898,13 @@ where
         .hydrate_individuals(&individuals)
         .await
         .map_err(hydrate_fault)?;
+    // a plan that only founds has no changes to apply
+    if changes.is_empty() {
+        return Ok(Batched {
+            documents: founded,
+            groups,
+        });
+    }
     keyhive
         .apply_membership_batch(&changes)
         .await
@@ -915,15 +931,19 @@ where
                 Fail::Membership(steps_of[at])
             }
         })?;
-    Ok(Batched { document, groups })
+    Ok(Batched {
+        documents: founded,
+        groups,
+    })
 }
 
 impl Operation {
-    /// The document the operation founds, by the name the machines will know it by.
-    pub(super) fn found_doc(&self) -> Option<DocId> {
+    /// The documents the operation founds, in order, by the names the machines will know them by.
+    pub(super) fn found_docs(&self) -> Vec<DocId> {
         match self {
-            Operation::Found { doc, .. } | Operation::Batch { doc, .. } => *doc,
-            _ => None,
+            Operation::Found { doc, .. } => doc.iter().copied().collect(),
+            Operation::Batch { docs, .. } => docs.clone(),
+            _ => Vec::new(),
         }
     }
 

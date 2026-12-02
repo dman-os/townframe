@@ -208,6 +208,11 @@ pub enum PlanError<O, R = ()> {
     /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
     /// stored.
     FoundingRefused,
+    /// Keyhive refused the founding at position `at` among the documents the plan founds ([`Plan::found`](crate::Plan::found),
+    /// in the order it was called): a root it does not know, a founder that cannot start the
+    /// document's history ... Nothing was stored: the groups and documents founded before it were
+    /// undone with the rest.
+    Founding { at: usize },
     /// Keyhive refused the step of the plan's membership batch at position `at` among the steps the
     /// caller wrote (a group it could not found, a grant its author may not make, a revocation of
     /// a member that is not one ...). Nothing was stored: the steps before it were undone with the
@@ -233,6 +238,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
             PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(rows),
         }
@@ -248,6 +254,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
             PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
         }
@@ -260,6 +267,8 @@ impl<O, R> PlanError<O, R> {
 pub enum CommitStop {
     /// Keyhive refused the plan's founding.
     FoundingRefused,
+    /// Keyhive refused the founding at this position among the plan's foundings.
+    Founding(usize),
     /// Keyhive refused the step of the plan's membership batch at this position.
     Membership(usize),
     /// Keyhive would not encrypt the plan's change of this document once the batch was applied.
@@ -465,7 +474,10 @@ impl<O> Coordinator<O> {
         writes: Vec<(DocId, Work<O>)>,
         kind: PlanKind,
     ) -> PlanId {
-        assert!(!writes.is_empty(), "a plan writes something");
+        assert!(
+            !writes.is_empty() || kind != PlanKind::Documents,
+            "a plan writes or carries a keyhive operation"
+        );
         let docs: BTreeSet<_> = writes.iter().map(|(doc, _)| doc).collect();
         assert_eq!(docs.len(), writes.len(), "a plan names a document once");
         self.next_plan += 1;
@@ -583,6 +595,7 @@ impl<O> Coordinator<O> {
         };
         let error = match stop {
             CommitStop::FoundingRefused => PlanError::FoundingRefused,
+            CommitStop::Founding(at) => PlanError::Founding { at },
             CommitStop::Membership(at) => PlanError::Membership { at },
             CommitStop::Denied(doc) => PlanError::Denied { doc },
             CommitStop::RowsAborted => PlanError::Rows(()),
@@ -752,6 +765,7 @@ impl<O> Coordinator<O> {
             writes,
             kind,
         } = queued;
+        let no_entries = writes.is_empty();
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
         self.busy.extend(docs.iter().copied());
         for (doc, work) in writes {
@@ -770,6 +784,11 @@ impl<O> Coordinator<O> {
                 kind,
             },
         );
+        // a plan that only carries a keyhive operation (foundings with no entry) has nothing to
+        // wait for
+        if no_entries {
+            self.encrypt(plan);
+        }
     }
 
     /// Every Document has prepared: encrypt the changes, or finish at once if none changed.

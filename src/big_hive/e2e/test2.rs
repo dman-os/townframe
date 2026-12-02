@@ -26,6 +26,7 @@ mod notifications;
 mod plan_atomic;
 mod plan_census;
 mod plan_memberships;
+mod plan_multi_found;
 mod restart;
 mod revocation;
 mod stress;

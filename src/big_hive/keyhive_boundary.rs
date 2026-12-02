@@ -377,11 +377,12 @@ pub enum LockedOp {
         doc: Option<DocId>,
         spec: Vec<u8>,
     },
-    /// A plan's keyhive steps: the groups to found, the document to found (`doc`, named as for
-    /// [`Found`](Self::Found)), and the membership changes, run as one operation. The machine
-    /// does not look at `spec`; once it commits the founded document is held loaded (law 13).
+    /// A plan's keyhive steps: the groups to found, the documents to found (`docs`, in founding
+    /// order, each named as for [`Found`](Self::Found)), and the membership changes, run as one
+    /// operation. The machine does not look at `spec`; once it commits every founded document is
+    /// held loaded (law 13).
     Batch {
-        doc: Option<DocId>,
+        docs: Vec<DocId>,
         spec: Vec<u8>,
     },
     /// Replay this instance's waiting events against what the rows hold now, handing in nothing:
@@ -628,8 +629,9 @@ struct Active {
     refill: bool,
     /// The session whose contact card this operation takes, if it is one.
     card: Option<SessionId>,
-    /// The document this operation founds, if it is a founding of one.
-    founds: Option<DocId>,
+    /// The documents this operation founds: one for a founding of a document, any number for a
+    /// plan's batch.
+    founds: Vec<DocId>,
     phase: Phase,
 }
 

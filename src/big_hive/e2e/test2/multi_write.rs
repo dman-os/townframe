@@ -312,7 +312,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.clone()),
+            reservation: Some(reservation.duplicate()),
             ..NewDoc::default()
         },
     )
@@ -326,7 +326,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.clone()),
+            reservation: Some(reservation.duplicate()),
             ..NewDoc::default()
         },
     )

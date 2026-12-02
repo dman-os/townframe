@@ -267,7 +267,7 @@ async fn run_call<B: Backend, C: Cipher>(
                 ),
                 Err(PlanStop::Stale(doc)) => Outcome::Stale { doc },
                 Err(PlanStop::Draining) => Outcome::Failed,
-                Err(PlanStop::Membership(_) | PlanStop::Denied(_)) => {
+                Err(PlanStop::Membership(_) | PlanStop::Founding(_) | PlanStop::Denied(_)) => {
                     unreachable!("only a batch plan's run refuses a step or encrypts")
                 }
                 Err(PlanStop::Refused) => {
@@ -327,6 +327,12 @@ async fn run_call<B: Backend, C: Cipher>(
                     return Done::CommitStopped {
                         call,
                         stop: CommitStop::Membership(at),
+                    };
+                }
+                Err(PlanStop::Founding(at)) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::Founding(at),
                     };
                 }
                 Err(PlanStop::Denied(doc)) => {
