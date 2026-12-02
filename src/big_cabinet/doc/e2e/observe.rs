@@ -63,6 +63,7 @@ async fn doc_poll_replays_then_reports_versions_and_removal() {
             break;
         }
     }
+    drop(poll);
     node.stop().await;
 }
 
@@ -120,6 +121,7 @@ async fn a_scoped_caller_needs_an_anchor_that_reaches_the_document() {
     let (doc_id, _, datum) = own_poll.next_datum().await;
     assert_eq!(doc_id, own.doc_id);
     assert!(matches!(datum, ObservedDatum::Present { .. }), "{datum:?}");
+    drop(own_poll);
     node.stop().await;
 }
 
@@ -209,6 +211,7 @@ async fn a_sole_doc_poll_is_not_woken_by_writes_to_other_documents() {
     let (doc_id, _, datum) = poll.next_datum().await;
     assert_eq!(doc_id, watched);
     assert!(matches!(datum, ObservedDatum::Present { .. }), "{datum:?}");
+    drop(poll);
     node.stop().await;
 }
 
@@ -290,5 +293,6 @@ async fn a_poll_resumes_across_a_gap_between_calls() {
     // Resuming from the new `through` redelivers nothing.
     let quiet = poll.page(300).await.unwrap();
     assert!(quiet.events.is_empty(), "{:?}", quiet.events);
+    drop(poll);
     node.stop().await;
 }

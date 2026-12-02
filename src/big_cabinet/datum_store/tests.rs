@@ -474,6 +474,7 @@ async fn load_mutate_at_and_noop_preserve_sibling_datums() {
     assert!(full_read.datums.contains_key(&other_key("foreign")));
 
     store_stop.stop().await;
+    drop(store);
     harness.stop().await;
 }
 
@@ -593,6 +594,7 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
 
     drop(watch);
     store_stop.stop().await;
+    drop(store);
     harness.stop().await;
 }
 
@@ -716,5 +718,7 @@ async fn rejected_entry_is_preserved_and_access_loss_surfaces_on_empty_and_popul
     drop(bob_watch);
     bob_stop.stop().await;
     store_stop.stop().await;
+    drop(store);
+    drop(bob_store);
     harness.stop().await;
 }

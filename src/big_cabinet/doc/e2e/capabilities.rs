@@ -2418,6 +2418,7 @@ async fn quiet_support_retraction_terminates_narrowed_and_attenuated_observation
             poll.page(0).await,
             Err(ClientError::Method(DocsError::Denied))
         );
+        drop(poll);
         node.stop().await;
     }
 }
@@ -2462,6 +2463,7 @@ async fn a_held_document_poll_acquires_interest_in_an_absent_document() {
     .await
     .expect("the held poll never put the document in the sync demand set");
     drop(page);
+    drop(held);
     node.stop().await;
 }
 
