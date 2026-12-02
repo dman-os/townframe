@@ -288,6 +288,7 @@ impl Sim {
                 | DocCommand::Commit { .. }
                 | DocCommand::SettleEncrypt { .. }
                 | DocCommand::Reply { .. }
+                | DocCommand::Wrote { .. }
                 | DocCommand::Ingested { .. }
                 | DocCommand::Notify { .. }
                 | DocCommand::Evictable => {}

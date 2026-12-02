@@ -34,7 +34,7 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .write(handle, put("k", "v"))
             .await
             .expect("the write commits");
-        assert_eq!(out.as_deref(), Some("v"));
+        assert_eq!(out.out.as_deref(), Some("v"));
 
         // one commit, signed by the node, whose id is the change's hash (which its frontier
         // names)

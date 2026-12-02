@@ -102,6 +102,7 @@ use std::task::Poll;
 
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
+use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_sqlite::SqlitePartStore;
@@ -146,6 +147,7 @@ use crate::declared::PartitionState;
 use crate::document::Epoch;
 use crate::document::Rejected;
 use crate::document::Work;
+use crate::document::Written;
 use crate::document::driver::DocumentHandle;
 use crate::executor::Executor;
 use crate::executor::Fault;
@@ -215,6 +217,7 @@ pub use sync::SyncKeyhiveError;
 mod edit;
 
 pub use edit::DocEdit;
+pub use edit::Edited;
 
 pub use crate::document::NotYet;
 pub use crate::document::driver::Notified;
@@ -1170,6 +1173,15 @@ impl<D: SqliteDb> BigHive<D> {
         crate::executor::frontier_all_part()
     }
 
+    /// The key of `doc`'s row in the automerge heads part store ([`automerge_heads_part_store`](Self::automerge_heads_part_store)):
+    /// the object whose payload is the heads of the document's materialized copy and the tree
+    /// revision they reflect, and which the parts of [`automerge_heads_part`](Self::automerge_heads_part)
+    /// and [`automerge_heads_all_part`](Self::automerge_heads_all_part) list. A function of the
+    /// document alone: the same key in every individual's view and on every node.
+    pub fn automerge_heads_key(doc: DocumentId) -> ObjKey {
+        crate::facade::directory::automerge_heads_key(doc)
+    }
+
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
     /// subject (a document or a group), the whole set of principals that stand over it, written in
     /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
@@ -2070,8 +2082,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the whole call. This does not: the closure runs on the document's loop and sees one
     /// consistent document while it runs, but remote changes may be applied between it and its
     /// persist (see the [module docs](self)), and a refused or failed write is an error value. A
-    /// closure that needs the document unchanged since an earlier read has to check the heads
-    /// itself, or write at them ([`DocEdit::at`]).
+    /// write that needs the document unchanged since an earlier read says so
+    /// ([`DocEdit::if_heads`], judged by the document's machine), or is made at those heads
+    /// ([`DocEdit::at`]).
+    ///
+    /// Answers the closure's value with the document's heads after the commit ([`Edited`]).
+    /// For a document the hive does not hold the write waits for it, unless it was made with
+    /// [`DocEdit::refuse_absent`].
     ///
     /// This goes through the hive's one write path
     /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
@@ -2080,13 +2097,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
     /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
     /// [module docs](self) on what a write is now.
-    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E, Infallible>>
+    pub async fn edit<R, E>(
+        &self,
+        edit: DocEdit<R, E>,
+    ) -> Result<Edited<R>, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
     {
+        let wait = edit.waits();
         let work = Work::Op(edit.erase());
-        let bound = self.wait_bound().await;
+        let bound = if wait {
+            self.wait_bound().await
+        } else {
+            self.bound()
+                .await
+                .ok_or(PlanError::Absent(self.document_id))?
+        };
         let answered = self
             .hive
             .hub
@@ -2106,10 +2133,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
                 })
                 .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
-        let (doc, out) = answer.pop().expect("a plan answers each of its documents");
+        let (doc, Written { out, heads }) =
+            answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, bound.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
-        Ok(*out.downcast::<R>().expect("the write's own output"))
+        Ok(Edited {
+            value: *out.downcast::<R>().expect("the write's own output"),
+            heads,
+        })
     }
 
     /// Commit changes an external author built on a document of their own, as automerge changes

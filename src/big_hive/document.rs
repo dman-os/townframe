@@ -389,6 +389,10 @@
 //!     so a silent fallback would commit a change on state it never saw. The machine does not
 //!     wait for the heads either: whether they will arrive is the caller's to judge, and waiting
 //!     would hold the pipeline for content that may never come.
+//!     A write may also expect the live heads ([`Edit::if_heads`]): they are compared with the
+//!     live document's when the write is applied, on this machine's own serialization of writes
+//!     with remote content, and a mismatch is [`Rejected::HeadsMoved`] with nothing changed.
+//!     The caller's closure cannot do this: it sees only its own transaction's heads.
 //! 11. **A write is committed with the options it carries.** The message and time of an
 //!     [`Edit`]'s commit options are the change's own, so they are in its hash and in what is
 //!     stored. (A caller that must recognise its change after a crash, when it does not know
@@ -501,6 +505,7 @@ pub use draft::Bundle;
 pub use draft::Draft;
 pub use edit::Edit;
 pub use edit::OpError;
+pub use edit::Written;
 pub(crate) use pump::drafts_of;
 use read::Asked;
 pub use read::NotYet;
@@ -701,6 +706,10 @@ pub struct PlanPrepared<O> {
     pub frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest.
     pub out: Option<O>,
+    /// The live document's heads once this work is applied to it: with the change in them if
+    /// one was made, the heads it already had if not. No remote content moves them while the
+    /// plan holds the document (law 1).
+    pub heads: Vec<ChangeHash>,
 }
 
 /// Why a request was refused. Nothing was changed.
@@ -721,6 +730,12 @@ pub enum Rejected<O> {
     /// changed. They may arrive later (remote content not yet applied), which is the caller's to
     /// retry on.
     UnknownHeads(Vec<ChangeHash>),
+    /// A write that expects the live heads ([`Edit::if_heads`]) found others: the document moved
+    /// since the caller read it. Nothing was changed; `live` are the heads it found, for the
+    /// caller to read the document again and decide.
+    HeadsMoved {
+        live: Vec<ChangeHash>,
+    },
     /// An ingested change depends on changes that neither the live document nor the burst before
     /// it holds (they may be unmaterialized here, or not have arrived). Nothing was changed. The
     /// change cannot be encrypted, since keyhive names its predecessors and holds no key for
@@ -749,6 +764,7 @@ impl<O> Rejected<O> {
             Rejected::Op(message) => Rejected::Op(message),
             Rejected::Aborted(output) => Rejected::Aborted(convert(output)),
             Rejected::UnknownHeads(heads) => Rejected::UnknownHeads(heads),
+            Rejected::HeadsMoved { live } => Rejected::HeadsMoved { live },
             Rejected::MissingDependencies(deps) => Rejected::MissingDependencies(deps),
             Rejected::Denied => Rejected::Denied,
             Rejected::NotYet(why) => Rejected::NotYet(why),
@@ -801,10 +817,16 @@ pub enum Command<O> {
         ticket: Ticket,
         result: Result<O, Rejected<O>>,
     },
-    /// The answer to [`Document::ingest`]: the changes are committed and applied, or were not.
+    /// The answer to [`Document::write`]: the closure's output and the heads the commit left, or
+    /// why nothing was committed.
+    Wrote {
+        ticket: Ticket,
+        result: Result<Written<O>, Rejected<O>>,
+    },
+    /// The answer to [`Document::ingest`]: the changes are committed and applied, with the document's heads then, or were not.
     Ingested {
         ticket: Ticket,
-        result: Result<(), Rejected<O>>,
+        result: Result<Vec<ChangeHash>, Rejected<O>>,
     },
     /// The live document's heads moved.
     Notify {
@@ -919,6 +941,8 @@ struct Built<O> {
     frontier: Option<FrontierRow>,
     /// The closure's output; `None` for an ingest, which has no closure.
     out: Option<O>,
+    /// The live document's heads with the change in them, answered once it is durable.
+    heads: Vec<ChangeHash>,
 }
 
 /// What a write did to the live document.
@@ -927,6 +951,7 @@ struct Drafted<O> {
     drafts: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
+    heads: Vec<ChangeHash>,
 }
 
 enum Writes<O> {

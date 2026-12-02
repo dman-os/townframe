@@ -69,7 +69,9 @@ pub(crate) fn object_key(doc: DocumentId) -> ObjKey {
 
 const FRONTIER_PREFIX: &[u8] = b"frontier/";
 
-pub(crate) fn frontier_key(doc: DocumentId) -> ObjKey {
+/// The object of a document in the automerge heads part store (see
+/// [`BigHive::automerge_heads_key`](crate::BigHive::automerge_heads_key)).
+pub(crate) fn automerge_heads_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&[FRONTIER_PREFIX, &doc.to_bytes()].concat())
 }
 
@@ -81,7 +83,7 @@ pub(crate) fn names_of(keyhive: DocumentId, individual: IndividualId) -> DocName
         individual,
         tree: SedimentreeId::new(keyhive.to_bytes()),
         keyhive,
-        frontier: frontier_key(keyhive),
+        frontier: automerge_heads_key(keyhive),
         object: object_key(keyhive),
     }
 }

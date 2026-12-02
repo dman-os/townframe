@@ -18,7 +18,7 @@ fn outputs(answer: coordinator::Answer<Out>) -> Vec<(DocId, Option<String>)> {
     answer
         .expect("the plan commits")
         .into_iter()
-        .map(|(doc, out)| (doc, out.flatten()))
+        .map(|(doc, written)| (doc, written.out.flatten()))
         .collect()
 }
 

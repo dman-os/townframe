@@ -70,6 +70,7 @@ pub use facade::Disconnected;
 pub use facade::DocEdit;
 pub use facade::DocHeadState;
 pub use facade::DocReservation;
+pub use facade::Edited;
 pub use facade::Embedder;
 pub use facade::Ended;
 pub use facade::Interest;
