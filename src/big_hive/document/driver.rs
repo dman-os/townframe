@@ -1171,6 +1171,8 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 },
                 Command::Wrote { ticket, result } => match self.tickets.remove(&ticket) {
                     Some(Answer::Write(reply)) => {
+                        // as for a read: a caller that dropped its future has no use for the answer (the write
+                        // itself already happened or failed)
                         reply.send(result).ok();
                     }
                     _ => unreachable!("a write answer names a write that is waiting"),

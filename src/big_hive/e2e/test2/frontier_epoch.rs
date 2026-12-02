@@ -33,8 +33,8 @@ use super::super::nodes::until;
 use super::write;
 use crate::BigHive;
 use crate::executor::Frontier;
-use crate::facade::directory::automerge_heads_key;
 use crate::facade::directory::object_key;
+use crate::heads::key as automerge_heads_key;
 use crate::scope::group_part;
 use sqlite_rs::Database;
 
@@ -296,10 +296,7 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         };
 
         // every frontier route is refused and reads nothing
-        let frontier_parts = [
-            BigHive::<Database>::automerge_heads_part(&own),
-            BigHive::<Database>::automerge_heads_all_part(),
-        ];
+        let frontier_parts = [crate::heads::part(&own), crate::heads::all_part()];
         let page = read(LogRoutes {
             parts: frontier_parts
                 .iter()

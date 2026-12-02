@@ -27,6 +27,7 @@ pub mod ephemeral;
 pub mod executor;
 pub mod facade;
 pub mod group_parts;
+pub mod heads;
 pub mod hub;
 pub mod keyhive_boundary;
 pub mod keyhive_driver;
