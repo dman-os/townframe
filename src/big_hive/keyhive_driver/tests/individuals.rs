@@ -39,6 +39,18 @@ use crate::keyhive_driver::MembershipError;
 
 const SOURCE: u64 = 7;
 
+/// Whether `event` is a root delegation: the subject grounding its own authority, which the
+/// delegations issued after it wait for.
+fn is_root_delegation(event: &StaticEvent<crate::keyhive_driver::Ref>) -> bool {
+    let StaticEvent::Delegated(signed) = event else {
+        return false;
+    };
+    let (issuer, delegation): (Identifier, keyline::delegation::Delegation) =
+        keyhive_core::certificate::decode_stored::<_, std::convert::Infallible>(signed)
+            .expect("a delegation of the scene decodes");
+    issuer == delegation.subject
+}
+
 /// The view of the second individual of a document the first founded: B is made an editor of it
 /// at its founding, so it can load the document and write it.
 async fn shared_by(a: &Mine, b: IndividualId) -> DocumentId {
@@ -396,6 +408,11 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
 /// share hold it at once). The waiting event is applied when its own instance next ingests,
 /// not when what it waits for lands, and a peer does not send it again while it is listed as
 /// waiting (`our_pending`), so with nothing else to ingest it stays.
+///
+/// B must have standing over the document: the closure filter keeps a delegation only when its
+/// subject is in the ingesting individual's reach, and an honest peer sends B only what B may
+/// see, so what A waits for reaches A through B only when A and B both stand over what it is
+/// about. Here the peer makes both of them members of the document and sends B its events.
 #[tokio::test]
 async fn an_event_waiting_in_one_individual_is_applied_when_a_sibling_ingests_what_it_waits_for() {
     use crate::keyhive_boundary::ServeRequest;
@@ -403,7 +420,7 @@ async fn an_event_waiting_in_one_individual_is_applied_when_a_sibling_ingests_wh
 
     let world = World::on(fresh_db().await).await;
     let b = world.add_individual().await;
-    let scene = world.founded().await;
+    let (scene, for_b) = world.founded_with_sibling(b).await;
     driven(&world, quick(), async |a_handle, _| {
         let b_handle = a_handle.as_(b);
         let pending = async |handle: &Mine| {
@@ -420,24 +437,24 @@ async fn an_event_waiting_in_one_individual_is_applied_when_a_sibling_ingests_wh
         let at = scene
             .events
             .iter()
-            .position(|event| matches!(event, StaticEvent::Delegated(_)))
-            .expect("the founder delegated to us");
-        let (dependency, rest): (Vec<_>, Vec<_>) = scene
+            .position(is_root_delegation)
+            .expect("the document has a root delegation");
+        let rest: Vec<_> = scene
             .events
             .iter()
-            .cloned()
             .enumerate()
-            .partition(|(index, _)| *index == at);
-        let rest: Vec<_> = rest.into_iter().map(|(_, event)| event).collect();
-        let dependency: Vec<_> = dependency.into_iter().map(|(_, event)| event).collect();
+            .filter(|(index, _)| *index != at)
+            .map(|(_, event)| event.clone())
+            .collect();
         a_handle.ingest(SOURCE, &rest).await.unwrap();
         assert!(
             !pending(&a_handle).await.is_empty(),
             "without the delegation, something of what A ingested waits for it"
         );
 
-        // the delegation arrives through B: the rows and the Keyline hold it now
-        b_handle.ingest(SOURCE, &dependency).await.unwrap();
+        // the delegation arrives through B, which holds standing over the document: the rows and the
+        // Keyline hold it now
+        b_handle.ingest(SOURCE, &for_b).await.unwrap();
         let settled = tokio::time::timeout(Duration::from_secs(3), async {
             while !pending(&a_handle).await.is_empty() {
                 tokio::task::yield_now().await;
@@ -458,6 +475,8 @@ async fn an_event_waiting_in_one_individual_is_applied_when_a_sibling_ingests_wh
 /// The same with A's instance closed when B's ingest lands: nothing is asked of a closed sibling,
 /// and when A's instance opens again (here by a read) it replays the waiting events it loads
 /// once, without an ingest of its own, since what they wait for is in the rows.
+///
+/// B has standing over the document for the reason the test above gives (the closure filter).
 #[tokio::test]
 async fn an_instance_reopened_with_waiting_events_replays_them() {
     use crate::keyhive_boundary::ServeRequest;
@@ -465,7 +484,7 @@ async fn an_instance_reopened_with_waiting_events_replays_them() {
 
     let world = World::on(fresh_db().await).await;
     let b = world.add_individual().await;
-    let scene = world.founded().await;
+    let (scene, for_b) = world.founded_with_sibling(b).await;
     let idle = Duration::from_millis(20);
     driven_idle(&world, quick(), idle, async |a_handle, _| {
         let b_handle = a_handle.as_(b);
@@ -482,8 +501,8 @@ async fn an_instance_reopened_with_waiting_events_replays_them() {
         let at = scene
             .events
             .iter()
-            .position(|event| matches!(event, StaticEvent::Delegated(_)))
-            .expect("the founder delegated to us");
+            .position(is_root_delegation)
+            .expect("the document has a root delegation");
         let rest: Vec<_> = scene
             .events
             .iter()
@@ -499,10 +518,7 @@ async fn an_instance_reopened_with_waiting_events_replays_them() {
 
         // A's instance closes with its waiting events, and the delegation arrives through B
         until(async || !world.hive.open_instances().contains(&world.us)).await;
-        b_handle
-            .ingest(SOURCE, &[scene.events[at].clone()])
-            .await
-            .unwrap();
+        b_handle.ingest(SOURCE, &for_b).await.unwrap();
 
         // A opens again (the read does it) holding what it waited with, and replays it once
         let settled = tokio::time::timeout(Duration::from_secs(3), async {
