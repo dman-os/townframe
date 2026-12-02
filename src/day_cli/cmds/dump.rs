@@ -1,3 +1,4 @@
+use super::drawers;
 use crate::client::NodeClient;
 use crate::interlude::*;
 use crate::out::out;
@@ -9,11 +10,8 @@ use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::GetDrawer;
-use big_cabinet_core::drawer::protocol::ListDocs;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::reference::DatumKey;
 use big_cartridges_core::protocol::ListCartridgeGrants;
 use big_cartridges_core::protocol::ListCartridgeInstalls;
@@ -24,14 +22,14 @@ use std::collections::BTreeSet;
 ///
 /// Every command reads through the node's existing methods as the operator, minting the
 /// narrowest handle each read needs. What no method exposes is absent from the output, not
-/// guessed at: drawers that are neither the node's own (`getNodeInfo`) nor on the known-drawers
-/// list are unreachable to `node` (name them to `drawer`).
+/// guessed at: the operator has no all-drawers handle, so `node` reaches the default drawer
+/// `getNodeInfo` names, and any other drawer is named to `drawer`.
 #[derive(Debug, clap::Subcommand)]
 pub enum DumpCommands {
-    /// Everything: node info, installed cartridges and their grants, and every drawer the node
-    /// holds, uses or knows (with its role) with its documents and their datums
+    /// Everything: node info, the node's default drawer with its documents and their datums, and
+    /// the installed cartridges with their grants
     Node,
-    /// One drawer: its descriptor, members, documents and their datums
+    /// One drawer: its view (standing, listed documents) and the datums of those and its descriptor
     Drawer {
         /// The drawer's id
         drawer: String,
@@ -53,7 +51,7 @@ pub async fn run(command: DumpCommands) -> Res<ExitCode> {
     let client = lazy::node().await?;
     let dumped = match command {
         DumpCommands::Node => node(&client).await?,
-        DumpCommands::Drawer { drawer } => drawer_dump(&client, &parse_doc(&drawer)?).await?,
+        DumpCommands::Drawer { drawer } => drawer_dump(&client, drawers::parse_drawer(&drawer)?).await?,
         DumpCommands::Doc { doc, key } => {
             let key = key
                 .map(|key| {
@@ -83,54 +81,29 @@ fn parse_doc(doc: &str) -> Res<DocId> {
         .map_err(|error| eyre::eyre!("`{doc}` is not a document or drawer id: {error}"))
 }
 
-/// Everything the operator reaches. A drawer that cannot be read is reported in its place in the
-/// output, so one unsynced drawer does not hide the rest.
-///
-/// The drawers are the node's own (`getNodeInfo`: present, originated, and the config drawers
-/// with their roles) and then the known ones, each listed once under its id with the `roles` it
-/// plays on this node and, for a known drawer, its `mirror` setting.
-async fn node(_client: &NodeClient) -> Res<serde_json::Value> {
-    todo!("dump the acting individual's drawers through the drawer host (no node-local drawers, no known-drawers list)")
+/// Everything the operator reaches: the node's info and its default drawer (the drawer the info
+/// names), then the grants and installs. A document that cannot be read is reported in its place,
+/// so one unsynced document does not hide the rest.
+async fn node(client: &NodeClient) -> Res<serde_json::Value> {
+    let info = super::status::node_info(client).await?;
+    let default_drawer = drawer_dump(client, info.default_drawer.drawer).await?;
+    Ok(json!({
+        "info": info,
+        "defaultDrawer": default_drawer,
+        "grants": grants(client).await?,
+        "carts": carts(client).await?,
+    }))
 }
 
-/// The drawer's view and roster, and the datums of its documents and of the drawer's own
-/// document, read with one handle. A document that cannot be read is reported in its place.
-async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Value> {
-    let capability = client
-        .call(MintDrawerCapability {
- capability: None,
-            scope: DrawerScope {
-                drawers: [(drawer.clone(), DrawerAccess::Admin)].into(),
-                create: false,
-            },
-            rights: Rights::USE,
-            subject: None,
-        })
-        .await
-        .wrap_err("minting a handle on the drawer failed")?
-        .capability_id;
-    let view = client
-        .call(GetDrawer {
-            capability,
-            drawer_id: drawer.clone(),
-        })
-        .await
-        .wrap_err("reading the drawer failed")?;
-    let listed = client
-        .call(ListDocs {
-            capability,
-            drawer_id: drawer.clone(),
-            offset: 0,
-            limit: None,
-        })
-        .await
-        .wrap_err("listing the drawer's documents failed")?;
-
-    let ids: Vec<DocId> = listed
+/// The drawer's view, and the datums of its listed documents and of its descriptor, read with one
+/// handle. A document that cannot be read is reported in its place.
+async fn drawer_dump(client: &NodeClient, drawer: DrawerId) -> Res<serde_json::Value> {
+    let view: DrawerView = drawers::get(client, drawer).await?;
+    let ids: Vec<DocId> = view
         .docs
         .iter()
-        .map(|doc| doc.doc_id.clone())
-        .chain([drawer.clone()])
+        .map(|listed| listed.doc.clone())
+        .chain([view.drawer.descriptor.clone()])
         .collect();
     let read_capability = mint_read(client, ids.iter().cloned()).await?;
     let mut datums = serde_json::Map::new();
@@ -144,7 +117,6 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
     Ok(json!({
         "drawerId": drawer,
         "view": view,
-        "docs": listed.docs,
         "datums": datums,
     }))
 }
