@@ -41,11 +41,14 @@
 //! Blob transfer is not on this service yet: the iroh-blobs protocol is served from the same
 //! router so peers can fetch, and the blob sync (what to fetch from whom) is the blobs lane's.
 
+use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
+use keyhive_core::contact_card::ContactCard;
 use big_hive_iroh::IrohConnection;
 use big_hive_iroh::IrohHive;
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
 use std::collections::HashMap;
@@ -69,8 +72,8 @@ pub struct PeersConfig {
     /// the ticket peers dial, then changes on every restart, which strands a peer that only holds
     /// the old ticket. A node others dial directly pins it.
     pub listen_port: Option<u16>,
-    /// The peers to keep a connection to: dialed at boot and redialed when the connection ends.
-    pub dial: Vec<iroh::EndpointAddr>,
+    /// The nodes to keep a connection to: dialed at boot and redialed when the connection ends.
+    pub dial: Vec<NodeTicket>,
     /// The first redial delay of a dial target; each consecutive failure doubles it.
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -109,30 +112,74 @@ pub enum PeersEvent {
 
 enum Command {
     Connect {
-        addr: iroh::EndpointAddr,
+        ticket: NodeTicket,
         resp: oneshot::Sender<Res<Identifier>>,
     },
     Connected {
         resp: oneshot::Sender<Vec<Identifier>>,
     },
+    Introduce {
+        card: ContactCard,
+        resp: oneshot::Sender<Res<()>>,
+    },
 }
 
-/// Parses an endpoint ticket (the text form `iroh_tickets` gives an address: the endpoint's id,
-/// its relay and its direct addresses) into the address a dial list takes. This is the one
-/// spelling of a peer's address outside the process, as the ticket in `daybook_core`'s sync
-/// bootstrap is, and what [`Peers::ticket`] prints.
-pub fn parse_ticket(ticket: &str) -> Res<iroh::EndpointAddr> {
-    Ok(ticket
-        .parse::<iroh_tickets::endpoint::EndpointTicket>()
-        .wrap_err_with(|| format!("`{ticket}` is not an endpoint ticket"))?
-        .endpoint_addr()
-        .clone())
+/// A node's dial ticket: its Iroh address and the keyhive contact card of its individual. The card
+/// is what the hive needs to run a keyhive round with the node, so one string is all a peer holds
+/// to dial it (invites will carry the same ticket). The text form is the endpoint ticket of
+/// `iroh_tickets`, a `~`, and the card's bytes in lowercase base32.
+#[derive(Debug, Clone)]
+pub struct NodeTicket {
+    pub addr: iroh::EndpointAddr,
+    pub card: ContactCard,
+}
+
+impl std::fmt::Display for NodeTicket {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}~{}",
+            iroh_tickets::endpoint::EndpointTicket::from(self.addr.clone()),
+            data_encoding::BASE32_NOPAD
+                .encode(&self.card.to_bytes())
+                .to_lowercase()
+        )
+    }
+}
+
+impl std::str::FromStr for NodeTicket {
+    type Err = eyre::Report;
+
+    fn from_str(ticket: &str) -> Res<Self> {
+        let (addr, card) = ticket
+            .split_once('~')
+            .ok_or_else(|| eyre::eyre!("`{ticket}` is not a node ticket: no contact card"))?;
+        let addr = addr
+            .parse::<iroh_tickets::endpoint::EndpointTicket>()
+            .wrap_err_with(|| format!("`{addr}` is not an endpoint ticket"))?
+            .endpoint_addr()
+            .clone();
+        let card = data_encoding::BASE32_NOPAD
+            .decode(card.to_uppercase().as_bytes())
+            .wrap_err("the contact card is not base32")?;
+        Ok(Self {
+            addr,
+            card: ContactCard::from_bytes(&card).wrap_err("the contact card is invalid")?,
+        })
+    }
+}
+
+/// Parses a node ticket, the one spelling of a peer's address outside the process: what
+/// [`Peers::ticket`] prints.
+pub fn parse_ticket(ticket: &str) -> Res<NodeTicket> {
+    ticket.parse()
 }
 
 /// The handle to a running peers service.
 #[derive(Clone)]
 pub struct Peers {
     endpoint: iroh::Endpoint,
+    card: ContactCard,
     events: broadcast::Sender<PeersEvent>,
     commands: mpsc::UnboundedSender<Command>,
 }
@@ -144,9 +191,17 @@ impl Peers {
         self.endpoint.addr()
     }
 
-    /// [`Peers::addr`] as a ticket, the text [`parse_ticket`] reads back.
+    /// [`Peers::addr`] with this node's contact card.
+    pub fn node_ticket(&self) -> NodeTicket {
+        NodeTicket {
+            addr: self.addr(),
+            card: self.card.clone(),
+        }
+    }
+
+    /// [`Peers::node_ticket`] as the text [`parse_ticket`] reads back.
     pub fn ticket(&self) -> String {
-        iroh_tickets::endpoint::EndpointTicket::from(self.addr()).to_string()
+        self.node_ticket().to_string()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<PeersEvent> {
@@ -155,14 +210,26 @@ impl Peers {
 
     /// Dials `addr` once, outside the dial list (no redial), and answers when the peer is
     /// connected. A peer that is already connected or being connected answers at once.
-    pub async fn connect(&self, addr: iroh::EndpointAddr) -> Res<Identifier> {
+    pub async fn connect(&self, ticket: NodeTicket) -> Res<Identifier> {
         let (resp, answer) = oneshot::channel();
         self.commands
-            .send(Command::Connect { addr, resp })
+            .send(Command::Connect { ticket, resp })
             .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
         answer
             .await
             .map_err(|_| eyre::eyre!("the peers service stopped while connecting"))?
+    }
+
+    /// Takes the node ticket's card without dialing: what a node that is only ever dialed needs
+    /// to run a keyhive round with its dialer.
+    pub async fn introduce(&self, card: ContactCard) -> Res<()> {
+        let (resp, answer) = oneshot::channel();
+        self.commands
+            .send(Command::Introduce { card, resp })
+            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
+        answer
+            .await
+            .map_err(|_| eyre::eyre!("the peers service stopped while introducing"))?
     }
 
     /// The peers with a connection now.
@@ -230,6 +297,7 @@ impl PeersStop {
 
 /// What the peers service serves and what it is built over.
 pub(crate) struct Node<'a> {
+    pub hive: &'a Arc<Hive>,
     pub serving: &'a Arc<ServingNode<Database>>,
     pub blobs: &'a big_blobs::Blobs,
 }
@@ -297,8 +365,10 @@ pub(crate) async fn boot(
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
     let actor = Actor {
+        hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
         local: Identifier::from(node.serving.individual()),
+        individual: node.serving.individual(),
         events: events.clone(),
         internal_tx,
         tasks: tasks.clone(),
@@ -318,6 +388,7 @@ pub(crate) async fn boot(
     Ok((
         Peers {
             endpoint,
+            card: node.serving.contact_card().clone(),
             events,
             commands: commands_tx,
         },
@@ -327,6 +398,15 @@ pub(crate) async fn boot(
             iroh,
         },
     ))
+}
+
+/// Why a dial did not make a connection.
+#[derive(Debug, thiserror::Error)]
+enum DialFailure {
+    #[error("the hive did not take the peer's contact card: {0}")]
+    Card(big_hive::MembershipError),
+    #[error(transparent)]
+    Dial(#[from] big_hive_iroh::DialError),
 }
 
 enum Slot {
@@ -344,7 +424,7 @@ enum Internal {
     Dialed {
         addr: iroh::EndpointAddr,
         resp: Option<oneshot::Sender<Res<Identifier>>>,
-        result: Result<IrohConnection, big_hive_iroh::DialError>,
+        result: Result<IrohConnection, DialFailure>,
     },
     Ended {
         conn: IrohConnection,
@@ -353,15 +433,17 @@ enum Internal {
 }
 
 struct Actor {
+    hive: Arc<Hive>,
     iroh: Arc<IrohHive<Database>>,
     local: Identifier,
+    individual: IndividualId,
     events: broadcast::Sender<PeersEvent>,
     internal_tx: mpsc::UnboundedSender<Internal>,
     tasks: service_utils_rs::Spawner,
     slots: HashMap<Identifier, Slot>,
     /// The backoff state of each configured target that is not connected.
     redial: HashMap<Identifier, Redial>,
-    targets: Vec<iroh::EndpointAddr>,
+    targets: Vec<NodeTicket>,
     /// Initial and cap of the redial delay.
     backoff: (Duration, Duration),
 }
@@ -416,8 +498,8 @@ impl Actor {
     fn sweep(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
-        for addr in self.targets.clone() {
-            let peer = identity(&addr).expect("a dial target is an identity");
+        for ticket in self.targets.clone() {
+            let peer = identity(&ticket.addr).expect("a dial target is an identity");
             if peer == self.local || self.slots.contains_key(&peer) {
                 continue;
             }
@@ -426,7 +508,7 @@ impl Actor {
                 due: now,
             });
             if state.due <= now {
-                self.dial(addr, None);
+                self.dial(ticket, None);
             } else {
                 next = Some(next.map_or(state.due, |earliest| earliest.min(state.due)));
             }
@@ -436,7 +518,19 @@ impl Actor {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Connect { addr, resp } => self.dial(addr, Some(resp)),
+            Command::Connect { ticket, resp } => self.dial(ticket, Some(resp)),
+            Command::Introduce { card, resp } => {
+                let hive = Arc::clone(&self.hive);
+                let individual = self.individual;
+                let spawned = self.tasks.spawn(async move {
+                    let received = hive.receive_keyhive_contact_card(individual, &card).await;
+                    drop(resp.send(received.map_err(eyre::Report::new)));
+                });
+                assert!(
+                    spawned.is_some() || self.tasks.is_cancelled(),
+                    "a running actor's token accepts tasks"
+                );
+            }
             Command::Connected { resp } => {
                 let connected = self
                     .slots
@@ -452,10 +546,10 @@ impl Actor {
 
     /// Reserves the peer's slot and opens the connection off the actor, so a dial that takes
     /// its time never holds up the other peers.
-    fn dial(&mut self, addr: iroh::EndpointAddr, resp: Option<oneshot::Sender<Res<Identifier>>>) {
-        let Some(peer) = identity(&addr) else {
+    fn dial(&mut self, ticket: NodeTicket, resp: Option<oneshot::Sender<Res<Identifier>>>) {
+        let Some(peer) = identity(&ticket.addr) else {
             if let Some(resp) = resp {
-                drop(resp.send(Err(eyre::eyre!("{} is not an identity", addr.id))));
+                drop(resp.send(Err(eyre::eyre!("{} is not an identity", ticket.addr.id))));
             }
             return;
         };
@@ -473,13 +567,21 @@ impl Actor {
         }
         self.slots.insert(peer, Slot::Dialing);
         let iroh = Arc::clone(&self.iroh);
+        let hive = Arc::clone(&self.hive);
+        let individual = self.individual;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();
+        let addr = ticket.addr.clone();
         let spawned = self.tasks.spawn(async move {
-            let result = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                result = iroh.dial(addr.clone()) => result,
+            // the hive runs a keyhive round with a peer only once it holds its card
+            let carded = hive.receive_keyhive_contact_card(individual, &ticket.card).await;
+            let result = match carded {
+                Ok(()) => tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    result = iroh.dial(ticket.addr) => result.map_err(DialFailure::Dial),
+                },
+                Err(error) => Err(DialFailure::Card(error)),
             };
             if let Err(unsent) = internal.send(Internal::Dialed { addr, resp, result }) {
                 // The actor left its loop: the service is stopping.
@@ -547,7 +649,7 @@ impl Actor {
                 if self
                     .targets
                     .iter()
-                    .any(|target| identity(target) == Some(peer))
+                    .any(|target| identity(&target.addr) == Some(peer))
                 {
                     self.redial.insert(
                         peer,

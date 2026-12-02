@@ -826,6 +826,7 @@ async fn attach_peers(
 ) -> Res<peers::Peers> {
     let (peers, peers_stop) = peers::boot(
         peers::Node {
+            hive: &node.hive,
             serving,
             blobs: &node.blobs,
         },
