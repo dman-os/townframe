@@ -55,7 +55,7 @@ service_client_native_rs = { workspace = true, features = ["iroh"] }
 # misc
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
-automerge = "0.12.0"
+automerge.workspace = true
 web-time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 ed25519-dalek.workspace = true
