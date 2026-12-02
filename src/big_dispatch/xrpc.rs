@@ -62,6 +62,8 @@ pub enum Edge {
     Unix,
     /// A router served in the node's own process without a socket, as `day` runs the node itself.
     Embedded,
+    /// A router served over the browser message-port transport to the node's own pages.
+    Page,
 }
 
 /// The XRPC router that serves every operation of `dispatch`'s routing table, admitting callers
@@ -98,6 +100,7 @@ pub fn xrpc_router(
                 let origin = match edge {
                     Edge::Tcp => Origin::Remote,
                     Edge::Embedded => Origin::Embedded,
+                    Edge::Page => Origin::Page,
                     Edge::Unix => Origin::UnixPeer {
                         uid: request
                             .peer
