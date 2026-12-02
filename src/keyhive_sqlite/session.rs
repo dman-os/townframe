@@ -592,7 +592,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new("INSERT INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ");
+        let head = Sql::new(
+            "INSERT INTO kh_key_pair\n     ( individual_id\n     , public_key\n     , sealed\n     , nonce\n     , dek_id\n     , dek_version\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 6, rows, " ON CONFLICT DO NOTHING").await
     }
 
@@ -612,7 +614,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new("INSERT INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ");
+        let head = Sql::new(
+            "INSERT INTO kh_prekey_op\n     ( individual_id\n     , digest\n     , signed\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, UPSERT_PREKEY_OP).await
     }
 
@@ -632,7 +636,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new("INSERT INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ");
+        let head = Sql::new(
+            "INSERT INTO kh_cgka_op\n     ( doc_id\n     , digest\n     , signed\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, UPSERT_CGKA_OP).await?;
         let edges = ops
             .iter()
@@ -644,7 +650,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 })
             })
             .collect();
-        let head = Sql::new("INSERT INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ");
+        let head = Sql::new(
+            "INSERT INTO kh_cgka_op_pred\n     ( doc_id\n     , digest\n     , predecessor\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, edges, " ON CONFLICT DO NOTHING").await
     }
 
@@ -726,7 +734,9 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
                 )
             })
             .collect();
-        let head = Sql::new("INSERT INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ");
+        let head = Sql::new(
+            "INSERT INTO kh_pending_event\n     ( individual_id\n     , digest\n     , event\n     )\nVALUES ",
+        );
         insert_rows(self.tx, head, 3, rows, UPSERT_PENDING_EVENT).await
     }
 

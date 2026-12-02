@@ -364,9 +364,9 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
             PageSession {
                 session_id,
                 targets: vec![TargetCursor {
-            target: 0,
-            cursor: Cursor::whole(0),
-        }],
+                    target: 0,
+                    cursor: Cursor::whole(0),
+                }],
                 limit: 8,
                 hold_ms: 0,
                 linger_ms: None,
@@ -384,9 +384,9 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
                 session_id,
                 seq: 1,
                 additions: vec![TargetAddition {
-                target: 0,
-                route: part_route(1),
-            }],
+                    target: 0,
+                    route: part_route(1),
+                }],
                 generations: vec![],
                 removals: Vec::new(),
             },
@@ -601,7 +601,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
             .await
             .expect("transport")
             .expect("method");
-        let page = answer.pages.remove(&BuckId::ROOT).expect("the asked bucket");
+        let page = answer
+            .pages
+            .remove(&BuckId::ROOT)
+            .expect("the asked bucket");
         assert_eq!(page.after, after);
         after = page.next_after.clone();
         let done = after.is_none();
