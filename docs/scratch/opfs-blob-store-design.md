@@ -129,9 +129,8 @@ Rules taken from the fs store (data written and flushed before the metadata that
   `durability(sql) <= durability(store)` holds because the store's metadata is part of the store).
   Dependency note: `WebDb` is not on main; until it lands, native tests use `sqlite_rs` native and the wasm side waits
   on the webnode lane (open question 2).
-- **Single owner:** a Web Lock (`navigator.locks`, exclusive) on the store directory name, held for the store's life;
-  a second worker/tab fails fast with a typed error instead of failing deep inside `createSyncAccessHandle`.
-  Shutdown closes every handle (`SyncFile::close`).
+- **Single owner:** the node worker's existing leader Web Lock (section 8), not a second lock. A second opener
+  fails in `createSyncAccessHandle` and that is a fatal start-up error (section 8). Handles close on drop.
 - **Handle budget:** one open `SyncFile` per blob being written or read; closed when the entry has no readers
   (a small LRU of open handles, capped, because handles are exclusive and each pins an OPFS file).
 
@@ -190,3 +189,50 @@ Rules taken from the fs store (data written and flushed before the metadata that
 5. Crate name and home: `iroh_blobs_opfs` in townframe (proposed), or fold into `big_blobs_web`?
 6. Anything on the web side that wants the store usable from a different worker than the owner? Exclusive handles
    make that impossible without proxying through the owner (the node already is one worker).
+
+## 8. Browser patterns we follow (not invented here)
+
+Read: n0-computer/iroh-blobs #187 (browser builds, mem store only), #323 (mem store does not block the browser
+thread while hashing), #339 (wasm test that timers fire during a large import), issues #90/#84 (the fs store's
+`std::fs` is not abstracted for browsers; upstream's answer for browsers is the mem store); ours: `sqlite_rs::web`
+and `big_hive_web::worker` (on origin/stack/node-129-node-on-hive). Note: `secrets_rs` on that branch has no
+WebCrypto/IndexedDB backend (browser secrets are rows in `WebDb`, `big_hive_web/secrets.rs`), so there is nothing
+to take from it.
+
+1. **Yield while hashing (#323).** Browser work runs on one thread; a long synchronous loop starves the page and the
+   node's own timers and messages. The mem store's `import_outboard` computes the outboard incrementally and yields
+   to the event loop (`n0_future::time::sleep(ZERO)`, a `setTimeout`) once a turn exceeds `MAX_TURN` = 8 ms
+   (browsers clamp nested timeouts to >= 4 ms, so yielding more often only waits). Applied: the streaming import
+   (S1) feeds the same `compute` from a file-backed reader instead of `Bytes`, with the same turn budget, and
+   every other loop over file data in the store (restore at boot, outboard reads) also yields per turn. Sync
+   `SyncFile` calls are short and are not themselves a reason to yield.
+2. **Prove it in wasm (#339).** Upstream proves the yielding with a `wasm-bindgen-test` that keeps a timer ticking
+   during a large import. S3's browser test includes the same assertion for the file-backed import (ticks counted
+   between start and end of a multi-MiB `import_byte_stream`).
+3. **Timers, time, spawn, entropy, cfg.** Only `n0_future::time` (`sleep`, `Instant`, `SystemTime`), never
+   `tokio::time` or `std::time::Instant` (panics on wasm); tasks through `n0_future::task` (`spawn`, `JoinSet`);
+   code that differs by target uses the `wasm_browser` cfg alias from the fork's `build.rs`; `getrandom` with the
+   `wasm_js` backend; no multi-threaded runtime assumptions. The fork's CI line is `cargo build --target
+   wasm32-unknown-unknown --no-default-features` plus a check that the wasm has no `import "env"`; the seam
+   must keep that green, and S3 adds the same check for `iroh_blobs_opfs`.
+4. **Non-`Send` handles (sqlite_rs).** `FileSystemSyncAccessHandle` is `!Send`; store futures are `Send` on every
+   target. Follow `sqlite_rs::web`: wrap once, at the boundary, in `send_wrapper::SendWrapper` (it panics if touched
+   from another thread, the signal to revisit), never a blanket `unsafe impl Send`. The store runs on the worker's
+   one thread, so no actor or channel hop is needed.
+5. **Handle lifetime and locking (big_hive_web).** The worker takes one exclusive Web Lock at start-up
+   (`navigator.locks.request`, never settling, held for the life of the worker) and only then opens OPFS: a reload
+   starts a new worker while the old one is torn down, and exclusive sync access handles cannot be opened by two
+   workers. The blob store uses that same lock (the node is one leader worker) and its own OPFS directory beside
+   the sqlite pool's (`POOL_DIRECTORY`); it does not add a second lock. Handles are opened lazily, held while an
+   entry is read or written, and released on drop; the pool of open handles is capped.
+6. **Errors when OPFS is unavailable or full.** In `big_hive_web` a storage fault at start-up (`install_opfs_pool`
+   fails: no secure context, not a dedicated worker, handles held) panics the worker; a storage fault later is a
+   bug or a dead disk and panics; only requests the page got wrong are answered with errors. Applied: opening the
+   store returns an `io::Error` the node's start-up treats as fatal, and there is **no silent fallback to the mem
+   store** (it would break the `durability(sql) <= durability(store)` invariant). Quota exhaustion on a write is an
+   external edge error and is answered to the requester (`api::Error` on the `ImportBao`/import reply), not a
+   panic. Background write failures are sticky and surface on the next `sync()` (S1's `Persistence` contract).
+7. **One connection (C87, sqlite_rs).** The store's metadata database is its own `WebDb`: one connection, one
+   writer XOR many snapshots through a FIFO semaphore; a task holding a snapshot must not wait for the writer. The
+   store's writer task is the only user and never holds a snapshot while awaiting a write. Migrations via
+   `WebDb::apply_migrations`.
