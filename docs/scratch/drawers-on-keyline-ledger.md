@@ -319,6 +319,19 @@ revoke the old key's certificates); confirm there is nothing more upstream.
 - Remaining protocol changes (AddDoc split owned/shared, RemoveDoc -> de-list, include/cut for children, DrawerView kinds
   and lapsed entries, roles management and rotation, hive errors) belong to the drawer layers after the port.
 
+### Node-wide identity today (survey, 2026-12-02)
+
+One seed is the node's iroh endpoint key AND its keyhive individual (`big_node/peers.rs` "One node key"); it is also
+the cabinet's `node_issuer` (capability issuer and Automerge actor), big_blobs' verifying key (admission, workers),
+the peer key drawer discovery and `Principal::Peer` grants use, the secrets-store key name, and the `node_id` in
+tickets, `getNodeInfo` and ADR 056 drawer anchors.
+- Stays node-wide: the operator's root capability and local actors' capabilities (never on the graph), the secrets
+  store, local bookkeeping (known drawers, mirror policy).
+- Must become per realm, or realms are linkable: the network endpoint (C35: one endpoint per contactable identity),
+  the keyhive identity, doc and blob attribution (the port's acting-individual seam), grants (realm proxy groups).
+- **Rule: drawer anchors never name a per-node key.** An anchor listing this node's id in every drawer would link the
+  user's realms; anchors name relays (mothers, whose keys are shared by many users) or per-realm endpoints.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |
