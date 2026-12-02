@@ -153,7 +153,7 @@ async fn producer_no_op_refresh_preserves_attempt_and_does_not_rearm_or_notify()
         .pins(&inventory, 1, &BTreeMap::from([(digest, 42)]), true)
         .await?;
     state
-        .observe(&inventory, digest, &PeerKey::new([123; 32]), 1, true, None)
+        .observe(&inventory, digest, &PeerKey::new(&[123; 32]), 1, true, None)
         .await?;
     let mut changes = state.changes.subscribe();
     state.refresh_producers(&inventory).await?;

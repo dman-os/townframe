@@ -132,3 +132,40 @@ impl Parts {
         Ok(())
     }
 }
+
+#[cfg(test)]
+impl Parts {
+    /// The parts `obj` is a member of (live, or pending without a payload).
+    pub(crate) async fn obj_parts(&self, obj: ObjKey) -> Res<Vec<PartKey>> {
+        use big_automata::part_store::PartStoreRead as _;
+        Ok(self
+            .store
+            .obj_states(&[obj])
+            .await?
+            .remove(0)
+            .map(|state| state.parts.into_iter().collect())
+            .unwrap_or_default())
+    }
+
+    pub(crate) async fn obj_payload(&self, obj: ObjKey) -> Res<Option<serde_json::Value>> {
+        use big_automata::part_store::PartStoreRead as _;
+        Ok(self
+            .store
+            .obj_states(&[obj])
+            .await?
+            .remove(0)
+            .and_then(|state| state.content)
+            .map(|(payload, _)| payload))
+    }
+
+    pub(crate) async fn member_count(&self, part: &PartKey) -> Res<u64> {
+        use big_automata::part_store::PartStoreRead as _;
+        self.store.member_count(part).await
+    }
+
+    /// Resolves once the store commits past `after`, with the revision it reached.
+    pub(crate) async fn wait_past(&self, after: u64) -> u64 {
+        use big_automata::rev::RevSource as _;
+        self.store.watch().wait_past(after).await
+    }
+}

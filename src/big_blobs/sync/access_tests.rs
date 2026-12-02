@@ -8,11 +8,12 @@ use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
-use big_repo::BigRepo;
-use big_repo::BigRepoConnection;
-use big_repo::SharedBigRepo;
-use big_repo::keyhive_core::access::Access;
-use big_repo::keyhive_core::principal::identifier::Identifier;
+use big_automata::driver::ObjJob;
+use big_automata::driver::SyncBackend as _;
+use big_automata_rpc_core::PeerKey;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -59,48 +60,16 @@ impl ProtocolHandler for Response {
     }
 }
 
-#[derive(Debug)]
-struct AcceptRepo {
-    repo: SharedBigRepo,
-    endpoint: iroh::Endpoint,
-    accepted: mpsc::UnboundedSender<BigRepoConnection>,
-}
-
-impl ProtocolHandler for AcceptRepo {
-    async fn accept(&self, connection: iroh::endpoint::Connection) -> Result<(), AcceptError> {
-        let connection = self
-            .repo
-            .accept_connection_iroh(connection, self.endpoint.clone(), None)
-            .await
-            .map_err(|error| AcceptError::from_boxed(error.into()))?;
-        self.accepted.send(connection).unwrap();
-        Ok(())
-    }
-}
-
+/// The owner's node: an iroh endpoint that serves the blob's bytes. Its keyhive standing is the
+/// owner individual of the receiver's hive (a hive serves several individuals, which stands in
+/// for the keyhive reconciliation between two nodes a transport would carry).
 struct Peer {
-    repo: SharedBigRepo,
     router: Router,
     lookup: iroh::address_lookup::MemoryLookup,
-    accepted: mpsc::UnboundedReceiver<BigRepoConnection>,
-    rpc: big_repo::rpc::BigRepoRpcHandle,
-    rpc_stop: big_repo::rpc::BigRepoRpcStopToken,
-    repo_stop: big_repo::BigRepoStopToken,
 }
 
 impl Peer {
     async fn boot(seed: u8, response: Option<Response>) -> Res<Self> {
-        let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-        let (repo, repo_stop) = BigRepo::boot(big_repo::Config {
-            node_identity_seed: [seed; 32],
-            storage: big_repo::Storage::memory(&runtime).unwrap(),
-            scope_key: "inventory-access-transfer".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await?;
         let lookup = iroh::address_lookup::MemoryLookup::default();
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(iroh::SecretKey::from_bytes(&[seed; 32]))
@@ -110,41 +79,18 @@ impl Peer {
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await?;
-        let (accepted, accepted_rx) = mpsc::unbounded_channel();
-        let (rpc, rpc_stop) = big_repo::rpc::spawn_repo_rpc(Arc::clone(&repo)).await?;
-        let router = Router::builder(endpoint.clone())
-            .accept(
-                subduction_iroh::ALPN,
-                AcceptRepo {
-                    repo: Arc::clone(&repo),
-                    endpoint,
-                    accepted,
-                },
-            )
-            .accept(big_repo::rpc::REPO_SYNC_ALPN, rpc.protocol_handler());
+        let router = Router::builder(endpoint);
         let router = match response {
             Some(response) => router.accept(iroh_blobs::ALPN, response),
             None => router,
         }
         .spawn();
-        Ok(Self {
-            repo,
-            router,
-            lookup,
-            accepted: accepted_rx,
-            rpc,
-            rpc_stop,
-            repo_stop,
-        })
+        Ok(Self { router, lookup })
     }
 
     async fn shutdown(self) -> Res<()> {
-        let router = self.router.shutdown().await;
-        let rpc = self.rpc_stop.stop().await;
-        let repo = self.repo_stop.stop().await;
-        router?;
-        rpc?;
-        repo
+        self.router.shutdown().await?;
+        Ok(())
     }
 }
 
@@ -158,9 +104,10 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
 
 struct Fixture {
     owner: Peer,
-    receiver: Peer,
-    receiver_connection: BigRepoConnection,
-    owner_connection: BigRepoConnection,
+    /// The receiver node: its hive serves the receiver individual (which acts) and the owner.
+    hive: crate::test_hive::TestHive,
+    receiver_endpoint: iroh::Endpoint,
+    receiver_lookup: iroh::address_lookup::MemoryLookup,
     mirrors: InventoryMirrors,
     backend: BlobSyncBackend,
     stop: StopToken,
@@ -182,7 +129,7 @@ impl Fixture {
         let started = Arc::new(Notify::new());
         let finish = Arc::new(Notify::new());
         let requests = Arc::new(AtomicUsize::new(0));
-        let mut owner = Peer::boot(
+        let owner = Peer::boot(
             111,
             Some(Response {
                 hash: Hash::from(outboard.root),
@@ -194,25 +141,10 @@ impl Fixture {
         )
         .await?;
         let receiver = Peer::boot(112, None).await?;
-        owner.rpc.register_peer(
-            receiver.router.endpoint().id(),
-            receiver.repo.local_peer_id(),
-        );
-        receiver
-            .rpc
-            .register_peer(owner.router.endpoint().id(), owner.repo.local_peer_id());
-        let receiver_connection = receiver
-            .repo
-            .open_connection_iroh(
-                receiver.router.endpoint().clone(),
-                owner.router.endpoint().addr(),
-                owner.repo.local_peer_id(),
-                None,
-            )
-            .await?;
-        let owner_connection = owner.accepted.recv().await.unwrap();
-        let sql = SqliteRuntime::new(Default::default()).ephemeral(&[])?;
-        let parts: big_repo::SharedPartStore = Arc::new(big_sync::MemoryPartStore::new());
+        let runtime = SqliteRuntime::new(Default::default());
+        let hive = crate::test_hive::TestHive::open_as(&runtime, &[112, 111]).await;
+        let sql = runtime.ephemeral(&[])?;
+        let parts = hive.parts(&runtime, sql.clone()).await;
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
@@ -230,19 +162,31 @@ impl Fixture {
         crate::retention::Retention::migrate(&sql).await?;
         let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
         let (mirrors, mirror_stop) =
-            InventoryMirrors::boot(sql, blobs.service, parts, Arc::clone(&receiver.repo), queue)
-                .await?;
+            InventoryMirrors::boot(
+                sql,
+                blobs.service,
+                parts,
+                Arc::clone(&hive.hive),
+                hive.acting,
+                queue,
+            )
+            .await?;
+        let receiver_endpoint = receiver.router.endpoint().clone();
+        let receiver_lookup = receiver.lookup.clone();
         let backend = BlobSyncBackend::new(
             mirrors.clone(),
-            receiver.router.endpoint().clone(),
-            receiver.lookup.clone(),
+            receiver_endpoint.clone(),
+            receiver_lookup.clone(),
         );
-        backend.register_peer_addr(owner.repo.local_peer_id(), owner.router.endpoint().addr());
+        backend.register_peer_addr(
+            PeerKey::new(hive.individuals[1].as_bytes()),
+            owner.router.endpoint().addr(),
+        );
         Ok(Self {
             owner,
-            receiver,
-            receiver_connection,
-            owner_connection,
+            hive,
+            receiver_endpoint,
+            receiver_lookup,
             mirrors,
             backend,
             stop: mirror_stop.then(blob_stop),
@@ -252,34 +196,30 @@ impl Fixture {
         })
     }
 
-    async fn reconcile_keyhive(&self) -> Res<()> {
-        self.owner_connection.sync_keyhive_with_peer().await?;
-        self.receiver_connection.sync_keyhive_with_peer().await?;
-        self.owner.repo.wait_for_keyhive_reconciliation().await?;
-        self.receiver.repo.wait_for_keyhive_reconciliation().await
+    fn owner(&self) -> IndividualId {
+        self.hive.individuals[1]
     }
 
-    async fn receiver_access(&self, inventory: &DocId) -> Res<Option<Access>> {
-        let receiver = ed25519_dalek::VerifyingKey::from_bytes(
-            &self.receiver.repo.local_peer_id().to_bytes32()?,
-        )?;
-        let inventory = ed25519_dalek::VerifyingKey::from_bytes(&inventory.to_bytes32()?)?;
+    async fn receiver_access(&self, inventory: &DocId) -> Res<Option<Power>> {
         Ok(self
-            .receiver
-            .repo
-            .keyhive()
-            .agent_access_on(&Identifier::from(receiver), Identifier::from(inventory))
+            .hive
+            .hive
+            .agent_access_on(
+                Identifier::from(self.hive.who),
+                Identifier::from_bytes(inventory.to_bytes32()?)?,
+            )
             .await)
     }
 
     async fn observe(&self, inventory: &DocId, digest: BlobId, _revision: u64) -> Res<()> {
         self.backend
-            .sync_obj(
-                self.owner.repo.local_peer_id(),
-                digest.into(),
-                vec![crate::workers::inventory_part(inventory)],
-                None,
-            )
+            .for_peer(PeerKey::new(self.owner().as_bytes()))
+            .record(ObjJob {
+                obj: digest.into(),
+                add: vec![crate::workers::inventory_part(inventory)],
+                remove: Vec::new(),
+                payload: Some(serde_json::json!({"lengthOctets": 0})),
+            })
             .await?;
         Ok(())
     }
@@ -320,14 +260,9 @@ impl Fixture {
 
     async fn shutdown(self) -> Res<()> {
         self.stop.stop().await;
-        let owner_connection = self.owner_connection.stop().await;
-        let receiver_connection = self.receiver_connection.stop().await;
-        let receiver = self.receiver.shutdown().await;
-        let owner = self.owner.shutdown().await;
-        owner_connection?;
-        receiver_connection?;
-        receiver?;
-        owner
+        self.hive.shutdown().await;
+        self.receiver_endpoint.close().await;
+        self.owner.shutdown().await
     }
 }
 
@@ -338,45 +273,24 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
     let digest = BlobId::new(*Hash::new(&bytes).as_bytes());
     let fixture = Fixture::boot(&bytes).await?;
     let result = std::panic::AssertUnwindSafe(async {
-        assert_ne!(
-            fixture.owner.repo.local_peer_id(),
-            fixture.receiver.repo.local_peer_id()
-        );
-        assert_ne!(
-            fixture.owner.router.endpoint().id(),
-            fixture.receiver.router.endpoint().id()
-        );
-        let mut document = automerge::Automerge::new();
-        let mut tx = document.transaction();
-        tx.put(automerge::ROOT, "fixture", "owner inventory")?;
-        tx.commit();
-        let owner_doc = fixture.owner.repo.create_doc(document).await?;
-        let inventory = owner_doc.document_id();
+        assert_ne!(fixture.hive.who, fixture.owner());
+        let inventory = fixture.hive.create_doc_as(fixture.owner()).await;
         assert_eq!(fixture.receiver_access(&inventory).await?, None);
-        let receiver = fixture
-            .owner
-            .repo
-            .receive_keyhive_contact_card(&fixture.receiver.repo.local_keyhive_contact_card())
-            .await?;
+        let receiver = Identifier::from(fixture.hive.who);
         fixture
-            .owner
-            .repo
-            .grant_doc_access(inventory.clone(), receiver.clone(), Access::Read)
+            .hive
+            .hive
+            .grant_doc_access(
+                fixture.owner(),
+                big_cabinet::hive::document_id(&inventory)?,
+                receiver,
+                Power::Read,
+            )
             .await?;
-        fixture.reconcile_keyhive().await?;
         assert_eq!(
             fixture.receiver_access(&inventory).await?,
-            Some(Access::Read)
+            Some(Power::Read)
         );
-        let interest = fixture.receiver.repo.interest(inventory.clone()).await?;
-        fixture
-            .receiver_connection
-            .sync_doc_with_peer_receipt(inventory.clone())
-            .await?;
-        let receiver_doc = interest.ready().await?;
-        assert_eq!(receiver_doc.document_id(), inventory);
-        drop(receiver_doc);
-        drop(interest);
         fixture
             .mirrors
             .select_inventory(inventory.clone(), "revocation-root".into())
@@ -423,11 +337,14 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
                 .is_none()
         );
         fixture
-            .owner
-            .repo
-            .revoke_doc_access(inventory.clone(), receiver)
+            .hive
+            .hive
+            .revoke_doc_access(
+                fixture.owner(),
+                big_cabinet::hive::document_id(&inventory)?,
+                receiver,
+            )
             .await?;
-        fixture.reconcile_keyhive().await?;
         assert_eq!(fixture.receiver_access(&inventory).await?, None);
         assert!(!fixture.mirrors.projection.readable(&inventory).await?);
         assert!(
@@ -527,7 +444,6 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
         assert!(!completed.has_changed()?);
         assert_eq!(*completed.borrow(), 1);
         assert_eq!(fixture.requests.load(Ordering::SeqCst), 1);
-        drop(owner_doc);
         eyre::Ok(())
     })
     .catch_unwind()
