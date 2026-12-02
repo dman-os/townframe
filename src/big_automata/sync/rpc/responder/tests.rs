@@ -338,16 +338,14 @@ fn law_2_each_answer_is_one_store_call() {
             .part_summaries(&asker, summaries_of(&[(1, 0), (2, 0), (3, 0)]))
             .await
             .unwrap()
-            .unwrap()
-            .summaries;
+            .unwrap();
         assert_eq!(calls(), 1, "a summary of three parts is one store call");
 
         responder
             .changed_buckets(&asker, list_request(part(1), 2, 0, 100))
             .await
             .unwrap()
-            .unwrap()
-            .buckets;
+            .unwrap();
         assert_eq!(calls(), 2);
 
         let buckets = (0..5)
@@ -357,8 +355,7 @@ fn law_2_each_answer_is_one_store_call() {
             .leaf_buckets(&asker, leaf_request(part(1), buckets, 0, Some(10)))
             .await
             .unwrap()
-            .unwrap()
-            .pages;
+            .unwrap();
         assert_eq!(
             calls(),
             3,

@@ -58,6 +58,9 @@ pub(crate) type Peer = Keyhive<
 /// The name the machines know the test document by.
 pub(crate) const DOC: DocId = 1;
 
+/// A founding test world's founder, bound late (`LateFounder`); `None` where nothing founds.
+type FounderCell<D> = Option<Arc<std::sync::OnceLock<Arc<dyn Founder<D>>>>>;
+
 pub(crate) fn kek() -> Kek {
     Kek::new(1, [7; 32])
 }
@@ -303,7 +306,7 @@ impl<D: SqliteDb> World<D> {
         db: &D,
         parts: &HivePartStore<D>,
         keys: &Arc<Keys>,
-        founder: &Option<Arc<std::sync::OnceLock<Arc<dyn Founder<D>>>>>,
+        founder: &FounderCell<D>,
     ) -> Arc<Hive<D, MemorySigner, OsRng>> {
         Arc::new(Hive::open(
             db.clone(),

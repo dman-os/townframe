@@ -113,9 +113,11 @@ impl World<Watched<Mine>> {
         let (keyhive, rig, cipher, directory) = Keyhive::start(docs, founding).await;
         let mut world = Self::with(keyhive.world.db.clone(), rig, cipher, directory).await;
         if let Some(cell) = &keyhive.world.founder {
-            cell.set(world.backend.clone() as Arc<dyn crate::keyhive_driver::Founder<Database>>)
-                .ok()
-                .expect("a founder is bound once");
+            cell.set(
+                Arc::clone(&world.backend) as Arc<dyn crate::keyhive_driver::Founder<Database>>
+            )
+            .ok()
+            .expect("a founder is bound once");
         }
         world.keyhive = Some(keyhive);
         world
