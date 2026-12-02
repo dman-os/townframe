@@ -9,7 +9,6 @@ use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::WriteReceipt;
-use big_cabinet_core::drawer::GroupKey;
 use crate::parts::Parts;
 use crate::test_hive::TestHive;
 use futures::future::BoxFuture;
@@ -241,10 +240,6 @@ fn absent() -> DatumRead {
         },
     }
 }
-fn reference(name: &str) -> DatumKey {
-    DatumKey::from_text(DrawerMetaDoc::ID, format!("blobInventory/{name}")).unwrap()
-}
-
 struct Harness {
     sql: Database,
     docs: Arc<DocsStub>,
@@ -258,24 +253,6 @@ impl Harness {
     async fn new() -> Res<Self> {
         let runtime = SqliteRuntime::new(Default::default());
         let sql = runtime.ephemeral(&[])?;
-        sql.apply_migrations(
-            "test_drawers",
-            &[
-                sqlite_rs::Migration {
-                    version: 1,
-                    name: "drawers",
-                    sql: include_str!("../../big_cabinet/drawer/sqlite/migrations/001_drawers.sql"),
-                },
-                sqlite_rs::Migration {
-                    version: 2,
-                    name: "metadata",
-                    sql: include_str!(
-                        "../../big_cabinet/drawer/sqlite/migrations/003_meta_doc_roots.sql"
-                    ),
-                },
-            ],
-        )
-        .await?;
         let (blobs, stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: crate::Storage::memory().unwrap(),
@@ -317,75 +294,31 @@ impl Harness {
         .await
     }
 
-    async fn drawer(
-        &self,
-        drawer: &DocId,
-        sensitive: &DocId,
-        document: &DocId,
-        child: bool,
-    ) -> Res<()> {
-        let descriptor = Drawer::single_group(
-            GroupKey([1; 32]),
-            GroupKey([2; 32]),
-            GroupKey([3; 32]),
-            sensitive.clone(),
-        );
+    /// The drawer lists `document`, in the mirror the follower keeps ([`crate::drawers`]).
+    async fn drawer(&self, drawer: &DocId, document: &DocId) -> Res<()> {
         self.sql
             .execute(
-                "INSERT INTO big_cabinet_drawers (drawer_id, descriptor_json) VALUES (?, ?)",
-                (drawer.to_string(), serde_json::to_string(&descriptor)?),
+                "INSERT OR IGNORE INTO big_blobs_drawers (drawer_id) VALUES (?)",
+                (drawer.to_string(),),
             )
             .await?;
-        self.docs.datum(
-            drawer,
-            DatumKey::from_text(Drawer::ID, "main")?,
-            accepted(serde_json::to_value(descriptor)?),
-        );
-        let tag = if child {
-            self.sql
-                .execute(
-                    "INSERT INTO big_cabinet_drawers (drawer_id, descriptor_json) VALUES (?, ?)",
-                    (
-                        document.to_string(),
-                        serde_json::to_string(&Drawer::self_doc())?,
-                    ),
-                )
-                .await?;
-            self.sql.execute("INSERT INTO big_cabinet_drawer_children (parent_id, child_id, access) VALUES (?, ?, 'Admin')", (drawer.to_string(), document.to_string())).await?;
-            DrawerChildEntry::ID
-        } else {
-            self.sql.execute("INSERT INTO big_cabinet_drawer_docs (drawer_id, doc_id, access) VALUES (?, ?, 'Admin')", (drawer.to_string(), document.to_string())).await?;
-            DrawerDocEntry::ID
-        };
-        self.docs.datum(
-            drawer,
-            DatumKey::from_text(tag, document.to_string())?,
-            accepted(serde_json::json!({"access": "Admin"})),
-        );
-        self.docs.0.lock().unwrap().documents.insert(
-            sensitive.clone(),
-            DatumsRead {
-                heads: vec![ChangeHash([1; 32])],
-                datums: BTreeMap::new(),
-            },
-        );
+        self.sql
+            .execute(
+                "INSERT OR IGNORE INTO big_blobs_drawer_docs (drawer_id, doc_id) VALUES (?, ?)",
+                (drawer.to_string(), document.to_string()),
+            )
+            .await?;
         Ok(())
     }
 
-    async fn target(
-        &self,
-        drawer: &DocId,
-        root: MetaRoot,
-        root_doc: &DocId,
-        name: &str,
-        inventory: &DocId,
-    ) -> Res<()> {
-        self.sql.execute("INSERT OR REPLACE INTO big_cabinet_drawer_meta_docs (drawer_id, root, kind, name, doc_id) VALUES (?, ?, 'blobInventory', ?, ?)", (drawer.to_string(), root.as_str(), name, inventory.to_string())).await?;
-        self.docs.datum(
-            root_doc,
-            reference(name),
-            accepted(serde_json::json!({"docId": inventory})),
-        );
+    /// The drawer's descriptor names `inventory` as `name`.
+    async fn target(&self, drawer: &DocId, name: &str, inventory: &DocId) -> Res<()> {
+        self.sql
+            .execute(
+                "INSERT OR REPLACE INTO big_blobs_drawer_inventories (drawer_id, name, doc_id) VALUES (?, ?, ?)",
+                (drawer.to_string(), name, inventory.to_string()),
+            )
+            .await?;
         self.docs
             .0
             .lock()
@@ -436,32 +369,14 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn named_inventory_roots_distribute_only_their_representation_idempotently() -> Res<()> {
+async fn named_inventories_hold_only_the_ciphertext_and_distribute_it_idempotently() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document) = (id(1), id(2), id(3));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    let (a, b, plain, plain_backup) = (id(4), id(5), id(6), id(7));
-    h.target(&drawer, MetaRoot::Public, &drawer, "plaintext", &a)
-        .await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "backup", &b)
-        .await?;
-    h.target(
-        &drawer,
-        MetaRoot::Sensitive,
-        &sensitive,
-        "ciphertext",
-        &plain,
-    )
-    .await?;
-    h.target(
-        &drawer,
-        MetaRoot::Sensitive,
-        &sensitive,
-        "backup",
-        &plain_backup,
-    )
-    .await?;
+    let (drawer, document) = (id(1), id(3));
+    h.drawer(&drawer, &document).await?;
+    let (a, b) = (id(4), id(5));
+    h.target(&drawer, "plaintext", &a).await?;
+    h.target(&drawer, "backup", &b).await?;
     let (pair, _) = h.pair().await?;
     retention
         .replace(
@@ -473,12 +388,12 @@ async fn named_inventory_roots_distribute_only_their_representation_idempotently
         .await?;
     assert_eq!(
         retention.flush().await?,
-        BTreeSet::from([a.clone(), b.clone(), plain.clone(), plain_backup.clone()])
+        BTreeSet::from([a.clone(), b.clone()])
     );
     h.assert_parts(pair.ciphertext, &[a.clone(), b.clone()])
         .await?;
-    h.assert_parts(pair.plaintext, &[plain.clone(), plain_backup.clone()])
-        .await?;
+    // A drawer's inventories sit on its Meta node, relay-readable, so only the ciphertext is pinned.
+    h.assert_parts(pair.plaintext, &[]).await?;
     for inventory in [&a, &b] {
         assert_eq!(
             h.docs
@@ -488,13 +403,6 @@ async fn named_inventory_roots_distribute_only_their_representation_idempotently
             pair.length_octets
         );
         assert!(h.docs.pin(inventory, pair.plaintext).is_none());
-    }
-    for inventory in [&plain, &plain_backup] {
-        assert_eq!(
-            h.docs.pin(inventory, pair.plaintext).unwrap().length_octets,
-            16
-        );
-        assert!(h.docs.pin(inventory, pair.ciphertext).is_none());
     }
     let writes = h.docs.0.lock().unwrap().writes.len();
     retention
@@ -506,24 +414,16 @@ async fn named_inventory_roots_distribute_only_their_representation_idempotently
     Ok(())
 }
 
+/// Two names of one drawer may name the same inventory doc: the pin stays while any name does.
 #[tokio::test]
-async fn cross_root_inventory_sharing_combines_pins_without_combining_claims() -> Res<()> {
+async fn names_sharing_an_inventory_keep_its_pin_until_the_last_is_gone() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
+    let (drawer, document, inventory) = (id(1), id(3), id(4));
+    h.drawer(&drawer, &document).await?;
     for name in ["public", "backup"] {
-        h.target(&drawer, MetaRoot::Public, &drawer, name, &inventory)
-            .await?;
+        h.target(&drawer, name, &inventory).await?;
     }
-    h.target(
-        &drawer,
-        MetaRoot::Sensitive,
-        &sensitive,
-        "private",
-        &inventory,
-    )
-    .await?;
     let (pair, _) = h.pair().await?;
     retention
         .replace(
@@ -537,11 +437,9 @@ async fn cross_root_inventory_sharing_combines_pins_without_combining_claims() -
         retention.flush().await?,
         BTreeSet::from([inventory.clone()])
     );
-    for digest in [pair.ciphertext, pair.plaintext] {
-        assert!(h.docs.pin(&inventory, digest).is_some());
-        h.assert_parts(digest, std::slice::from_ref(&inventory))
-            .await?;
-    }
+    assert!(h.docs.pin(&inventory, pair.ciphertext).is_some());
+    h.assert_parts(pair.ciphertext, std::slice::from_ref(&inventory))
+        .await?;
     assert_eq!(
         h.sql
             .query(
@@ -550,45 +448,24 @@ async fn cross_root_inventory_sharing_combines_pins_without_combining_claims() -
             )
             .await?
             .all::<(String, u64)>()?,
-        vec![("public".into(), 2), ("sensitive".into(), 1)]
+        vec![("public".into(), 2)]
     );
     for name in ["public", "backup"] {
-        h.docs.datum(&drawer, reference(name), absent());
-        h.sql.execute(
-            "DELETE FROM big_cabinet_drawer_meta_docs WHERE drawer_id = ? AND root = 'public' AND name = ?",
-            (drawer.to_string(), name),
-        ).await?;
+        h.sql
+            .execute(
+                "DELETE FROM big_blobs_drawer_inventories WHERE drawer_id = ? AND name = ?",
+                (drawer.to_string(), name),
+            )
+            .await?;
         retention.refresh_targets(&document).await?;
         retention.flush().await?;
         assert_eq!(
             h.docs.pin(&inventory, pair.ciphertext).is_some(),
             name == "public"
         );
-        assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
-        h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
-            .await?;
     }
     h.assert_parts(pair.ciphertext, &[]).await?;
-    drop(retention);
-    let mut retention = h.retention().await?;
-    retention.flush().await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
-    h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
-        .await?;
-    h.docs.datum(&sensitive, reference("private"), absent());
-    h.sql
-        .execute(
-            "DELETE FROM big_cabinet_drawer_meta_docs WHERE drawer_id = ? AND root = 'sensitive'",
-            (drawer.to_string(),),
-        )
-        .await?;
-    retention.refresh_targets(&document).await?;
-    retention.flush().await?;
-    for digest in [pair.ciphertext, pair.plaintext] {
-        assert!(h.docs.pin(&inventory, digest).is_none());
-        h.assert_parts(digest, &[]).await?;
-        assert!(h.service.stat(&digest).await?.is_some());
-    }
+    assert!(h.service.stat(&pair.ciphertext).await?.is_some());
     h.stop.stop().await;
     Ok(())
 }
@@ -597,12 +474,10 @@ async fn cross_root_inventory_sharing_combines_pins_without_combining_claims() -
 async fn inventory_removal_and_replacement_leave_other_inventory_claims_intact() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, a, b, c) = (id(1), id(2), id(3), id(4), id(5), id(6));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "a", &a)
-        .await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "b", &b)
-        .await?;
+    let (drawer, document, a, b, c) = (id(1), id(3), id(4), id(5), id(6));
+    h.drawer(&drawer, &document).await?;
+    h.target(&drawer, "a", &a).await?;
+    h.target(&drawer, "b", &b).await?;
     let (pair, _) = h.pair().await?;
     retention
         .replace(
@@ -613,12 +488,8 @@ async fn inventory_removal_and_replacement_leave_other_inventory_claims_intact()
         )
         .await?;
     retention.flush().await?;
-    h.docs.datum(&drawer, reference("a"), absent());
     h.sql
-        .execute(
-            "DELETE FROM big_cabinet_drawer_meta_docs WHERE name = 'a'",
-            (),
-        )
+        .execute("DELETE FROM big_blobs_drawer_inventories WHERE name = 'a'", ())
         .await?;
     retention.refresh_targets(&document).await?;
     retention.flush().await?;
@@ -626,48 +497,12 @@ async fn inventory_removal_and_replacement_leave_other_inventory_claims_intact()
     assert!(h.docs.pin(&b, pair.ciphertext).is_some());
     h.assert_parts(pair.ciphertext, std::slice::from_ref(&b))
         .await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "b", &c)
-        .await?;
+    h.target(&drawer, "b", &c).await?;
     retention.refresh_targets(&document).await?;
     retention.flush().await?;
     assert!(h.docs.pin(&b, pair.ciphertext).is_none());
     assert!(h.docs.pin(&c, pair.ciphertext).is_some());
     h.assert_parts(pair.ciphertext, &[c]).await?;
-    h.stop.stop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn self_doc_child_targets_parent_inventories_not_its_own_or_ancestors() -> Res<()> {
-    let h = Harness::new().await?;
-    let mut retention = h.retention().await?;
-    let (parent, sensitive, child, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&parent, &sensitive, &child, true).await?;
-    h.target(&parent, MetaRoot::Public, &parent, "node", &inventory)
-        .await?;
-    let own = id(5);
-    h.target(&child, MetaRoot::Public, &child, "own", &own)
-        .await?;
-    let (grandparent, grand_sensitive, grand_inventory) = (id(6), id(7), id(8));
-    h.drawer(&grandparent, &grand_sensitive, &parent, false)
-        .await?;
-    h.target(
-        &grandparent,
-        MetaRoot::Public,
-        &grandparent,
-        "ancestor",
-        &grand_inventory,
-    )
-    .await?;
-    let (pair, _) = h.pair().await?;
-    retention
-        .replace(&child, std::slice::from_ref(&pair), BTreeMap::new(), false)
-        .await?;
-    retention.flush().await?;
-    assert!(h.docs.pin(&inventory, pair.ciphertext).is_some());
-    assert!(h.docs.pin(&own, pair.ciphertext).is_none());
-    assert!(h.docs.pin(&grand_inventory, pair.ciphertext).is_none());
-    h.assert_parts(pair.ciphertext, &[inventory]).await?;
     h.stop.stop().await;
     Ok(())
 }
@@ -681,14 +516,12 @@ async fn self_doc_child_targets_parent_inventories_not_its_own_or_ancestors() ->
 async fn retention_claims_only_inventories_this_node_can_write() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (own, own_sensitive, document, own_inventory) = (id(1), id(2), id(3), id(4));
-    let (peer, peer_sensitive, peer_inventory) = (id(5), id(6), id(7));
-    h.drawer(&own, &own_sensitive, &document, false).await?;
-    h.drawer(&peer, &peer_sensitive, &document, false).await?;
-    h.target(&own, MetaRoot::Public, &own, "node", &own_inventory)
-        .await?;
-    h.target(&peer, MetaRoot::Public, &peer, "node", &peer_inventory)
-        .await?;
+    let (own, document, own_inventory) = (id(1), id(3), id(4));
+    let (peer, peer_inventory) = (id(5), id(7));
+    h.drawer(&own, &document).await?;
+    h.drawer(&peer, &document).await?;
+    h.target(&own, "node", &own_inventory).await?;
+    h.target(&peer, "node", &peer_inventory).await?;
     h.docs
         .0
         .lock()
@@ -772,10 +605,9 @@ async fn retention_claims_only_inventories_this_node_can_write() -> Res<()> {
 async fn denied_writer_effects_survive_restart_and_pin_uncertainty() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "node", &inventory)
-        .await?;
+    let (drawer, document, inventory) = (id(1), id(3), id(4));
+    h.drawer(&drawer, &document).await?;
+    h.target(&drawer, "node", &inventory).await?;
     let (pair, _) = h.pair().await?;
     h.docs
         .0
@@ -843,10 +675,9 @@ async fn denied_writer_effects_survive_restart_and_pin_uncertainty() -> Res<()> 
 async fn denied_removal_retains_bytes_until_inventory_write_is_authorized() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.target(&drawer, MetaRoot::Sensitive, &sensitive, "node", &inventory)
-        .await?;
+    let (drawer, document, inventory) = (id(1), id(3), id(4));
+    h.drawer(&drawer, &document).await?;
+    h.target(&drawer, "node", &inventory).await?;
     let (pair, uploads) = h.pair().await?;
     retention
         .replace(
@@ -860,9 +691,8 @@ async fn denied_removal_retains_bytes_until_inventory_write_is_authorized() -> R
     for upload in &uploads {
         h.service.adopt_import(upload, &document).await?;
     }
-    h.docs.datum(&sensitive, reference("node"), absent());
     h.sql
-        .execute("DELETE FROM big_cabinet_drawer_meta_docs", ())
+        .execute("DELETE FROM big_blobs_drawer_inventories", ())
         .await?;
     h.docs
         .0
@@ -877,21 +707,21 @@ async fn denied_removal_retains_bytes_until_inventory_write_is_authorized() -> R
     drop(retention);
     let mut retention = h.retention().await?;
     assert!(retention.flush().await?.is_empty());
-    h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
+    h.assert_parts(pair.ciphertext, std::slice::from_ref(&inventory))
         .await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
-    assert!(h.service.ownership.contains(&pair.plaintext).await?);
+    assert!(h.docs.pin(&inventory, pair.ciphertext).is_some());
+    assert!(h.service.ownership.contains(&pair.ciphertext).await?);
     assert_eq!(
         h.sql
             .query(
                 "SELECT owner FROM big_blobs_byte_owners WHERE digest = ?",
-                (pair.plaintext.to_string(),),
+                (pair.ciphertext.to_string(),),
             )
             .await?
             .all::<String>()?,
         vec![format!("writer:retention:effect:{inventory}")]
     );
-    let hash = iroh_blobs::Hash::from(pair.plaintext.to_bytes32());
+    let hash = iroh_blobs::Hash::from(pair.ciphertext.to_bytes32());
     assert!(
         h.service
             .store()
@@ -908,16 +738,16 @@ async fn denied_removal_retains_bytes_until_inventory_write_is_authorized() -> R
             )
             .await?
             .all::<(String, String)>()?,
-        vec![(inventory.to_string(), pair.plaintext.to_string())]
+        vec![(inventory.to_string(), pair.ciphertext.to_string())]
     );
     h.docs.0.lock().unwrap().write_errors.clear();
     assert_eq!(
         retention.flush().await?,
         BTreeSet::from([inventory.clone()])
     );
-    h.assert_parts(pair.plaintext, &[]).await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_none());
-    assert!(!h.service.ownership.contains(&pair.plaintext).await?);
+    h.assert_parts(pair.ciphertext, &[]).await?;
+    assert!(h.docs.pin(&inventory, pair.ciphertext).is_none());
+    assert!(!h.service.ownership.contains(&pair.ciphertext).await?);
     assert!(
         h.service
             .store()
@@ -944,10 +774,9 @@ async fn denied_removal_retains_bytes_until_inventory_write_is_authorized() -> R
 async fn metadata_mint_denials_preserve_claims_and_writer_effects() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.target(&drawer, MetaRoot::Sensitive, &sensitive, "node", &inventory)
-        .await?;
+    let (drawer, document, inventory) = (id(1), id(3), id(4));
+    h.drawer(&drawer, &document).await?;
+    h.target(&drawer, "node", &inventory).await?;
     let (pair, _) = h.pair().await?;
     retention
         .replace(
@@ -958,31 +787,12 @@ async fn metadata_mint_denials_preserve_claims_and_writer_effects() -> Res<()> {
         )
         .await?;
     retention.flush().await?;
+    // A fresh retention holds no minted capability, so the denial below is asked.
     drop(retention);
-    h.docs.datum(&sensitive, reference("node"), absent());
-    h.sql
-        .execute("DELETE FROM big_cabinet_drawer_meta_docs", ())
-        .await?;
-    h.docs.0.lock().unwrap().mint_errors.insert(
-        (sensitive.clone(), false),
-        DocsError::Access("sensitive read unavailable".into()),
-    );
     let mut retention = h.retention().await?;
-    retention
-        .replace(&document, &[], BTreeMap::new(), false)
+    h.sql
+        .execute("DELETE FROM big_blobs_drawer_inventories", ())
         .await?;
-    assert!(retention.flush().await?.is_empty());
-    h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
-        .await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
-    assert_eq!(
-        h.sql
-            .query("SELECT inventory_id FROM big_blobs_writer_claims", ())
-            .await?
-            .all::<String>()?,
-        vec![inventory.to_string()]
-    );
-    h.docs.0.lock().unwrap().mint_errors.clear();
     retention.refresh_targets(&document).await?;
     h.docs
         .0
@@ -991,9 +801,9 @@ async fn metadata_mint_denials_preserve_claims_and_writer_effects() -> Res<()> {
         .mint_errors
         .insert((inventory.clone(), true), DocsError::Denied);
     assert!(retention.flush().await?.is_empty());
-    h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
+    h.assert_parts(pair.ciphertext, std::slice::from_ref(&inventory))
         .await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
+    assert!(h.docs.pin(&inventory, pair.ciphertext).is_some());
     assert_eq!(
         h.sql
             .query("SELECT inventory_id FROM big_blobs_writer_effects", ())
@@ -1006,8 +816,8 @@ async fn metadata_mint_denials_preserve_claims_and_writer_effects() -> Res<()> {
         retention.flush().await?,
         BTreeSet::from([inventory.clone()])
     );
-    h.assert_parts(pair.plaintext, &[]).await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_none());
+    h.assert_parts(pair.ciphertext, &[]).await?;
+    assert!(h.docs.pin(&inventory, pair.ciphertext).is_none());
     h.stop.stop().await;
     Ok(())
 }
@@ -1016,32 +826,15 @@ async fn metadata_mint_denials_preserve_claims_and_writer_effects() -> Res<()> {
 async fn all_direct_drawers_and_shared_source_claims_reconcile_independently() -> Res<()> {
     let h = Harness::new().await?;
     let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    let (other_drawer, other_sensitive, other_inventory) = (id(5), id(6), id(7));
-    let (shared_drawer, shared_sensitive, shared_document) = (id(8), id(9), id(10));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.drawer(&other_drawer, &other_sensitive, &document, false)
-        .await?;
-    h.drawer(&shared_drawer, &shared_sensitive, &shared_document, false)
-        .await?;
-    h.target(&drawer, MetaRoot::Public, &drawer, "node", &inventory)
-        .await?;
-    h.target(
-        &other_drawer,
-        MetaRoot::Public,
-        &other_drawer,
-        "node",
-        &other_inventory,
-    )
-    .await?;
-    h.target(
-        &shared_drawer,
-        MetaRoot::Public,
-        &shared_drawer,
-        "node",
-        &inventory,
-    )
-    .await?;
+    let (drawer, document, inventory) = (id(1), id(3), id(4));
+    let (other_drawer, other_inventory) = (id(5), id(7));
+    let (shared_drawer, shared_document) = (id(8), id(10));
+    h.drawer(&drawer, &document).await?;
+    h.drawer(&other_drawer, &document).await?;
+    h.drawer(&shared_drawer, &shared_document).await?;
+    h.target(&drawer, "node", &inventory).await?;
+    h.target(&other_drawer, "node", &other_inventory).await?;
+    h.target(&shared_drawer, "node", &inventory).await?;
     let (pair, _) = h.pair().await?;
     for source in [&document, &shared_document] {
         retention
@@ -1054,14 +847,9 @@ async fn all_direct_drawers_and_shared_source_claims_reconcile_independently() -
         &[inventory.clone(), other_inventory.clone()],
     )
     .await?;
-    h.docs.datum(
-        &drawer,
-        DatumKey::from_text(DrawerDocEntry::ID, document.to_string())?,
-        absent(),
-    );
     h.sql
         .execute(
-            "DELETE FROM big_cabinet_drawer_docs WHERE drawer_id = ?",
+            "DELETE FROM big_blobs_drawer_docs WHERE drawer_id = ?",
             (drawer.to_string(),),
         )
         .await?;
@@ -1087,97 +875,6 @@ async fn all_direct_drawers_and_shared_source_claims_reconcile_independently() -
     retention.flush().await?;
     h.assert_parts(pair.ciphertext, &[]).await?;
     assert!(h.docs.pin(&inventory, pair.ciphertext).is_none());
-    h.stop.stop().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn missing_pending_denied_and_unadmitted_references_preserve_previous_claims() -> Res<()> {
-    let h = Harness::new().await?;
-    let mut retention = h.retention().await?;
-    let (drawer, sensitive, document, inventory) = (id(1), id(2), id(3), id(4));
-    h.drawer(&drawer, &sensitive, &document, false).await?;
-    h.target(&drawer, MetaRoot::Sensitive, &sensitive, "node", &inventory)
-        .await?;
-    let (pair, _) = h.pair().await?;
-    retention
-        .replace(
-            &document,
-            std::slice::from_ref(&pair),
-            BTreeMap::new(),
-            false,
-        )
-        .await?;
-    retention.flush().await?;
-    let original =
-        h.docs.0.lock().unwrap().documents[&sensitive].datums[&reference("node")].clone();
-    h.sql
-        .execute("DELETE FROM big_cabinet_drawer_meta_docs", ())
-        .await?;
-    let states = [
-        DatumRead::Absent {
-            version: DatumVersion::default(),
-        },
-        DatumRead::Pending {
-            reason: "backing pending".into(),
-            version: DatumVersion::default(),
-            value: None,
-        },
-        DatumRead::Rejected {
-            reason: "unadmitted".into(),
-        },
-        DatumRead::Undecodable {
-            reason: "unknown encoding".into(),
-            version: DatumVersion::default(),
-        },
-        accepted(serde_json::json!({"docId": id(9)})),
-    ];
-    for state in states {
-        h.docs.datum(&sensitive, reference("node"), state);
-        retention
-            .replace(&document, &[], BTreeMap::new(), false)
-            .await?;
-        assert!(retention.flush().await?.is_empty());
-        h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
-            .await?;
-        assert!(h.docs.pin(&inventory, pair.plaintext).is_some());
-    }
-    h.docs.datum(&sensitive, reference("node"), original);
-    for error in [
-        DocsError::Denied,
-        DocsError::DocNotFound {
-            doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
-        },
-        DocsError::AuthorityUnavailable("offline".into()),
-    ] {
-        h.docs
-            .0
-            .lock()
-            .unwrap()
-            .read_errors
-            .insert(sensitive.clone(), error);
-        retention.refresh_targets(&document).await?;
-        assert!(retention.flush().await?.is_empty());
-        h.assert_parts(pair.plaintext, std::slice::from_ref(&inventory))
-            .await?;
-    }
-    h.docs.0.lock().unwrap().read_errors.clear();
-    h.docs.datum(&sensitive, reference("node"), absent());
-    retention
-        .replace(&document, &[], BTreeMap::new(), false)
-        .await?;
-    retention.flush().await?;
-    h.assert_parts(pair.plaintext, &[]).await?;
-    assert!(h.docs.pin(&inventory, pair.plaintext).is_none());
-    let hash = iroh_blobs::Hash::from(pair.plaintext.to_bytes32());
-    assert!(
-        h.service
-            .store()
-            .tags()
-            .get(format!("pin:{hash}"))
-            .await?
-            .is_none()
-    );
     h.stop.stop().await;
     Ok(())
 }

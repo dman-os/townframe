@@ -17,6 +17,8 @@ use tokio::sync::watch;
 mod observe;
 mod subscriptions;
 
+pub use subscriptions::RouteSink;
+
 type Transfer = BoxFuture<'static, (Attempt, Res<Vec<TempTag>>)>;
 
 #[derive(Clone)]

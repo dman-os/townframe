@@ -22,6 +22,7 @@ pub use discovery::CoverageGap;
 pub(crate) use discovery::DrawerSnapshot;
 pub use discovery::InventorySelection;
 pub use runtime::InventoryMirrors;
+pub use runtime::RouteSink;
 
 pub(crate) use coordinator::Admission;
 

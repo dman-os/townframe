@@ -1946,6 +1946,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "big_automata",
+ "big_automata_rpc_core",
+ "big_automata_sqlite",
  "big_blobs",
  "big_blobs_core",
  "big_cabinet",

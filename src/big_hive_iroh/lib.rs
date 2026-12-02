@@ -129,6 +129,7 @@ use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata_rpc::PeerRpcClient;
 use big_automata_rpc::serve::ReplayBinding;
+use big_automata::part_store::PartStoreServe;
 use big_automata_rpc::serve::SyncRpcBinding;
 use big_automata_rpc::serve::boot;
 use big_automata_rpc_core::PeerKey;
@@ -260,6 +261,11 @@ impl IrohConnection {
         self.hive.peer
     }
 
+    /// The endpoint of the remote node this connection runs to, whichever side dialed it.
+    pub fn remote(&self) -> iroh::EndpointId {
+        self.quic.remote_id()
+    }
+
     /// The hive's handle, which [`ServingNode::close_connection`] takes.
     pub fn hive(&self) -> &big_hive::Connection {
         &self.hive
@@ -340,6 +346,30 @@ impl Standing {
                 tracing::debug!("a connection ended before its replacement was applied");
             }
         }
+    }
+}
+
+/// The client of a peer's extra part store ([`IrohHive::part_store_rpc`]): what a sync driver pulls through.
+pub type PartStoreClient = PeerRpcClient<IrohHttp, IrohHttp>;
+
+/// A part store served beside the serving nodes' own ([`IrohHive::serve_part_store`]).
+pub struct PartStoreHost {
+    routes: Arc<Routes>,
+    rpc_stop: StopToken,
+}
+
+impl PartStoreHost {
+    /// The handler to register on the embedder's router, under the ALPN peers call it on.
+    pub fn handler(&self) -> IrohXrpcProtocolHandler {
+        let router = axum::Router::new()
+            .fallback(route::dispatch)
+            .with_state(Arc::clone(&self.routes));
+        iroh_protocol_handler(router, MAX_RPC_CONNECTIONS, MAX_RPC_STREAMS)
+    }
+
+    /// Stops the host. Call it after the embedder's router has shut down.
+    pub async fn stop(self) {
+        self.rpc_stop.stop().await;
     }
 }
 
@@ -478,6 +508,60 @@ impl<D: SqliteDb> IrohHive<D> {
             .fallback(route::dispatch)
             .with_state(Arc::clone(&self.shared.routes));
         iroh_protocol_handler(router, MAX_RPC_CONNECTIONS, MAX_RPC_STREAMS)
+    }
+
+    /// Serves `store`, a part store of the embedder's own, as `individual` (one served here) beside the
+    /// one its serving node keeps: peers read it over a session of the same pair, vouched for by
+    /// the same sessions, but on an ALPN the embedder picks when it registers the host's
+    /// [`handler`](PartStoreHost::handler) and the caller of [`part_store_rpc`](Self::part_store_rpc)
+    /// names again. What a peer may read of `store` is `store`'s policy's to say, not the hive's.
+    pub fn serve_part_store<S>(&self, individual: Identifier, store: S) -> PartStoreHost
+    where
+        S: PartStoreServe + Clone + Send + Sync + 'static,
+    {
+        assert!(
+            self.shared
+                .hosted
+                .lock()
+                .expect("never held across a panic")
+                .contains_key(&individual.to_bytes()),
+            "a part store is served as an individual served on the endpoint"
+        );
+        let (replay, rpc_stop) = boot(store, requester);
+        let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
+        <ReplayBinding<_> as ServerBinding<ReplayProtocol>>::mount(
+            &mut xrpc,
+            ReplayBinding::new(Arc::clone(&replay.host)),
+        )
+        .expect("mount the replay protocol");
+        <SyncRpcBinding<_> as ServerBinding<SyncRpcProtocol>>::mount(
+            &mut xrpc,
+            SyncRpcBinding::new(Arc::clone(&replay.host)),
+        )
+        .expect("mount the sync rpc protocol");
+        PartStoreHost {
+            routes: Arc::new(Routes {
+                routers: Mutex::new(BTreeMap::from([(individual.to_bytes(), xrpc.into_router())])),
+                sessions: Arc::clone(&self.shared.routes.sessions),
+                limits: self.shared.limits,
+            }),
+            rpc_stop,
+        }
+    }
+
+    /// The part store `theirs` serves on `alpn` ([`serve_part_store`](Self::serve_part_store)), at
+    /// the node `addr` locates, called as `ours`: the client a sync driver pulls it through.
+    pub fn part_store_rpc(
+        &self,
+        alpn: &'static [u8],
+        addr: EndpointAddr,
+        ours: Identifier,
+        theirs: Identifier,
+    ) -> PartStoreClient {
+        PeerRpcClient::over_wire(
+            IrohHttp::on(self.shared.endpoint.clone(), addr, MAX_RPC_RESPONSE, alpn)
+                .stamped(route::stamp(ours, theirs)),
+        )
     }
 
     /// Register both handlers on the embedder's router under their ALPNs.

@@ -62,6 +62,7 @@ impl Fleet {
         let mut config = if IN_DIRECTORY.contains(&index) {
             let bindings = Bindings::in_directory(&runtime, &home).await.unwrap();
             let mut config = config(Arc::clone(&self.secrets[index]), bindings.sql);
+            config.blob_parts = bindings.blob_parts;
             config.blob_storage = bindings.blobs;
             config
         } else if ON_DISK.contains(&index) {

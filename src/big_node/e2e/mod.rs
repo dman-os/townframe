@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 mod blob_discovery;
+mod boot;
 mod blobs;
 mod cartridges;
 mod costs;
@@ -84,6 +85,9 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: schemas(),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
+        blob_parts: SqliteRuntime::new(Default::default())
+            .ephemeral(&[])
+            .unwrap(),
         blob_storage: big_blobs::Storage::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
@@ -280,6 +284,11 @@ async fn disk_config(
     config.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
         .await
         .unwrap();
+    config.blob_parts = runtime.database(
+        directory.join("blob-parts.sqlite"),
+        &[],
+        "_sqlite_rs_migrations",
+    );
     config
 }
 

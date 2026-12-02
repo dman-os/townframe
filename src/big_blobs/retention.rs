@@ -16,10 +16,6 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerChildEntry;
-use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::DrawerMetaDoc;
 use big_cabinet_core::drawer::MetaRoot;
 use crate::parts::Parts;
 use big_automata_rpc_core::ObjKey;
@@ -35,7 +31,7 @@ use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
 /// Whether this node can commit to an inventory doc: its own keyhive standing on it, the
-/// predicate big_repo's commit gate enforces. The metadata capability cannot answer this: it is
+/// predicate the hive's commit gate enforces. The metadata capability cannot answer this: it is
 /// minted by the operator, a cabinet superuser on every drawer the node knows, including a
 /// drawer synced in from a peer where the node holds only keyhive Read.
 pub(crate) type InventoryWriteAccess =
@@ -60,6 +56,7 @@ struct WriterTarget {
 
 impl Retention {
     pub(crate) async fn migrate(sql: &Database) -> Res<()> {
+        crate::drawers::migrate(sql).await?;
         sql.apply_migrations(
             "big_blobs_retention_migrations",
             sqlite::queries::MIGRATIONS,
@@ -192,12 +189,7 @@ impl Retention {
     }
 
     async fn candidates(&self, doc: &DocId) -> Res<Vec<WriterTarget>> {
-        let rows = sqlite::queries::candidate_targets(
-            &self.sql,
-            doc.to_string(),
-            crate::workers::INVENTORY_KIND.to_owned(),
-        )
-        .await?;
+        let rows = sqlite::queries::candidate_targets(&self.sql, doc.to_string()).await?;
         rows.into_iter()
             .map(|row| {
                 Ok(WriterTarget {
@@ -210,124 +202,34 @@ impl Retention {
             .collect()
     }
 
+    /// Brings the pins `doc` is retained under into the inventories its drawers name, from the
+    /// drawer mirror ([`crate::drawers`]): a drawer that lists the doc and names the inventory
+    /// claims for it, and one that stopped listing it (or naming the inventory) releases.
     async fn refresh_targets(&mut self, doc: &DocId) -> Res<()> {
-        let mut snapshots = BTreeMap::new();
-        let targets = self.candidates(doc).await?;
-        let member_keys = [DrawerDocEntry::ID, DrawerChildEntry::ID].map(|tag| {
-            DatumKey::from_text(tag, doc.to_string()).expect("a doc id is a datum slot")
-        });
-        let descriptor_key = DatumKey::from_text(Drawer::ID, "main")?;
-        for target in &targets {
-            // A doc is a candidate for the inventory of every drawer that contains it, and a
-            // drawer synced in from a peer may grant this node only Read: its inventory is that
-            // peer's to pin into, not ours. Such a target is left exactly as it stands, like a
-            // denied read below: never newly claimed, and claims made while the node could
-            // write are kept until it can write again (ADR 026 §5: an unreadable or unwritable
-            // inventory must not shrink retention). Asking first keeps retention from staging
-            // pins that keyhive refuses at commit; a grant arriving later rearms the work queue
-            // through the permissions ingress, which reruns this.
+        for target in self.candidates(doc).await? {
+            // A doc is a candidate for the inventory of every drawer that lists it, and a drawer
+            // synced in from a peer may grant this node only Read: its inventory is that peer's to
+            // pin into, not ours. Such a target is left exactly as it stands: never newly claimed,
+            // and claims made while the node could write are kept until it can write again (ADR 026
+            // §5: an unwritable inventory must not shrink retention). Asking first keeps retention
+            // from staging pins that keyhive refuses at commit; a grant arriving later rearms the
+            // work queue through the permissions ingress, which reruns this.
             if !(self.writable)(target.inventory.clone()).await? {
                 continue;
             }
-            if !snapshots.contains_key(&target.drawer) {
-                let mut keys = Self::reference_keys(&targets, &target.drawer, MetaRoot::Public)?;
-                keys.extend(member_keys.clone());
-                keys.insert(descriptor_key.clone());
-                snapshots.insert(
-                    target.drawer.clone(),
-                    self.read(&target.drawer, keys).await?,
-                );
-            }
-            let Some(public) = &snapshots[&target.drawer] else {
-                continue;
-            };
-            let Some(DatumRead::Accepted { value, .. }) = public.datums.get(&descriptor_key) else {
-                continue;
-            };
-            let drawer: Drawer = serde_json::from_value(value.clone())?;
-            if drawer.groups().is_none() {
-                continue;
-            }
-            if member_keys.iter().any(|key| {
-                matches!(
-                    public.datums.get(key),
-                    Some(
-                        DatumRead::Pending { .. }
-                            | DatumRead::Undecodable { .. }
-                            | DatumRead::Rejected { .. }
-                    )
-                )
-            }) {
-                continue;
-            }
-            if !member_keys
-                .iter()
-                .any(|key| matches!(public.datums.get(key), Some(DatumRead::Accepted { .. })))
-            {
-                if member_keys.iter().all(|key| matches!(public.datums.get(key), Some(DatumRead::Absent { .. })))
-                    && member_keys.iter().any(|key| matches!(public.datums.get(key), Some(DatumRead::Absent { version }) if !version.heads.is_empty())) {
-                    self.update_target(doc, target, None).await?;
-                }
-                continue;
-            }
-            let root_doc = match target.root {
-                MetaRoot::Public => target.drawer.clone(),
-                MetaRoot::Sensitive => drawer
-                    .sensitive_root()
-                    .expect("a grouped drawer has a sensitive root"),
-            };
-            if !snapshots.contains_key(&root_doc) {
-                let keys = Self::reference_keys(&targets, &target.drawer, target.root)?;
-                snapshots.insert(root_doc.clone(), self.read(&root_doc, keys).await?);
-            }
-            let Some(root) = &snapshots[&root_doc] else {
-                continue;
-            };
-            let key = DatumKey::from_text(
-                DrawerMetaDoc::ID,
-                format!("{}/{}", crate::workers::INVENTORY_KIND, target.name),
-            )?;
-            match root.datums.get(&key) {
-                Some(DatumRead::Accepted { value, .. }) => {
-                    let reference: DrawerMetaDoc = serde_json::from_value(value.clone())?;
-                    let admitted = sqlite::queries::admitted_meta_doc(
-                        &self.sql,
-                        target.drawer.to_string(),
-                        target.root.as_str().to_owned(),
-                        crate::workers::INVENTORY_KIND.to_owned(),
-                        target.name.clone(),
-                        reference.doc_id.to_string(),
-                    )
-                    .await?;
-                    if !admitted.is_empty() && reference.doc_id == target.inventory {
-                        self.update_target(doc, target, Some(&target.inventory))
-                            .await?;
-                    }
-                }
-                Some(DatumRead::Absent { version }) if !version.heads.is_empty() => {
-                    self.update_target(doc, target, None).await?
-                }
-                None | Some(_) => (),
-            }
+            let current = !sqlite::queries::target_current(
+                &self.sql,
+                doc.to_string(),
+                target.drawer.to_string(),
+                target.name.clone(),
+                target.inventory.to_string(),
+            )
+            .await?
+            .is_empty();
+            self.update_target(doc, &target, current.then_some(&target.inventory))
+                .await?;
         }
         Ok(())
-    }
-
-    fn reference_keys(
-        targets: &[WriterTarget],
-        drawer: &DocId,
-        root: MetaRoot,
-    ) -> Res<BTreeSet<DatumKey>> {
-        targets
-            .iter()
-            .filter(|target| target.drawer == *drawer && target.root == root)
-            .map(|target| {
-                Ok(DatumKey::from_text(
-                    DrawerMetaDoc::ID,
-                    format!("{}/{}", crate::workers::INVENTORY_KIND, target.name),
-                )?)
-            })
-            .collect()
     }
 
     async fn update_target(
@@ -471,13 +373,9 @@ impl Retention {
     }
 
     pub(crate) async fn is_inventory(&self, doc: &DocId) -> Res<bool> {
-        Ok(!sqlite::queries::is_inventory(
-            &self.sql,
-            doc.to_string(),
-            crate::workers::INVENTORY_KIND.to_owned(),
-        )
-        .await?
-        .is_empty())
+        Ok(!sqlite::queries::is_inventory(&self.sql, doc.to_string())
+            .await?
+            .is_empty())
     }
 
     pub async fn replace(

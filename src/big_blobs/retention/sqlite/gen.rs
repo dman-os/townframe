@@ -9,12 +9,6 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 2, name: "002_root_aware_writer_targets.sql", sql: include_str!("migrations/002_root_aware_writer_targets.sql") },
 ];
 
-pub const ADMITTED_META_DOC_SQL: &str = include_str!("queries/admitted_meta_doc.sql");
-pub async fn admitted_meta_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String, root: String, kind: String, name: String, doc_id: String) -> SqlResult<Vec<i64>> {
-    let set = db.query(ADMITTED_META_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
-    set.all()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct CandidateTargetsRow {
     pub drawer_id: String,
@@ -30,8 +24,8 @@ impl crate::sqlite_rs_alias::FromRow for CandidateTargetsRow {
 }
 
 pub const CANDIDATE_TARGETS_SQL: &str = include_str!("queries/candidate_targets.sql");
-pub async fn candidate_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, inventory_kind: String) -> SqlResult<Vec<CandidateTargetsRow>> {
-    let set = db.query(CANDIDATE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(inventory_kind)]).await?;
+pub async fn candidate_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<CandidateTargetsRow>> {
+    let set = db.query(CANDIDATE_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
     set.all()
 }
 
@@ -115,8 +109,8 @@ pub async fn insert_target(db: &impl crate::sqlite_rs_alias::Executor, doc_id: S
 }
 
 pub const IS_INVENTORY_SQL: &str = include_str!("queries/is_inventory.sql");
-pub async fn is_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, inventory_kind: String) -> SqlResult<Vec<i64>> {
-    let set = db.query(IS_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(inventory_kind)]).await?;
+pub async fn is_inventory(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<i64>> {
+    let set = db.query(IS_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
     set.all()
 }
 
@@ -203,6 +197,12 @@ impl crate::sqlite_rs_alias::FromRow for TargetClaimsRow {
 pub const TARGET_CLAIMS_SQL: &str = include_str!("queries/target_claims.sql");
 pub async fn target_claims(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, root: String, name: String) -> SqlResult<Vec<TargetClaimsRow>> {
     let set = db.query(TARGET_CLAIMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(root), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+    set.all()
+}
+
+pub const TARGET_CURRENT_SQL: &str = include_str!("queries/target_current.sql");
+pub async fn target_current(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String, drawer_id: String, name: String, inventory_id: String) -> SqlResult<Vec<i64>> {
+    let set = db.query(TARGET_CURRENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(inventory_id)]).await?;
     set.all()
 }
 

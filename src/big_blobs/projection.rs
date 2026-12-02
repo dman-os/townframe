@@ -37,6 +37,7 @@ use std::future::Future;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use tokio::sync::Notify;
+use tokio::sync::watch;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::async_trait;
 use utils_rs::prelude::ferr;
@@ -324,7 +325,7 @@ impl BlobProjection {
     async fn prepare(
         &self,
         docs: &Client<DocsProtocol>,
-        capability: &CapId,
+        capability: &watch::Receiver<CapId>,
         entry: &FrontierEntry<DatumRoute, DatumMembership>,
         source: ReadSource,
     ) -> Res<Prepared> {
@@ -338,6 +339,7 @@ impl BlobProjection {
         }
         match value {
             Some(DatumMembership::Present { doc_heads, .. }) => {
+                let capability = *capability.borrow();
                 let at = match source {
                     ReadSource::Frontier => At::Heads(doc_heads.clone()),
                     ReadSource::Current => At::Current,
@@ -346,7 +348,7 @@ impl BlobProjection {
                     .call(
                         RequestContext::root(),
                         ReadDatums {
-                            capability: *capability,
+                            capability,
                             doc_id: route.doc_id.clone(),
                             at: at.clone(),
                             datums: Some([route.datum_key.clone()].into()),
@@ -403,7 +405,7 @@ impl BlobProjection {
     async fn process(
         &self,
         docs: &Client<DocsProtocol>,
-        capability: &CapId,
+        capability: &watch::Receiver<CapId>,
         entry: &FrontierEntry<DatumRoute, DatumMembership>,
         source: ReadSource,
         progress: Progress,
@@ -427,7 +429,7 @@ impl BlobProjection {
     async fn retry_parked(
         &self,
         docs: &Client<DocsProtocol>,
-        capability: &CapId,
+        capability: &watch::Receiver<CapId>,
         before: Option<u64>,
         shutdown: &mut (impl Future<Output = ()> + Unpin + Send),
     ) -> Res<ControlFlow<()>> {
@@ -459,7 +461,7 @@ impl BlobProjection {
         &self,
         datum_set: Arc<DatumSetStore>,
         docs: Client<DocsProtocol>,
-        capability: CapId,
+        capability: watch::Receiver<CapId>,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Res<()> {
         let mut reader = datum_set
@@ -477,7 +479,7 @@ impl BlobProjection {
             KeyedFrontierError,
         >,
         docs: &Client<DocsProtocol>,
-        capability: &CapId,
+        capability: &watch::Receiver<CapId>,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Res<()> {
         tokio::pin!(shutdown);

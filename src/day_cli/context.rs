@@ -800,6 +800,7 @@ impl Booted {
             schemas: Arc::new(big_cabinet::SchemaRepo::open(std::iter::empty())?),
             secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
+            blob_parts: bindings.blob_parts,
             blob_storage: bindings.blobs,
             listeners,
             peers,
