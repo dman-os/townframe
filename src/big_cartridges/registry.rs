@@ -414,7 +414,9 @@ impl State {
     /// Re-reads `doc` from the drawer at its current heads and folds it in.
     ///
     /// A document the drawer lists that is not locally available yet is skipped: its content has not
-    /// synced, which is the expected race, and the datum events that arrive with it fold it then.
+    /// synced, or it was founded and listed a moment before its first write (`Pending`: the hive holds
+    /// it with no history yet), which are the expected races, and the datum events that arrive with it
+    /// fold it then.
     async fn refresh(&mut self, doc: &DocId) -> Result<(), CartridgesError> {
         let read = match self
             .docs
@@ -431,7 +433,7 @@ impl State {
             .await
         {
             Ok(read) => read,
-            Err(ClientError::Method(DocsError::DocNotFound { .. })) => {
+            Err(ClientError::Method(DocsError::DocNotFound { .. } | DocsError::Pending { .. })) => {
                 tracing::debug!(%doc, "a document the registry drawer lists is not available yet; skipped");
                 return Ok(());
             }

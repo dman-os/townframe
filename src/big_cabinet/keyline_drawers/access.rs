@@ -252,6 +252,13 @@ impl DocAccess for KeylineAccess {
         documents: Option<&'a BTreeSet<DocId>>,
     ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
         Box::pin(async move {
+            // A poll page that filters its events by this answer drops what the listing has not caught
+            // up to, and the cursor moves on: the listing is read up to date, as `readable_in_drawer` does.
+            self.drawers
+                .listing()
+                .catch_up()
+                .await
+                .map_err(unavailable)?;
             let who = self.acting.for_node();
             let mut docs: BTreeMap<DocId, DrawerAccess> = BTreeMap::new();
             for (drawer_id, asked) in drawers {

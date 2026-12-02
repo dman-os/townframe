@@ -13,7 +13,7 @@
 //! scope is fixed when it is minted and the set of drawers is not: the content capability reaches
 //! every drawer currently followed (at Write where the individual can write, Read where it only
 //! reads), and is minted again, published through a watch channel, whenever that set or a level in
-//! it changes. Each followed drawer also gets one `PollDatums` task over its blob-bearing docs.
+//! it changes.
 
 use crate::admission::InventoryMirrors;
 use crate::work_queue::WorkQueue;
@@ -25,7 +25,6 @@ use big_cabinet::keyline_drawers::members::DrawerError;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DocScope;
-use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -35,15 +34,12 @@ use big_hive::Interest;
 use big_hive::Subject;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use service_client_native_rs::Client;
-use service_utils_rs::Spawner;
 use sqlite_rs::Database;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 use utils_rs::prelude::Res;
 
 mod sqlite;
@@ -130,7 +126,7 @@ pub(crate) async fn forget(sql: &Database, drawer: &DocId) -> Res<BTreeSet<DocId
 }
 
 /// The inventories the mirror holds for `drawer` by name, or `None` when the drawer is not mirrored.
-pub(crate) async fn inventories(
+pub(crate) async fn inventories_of(
     sql: &Database,
     drawer: &DocId,
 ) -> Res<Option<BTreeMap<String, DocId>>> {
@@ -181,8 +177,6 @@ struct Followed {
     interest: Interest<Database>,
     /// The descriptor has not been read since it last moved.
     stale: bool,
-    /// Stops this drawer's poll task when the drawer is no longer followed.
-    polling: CancellationToken,
 }
 
 pub(crate) struct Follower {
@@ -193,18 +187,15 @@ pub(crate) struct Follower {
     pub queue: WorkQueue,
     pub mirrors: InventoryMirrors,
     pub mint: MintCapability,
-    pub docs: Client<DocsProtocol>,
     pub content: watch::Sender<CapId>,
     pub policy: watch::Receiver<u64>,
-    pub tasks: Spawner,
     reaches: BTreeMap<DocId, DrawerAccess>,
     followed: HashMap<DocId, Followed>,
 }
 
 impl Follower {
     /// The follower and the content capability it keeps minted. The first pass has run when this
-    /// returns, so every drawer the individual stands in is mirrored and polled.
-    #[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
+    /// returns, so every drawer the individual stands in is mirrored.
     pub(crate) async fn start(
         sql: Database,
         drawers: Arc<KeylineDrawers>,
@@ -213,8 +204,6 @@ impl Follower {
         queue: WorkQueue,
         mirrors: InventoryMirrors,
         mint: MintCapability,
-        docs: Client<DocsProtocol>,
-        tasks: Spawner,
     ) -> Res<(Self, watch::Receiver<CapId>)> {
         migrate(&sql).await?;
         let initial = mint(DocScope::default()).await?;
@@ -228,10 +217,8 @@ impl Follower {
             queue,
             mirrors,
             mint,
-            docs,
             content,
             policy,
-            tasks,
             reaches: BTreeMap::new(),
             followed: HashMap::new(),
         };
@@ -302,13 +289,7 @@ impl Follower {
             }
             self.mirrors.drawer_changed(&gone).await?;
         }
-        self.followed.retain(|drawer, followed| {
-            let kept = held.contains_key(drawer);
-            if !kept {
-                followed.polling.cancel();
-            }
-            kept
-        });
+        self.followed.retain(|drawer, _| held.contains_key(drawer));
         let reaches: BTreeMap<_, _> = held
             .iter()
             .map(|(drawer, (_, access))| (drawer.clone(), *access))
@@ -339,10 +320,8 @@ impl Follower {
                     Followed {
                         interest,
                         stale: true,
-                        polling: CancellationToken::new(),
                     },
                 );
-                self.spawn_poll(&drawer);
             }
             let followed = self.followed.get_mut(&drawer).expect("inserted above");
             let named = if followed.stale {
@@ -387,26 +366,86 @@ impl Follower {
         Ok(())
     }
 
-    fn spawn_poll(&self, drawer: &DocId) {
-        let docs = self.docs.clone();
-        let queue = self.queue.clone();
-        let drawer = drawer.clone();
-        let content = self.content.subscribe();
-        let policy = self.policy.clone();
-        let stopped = self.followed[&drawer].polling.clone();
-        let tasks = self.tasks.clone();
-        self.tasks
-            .spawn(async move {
-                let shutdown = async {
-                    tokio::select! {
-                        () = stopped.cancelled() => (),
-                        () = tasks.cancelled() => (),
-                    }
-                };
-                crate::workers::poll_drawer(docs, content, queue, drawer, policy, shutdown)
-                    .await
-                    .unwrap();
-            })
-            .expect("a drawer poll starts before shutdown");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(byte: u8) -> DocId {
+        DocId::new([byte; 32])
+    }
+
+    fn inventories(named: &[(&str, u8)]) -> BTreeMap<String, DocId> {
+        named
+            .iter()
+            .map(|(name, byte)| ((*name).to_owned(), doc(*byte)))
+            .collect()
+    }
+
+    /// The mirror says what moved: a drawer seen first has moved inventories, a repeat moves
+    /// nothing, and a listed doc or a named inventory that appears or goes is reported once.
+    #[tokio::test]
+    async fn mirroring_reports_what_moved_and_forgetting_returns_the_docs() -> Res<()> {
+        let sql = sqlite_rs::SqliteRuntime::new(Default::default()).ephemeral(&[])?;
+        migrate(&sql).await?;
+        let drawer = doc(1);
+        let (a, b) = (doc(10), doc(11));
+        assert_eq!(inventories_of(&sql, &drawer).await?, None);
+
+        let first = mirror(
+            &sql,
+            &drawer,
+            &BTreeSet::from([a.clone()]),
+            Some(&inventories(&[("main", 20)])),
+        )
+        .await?;
+        assert_eq!(
+            first,
+            Changed {
+                docs: BTreeSet::from([a.clone()]),
+                inventories: true
+            }
+        );
+        let repeat = mirror(
+            &sql,
+            &drawer,
+            &BTreeSet::from([a.clone()]),
+            Some(&inventories(&[("main", 20)])),
+        )
+        .await?;
+        assert_eq!(repeat, Changed::default());
+
+        // A descriptor not yet readable leaves the inventories it had.
+        let unread = mirror(&sql, &drawer, &BTreeSet::from([b.clone()]), None).await?;
+        assert_eq!(
+            unread,
+            Changed {
+                docs: BTreeSet::from([a.clone(), b.clone()]),
+                inventories: false
+            }
+        );
+        assert_eq!(
+            inventories_of(&sql, &drawer).await?,
+            Some(inventories(&[("main", 20)]))
+        );
+
+        let added = mirror(
+            &sql,
+            &drawer,
+            &BTreeSet::from([b.clone()]),
+            Some(&inventories(&[("main", 20), ("backup", 21)])),
+        )
+        .await?;
+        assert!(added.inventories && added.docs.is_empty());
+        assert_eq!(
+            inventories_of(&sql, &drawer).await?,
+            Some(inventories(&[("backup", 21), ("main", 20)]))
+        );
+
+        assert_eq!(forget(&sql, &drawer).await?, BTreeSet::from([b]));
+        assert_eq!(inventories_of(&sql, &drawer).await?, None);
+        assert!(sqlite::queries::drawers(&sql).await?.is_empty());
+        Ok(())
     }
 }

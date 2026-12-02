@@ -132,11 +132,10 @@ impl Polls {
             .spawn(async move {
                 let capability = CapId::from_bytes([7; 16]);
                 if content {
-                    poll_drawer(
+                    poll_content(
                         docs,
                         watch::channel(capability).1,
                         queue,
-                        document,
                         policy,
                         cancel.cancelled(),
                     )
@@ -180,29 +179,15 @@ fn assert_request(request: &PollDatums, document: &DocId, content: bool, after: 
     );
     assert_eq!(request.after, after);
     if content {
-        assert_eq!(
-            request.predicate.anchors().unwrap(),
-            vec![Anchor::Drawer {
-                drawer_id: document.clone(),
-                at_least: DrawerAccess::Read,
-            }]
-        );
+        // Node-wide: the capability's drawers bound the answer, not the predicate.
+        assert_eq!(request.predicate.anchors().unwrap(), vec![]);
         assert_eq!(
             request.predicate,
-            Predicate::And {
-                clauses: vec![
-                    Predicate::InDrawer {
-                        drawer_id: document.clone(),
-                        transitive: false,
-                        at_least: DrawerAccess::Read,
-                    },
-                    Predicate::Or {
-                        clauses: blob_tags()
-                            .into_iter()
-                            .map(|tag| Predicate::HasTag { tag })
-                            .collect(),
-                    },
-                ],
+            Predicate::Or {
+                clauses: blob_tags()
+                    .into_iter()
+                    .map(|tag| Predicate::HasTag { tag })
+                    .collect(),
             }
         );
         assert_eq!(
@@ -308,7 +293,7 @@ async fn content_roots_and_inventory_polls_have_independent_durable_cursors() ->
     let mut progress = BTreeMap::new();
     for (index, (document, content)) in cases.iter().enumerate() {
         let source = if *content {
-            format!("poll:{document}")
+            CONTENT_SOURCE.to_owned()
         } else {
             format!("poll-document:{document}")
         };
@@ -393,7 +378,7 @@ async fn content_roots_and_inventory_polls_have_independent_durable_cursors() ->
         resumed.start(document.clone(), content);
         let call = resumed.next().await;
         let source = if content {
-            format!("poll:{document}")
+            CONTENT_SOURCE.to_owned()
         } else {
             format!("poll-document:{document}")
         };

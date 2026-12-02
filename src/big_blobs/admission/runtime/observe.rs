@@ -39,7 +39,7 @@ impl InventoryMirrors {
                 changes.borrow_and_update();
                 runtime.discovery_interests(&mut interests).await?;
                 if let Some((drawer, generation)) = runtime.admission.discovery_work().await? {
-                    let snapshot = crate::drawers::inventories(&sql, &drawer).await?.map(snapshot);
+                    let snapshot = crate::drawers::inventories_of(&sql, &drawer).await?.map(snapshot);
                     runtime.admission.observe_drawer(&drawer, generation, snapshot).await?;
                     continue;
                 }

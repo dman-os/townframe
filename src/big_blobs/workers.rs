@@ -219,8 +219,8 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         mirrors: mirrors.clone(),
     };
     let (stop, tasks) = StopToken::new();
-    // The drawers the individual stands in are mirrored, and each has its poll task, before any
-    // worker runs: the content capability they all read with reaches exactly those drawers.
+    // The drawers the individual stands in are mirrored before any worker runs: the content
+    // capability they all read with reaches exactly those drawers.
     let (follower, capability) = Follower::start(
         config.sql.clone(),
         Arc::clone(&config.drawers),
@@ -229,8 +229,6 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),
-        config.docs.clone(),
-        tasks.clone(),
     )
     .await?;
     let cancel = tasks.clone();
@@ -239,6 +237,24 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
             follower.run(cancel.cancelled()).await.unwrap();
         })
         .expect("the drawer follower starts before shutdown");
+    let content_polled = capability.clone();
+    let content_docs = config.docs.clone();
+    let content_queue = queue.clone();
+    let content_policy = policy.clone();
+    let cancel = tasks.clone();
+    tasks
+        .spawn(async move {
+            poll_content(
+                content_docs,
+                content_polled,
+                content_queue,
+                content_policy,
+                cancel.cancelled(),
+            )
+            .await
+            .unwrap();
+        })
+        .expect("the content poll starts before shutdown");
     let adapter = DocumentBlobs::new(
         config.docs.clone(),
         capability.clone(),
@@ -471,32 +487,27 @@ fn blob_tags() -> BTreeSet<DatumTag> {
         .collect()
 }
 
-/// Poll one drawer for its blob-bearing docs (ADR 026 §9). The cursor is the work
-/// queue's per-source progress, so a restart resumes instead of replaying the drawer.
-pub(crate) async fn poll_drawer(
+/// The queue progress key of the content poll.
+pub(crate) const CONTENT_SOURCE: &str = "poll:content";
+
+/// Poll the node's index for blob-bearing docs (ADR 026 §9). The question is node-wide (a blob tag
+/// anywhere); the docs service answers a scope that reaches drawers with only the docs those
+/// drawers list and the scope reaches, so the poll covers exactly the drawers the content
+/// capability was minted for ([`crate::drawers`]). The cursor is the work queue's per-source
+/// progress, so a restart resumes instead of replaying the index.
+pub(crate) async fn poll_content(
     docs: Client<DocsProtocol>,
     content: Content,
     queue: WorkQueue,
-    drawer: DocId,
     mut policy: watch::Receiver<u64>,
     shutdown: impl Future<Output = ()>,
 ) -> Res<()> {
-    let source = format!("poll:{drawer}");
-    let mut after = queue.progress(&source).await?;
-    let predicate = Predicate::And {
-        clauses: vec![
-            Predicate::InDrawer {
-                drawer_id: drawer.clone(),
-                transitive: false,
-                at_least: big_cabinet_core::drawer::DrawerAccess::Read,
-            },
-            Predicate::Or {
-                clauses: blob_tags()
-                    .into_iter()
-                    .map(|tag| Predicate::HasTag { tag })
-                    .collect(),
-            },
-        ],
+    let mut after = queue.progress(CONTENT_SOURCE).await?;
+    let predicate = Predicate::Or {
+        clauses: blob_tags()
+            .into_iter()
+            .map(|tag| Predicate::HasTag { tag })
+            .collect(),
     };
     let datums = DatumSelection::Of {
         tags: blob_tags(),
@@ -546,9 +557,9 @@ pub(crate) async fn poll_drawer(
             }
             big_cabinet_core::doc::DatumEvent::Leave { .. } => false,
         });
-        tracing::info!(target: "instr", %drawer, events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_drawer page"); // INSTR
+        tracing::info!(target: "instr", events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
         queue
-            .ingest(&source, page.through, documents, rearm)
+            .ingest(CONTENT_SOURCE, page.through, documents, rearm)
             .await?;
         after = page.through;
     }

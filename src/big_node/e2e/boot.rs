@@ -12,6 +12,7 @@ async fn stop_node(node: BigNode, stop: StopToken) {
 
 /// A booted node and a handle on its database.
 async fn boot(runtime: &Arc<SqliteRuntime>) -> (BigNode, StopToken, Database) {
+    utils_rs::testing::setup_tracing_once();
     let sql = runtime.ephemeral(&[]).unwrap();
     let cfg = config(secrets().await, sql.clone());
     let (node, stop) = BigNode::boot(cfg).await.unwrap();

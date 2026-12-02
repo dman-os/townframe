@@ -319,6 +319,18 @@ impl KeylineDrawers {
             None => {
                 // rooted in the Drawer node at Edit; `by` is a root too, because keyhive lets a
                 // document's history be started only by a root audience or an Admin of one
+                // A document with no history reads as `Missing` (nothing readable), and the docs
+                // service answers every read of it `Pending`, which would fail a node-local service
+                // that founds its doc and loads it before its first write. So it is founded with the
+                // one change the docs service gives every document: an empty `datums` map.
+                use automerge::transaction::Transactable as _;
+                let mut seed = automerge::Automerge::new();
+                {
+                    let mut tx = seed.transaction();
+                    tx.put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+                        .expect("a fresh document takes its datums map");
+                    tx.commit();
+                }
                 let document = self
                     .hive
                     .create_doc(
@@ -335,7 +347,7 @@ impl KeylineDrawers {
                                 ),
                                 (Principal::Id(Identifier::from(by)), Power::Admin),
                             ]),
-                            content: None,
+                            content: Some(seed),
                             reservation: None,
                         },
                     )

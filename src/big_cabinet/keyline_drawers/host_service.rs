@@ -22,6 +22,7 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::AddInventory;
+use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -430,7 +431,7 @@ impl DrawerHostService {
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: AddInventory,
-    ) -> Result<DocId, DrawerHostError> {
+    ) -> Result<AddedInventory, DrawerHostError> {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
@@ -438,9 +439,11 @@ impl DrawerHostService {
             .get(caller.individual, params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
-        open.add_inventory(&params.name)
+        let doc = open
+            .add_inventory(&params.name)
             .await
-            .map_err(|error| host_error(error.into(), Some(&params.drawer)))
+            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+        Ok(AddedInventory { doc })
     }
 
     async fn change_listing(
@@ -498,7 +501,7 @@ handle! {
     ChangeMembers => (), change_members;
     ChangeLinks => (), change_links;
     ChangeListing => (), change_listing;
-    AddInventory => DocId, add_inventory;
+    AddInventory => AddedInventory, add_inventory;
 }
 
 service_utils_rs::bind_service_protocol! {

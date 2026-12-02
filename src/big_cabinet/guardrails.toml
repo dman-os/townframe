@@ -6,14 +6,13 @@ allowed_dependencies = [
     "big_automata",
     "big_automata_rpc_core",
     "big_hive",
-    "big_repo",
     "keyhive_core",
     "keyhive_sqlite",
     "keyhive_crypto",
     "keyline",
     "keyhive_sqlite",
-    "big_sync",
     "big_sync_core",
+    "keyed_frontier_sqlite",
     "method_core",
     "secrets_rs",
     "service_client_core_rs",
@@ -87,60 +86,6 @@ code = "ERROR_INLINE_SQL"
 path = "src/big_cabinet/authority/tests.rs"
 symbol = "module::unversioned_identities_gain_migration_history_without_replacing_keys"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/e2e/lifecycle.rs"
-symbol = "module::drawer_drop_and_stop_reclaim_state_and_recover_interrupted_placement"
-ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/e2e/lifecycle.rs"
-symbol = "module::sensitive_root_creation_replays_every_boundary_without_replacing_groups_or_docs"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/e2e/queries.rs"
-symbol = "module::synced_in_drawer_docs_are_discovered_and_projected_without_polluting_known_list"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/ledger.rs"
-symbol = "module::tests::ledger_reopens_resumes_replays_and_expires_receipts"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/ledger.rs"
-symbol = "module::tests::purge_done_removes_only_expired_completed_rows"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/state/tests.rs"
-symbol = "module::meta_doc_batches_rollback_together_and_notify_only_after_commit"
-ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
 reference = "docs/scratch/agent-guardrails-open-items.md"

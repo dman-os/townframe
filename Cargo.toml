@@ -26,9 +26,8 @@ members = [
   "./src/big_hive_web/",
   "./src/keyline_sqlite/",
   "./src/keyhive_sqlite/",
-  "./src/big_sync/",
+  "./src/keyed_frontier_sqlite/",
   "./src/big_sync_core/",
-  "./src/big_repo/",
   "./src/big_hive/",
   "./src/big_hive_iroh/",
   "./src/big_node/",
@@ -173,8 +172,7 @@ big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
-big_sync = { path = "./src/big_sync/" }
-big_repo = { path = "./src/big_repo/" }
+keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
 big_node = { path = "./src/big_node/" }
 clay_collection = { path = "./src/clay_collection" }
 clay_store = { path = "./src/clay_store" }
@@ -434,8 +432,7 @@ blitz-dom = "=0.3.0-beta.4"
 [patch.crates-io]
 # The keyhive registry releases (`keyline_sqlite` and the newer subduction fork name them by
 # version) resolve to the fork's `townframe-changes` tip, which `big_hive` names directly. One
-# source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound. `big_repo`
-# takes the older keyhive by git rev and is unaffected.
+# source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound.
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
 keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
 keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
@@ -493,10 +490,6 @@ opt-level = 1
 [profile.dev.package.big_node]
 opt-level = 1
 [profile.dev.package.big_nodule]
-opt-level = 1
-[profile.dev.package.big_repo]
-opt-level = 1
-[profile.dev.package.big_sync]
 opt-level = 1
 [profile.dev.package.day_cli]
 opt-level = 1

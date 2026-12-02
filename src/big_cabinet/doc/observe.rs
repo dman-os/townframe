@@ -58,8 +58,14 @@ impl Handler<PollDatums> for DocsService {
         let params = request.params;
         let caller = self.invocation(&request.context, &request.metadata, params.capability).await?;
         let anchors = params.predicate.anchors().map_err(|_| DocsError::Denied)?;
-        // An unanchored predicate is a node-wide request; a scoped caller may not make one.
-        if anchors.is_empty() && matches!(caller.authority, DomainAuthority::Scoped(_)) {
+        // An unanchored predicate is a node-wide request: one indexed question across the node. A
+        // scoped caller may make one only when its scope reaches drawers, and then every event of the
+        // page (a `leave` included) is filtered to the documents the scope reaches, so the answer
+        // names nothing the caller could not have read. A scope of named documents anchors its polls
+        // to them.
+        if anchors.is_empty()
+            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty())
+        {
             return Err(DocsError::Denied);
         }
         for anchor in &anchors {
@@ -328,8 +334,9 @@ impl DocsService {
             .await
             .map_err(repository)?;
         let move_ins: BTreeSet<DocId> = moved.intersection(&matching).cloned().collect();
-        // The kinds the caller reaches each matching document at; an unreached one delivers
-        // nothing.
+        // The kinds the caller reaches each candidate document at; an unreached one delivers
+        // nothing, and a document that left the predicate is told of (as a `leave`) only to a
+        // caller that reaches it.
         let kinds = match authority {
             DomainAuthority::Operator | DomainAuthority::Identity(_) => None,
             DomainAuthority::Scoped(_) => Some(
@@ -337,7 +344,7 @@ impl DocsService {
                     self.access.as_ref(),
                     context,
                     authority,
-                    &matching,
+                    &candidates,
                     big_cabinet_core::drawer::DrawerAccess::Read,
                 )
                 .await?,
@@ -346,6 +353,9 @@ impl DocsService {
         // One batched read of the move-in documents' current selected rows.
         let mut current = Self::selected_datums(store, &move_ins, selection).await?;
         for doc_id in &candidates {
+            if kinds.as_ref().is_some_and(|kinds| !kinds.contains_key(doc_id)) {
+                continue;
+            }
             if moved.contains(doc_id) && !matching.contains(doc_id) {
                 events.push(DatumEvent::Leave {
                     revision,
