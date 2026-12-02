@@ -389,3 +389,45 @@ async fn the_lock_a_new_drawer_holds() {
     }
     hive.shutdown().await;
 }
+
+/// Rows beside foundings and no entry at all: the caller's rows (which may record the new
+/// documents) run in the plan's transaction and commit with it, or their refusal undoes the
+/// foundings.
+#[tokio::test]
+async fn a_plan_of_empty_foundings_commits_or_aborts_with_its_rows() {
+    let (hive, who) = hive_of(&[1]).await;
+    let creator = who[0];
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    // rows that refuse take the foundings with them
+    let mut plan = Plan::<Database, &'static str>::new(&hive);
+    let refused = [
+        plan.found(creator, NewDoc::default()).unwrap(),
+        plan.found(creator, NewDoc::default()).unwrap(),
+    ];
+    plan.with_rows(|_| Box::pin(async { Err("the caller's own") }));
+    assert_eq!(
+        hive.write_docs(plan).await.err(),
+        Some(PlanError::Rows("the caller's own"))
+    );
+    assert!(refused.iter().all(|doc| !hive.doc_ids().contains(doc)));
+
+    // rows that succeed run once and commit with the documents
+    let mut plan = Plan::<Database, &'static str>::new(&hive);
+    let born = [
+        plan.found(creator, NewDoc::default()).unwrap(),
+        plan.found(creator, NewDoc::default()).unwrap(),
+    ];
+    let counted = Arc::clone(&ran);
+    plan.with_rows(move |_| {
+        let counted = Arc::clone(&counted);
+        Box::pin(async move {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        })
+    });
+    hive.write_docs(plan).await.expect("the plan commits");
+    assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(born.iter().all(|doc| hive.doc_ids().contains(doc)));
+    hive.shutdown().await;
+}

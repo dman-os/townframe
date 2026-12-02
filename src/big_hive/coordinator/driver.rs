@@ -276,6 +276,12 @@ async fn run_call<B: Backend, C: Cipher>(
                         stop: CommitStop::Founding(at),
                     };
                 }
+                Err(PlanStop::KeysUnavailable) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::KeysUnavailable,
+                    };
+                }
                 Err(PlanStop::RowsAborted) => {
                     return Done::CommitStopped {
                         call,
@@ -317,6 +323,12 @@ async fn run_call<B: Backend, C: Cipher>(
                 ),
                 Err(PlanStop::Stale(_)) => unreachable!("a batch plan validates no epoch"),
                 Err(PlanStop::Draining) => Outcome::Failed,
+                Err(PlanStop::KeysUnavailable) => {
+                    return Done::CommitStopped {
+                        call,
+                        stop: CommitStop::KeysUnavailable,
+                    };
+                }
                 Err(PlanStop::Membership(at)) => {
                     return Done::CommitStopped {
                         call,

@@ -203,6 +203,11 @@ pub enum PlanError<O, R = ()> {
     /// plan took any lock, with nothing stored; the plan does not wait for the arrival, since
     /// it would wait holding the documents it names.
     Absent(DocumentId),
+    /// The plan's keyhive run was refused for a reason of the acting individual's keys, not of
+    /// any step or document of the plan: the embedder could not give its keys, or its signer
+    /// refused to sign the run's prekey refill (a keystore that is locked or unreachable).
+    /// Nothing was stored; the plan may be tried again once the keys are available.
+    KeysUnavailable,
     /// Keyhive refused the plan's founding at position `at` among the documents the plan founds
     /// ([`Plan::found`](crate::Plan::found), in the order it was called; 0 for a plan that founds
     /// one): a root it does not know, a founder that cannot start the document's history ... The
@@ -235,6 +240,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
+            PlanError::KeysUnavailable => PlanError::KeysUnavailable,
             PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(rows),
@@ -250,6 +256,7 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
+            PlanError::KeysUnavailable => PlanError::KeysUnavailable,
             PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
@@ -261,6 +268,8 @@ impl<O, R> PlanError<O, R> {
 /// not a stale epoch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStop {
+    /// The run was refused for a reason of the acting individual's keys.
+    KeysUnavailable,
     /// Keyhive refused the founding at this position among the plan's foundings.
     Founding(usize),
     /// Keyhive refused the step of the plan's membership batch at this position.
@@ -588,6 +597,7 @@ impl<O> Coordinator<O> {
             return;
         };
         let error = match stop {
+            CommitStop::KeysUnavailable => PlanError::KeysUnavailable,
             CommitStop::Founding(at) => PlanError::Founding { at },
             CommitStop::Membership(at) => PlanError::Membership { at },
             CommitStop::Denied(doc) => PlanError::Denied { doc },
