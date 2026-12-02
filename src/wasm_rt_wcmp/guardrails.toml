@@ -9,5 +9,7 @@ target = "x86_64-unknown-linux-gnu"
 default_features = true
 features = []
 
-# Native only for now: `wasm_rt`'s traits are `async_trait` (`Send` futures).
+# The traits are `?Send` on wasm32 (`wasm_rt::MaybeSendSync`).
 [builds.native]
+
+[builds.wasm32-unknown-unknown]

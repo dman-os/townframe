@@ -126,7 +126,7 @@ impl Runtime for WasmtimeRuntime {
     }
 
     /// The wash `Host` (which owns the wasmtime engine).
-    fn engine(&self) -> &(dyn Any + Send + Sync) {
+    fn engine(&self) -> &dyn Any {
         &self.host
     }
 

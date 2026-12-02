@@ -45,7 +45,8 @@ pub struct WcmpRuntime {
     next: AtomicU64,
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Runtime for WcmpRuntime {
     fn name(&self) -> &'static str {
         "wcmp"
@@ -56,7 +57,7 @@ impl Runtime for WcmpRuntime {
         Limits::default()
     }
 
-    fn engine(&self) -> &(dyn Any + Send + Sync) {
+    fn engine(&self) -> &dyn Any {
         &self.engine
     }
 
@@ -99,7 +100,8 @@ impl Drop for WcmpWorkload {
     }
 }
 
-#[async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl HttpWorkload for WcmpWorkload {
     async fn call(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, Fault> {
         let (reply, answered) = oneshot::channel();

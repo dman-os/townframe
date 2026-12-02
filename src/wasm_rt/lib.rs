@@ -42,6 +42,18 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// `Send + Sync` where the engine is thread-safe, and nothing in a browser, where the page's
+/// `WebAssembly` and every future that touches it stay on one thread. The traits below use it so
+/// one definition serves both.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSendSync: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync + ?Sized> MaybeSendSync for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSendSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSendSync for T {}
+
 /// What a runtime bounds on a guest, beyond body sizes (which every backend enforces).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Limits {
@@ -53,8 +65,9 @@ pub struct Limits {
 
 /// Where a guest's outgoing `wasi:http/client` requests go. An `Err` is a transport failure the
 /// guest sees as an error; a refusal or an HTTP error status is an ordinary response.
-#[async_trait]
-pub trait Egress: Send + Sync + 'static {
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait Egress: MaybeSendSync + 'static {
     async fn send(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, String>;
 }
 
@@ -80,8 +93,9 @@ pub enum LoadError {
 }
 
 /// A node's one engine, as workloads are loaded through it.
-#[async_trait]
-pub trait Runtime: Send + Sync + 'static {
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait Runtime: MaybeSendSync + 'static {
     /// `"wasmtime"` or `"wcmp"`: for logs and for dispatch's provider kind, never for control
     /// flow.
     fn name(&self) -> &'static str;
@@ -90,7 +104,7 @@ pub trait Runtime: Send + Sync + 'static {
 
     /// The backend's engine value, for the runtimes of other worlds (clay's) that bind against
     /// the same engine: `runtime.engine().downcast_ref::<wcmp::Engine>()`.
-    fn engine(&self) -> &(dyn Any + Send + Sync);
+    fn engine(&self) -> &dyn Any;
 
     /// Compiles the component and links the nodule world's imports for it. The workload stops
     /// when the last handle to it is dropped; calls already running finish.
@@ -99,8 +113,9 @@ pub trait Runtime: Send + Sync + 'static {
 
 /// One loaded `wasi:http/handler` component. Every call runs in an instance of its own, so a
 /// component is stateless between requests.
-#[async_trait]
-pub trait HttpWorkload: Send + Sync + 'static {
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait HttpWorkload: MaybeSendSync + 'static {
     async fn call(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, Fault>;
 }
 
