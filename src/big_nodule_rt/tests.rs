@@ -27,12 +27,14 @@ const RELAY: &str = "org.example.test.relay";
 
 /// The guest, built for wasm32-wasip3 by the guest workspace.
 fn guest_bytes() -> Vec<u8> {
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+    // `TEST_NODULE_GUEST_WASM` names a copy of the component outside the managed target
+    // directory, which a cache prune can empty between the guest build and the test.
+    let path = std::env::var_os("TEST_NODULE_GUEST_WASM")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wasm_utils_rs/target")
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../wasm_utils_rs/target/wasm32-wasip3/release/test_nodule_guest.wasm")
         });
-    let path = target_dir.join("wasm32-wasip3/release/test_nodule_guest.wasm");
     assert!(
         path.is_file(),
         "{} not found; build with `cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --release --target wasm32-wasip3 -p test_nodule_guest`",
@@ -96,22 +98,20 @@ struct Fixture {
     capabilities: RoutineCapabilities,
     store: Arc<MemoryStore>,
     egress: Arc<RecordingEgress>,
-    executor: Arc<WcmpExecutor>,
+    executor: Arc<RuntimeExecutor>,
     bytes: Vec<u8>,
 }
 
 impl Fixture {
-    /// An executor with its driver running, hosting nothing.
-    fn new() -> Self {
+    /// An executor over `runtime`, hosting nothing.
+    fn new(runtime: Arc<dyn Runtime>) -> Self {
         let store = Arc::new(MemoryStore::default());
         let egress = Arc::new(RecordingEgress::default());
-        let engine = wcmp::Engine::with_backend(wcmp_wasm_core_wasmi::Wasmi::new()).unwrap();
-        let (executor, driver) = boot(
+        let executor = boot(
             Arc::clone(&store) as Arc<dyn HandlerStore>,
             Arc::clone(&egress) as Arc<dyn NoduleEgress>,
-            engine,
+            runtime,
         );
-        tokio::task::spawn_local(driver.run());
         let capability = CapId::new_random();
         Self {
             cartridge: example_cartridge!("wcmp-test").parse().unwrap(),
@@ -199,11 +199,11 @@ impl Fixture {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn a_nodule_is_hosted_serves_a_dispatched_operation_and_retires() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fixture = Fixture::new();
+/// The same scenario on every backend: the executor never looks at which engine it has.
+async fn scenario(runtime: Arc<dyn Runtime>) {
+    {
+        {
+            let fixture = Fixture::new(runtime);
             let spec = fixture.spec();
 
             // Without the component bytes the executor is not ready, and waits to be woken for
@@ -272,6 +272,23 @@ async fn a_nodule_is_hosted_serves_a_dispatched_operation_and_retires() {
 
             fixture.executor.retire(&fixture.cartridge).await;
             assert!(!fixture.executor.hosts(&fixture.cartridge));
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn on_wcmp_a_nodule_is_hosted_serves_a_dispatched_operation_and_retires() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let engine = wcmp::Engine::with_backend(wcmp_wasm_core_wasmi::Wasmi::new()).unwrap();
+            let (runtime, driver) = wasm_rt_wcmp::runtime(engine);
+            tokio::task::spawn_local(driver.run());
+            scenario(runtime).await;
         })
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_wasmtime_a_nodule_is_hosted_serves_a_dispatched_operation_and_retires() {
+    scenario(wasm_rt_wasmtime::boot(None).await.unwrap()).await;
 }

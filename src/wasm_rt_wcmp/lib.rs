@@ -1,0 +1,126 @@
+//! The wcmp backend of [`wasm_rt`]: [`WcmpRuntime`] runs components on a `wcmp::Engine`.
+//!
+//! A `wcmp` store is not thread-safe, and in a browser the engine is the page's own, so every
+//! guest runs inside one future, the [`Driver`], that owns the engine. [`runtime`] returns the
+//! `Send + Sync` runtime handle and the driver; the composition root spawns the driver where the
+//! engine belongs (`tokio::spawn` natively, `spawn_local` in a browser) and hands the runtime to
+//! everything that hosts components.
+
+mod driver;
+
+pub use driver::Driver;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
+use wasm_rt::Fault;
+use wasm_rt::FaultKind;
+use wasm_rt::HttpSpec;
+use wasm_rt::HttpWorkload;
+use wasm_rt::Limits;
+use wasm_rt::LoadError;
+use wasm_rt::Runtime;
+
+/// The runtime over `engine`, and the future that runs its guests.
+pub fn runtime(engine: wcmp::Engine) -> (Arc<WcmpRuntime>, Driver) {
+    let (commands, receiver) = mpsc::unbounded_channel();
+    (
+        Arc::new(WcmpRuntime {
+            engine: engine.clone(),
+            commands,
+            next: AtomicU64::new(0),
+        }),
+        Driver::new(engine, receiver),
+    )
+}
+
+pub struct WcmpRuntime {
+    engine: wcmp::Engine,
+    commands: mpsc::UnboundedSender<driver::Command>,
+    next: AtomicU64,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl Runtime for WcmpRuntime {
+    fn name(&self) -> &'static str {
+        "wcmp"
+    }
+
+    /// wcmp has no instruction fuel and no memory limiter.
+    fn limits(&self) -> Limits {
+        Limits::default()
+    }
+
+    fn engine(&self) -> &dyn Any {
+        &self.engine
+    }
+
+    async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, wasm_rt::LoadError> {
+        if spec.working_mount.is_some() {
+            return Err(LoadError::Unsupported("a working directory"));
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (reply, loaded) = oneshot::channel();
+        self.commands
+            .send(driver::Command::Load {
+                id,
+                label: spec.label,
+                bytes: spec.bytes,
+                egress: spec.egress,
+                max_body_octets: spec.max_body_octets,
+                reply,
+            })
+            .expect("the driver outlives the runtime's loads");
+        loaded
+            .await
+            .expect("the driver answers every load")
+            .map_err(LoadError::Failed)?;
+        Ok(Arc::new(WcmpWorkload {
+            id,
+            commands: self.commands.clone(),
+        }))
+    }
+}
+
+struct WcmpWorkload {
+    id: u64,
+    commands: mpsc::UnboundedSender<driver::Command>,
+}
+
+impl Drop for WcmpWorkload {
+    fn drop(&mut self) {
+        // A driver that already ended has no workload left to forget.
+        drop(self.commands.send(driver::Command::Unload { id: self.id }));
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl HttpWorkload for WcmpWorkload {
+    async fn call(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, Fault> {
+        let (reply, answered) = oneshot::channel();
+        self.commands
+            .send(driver::Command::Call {
+                id: self.id,
+                request,
+                reply,
+            })
+            .expect("the driver outlives the workloads it runs");
+        answered.await.expect("the driver answers every call").map_err(|error| Fault {
+            kind: match error {
+                wcmp_wasi::http::CallError::TooLarge => FaultKind::TooLarge,
+                _ => FaultKind::Trap,
+            },
+            message: error.to_string(),
+            frames: Vec::new(),
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        })
+    }
+}

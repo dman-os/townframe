@@ -1,0 +1,32 @@
+[package]
+name = "wasm_rt_wasmtime"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+wasm_rt.workspace = true
+utils_rs.workspace = true
+
+#
+# wasm host
+wash-runtime.workspace = true
+wasmtime-wasi-http.workspace = true
+hyper.workspace = true
+
+async-trait.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util = "0.1"
+tokio = { workspace = true, features = ["rt", "sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

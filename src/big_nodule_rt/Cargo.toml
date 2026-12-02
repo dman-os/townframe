@@ -1,5 +1,5 @@
 [package]
-name = "big_nodule_wcmp"
+name = "big_nodule_rt"
 version.workspace = true
 edition.workspace = true
 
@@ -19,13 +19,11 @@ big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_nodule.workspace = true
 method_core.workspace = true
+wasm_rt.workspace = true
 service_client_native_rs.workspace = true
 service_utils_rs.workspace = true
-wcmp_wasi.workspace = true
 
 #
-# wasm host
-wcmp.workspace = true
 
 #
 # misc
@@ -40,7 +38,10 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-service_core_rs.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+wasm_rt_wcmp.workspace = true
+wasm_rt_wasmtime.workspace = true
 wcmp-wasm-core-wasmi.workspace = true
+wcmp.workspace = true
+service_core_rs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 big_nodule = { workspace = true, features = ["test-support"] }

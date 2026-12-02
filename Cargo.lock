@@ -1759,6 +1759,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_nodule_rt"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "big_blobs_core",
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "big_dispatch",
+ "big_dispatch_core",
+ "big_nodule",
+ "blake3",
+ "bytes",
+ "futures",
+ "http",
+ "method_core",
+ "serde",
+ "serde_json",
+ "service_client_native_rs",
+ "service_core_rs",
+ "service_utils_rs",
+ "tokio",
+ "tracing",
+ "wasm_rt",
+ "wasm_rt_wasmtime",
+ "wasm_rt_wcmp",
+ "wcmp",
+ "wcmp-wasm-core-wasmi",
+]
+
+[[package]]
 name = "big_nodule_wasm"
 version = "0.1.0"
 dependencies = [
@@ -1794,34 +1824,6 @@ dependencies = [
  "wash-runtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
-]
-
-[[package]]
-name = "big_nodule_wcmp"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "big_blobs_core",
- "big_cabinet_core",
- "big_cartridges_core",
- "big_dispatch",
- "big_dispatch_core",
- "big_nodule",
- "blake3",
- "bytes",
- "futures",
- "http",
- "method_core",
- "serde",
- "serde_json",
- "service_client_native_rs",
- "service_core_rs",
- "service_utils_rs",
- "tokio",
- "tracing",
- "wcmp",
- "wcmp-wasm-core-wasmi",
- "wcmp_wasi",
 ]
 
 [[package]]
@@ -15666,6 +15668,49 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "wasm_rt"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "wasm_rt_wasmtime"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "tokio",
+ "tracing",
+ "utils_rs",
+ "wash-runtime",
+ "wasm_rt",
+ "wasmtime-wasi-http",
+]
+
+[[package]]
+name = "wasm_rt_wcmp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "http",
+ "tokio",
+ "wasm_rt",
+ "wcmp",
+ "wcmp-wasm-core-wasmi",
+ "wcmp_wasi",
 ]
 
 [[package]]

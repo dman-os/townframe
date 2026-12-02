@@ -54,7 +54,10 @@ members = [
   "./src/clay_rt_wcmp",
   "./src/clay_rt_wcmp_wasmi",
   "./src/wcmp_wasi",
-  "./src/big_nodule_wcmp",
+  "./src/wasm_rt",
+  "./src/wasm_rt_wcmp",
+  "./src/wasm_rt_wasmtime",
+  "./src/big_nodule_rt",
   "./src/clay_guest_session",
   "./src/micro_settings_manifest",
   "./src/micro_settings",
@@ -167,6 +170,9 @@ dioxus_storm = { path = "./src/dioxus_storm" }
 clay_rt_wasmtime = { path = "./src/clay_rt_wasmtime" }
 clay_rt_wcmp = { path = "./src/clay_rt_wcmp" }
 wcmp_wasi = { path = "./src/wcmp_wasi" }
+wasm_rt = { path = "./src/wasm_rt" }
+wasm_rt_wcmp = { path = "./src/wasm_rt_wcmp" }
+wasm_rt_wasmtime = { path = "./src/wasm_rt_wasmtime" }
 clay_rt_wcmp_wasmi = { path = "./src/clay_rt_wcmp_wasmi" }
 # Lives in the `src/wasm_utils_rs` workspace (it is the only root-workspace consumer), but
 # `dayframe_web` links it as a plain path dependency.
