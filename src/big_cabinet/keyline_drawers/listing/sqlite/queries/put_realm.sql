@@ -3,5 +3,7 @@
 -- param: group_id Vec<u8>
 -- param: steward Vec<u8>
 -- param: device Vec<u8>
-INSERT INTO big_cabinet_realms (drawer, group_id, steward, device)
-VALUES (:drawer, :group_id, :steward, :device);
+-- param: descriptor Vec<u8>
+-- param: realm_default bool
+INSERT INTO big_cabinet_realms (drawer, group_id, steward, device, descriptor, realm_default, standing, lapsed_at)
+VALUES (:drawer, :group_id, :steward, :device, :descriptor, :realm_default, 'held', NULL);

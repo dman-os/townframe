@@ -24,8 +24,10 @@
 
 use std::sync::Arc;
 
+use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_hive::KeyUnavailable;
 use big_hive::Seed;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -55,6 +57,27 @@ pub struct Realm {
     pub steward: IndividualId,
     /// Signs plain writes; Edit member of the group.
     pub device: IndividualId,
+}
+
+/// A realm with what this node knows of its drawer: the descriptor's doc, whether it is the
+/// realm's default drawer, and whether the group still stands in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RealmEntry {
+    pub realm: Realm,
+    pub descriptor: DocId,
+    pub realm_default: bool,
+    /// The certificate position the group's standing was seen lost at; `None` while held.
+    pub lapsed_at: Option<u64>,
+}
+
+impl RealmEntry {
+    /// The reference of the drawer this realm is in.
+    pub fn reference(&self) -> DrawerRef {
+        DrawerRef {
+            drawer: self.realm.drawer,
+            descriptor: self.descriptor,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +124,28 @@ fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm
     }
 }
 
+/// A [`RealmEntry`] from a row of any of the realm queries, which all select the same columns.
+macro_rules! entry_of_row {
+    ($row:expr) => {{
+        let row = $row;
+        RealmEntry {
+            realm: realm_of(&row.drawer, &row.group_id, &row.steward, &row.device),
+            descriptor: DocId::new(
+                row.descriptor.as_slice().try_into().expect("a descriptor id is 32 bytes"),
+            ),
+            realm_default: row.realm_default,
+            lapsed_at: match row.standing.as_str() {
+                "held" => None,
+                "lapsed" => Some(
+                    u64::try_from(row.lapsed_at.expect("a lapsed drawer has its position"))
+                        .expect("a stored position is not negative"),
+                ),
+                other => panic!("a realm's standing is held or lapsed, not {other}"),
+            },
+        }
+    }};
+}
+
 impl Realms {
     /// The realms of the node `node` over its database `db` (the hive's own, applying the
     /// listing's migrations, which carry the realm index) and keyring `secrets`.
@@ -118,16 +163,23 @@ impl Realms {
         })
     }
 
-    fn entry(&self, kind: &str, role: &str, drawer: &[u8]) -> (&'static str, String) {
+    fn keyring_entry(&self, kind: &str, role: &str, drawer: &[u8]) -> (&'static str, String) {
         let prefix = if kind == "seed" { role.to_owned() } else { format!("kek.{role}") };
         (SERVICE, format!("{prefix}.{}.{}", self.node, hex(drawer)))
     }
 
     /// Make the realm proxy of `drawer`: seeds and key-encryption keys for its steward and its
     /// device, written to the keyring, and the index row naming `group`, the reservation the
-    /// founding plan will found the group under. Refuses a drawer this node already holds a realm
+    /// founding plan will found the group under, and the drawer's `descriptor` and whether it is
+    /// the realm's default (`realm_default`). Refuses a drawer this node already holds a realm
     /// in: one proxy per directly granted drawer, never reused.
-    pub async fn mint(&self, drawer: DrawerId, group: GroupKey) -> Result<Realm, RealmError> {
+    pub async fn mint(
+        &self,
+        drawer: DrawerId,
+        group: GroupKey,
+        descriptor: &DocId,
+        realm_default: bool,
+    ) -> Result<Realm, RealmError> {
         if self.get(drawer).await?.is_some() {
             return Err(RealmError::Held);
         }
@@ -135,9 +187,9 @@ impl Realms {
         for role in ["steward", "device"] {
             let mut seed = [0u8; 32];
             rand08::rngs::OsRng.fill_bytes(&mut seed);
-            let (service, name) = self.entry("seed", role, &drawer.node().0);
+            let (service, name) = self.keyring_entry("seed", role, &drawer.node().0);
             self.secrets.set_secret(service, &name, &seed).await?;
-            let (service, name) = self.entry("kek", role, &drawer.node().0);
+            let (service, name) = self.keyring_entry("kek", role, &drawer.node().0);
             self.secrets.get_or_create_secret(service, &name, 32).await?;
             ids.push(
                 IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
@@ -151,6 +203,8 @@ impl Realms {
             group.0.to_vec(),
             keyhive_crypto::identifier::Identifier::from(steward).to_bytes().to_vec(),
             keyhive_crypto::identifier::Identifier::from(device).to_bytes().to_vec(),
+            descriptor.to_bytes32().expect("a descriptor id is 32 bytes").to_vec(),
+            realm_default,
         )
         .await?;
         Ok(Realm {
@@ -163,18 +217,64 @@ impl Realms {
 
     /// The realm of `drawer`, if this node holds one.
     pub async fn get(&self, drawer: DrawerId) -> Result<Option<Realm>, RealmError> {
+        Ok(self.realm_entry(drawer).await?.map(|entry| entry.realm))
+    }
+
+    /// The realm of `drawer` with what this node knows of the drawer, if it holds one.
+    pub async fn realm_entry(&self, drawer: DrawerId) -> Result<Option<RealmEntry>, RealmError> {
         Ok(sqlite::realm(&self.db, drawer.node().0.to_vec())
             .await?
-            .map(|row| realm_of(&row.drawer, &row.group_id, &row.steward, &row.device)))
+            .map(|row| entry_of_row!(row)))
+    }
+
+    /// Every realm of this node with what it knows of each drawer, in drawer order.
+    pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
+        Ok(sqlite::realms(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| entry_of_row!(row))
+            .collect())
+    }
+
+    /// The realms marked as their realm's default drawer that are still held, in drawer order.
+    /// Whether the group owns the drawer is the listing's to say; these are the candidates.
+    pub async fn default_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
+        Ok(sqlite::default_realms(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| entry_of_row!(row))
+            .collect())
+    }
+
+    /// Record that the group's standing in `drawer` was seen lost at certificate position `at`, or
+    /// held again (`None`).
+    pub async fn set_standing(&self, drawer: DrawerId, lapsed_at: Option<u64>) -> Result<(), RealmError> {
+        sqlite::set_realm_standing(
+            &self.db,
+            if lapsed_at.is_some() { "lapsed" } else { "held" }.to_owned(),
+            lapsed_at.map(|at| i64::try_from(at).expect("a position fits an integer")),
+            drawer.node().0.to_vec(),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Every realm of this node, in drawer order.
     pub async fn all(&self) -> Result<Vec<Realm>, RealmError> {
-        Ok(sqlite::realms(&self.db)
-            .await?
-            .into_iter()
-            .map(|row| realm_of(&row.drawer, &row.group_id, &row.steward, &row.device))
-            .collect())
+        Ok(self.realm_entries().await?.into_iter().map(|entry| entry.realm).collect())
+    }
+
+    /// Give up the realm of `drawer`: the index row and the four keyring entries (both seeds and
+    /// both key-encryption keys). A drawer with no realm here is left alone.
+    pub async fn forget(&self, drawer: DrawerId) -> Result<(), RealmError> {
+        sqlite::delete_realm(&self.db, drawer.node().0.to_vec()).await?;
+        for role in ["steward", "device"] {
+            for kind in ["seed", "kek"] {
+                let (service, name) = self.keyring_entry(kind, role, &drawer.node().0);
+                self.secrets.delete_secret(service, &name).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Register the steward and the device of every realm with `hive`, at open: an individual
@@ -200,7 +300,7 @@ impl Realms {
         .await
         .expect("the realm index reads")
         .ok_or(KeyUnavailable)?;
-        Ok(self.entry(kind, &row.role, &row.drawer))
+        Ok(self.keyring_entry(kind, &row.role, &row.drawer))
     }
 
     async fn secret(&self, who: IndividualId, kind: &str) -> Result<Vec<u8>, KeyUnavailable> {
@@ -294,19 +394,19 @@ mod tests {
         let realms = Arc::new(Realms::open(db.clone(), Arc::clone(&secrets), "node-a").await.unwrap());
 
         let (first, second) = (
-            realms.mint(drawer(1), GroupKey([11; 32])).await.unwrap(),
-            realms.mint(drawer(2), GroupKey([12; 32])).await.unwrap(),
+            realms.mint(drawer(1), GroupKey([11; 32]), &DocId::new([21; 32]), false).await.unwrap(),
+            realms.mint(drawer(2), GroupKey([12; 32]), &DocId::new([22; 32]), true).await.unwrap(),
         );
         // no proxy is reused across drawers, and a drawer is minted once
         let ids = [first.steward, first.device, second.steward, second.device];
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), 4);
-        assert!(matches!(realms.mint(drawer(1), GroupKey([13; 32])).await, Err(RealmError::Held)));
+        assert!(matches!(realms.mint(drawer(1), GroupKey([13; 32]), &DocId::new([23; 32]), false).await, Err(RealmError::Held)));
         assert_eq!(realms.get(drawer(2)).await.unwrap(), Some(second));
         assert_eq!(realms.get(drawer(3)).await.unwrap(), None);
 
         // the seed kept for an individual is the key it is, and each individual has its own KEK
         let raw = async |kind: &str, role: &str, drawer: DrawerId| {
-            let (service, name) = realms.entry(kind, role, &drawer.node().0);
+            let (service, name) = realms.keyring_entry(kind, role, &drawer.node().0);
             secrets.get_secret(service, &name).await.unwrap().expect("the keyring holds the entry")
         };
         for (who, role, of) in [
@@ -352,6 +452,23 @@ mod tests {
         let again = Realms::open(db, secrets, "node-a").await.unwrap();
         assert_eq!(again.all().await.unwrap(), vec![first, second]);
         again.seed(second.device).await.expect("the restarted node serves the same seed");
+
+        // the index row carries what the node knows of the drawer, and standing moves on it
+        let entry = again.realm_entry(drawer(2)).await.unwrap().unwrap();
+        assert_eq!((entry.descriptor, entry.realm_default, entry.lapsed_at), (DocId::new([22; 32]), true, None));
+        assert_eq!(again.default_entries().await.unwrap(), vec![entry]);
+        again.set_standing(drawer(2), Some(7)).await.unwrap();
+        assert_eq!(again.realm_entry(drawer(2)).await.unwrap().unwrap().lapsed_at, Some(7));
+        assert!(again.default_entries().await.unwrap().is_empty(), "a lapsed realm is no default candidate");
+
+        // forgetting a realm deletes its row and all four keyring entries, and no other realm's
+        again.forget(drawer(2)).await.unwrap();
+        assert_eq!(again.realm_entry(drawer(2)).await.unwrap(), None);
+        for (kind, role) in [("seed", "steward"), ("seed", "device"), ("kek", "steward"), ("kek", "device")] {
+            let (service, name) = again.keyring_entry(kind, role, &drawer(2).node().0);
+            assert_eq!(again.secrets.get_secret(service, &name).await.unwrap(), None);
+        }
+        again.seed(first.device).await.expect("the other realm is untouched");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -359,8 +476,8 @@ mod tests {
         let db = test_support::db(&[]).expect("a database").clone();
         let secrets = keyring().await;
         let realms = Realms::open(db, Arc::clone(&secrets), "node-b").await.unwrap();
-        let realm = realms.mint(drawer(4), GroupKey([14; 32])).await.unwrap();
-        let (service, name) = realms.entry("seed", "device", &drawer(4).node().0);
+        let realm = realms.mint(drawer(4), GroupKey([14; 32]), &DocId::new([24; 32]), false).await.unwrap();
+        let (service, name) = realms.keyring_entry("seed", "device", &drawer(4).node().0);
         assert!(secrets.delete_secret(service, &name).await.unwrap());
         assert!(realms.seed(realm.device).await.is_err(), "the device's seed is gone");
         assert!(realms.seed(realm.steward).await.is_ok(), "the steward's is not");
