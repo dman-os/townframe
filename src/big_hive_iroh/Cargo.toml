@@ -9,6 +9,11 @@ workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# `testing`: the in-process two-hive link over loopback iroh, for the tests of crates that serve a
+# hive (native only)
+test-support = []
+
 [dependencies]
 #
 # internal
