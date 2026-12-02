@@ -245,11 +245,12 @@ pub struct DelegationsToRow {
     pub issuer: Vec<u8>,
     pub power: i64,
     pub citation: Option<Vec<u8>>,
+    pub signed: Vec<u8>,
 }
 impl crate::sqlite_rs_alias::FromRow for DelegationsToRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(DelegationsToRow { digest: row.get::<Vec<u8>>("digest")?, issuer: row.get::<Vec<u8>>("issuer")?, power: row.get::<i64>("power")?, citation: row.get::<Option<Vec<u8>>>("citation")? })
+        row.require_width(5)?;
+        Ok(DelegationsToRow { digest: row.get::<Vec<u8>>("digest")?, issuer: row.get::<Vec<u8>>("issuer")?, power: row.get::<i64>("power")?, citation: row.get::<Option<Vec<u8>>>("citation")?, signed: row.get::<Vec<u8>>("signed")? })
     }
 }
 
