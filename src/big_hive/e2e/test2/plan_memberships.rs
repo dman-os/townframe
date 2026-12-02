@@ -12,7 +12,6 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-
 use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
@@ -29,11 +28,7 @@ use crate::Plan;
 use crate::Roots;
 use crate::coordinator::PlanError;
 
-async fn open(
-    hive: &Arc<BigHive<Db>>,
-    by: IndividualId,
-    doc: DocumentId,
-) -> BigDocHandle<Db> {
+async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")
@@ -49,12 +44,7 @@ fn put(key: &'static str, value: &'static str) -> DocEdit<()> {
 async fn scene(
     others: &[u8],
     members: &[usize],
-) -> (
-    Arc<BigHive<Db>>,
-    Vec<IndividualId>,
-    DocumentId,
-    GroupId,
-) {
+) -> (Arc<BigHive<Db>>, Vec<IndividualId>, DocumentId, GroupId) {
     let seeds: Vec<u8> = std::iter::once(1).chain(others.iter().copied()).collect();
     let (hive, who) = hive_of(&seeds).await;
     for other in &who[1..] {
