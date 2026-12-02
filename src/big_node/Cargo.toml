@@ -10,9 +10,11 @@ workspace = true
 path = "lib.rs"
 
 [features]
-default = ["listeners"]
+default = ["listeners", "wasmtime-host"]
 # Unix-socket, descriptor-socket and TCP listeners that serve the node's router (`Listeners`, `Config::listeners`). Off for builds with no sockets, such as the browser.
 listeners = ["tokio/net"]
+# The wasmtime host (not named `native`: guardrails forbid platform features): the wasmtime executor for nodule handlers (`BigNode::boot`) and the directory-backed storage (`Bindings::in_directory`). A portable build (the browser) turns it off and boots through `BigNode::boot_with` with its own host.
+wasmtime-host = ["dep:big_nodule_wasm"]
 # Publishing cartridge fixtures through a booted node (`BigNode::publish_fixture`).
 test-support = ["big_cartridges_core/test-support"]
 
@@ -28,7 +30,7 @@ big_dispatch_core.workspace = true
 method_lexicon.workspace = true
 micros_nodule.workspace = true
 big_nodule.workspace = true
-big_nodule_wasm.workspace = true
+big_nodule_wasm = { workspace = true, optional = true }
 big_cartridges.workspace = true
 big_cartridges_core.workspace = true
 big_repo.workspace = true

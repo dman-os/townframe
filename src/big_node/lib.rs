@@ -72,10 +72,12 @@ use futures::FutureExt;
 use secrets_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
+#[cfg(feature = "wasmtime-host")]
 use sqlite_rs::SqliteRuntime;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
+#[cfg(feature = "wasmtime-host")]
 use std::path::Path;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
@@ -237,6 +239,7 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    #[cfg(feature = "wasmtime-host")]
     /// Opens the node's databases, keyhive archives and blob store under `directory`:
     /// `node.sqlite`, `repo/` (`big_repo.sqlite` and `keyhive/`) and `blobs/`.
     ///
@@ -382,6 +385,7 @@ impl BigNode {
     }
 
     /// Boots a production node: its nodules' handlers are Wasm components.
+    #[cfg(feature = "wasmtime-host")]
     pub async fn boot(config: Config) -> Res<(Self, StopToken)> {
         let allow_host_loopback = config.allow_host_loopback;
         Self::boot_with(config, move |deps| async move {
