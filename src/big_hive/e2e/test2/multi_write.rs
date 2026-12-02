@@ -23,11 +23,7 @@ use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 
-async fn open(
-    hive: &Arc<BigHive<Db>>,
-    by: IndividualId,
-    doc: DocumentId,
-) -> BigDocHandle<Db> {
+async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")

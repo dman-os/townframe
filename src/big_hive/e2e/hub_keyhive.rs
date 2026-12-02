@@ -517,9 +517,7 @@ async fn evicting_admin(
 }
 
 /// The actor and the commit message of every change of the document, oldest first.
-async fn authors(
-    held: &crate::BigDocHandle<Db>,
-) -> Vec<(automerge::ActorId, Option<String>)> {
+async fn authors(held: &crate::BigDocHandle<Db>) -> Vec<(automerge::ActorId, Option<String>)> {
     held.read(|doc| {
         doc.get_changes(&[])
             .iter()

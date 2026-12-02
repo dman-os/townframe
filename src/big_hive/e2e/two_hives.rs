@@ -29,7 +29,6 @@ use super::nodes::Node;
 use super::nodes::until;
 use super::rounds::Cuttable;
 use crate::BigHive;
-use crate::Embedder as _;
 use crate::ServingNode;
 
 mod interest;

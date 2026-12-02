@@ -24,17 +24,12 @@ async fn a_founds_writes_and_grants(pair: &Pair) -> DocumentId {
     let (a, b) = (&pair.a, &pair.b);
     let doc = a.create_doc().await.expect("a founds a document");
     {
-        let handle = a
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("a holds it");
+        let handle = a.get_doc(&doc).await.unwrap();
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("a writes");
     }
@@ -59,7 +54,7 @@ async fn the_nodes_converge(sim: &Sim, pair: &Pair, doc: DocumentId) {
     until("b's frontier reflects its tree", async || {
         b.doc_head_state(&doc)
             .await
-            .is_some_and(|state| state.tree_rev > 0 && state.frontier_rev == state.tree_rev)
+            .is_some_and(|state| state.tree_rev > 0 && state.automerge_heads_rev == state.tree_rev)
     })
     .await;
 }
@@ -149,7 +144,7 @@ fn a_tree_that_landed_before_a_crash_has_its_frontier_published_after_the_restar
         until("the frontier of the stored tree is published", async || {
             b.doc_head_state(&doc)
                 .await
-                .is_some_and(|state| state.frontier_rev == state.tree_rev)
+                .is_some_and(|state| state.automerge_heads_rev == state.tree_rev)
         })
         .await;
         the_nodes_converge(&sim, &pair, doc).await;
@@ -200,18 +195,12 @@ async fn a_dies_at_a_grant(world: World, fault: Fault) {
     let mut pair = Pair::open_sim(&sim).await;
     let doc = pair.a.create_doc().await.expect("a founds a document");
     {
-        let handle = pair
-            .a
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("a holds it");
+        let handle = pair.a.get_doc(&doc).await.unwrap();
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("a writes");
     }
