@@ -968,5 +968,4 @@ mod delegation;
 mod lifecycle;
 mod membership;
 mod model;
-mod peer;
 mod queries;

@@ -1,18 +1,49 @@
+//! Two nodes linked over real iroh (`big_hive_iroh::testing::Peer`): what crosses between hives
+//! under a cabinet's reads.
+
 use super::*;
-use crate::peer_net::Network;
-use crate::peer_net::link;
-use std::collections::HashMap;
-use std::collections::HashSet;
+use big_hive_iroh::testing::Peer;
+use big_hive_iroh::testing::until;
+use keyline::power::Power;
+use std::collections::BTreeSet;
+
+impl Node {
+    /// This node's hive served on an endpoint of its own, keyed by `endpoint_seed`.
+    async fn serve(&self, endpoint_seed: u8) -> Peer<Database> {
+        let hive = self.hive();
+        let node = hive
+            .hive
+            .serve(hive.who)
+            .await
+            .expect("the node's individual serves");
+        Peer::serve(Arc::clone(&hive.hive), node, endpoint_seed).await
+    }
+}
+
+/// Whether the hive's own copy of `document` can be read now: false until its content has
+/// arrived and its access with it.
+async fn readable(node: &Node, document: &DocId) -> bool {
+    let hive = node.hive();
+    let handle = hive
+        .hive
+        .get_doc(
+            hive.who,
+            &crate::hive::document_id(document).unwrap(),
+            big_hive::OpenOptions::default(),
+        )
+        .await
+        .expect("the hive is not draining");
+    handle.try_read(|doc| doc.get_heads()).await.is_ok()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn observation_fetches_remote_document_without_manual_document_sync() {
     utils_rs::testing::setup_tracing_once();
     let owner = Node::boot_with_seed(81).await;
     let reader = Node::boot_with_seed(82).await;
-    let owner_net = Network::boot(&owner.repo, 81).await;
-    let mut reader_net = Network::boot(&reader.repo, 82).await;
-    let (connection, accepted) =
-        link((&owner.repo, &owner_net), (&reader.repo, &mut reader_net)).await;
+    let (owner_peer, reader_peer) = (owner.serve(181).await, reader.serve(182).await);
+    // the link is the whole of the setup: no keyhive round and no document sync is driven by hand
+    let connection = owner_peer.link(&reader_peer).await;
     let writer = owner.writer("owner").await;
     let created = owner
         .create(
@@ -22,47 +53,23 @@ async fn observation_fetches_remote_document_without_manual_document_sync() {
         )
         .await
         .unwrap();
-    let remote_agent = owner
-        .repo
-        .receive_keyhive_contact_card(&reader.repo.local_keyhive_contact_card())
-        .await
-        .unwrap();
-    let group = owner
-        .repo
-        .create_group_with_parents(Vec::new())
-        .await
-        .unwrap();
+    let document = crate::hive::document_id(&created.doc_id).unwrap();
     owner
-        .repo
-        .add_admin_member_to_group(remote_agent, &group)
+        .hive()
+        .hive
+        .grant_doc_access(owner.hive().who, document, reader_peer.id(), Power::Read)
         .await
         .unwrap();
-    owner
-        .repo
-        .add_admin_member_to_doc(created.doc_id.clone(), group)
-        .await
-        .unwrap();
-    connection.sync_keyhive_with_peer().await.unwrap();
-    accepted.sync_keyhive_with_peer().await.unwrap();
-    reader.repo.wait_for_keyhive_reconciliation().await.unwrap();
+    // the hive pulls a document only for someone who asked: nothing was asked yet
     assert!(
-        !owner
-            .repo
-            .shared_part_store()
-            .read_denied(
-                big_sync::ReadTarget::Object(created.doc_id.clone()),
-                reader.repo.local_peer_id(),
-            )
-            .await
-            .unwrap()
+        reader
+            .hive()
+            .hive
+            .interests(reader.hive().who)
+            .borrow()
+            .is_empty()
     );
-    assert!(
-        !reader
-            .repo
-            .contains_sedimentree_id(created.doc_id.clone())
-            .await
-            .unwrap()
-    );
+    assert!(!readable(&reader, &created.doc_id).await);
     let principal = reader.writer("reader").await;
     reader
         .grant(
@@ -80,14 +87,6 @@ async fn observation_fetches_remote_document_without_manual_document_sync() {
         )
         .await
         .unwrap();
-    let (peers, peer_rx) = tokio::sync::watch::channel(HashSet::from([owner.repo.local_peer_id()]));
-    let mut subscription_events = reader_net.worker.subscribe_subscription_events();
-    let mut demand_task = tokio::spawn(
-        reader
-            .repo
-            .sync_demand()
-            .drive(reader_net.worker.subscription_source(), peer_rx),
-    );
     let mut poll =
         crate::test_poll::Poller::doc(reader.client(), capability, created.doc_id.clone());
     loop {
@@ -96,6 +95,7 @@ async fn observation_fetches_remote_document_without_manual_document_sync() {
             break;
         }
     }
+    assert!(readable(&reader, &created.doc_id).await);
     let expected = owner
         .read_one(&writer, &created.doc_id, At::Current, &key("main"))
         .await;
@@ -111,44 +111,19 @@ async fn observation_fetches_remote_document_without_manual_document_sync() {
         super::authors::authors_of(&expected),
         [super::authors::author(&writer)]
     );
-    assert_eq!(
-        reader_net.worker.snapshot().await.unwrap().peer_parts,
-        HashMap::from([(owner.repo.local_peer_id(), HashMap::new())])
-    );
-    let mut demand = reader.repo.sync_demand();
-    assert!(demand.documents().contains(&created.doc_id));
-    assert!(demand.documents().contains(&created.doc_id));
-    while demand.documents().contains(&created.doc_id) {
-        demand.changed().await.unwrap();
-    }
-    let withdrawal = big_sync::SubscriptionEvent {
-        peer_id: owner.repo.local_peer_id(),
-        update: big_sync::SubscriptionUpdate {
-            removed_objects: HashSet::from([created.doc_id.clone()]),
-            ..Default::default()
-        },
-    };
-    loop {
-        let event = tokio::select! {
-            event = subscription_events.recv() => event.unwrap(),
-            result = &mut demand_task => panic!("demand driver stopped before withdrawal applied: {result:?}"),
-        };
-        if event == withdrawal {
-            break;
-        }
-    }
-    assert!(!demand_task.is_finished());
-    assert!(!peers.is_closed());
-    assert_eq!(
-        reader_net.worker.snapshot().await.unwrap().peer_objects,
-        HashMap::from([(owner.repo.local_peer_id(), HashMap::new())])
-    );
-    drop(peers);
-    demand_task.await.unwrap().unwrap();
-    connection.stop().await.unwrap();
-    accepted.stop().await.unwrap();
-    reader_net.stop().await;
-    owner_net.stop().await;
+    // A poll holds the document's interest for its duration only: once the poll is over the
+    // reader no longer demands the document from its peers.
+    drop(poll);
+    let reader_hive = Arc::clone(&reader.hive().hive);
+    let acting = reader.hive().who;
+    until("the reader's demand for the document lapses", async || {
+        reader_hive.interests(acting).borrow().is_empty()
+    })
+    .await;
+    drop(reader_hive);
+    drop(connection);
+    reader_peer.stop().await;
+    owner_peer.stop().await;
     reader.stop().await;
     owner.stop().await;
 }

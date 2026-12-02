@@ -114,6 +114,8 @@
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod e2e;
 mod route;
+#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
+pub mod testing;
 
 pub use route::AS_HEADER;
 pub use route::RouteLimits;

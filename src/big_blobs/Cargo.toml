@@ -65,4 +65,6 @@ rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 subduction_iroh.workspace = true
 proptest.workspace = true
+# The two-hive link the revocation test runs its owner and receiver over (`big_hive_iroh::testing`).
+big_hive_iroh = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
