@@ -576,8 +576,8 @@ mod library {
         let secrets = secrets_rs::SecretStore::boot().await.unwrap();
         for dir in [&first, &second] {
             let seed = dir.settings().unwrap().seed(&secrets).await.unwrap();
-            assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 2);
-            assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 0);
+            assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 2);
+            assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
         }
         secrets.stop().await.unwrap();
     }
@@ -608,6 +608,7 @@ mod library {
         big_node::delete_secrets(
             &secrets,
             &dir.settings().unwrap().seed(&secrets).await.unwrap(),
+ None,
         )
         .await
         .unwrap();
@@ -697,6 +698,7 @@ mod library {
             big_node::delete_secrets(
                 &secrets,
                 &dir.settings().unwrap().seed(&secrets).await.unwrap(),
+ None,
             )
             .await
             .unwrap();
@@ -855,7 +857,7 @@ mod blackbox {
                 .unwrap()
                 .block_on(async {
                     let secrets = secrets_rs::SecretStore::boot_platform().await?;
-                    big_node::delete_secrets(&secrets, &settings.seed(&secrets).await?).await?;
+                    big_node::delete_secrets(&secrets, &settings.seed(&secrets).await?, None).await?;
                     secrets.stop().await
                 });
             match cleaned {

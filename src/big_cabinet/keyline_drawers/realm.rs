@@ -103,6 +103,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The keyring entry of the seed (`kind` "seed") or key-encryption key (`kind` "kek") of the
+/// realm individual `role` in `drawer`, on node `node`.
+fn keyring_name(node: &str, kind: &str, role: &str, drawer: &[u8]) -> (&'static str, String) {
+    let prefix = if kind == "seed" { role.to_owned() } else { format!("kek.{role}") };
+    // a keyring name is at most 120 characters, and a node id and a drawer id are 64 hex
+    // characters each, so the pair is named by its hash
+    let mut named = blake3::Hasher::new();
+    named.update(node.as_bytes()).update(&[0]).update(drawer);
+    (SERVICE, format!("{prefix}.{}", hex(named.finalize().as_bytes())))
+}
+
 fn individual_of(bytes: &[u8]) -> IndividualId {
     let bytes: [u8; 32] = bytes.try_into().expect("a stored key is 32 bytes");
     IndividualId::try_from(
@@ -165,12 +176,24 @@ impl Realms {
     }
 
     fn keyring_entry(&self, kind: &str, role: &str, drawer: &[u8]) -> (&'static str, String) {
-        let prefix = if kind == "seed" { role.to_owned() } else { format!("kek.{role}") };
-        // a keyring name is at most 120 characters, and a node id and a drawer id are 64 hex
-        // characters each, so the pair is named by its hash
-        let mut named = blake3::Hasher::new();
-        named.update(self.node.as_bytes()).update(&[0]).update(drawer);
-        (SERVICE, format!("{prefix}.{}", hex(named.finalize().as_bytes())))
+        keyring_name(&self.node, kind, role, drawer)
+    }
+
+    /// Remove every realm of the node `node` held in `db`'s index and its keyring entries, for
+    /// tearing the node down for good. Answers how many keyring entries existed and were removed.
+    pub async fn delete_all(db: &Database, secrets: &SecretStore, node: &str) -> Result<usize, RealmError> {
+        db.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS).await?;
+        let mut removed = 0;
+        for row in sqlite::realms(db).await? {
+            for role in ["steward", "device"] {
+                for kind in ["seed", "kek"] {
+                    let (service, name) = keyring_name(node, kind, role, &row.drawer);
+                    removed += usize::from(secrets.delete_secret(service, &name).await?);
+                }
+            }
+            sqlite::delete_realm(db, row.drawer).await?;
+        }
+        Ok(removed)
     }
 
     /// Make the realm proxy of `drawer`: seeds and key-encryption keys for its steward and its

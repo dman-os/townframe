@@ -198,9 +198,21 @@ impl IdentityKeyring<'_> {
 /// Removes every keyring entry the node with `identity_seed` keeps in `secrets`, for tearing a
 /// node down for good: its actor keys can no longer be opened afterwards. The list of entries
 /// lives here, next to [`Config::secrets`], so a service that starts keeping one is added once.
-/// Returns how many entries existed and were removed.
-pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> Res<usize> {
+/// `sql` is the node's database when it has one: the realm proxies' keys (a seed and a
+/// key-encryption key per individual per drawer) are named by the realm index in it. A node that
+/// never booted has none (`None`). Returns how many entries existed and were removed.
+pub async fn delete_secrets(
+    secrets: &SecretStore,
+    identity_seed: &[u8; 32],
+    sql: Option<&Database>,
+) -> Res<usize> {
     let node_id = node_id(identity_seed);
+    let realms = match sql {
+        Some(sql) => {
+            big_cabinet::keyline_drawers::realm::Realms::delete_all(sql, secrets, &node_id).await?
+        }
+        None => 0,
+    };
     let removed = [
         secrets
             .delete_secret(IDENTITY_SERVICE, &identity_key_name(&node_id))
@@ -213,7 +225,7 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
             .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
             .await?,
     ];
-    Ok(removed.into_iter().filter(|removed| *removed).count())
+    Ok(realms + removed.into_iter().filter(|removed| *removed).count())
 }
 
 /// The storage bindings of "a node in a directory", for embedders that want exactly that. It is
@@ -1175,9 +1187,9 @@ mod tests {
         identity.store(&seed).await.unwrap();
         assert_eq!(identity.load(&node_id(&seed)).await.unwrap(), seed);
 
-        assert_eq!(delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         assert!(identity.load(&node_id(&seed)).await.is_err());
-        assert_eq!(delete_secrets(&secrets, &seed).await.unwrap(), 0);
+        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
         secrets.stop().await.unwrap();
     }
 }
