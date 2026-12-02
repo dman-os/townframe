@@ -56,7 +56,7 @@ big_cartridges_core = { workspace = true, features = ["test-support"] }
 big_blobs.workspace = true
 big_blobs_core.workspace = true
 big_repo.workspace = true
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 
 #
 # misc

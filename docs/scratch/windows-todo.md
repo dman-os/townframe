@@ -12,7 +12,7 @@ Scope: Windows work collected on Linux and delivered later as one PR on a Window
 - The socket-directory rules (0700, refuse a 0755 parent, replace a stale socket, refuse a live one) need Windows equivalents: an ACL on the pipe, and a probe for an existing live pipe.
 
 ## Secrets
-- `secrets_rs` wraps `keyring_core`. Check its Windows Credential Manager backend: entry size limits and the behaviour when nobody is logged in interactively.
+- `secret_utils_rs` wraps `keyring_core`. Check its Windows Credential Manager backend: entry size limits and the behaviour when nobody is logged in interactively.
 
 ## Builds and tests
 - No Nix on Windows: document a plain `cargo` toolchain setup (nightly pin, wasm32-wasip3 target for the nodule test guest).

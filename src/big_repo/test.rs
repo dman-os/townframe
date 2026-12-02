@@ -45,7 +45,7 @@ async fn disk_storage(path: &std::path::Path) -> Res<Storage> {
     Storage::in_directory(
         &sqlite_rs::SqliteRuntime::new(Default::default()),
         path,
-        Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+        Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
     )
 }
 

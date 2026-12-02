@@ -38,7 +38,7 @@ use big_repo::Storage;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use method_core::ContextError;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;

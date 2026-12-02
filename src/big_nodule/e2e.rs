@@ -105,7 +105,7 @@ use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
 use method_core::Method;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
