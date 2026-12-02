@@ -67,6 +67,7 @@ use sqlite_rs::Database;
 
 use super::members::OpenDrawer;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 pub mod sqlite {
     include!("listing/sqlite/gen.rs");
@@ -95,6 +96,8 @@ pub struct Entry {
 pub enum ListingError {
     #[error("the listing's storage failed: {0}")]
     Storage(#[from] sqlite_rs::SqlError),
+    #[error("the index could not record the listing's move: {0}")]
+    Index(String),
 }
 
 /// What the graph says of one doc in one drawer right now: the signer that lists it, if a current
@@ -109,6 +112,9 @@ struct Verdict {
 pub struct Listing {
     hive: Arc<Hive>,
     db: Database,
+    /// Told in the transaction that writes an entry, so a poll that follows the drawer sees the
+    /// doc join or leave as a fact of the frontier ([`DatumSetStore::listing_moved`]).
+    index: Arc<DatumSetStore>,
     /// Advances whenever the worker writes or removes a row, so a consumer of [`Self::entries`]
     /// learns that what a drawer lists may have changed.
     changes: tokio::sync::watch::Sender<u64>,
@@ -133,12 +139,17 @@ fn doc_id(doc: Identifier) -> DocId {
 
 impl Listing {
     /// A listing over `db`, the node's one database (the hive's own), applying its migrations.
-    pub async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, ListingError> {
+    pub async fn open(
+        hive: &Arc<Hive>,
+        db: Database,
+        index: Arc<DatumSetStore>,
+    ) -> Result<Self, ListingError> {
         db.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await?;
         Ok(Self {
             hive: Arc::clone(hive),
             db,
+            index,
             changes: tokio::sync::watch::channel(0).0,
         })
     }
@@ -419,9 +430,10 @@ impl Listing {
         at: u64,
         cursor: Option<u64>,
     ) -> Result<(), ListingError> {
-        let mut written = false;
-        let tx = self.db.begin_write().await?;
+        let mut moved = Vec::new();
+        let mut tx = self.db.begin_write().await?;
         for verdict in verdicts {
+            let doc_id = doc_id(verdict.doc);
             let (drawer, doc) = (verdict.drawer, bytes(verdict.doc));
             let before = sqlite::entry(&tx, drawer.clone(), doc.clone()).await?;
             let (kind, state, signer, lapsed_at) = match (verdict.listed, before) {
@@ -451,13 +463,21 @@ impl Listing {
                 &tx,
                 drawer,
                 doc,
+                doc_id.to_string(),
                 kind.to_owned(),
                 state.to_owned(),
                 signer,
                 lapsed_at,
             )
             .await?;
-            written = true;
+            moved.push(doc_id);
+        }
+        let written = !moved.is_empty();
+        if written {
+            self.index
+                .listing_moved(&mut tx, moved)
+                .await
+                .map_err(|error| ListingError::Index(format!("{error:#}")))?;
         }
         if let Some(cursor) = cursor {
             sqlite::set_position(&tx, i64::try_from(cursor).expect("a cursor fits an integer"))
@@ -465,6 +485,7 @@ impl Listing {
         }
         tx.commit().await?;
         if written {
+            self.index.listing_committed();
             self.changes.send_modify(|changes| *changes += 1);
         }
         Ok(())
@@ -556,7 +577,9 @@ mod tests {
         let shared = open.descriptor().role(&RoleKind::Shared).unwrap();
         let drawer_node = node(reference.drawer.node());
 
-        let listing = Listing::open(&hive, db).await.unwrap();
+        let listing = Listing::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap();
         listing.track(&open).await.unwrap();
         assert!(listed(&listing, reference.drawer).await.is_empty());
 

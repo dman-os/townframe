@@ -443,6 +443,7 @@ impl BigNode {
                     acting,
                     authority: authority.client.clone(),
                     namespace: drawers_namespace,
+                    index: Arc::clone(&indexes.datum_set),
                 },
             )
             .await?;

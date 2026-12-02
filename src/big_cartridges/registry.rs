@@ -594,9 +594,6 @@ enum Command {
 pub(crate) struct Registry {
     commands: mpsc::Sender<Command>,
     placement: Placement,
-    /// Rung after the registry puts a document in its drawer or changes one, so the follower folds
-    /// at once instead of at the end of its poll hold.
-    nudge: tokio::sync::Notify,
     gate: Semaphore,
     docs: Client<DocsProtocol>,
     capability: CapId,
@@ -671,7 +668,6 @@ impl Registry {
         Ok(Self {
             commands,
             placement,
-            nudge: tokio::sync::Notify::new(),
             gate: Semaphore::new(1),
             docs,
             capability,
@@ -1376,7 +1372,6 @@ impl Registry {
             .supply(doc)
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
-        self.nudge.notify_one();
         let waited = (id.clone(), doc.clone());
         self.settled(move |state| {
             state
@@ -1529,36 +1524,34 @@ impl Registry {
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
         let receipt = self.write(&doc, datums, BTreeSet::new()).await?;
-        self.nudge.notify_one();
         Ok(receipt)
-    }
-
-    /// The documents the registry drawer lists now. The listing is the drawer's membership
-    /// (ADR 073): which documents are in it is a fact of the authority graph, not of any datum, so
-    /// the follower reads it from the listing and takes datum changes from the index.
-    async fn listed(&self) -> Result<BTreeSet<DocId>, CartridgesError> {
-        self.placement
-            .listed()
-            .await
-            .map_err(|error| CartridgesError::Storage(error.to_string()))
     }
 
     /// Follows the registry drawer: folds every document it lists that carries a cartridge
     /// identity, signals `ready` once the first scan has caught up, then folds every change as it
-    /// lands. Datum changes come from the index's poll of the identity tag (one indexed question
-    /// across the node, whose answer is intersected with the drawer's listing); membership changes
-    /// come from the listing, which is read after every wake-up. The registry's own writes ring
-    /// `nudge`, and a change the listing worker commits (whoever drives it) wakes the follower too.
-    /// A document another node lists in the drawer that no one has driven the worker over yet is seen
-    /// at the next datum event or the end of the hold. Runs until `cancelled`.
+    /// lands. It is one poll of the drawer's documents that carry the identity tag
+    /// (`InDrawer` and `HasTag`, an indexed question over the drawer's listing), so a document
+    /// joining the drawer or leaving it (ADR 073: a fact of the authority graph that carries no
+    /// datum) arrives as an event beside the datum changes. A document another node lists in the
+    /// drawer is seen when something drives the listing over its certificates: the poll does at
+    /// its start and on every page it evaluates. Runs until `cancelled`.
     pub(crate) async fn follow(
         &self,
         ready: oneshot::Sender<()>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), CartridgesError> {
         let identity_tag = DatumTag::new(CartridgeIdentity::ID).expect("the identity tag is valid");
-        let predicate = Predicate::HasTag {
-            tag: identity_tag.clone(),
+        let predicate = Predicate::And {
+            clauses: vec![
+                Predicate::InDrawer {
+                    drawer_id: self.placement.drawer_doc(),
+                    transitive: false,
+                    at_least: big_cabinet_core::drawer::DrawerAccess::Read,
+                },
+                Predicate::HasTag {
+                    tag: identity_tag.clone(),
+                },
+            ],
         };
         let datums = DatumSelection::Of {
             tags: BTreeSet::from([
@@ -1569,17 +1562,10 @@ impl Registry {
         };
         tokio::pin!(cancelled);
         let (mut after, mut caught_up, mut ready) = (0, false, Some(ready));
-        let mut listing_changes = self.placement.drawers().listing().subscribe();
-        let mut members = BTreeSet::new();
         loop {
             let page = tokio::select! {
                 biased;
                 _ = &mut cancelled => return Ok(()),
-                () = self.nudge.notified() => None,
-                changed = listing_changes.changed() => {
-                    changed.expect("the listing outlives the registry's follower");
-                    None
-                }
                 page = self.docs.call(RequestContext::root(), PollDatums {
                     capability: self.capability,
                     predicate: predicate.clone(),
@@ -1587,41 +1573,27 @@ impl Registry {
                     after,
                     limit: 0,
                     hold_ms: if caught_up { POLL_HOLD_MS } else { 0 },
-                }) => Some(page.map_err(docs_error)?),
+                }) => page.map_err(docs_error)?,
             };
+            after = page.through;
             // Events are facts about documents; the fold re-reads each document, so only the
             // last word per document matters. A `leave` for a document never held is
             // idempotent, and the index can deliver one before the document's first row.
             let mut touched = BTreeSet::new();
             let mut left = BTreeSet::new();
-            if let Some(page) = &page {
-                after = page.through;
-                for event in &page.events {
-                    match event {
-                        DatumEvent::Datum { doc_id, .. } => {
-                            left.remove(doc_id);
-                            touched.insert(doc_id.clone());
-                        }
-                        DatumEvent::Leave { doc_id, .. } => {
-                            touched.remove(doc_id);
-                            left.insert(doc_id.clone());
-                        }
+            for event in &page.events {
+                match event {
+                    DatumEvent::Datum { doc_id, .. } => {
+                        left.remove(doc_id);
+                        touched.insert(doc_id.clone());
+                    }
+                    DatumEvent::Leave { doc_id, .. } => {
+                        touched.remove(doc_id);
+                        left.insert(doc_id.clone());
                     }
                 }
             }
-            // The registry's documents are the identity-tagged ones the drawer lists.
-            let listed = self.listed().await?;
-            tracing::info!(page = page.is_some(), touched = touched.len(), left = left.len(), listed = listed.len(), members = members.len(), "INSTR registry follower woke");
-            touched.retain(|doc| listed.contains(doc));
-            for doc in listed.difference(&members) {
-                left.remove(doc);
-                touched.insert(doc.clone());
-            }
-            for doc in members.difference(&listed) {
-                touched.remove(doc);
-                left.insert(doc.clone());
-            }
-            members = listed;
+            tracing::info!(touched = touched.len(), left = left.len(), caught_up = page.caught_up, "INSTR registry follower page");
             if !touched.is_empty() || !left.is_empty() {
                 let (reply, folded) = oneshot::channel();
                 let sent = self
@@ -1641,7 +1613,7 @@ impl Registry {
                     Err(_) => return Ok(()),
                 }
             }
-            if page.is_some_and(|page| page.caught_up) {
+            if page.caught_up {
                 caught_up = true;
                 if let Some(ready) = ready.take() {
                     ready

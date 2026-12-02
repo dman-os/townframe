@@ -66,6 +66,7 @@ use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
 use crate::hive::Acting;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 /// What the service is made of.
 pub struct DrawerHostConfig {
@@ -76,6 +77,9 @@ pub struct DrawerHostConfig {
     pub authority: Client<AuthorityProtocol>,
     /// The namespace this service mints its handles in.
     pub namespace: Namespace,
+    /// The node's datum-set index: a doc joining or leaving a drawer is recorded in its frontier,
+    /// which is how a poll that follows a drawer learns of it.
+    pub index: Arc<DatumSetStore>,
 }
 
 #[derive(Clone)]
@@ -173,7 +177,7 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawerHostError {
         }
         HostError::NotADoc(doc) => DrawerHostError::InvalidDoc(doc.clone()),
         HostError::Storage(_)
-        | HostError::Listing(ListingError::Storage(_))
+        | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
         | HostError::Doc(_) => DrawerHostError::Failed(error.to_string()),
@@ -536,7 +540,7 @@ pub async fn boot_host(
     );
     let namespace_stop = capabilities.stop_token();
     let drawers = Arc::new(
-        KeylineDrawers::open(&config.hive, config.db)
+        KeylineDrawers::open(&config.hive, config.db, config.index)
             .await
             .map_err(|error| host_error(error, None))?,
     );
@@ -604,6 +608,7 @@ mod tests {
             .unwrap();
         let (service, stop) = boot_host(DrawerHostConfig {
             hive: Arc::clone(&hive),
+            index: crate::keyline_drawers::test_hive::index(&db).await,
             db,
             acting: Acting::node(who[0]),
             authority: authority.client.clone(),

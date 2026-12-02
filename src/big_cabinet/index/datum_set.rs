@@ -10,12 +10,8 @@ use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::CompiledSchema;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::DrawerChildEntry;
-use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::query::Predicate;
 use big_hive::OpenOptions;
 use keyed_frontier_sqlite::SqliteFrontierCodec;
@@ -59,6 +55,11 @@ mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";
 const DMETA_KEY: &str = "org.example.daybook.dmeta/main";
+
+/// The tag of the frontier entry [`DatumSetStore::listing_moved`] writes for a doc, which is how a poll
+/// tells it from a datum. It is no datum: the entries table never holds it and no selection delivers it.
+pub(crate) const LISTING_TAG: &str = "org.example.daybook.drawer.listing";
+const LISTING_MOVED: &str = "org.example.daybook.drawer.listing/moved";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DatumRoute {
@@ -168,13 +169,7 @@ struct Prepared {
     /// scanned, keyed by origin. A route whose tag declares no reference
     /// position is absent rather than empty, so `settle` replaces only the
     /// edges of routes the projection actually read.
-    ref_edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,
-    /// The access each live, gate-accepted `docEntry`/`childEntry` slot of this projection
-    /// states. A roster slot of the projection that is absent here (removed, rejected, pending
-    /// or at an access level this build does not know) confers no membership, so `settle`
-    /// deletes its row.
-    memberships: BTreeMap<DatumKey, DrawerAccess>,
-}
+    ref_edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,}
 
 #[derive(Clone)]
 pub struct DatumSetStore {
@@ -183,13 +178,9 @@ pub struct DatumSetStore {
     /// The compiled schemas that decide which datum tags declare references,
     /// and therefore which routes this worker extracts edges for.
     schemas: Arc<SchemaRepo>,
-    /// Settlement counter: bumped after every committed settle. `settled_through` waits on it, and
-    /// so do tests that would otherwise poll the index.
+    /// Settlement counter: bumped after every committed settle, which tests wait on instead of
+    /// polling the index.
     settled: Arc<tokio::sync::watch::Sender<u64>>,
-    /// Bumped after a settle that wrote drawer membership rows. It is the drawer projection's
-    /// change counter (`DrawerService` subscribers re-derive policy and mirrors from it), shared
-    /// with the drawer service's own writes to the rest of that projection.
-    drawer_changes: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl DatumSetStore {
@@ -204,13 +195,11 @@ impl DatumSetStore {
         )
         .await?;
         let (settled, _) = tokio::sync::watch::channel(0);
-        let (drawer_changes, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             sql,
             frontier,
             schemas,
             settled: Arc::new(settled),
-            drawer_changes: Arc::new(drawer_changes),
         })
     }
 
@@ -224,70 +213,76 @@ impl DatumSetStore {
         self.settled.subscribe()
     }
 
-    /// The change counter of the drawer projection, which this worker writes the membership
-    /// rows of and the drawer service writes the rest of.
-    pub(crate) fn drawer_changes(&self) -> Arc<tokio::sync::watch::Sender<u64>> {
-        Arc::clone(&self.drawer_changes)
+    /// The subset of `docs` that has an entry, of any state, in one of `drawers`: the documents a
+    /// drawer lists, hides or listed once.
+    pub(crate) async fn listed_in(
+        &self,
+        drawers: &[DocId],
+        docs: &BTreeSet<DocId>,
+    ) -> Res<BTreeSet<DocId>> {
+        if drawers.is_empty() || docs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut query = Sql::new(
+            "SELECT DISTINCT listed.doc_id AS doc_id FROM big_cabinet_listing_entries AS listed WHERE listed.doc_id IN (SELECT value FROM json_each(",
+        );
+        query
+            .bind(serde_json::to_string(docs)?)
+            .push(")) AND listed.drawer IN (");
+        for (index, drawer) in drawers.iter().enumerate() {
+            if index != 0 {
+                query.push(", ");
+            }
+            query.bind(drawer.as_bytes().to_vec());
+        }
+        query.push(")");
+        query
+            .query(&self.sql)
+            .await?
+            .rows
+            .into_iter()
+            .map(|row| Ok(row.get::<String>("doc_id")?.parse::<DocId>()?))
+            .collect()
     }
 
-    /// Wait until the worker has settled `doc_id` at heads that include every one of `heads`.
-    ///
-    /// Why this exists: the drawer membership rows now move with the datum-set revision, in the
-    /// settle transaction that indexes the roster datum (ADR 024: indexes are fed only by the
-    /// change stream, local writes take the remote path). A local roster write is therefore
-    /// visible in the rows only after the worker settles the revision carrying it, so a caller
-    /// that must read its own write (the drawer operations, `GetDrawer`, discovery) asks for the
-    /// receipt's heads here instead of assuming the rows are already there.
-    ///
-    /// Coverage is ancestry, not equality: the document may have moved on past `heads` by the
-    /// time it settles, and that settles them too. There is no timeout and no retry: the wait is
-    /// woken by the settle counter alone. The worker retries a document it cannot read yet (missing
-    /// dependencies) after a backoff; a document the hive does not hold is refused
-    /// with an error rather than waited on, since the worker would never settle it. A local write
-    /// leaves its document held, so that refusal is a broken invariant, not a lag.
-    pub(crate) async fn settled_through(
+    /// Records in the frontier that the listing moved `docs` (a drawer listed, delisted or lapsed
+    /// them), in the transaction that wrote the entries. Membership of a drawer is a fact of the
+    /// authority graph and carries no datum, so a poll that follows a drawer learns that a doc joined
+    /// or left from this entry: one route per doc under [`LISTING_MOVED`], so its history stays one
+    /// row per doc however often it moves. A poll's page re-evaluates the predicate of the docs that
+    /// carry one and is the only reader that does anything with it. Call [`Self::listing_committed`]
+    /// after the transaction commits.
+    pub(crate) async fn listing_moved(
         &self,
-        hive: &Arc<Hive>,
-        acting: &Acting,
-        doc_id: &DocId,
-        heads: &[ChangeHash],
+        transaction: &mut sqlite_rs::Tx,
+        docs: impl IntoIterator<Item = DocId>,
     ) -> Res<()> {
-        // Subscribed before the first check, so a settle landing between the check and the wait
-        // still wakes it.
-        let mut settled = self.settled.subscribe();
-        loop {
-            let Some(handle) = held(hive, acting, doc_id).await? else {
-                return Err(ferr!(
-                    "document {doc_id} is not held, so the worker cannot settle it"
-                ));
-            };
-            if let Some(DocState {
-                heads: Some(settled_heads),
-                ..
-            }) = self.doc_state(doc_id).await?
-            {
-                let wanted = heads.to_vec();
-                let covered = handle
-                    .read(move |doc| {
-                        // `get_changes(have)` is every change `have` does not already cover.
-                        let uncovered: BTreeSet<ChangeHash> = doc
-                            .get_changes(&settled_heads)
-                            .into_iter()
-                            .map(|change| change.hash())
-                            .collect();
-                        wanted.iter().all(|head| !uncovered.contains(head))
-                    })
-                    .await
-                    .map_err(|error| ferr!("{error:?}"))?;
-                if covered {
-                    return Ok(());
-                }
-            }
-            settled
-                .changed()
-                .await
-                .expect("the store owns the settle counter");
-        }
+        let datum_key = LISTING_MOVED.parse().expect("the listing key is well formed");
+        self.frontier
+            .apply_in_context(
+                transaction,
+                docs.into_iter().map(|doc_id| {
+                    (
+                        DatumRoute {
+                            doc_id,
+                            datum_key: DatumKey::clone(&datum_key),
+                        },
+                        Some(DatumMembership::Present {
+                            doc_heads: Vec::new(),
+                            datum_heads: Vec::new(),
+                            clock: 0,
+                        }),
+                    )
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Wakes the pollers of the frontier after the transaction [`Self::listing_moved`] wrote in
+    /// committed.
+    pub(crate) fn listing_committed(&self) {
+        self.frontier.notify_changed();
     }
 
     /// Open the frontier across every tag namespace, for consumers (such as
@@ -469,93 +464,6 @@ impl DatumSetStore {
             .collect()
     }
 
-    /// The documents a drawer reaches at `at_least`.
-    ///
-    /// A `childEntry` change can add or remove a whole subtree at once, and the page names only
-    /// the parent drawer, so the documents to re-evaluate are the child's reachable set. The
-    /// candidate universe is every document any drawer lists plus every drawer document, and the
-    /// reach test is the same CTE `matching_docs` uses, so a roster change and a predicate
-    /// re-evaluation cannot disagree about what a drawer reaches.
-    pub async fn reachable_docs(
-        &self,
-        drawer_id: &DocId,
-        transitive: bool,
-        at_least: DrawerAccess,
-    ) -> Res<BTreeSet<DocId>> {
-        let mut query = Sql::new(
-            r#"SELECT DISTINCT candidate.doc_id AS doc_id
-                 FROM (
-                     SELECT doc_id FROM big_cabinet_drawer_docs
-                     UNION
-                     SELECT drawer_id AS doc_id FROM big_cabinet_drawers
-                 ) AS candidate
-                WHERE "#,
-        );
-        push_in_drawer(
-            &mut query,
-            "candidate.doc_id",
-            drawer_id,
-            transitive,
-            at_least,
-        );
-        query.push(" ORDER BY candidate.doc_id");
-        query
-            .query(&self.sql)
-            .await?
-            .rows
-            .into_iter()
-            .map(|row| Ok(row.get::<String>("doc_id")?.parse::<DocId>()?))
-            .collect()
-    }
-
-    /// Whether `drawer_id` is projected as a self-doc drawer: its descriptor is its content
-    /// doc, so under a non-transitive parent it counts as one of the parent's own docs
-    /// (ADR 026 §6) rather than as a drawer whose docs are pulled in.
-    pub async fn is_self_doc(&self, drawer_id: &DocId) -> Res<bool> {
-        let mut query = Sql::new(
-            "SELECT json_extract(descriptor_json, '$.layout.$type') AS layout FROM big_cabinet_drawers WHERE drawer_id = ",
-        );
-        query.bind(drawer_id.to_string());
-        let rows = query.query(&self.sql).await?.rows;
-        Ok(rows.first().is_some_and(|row| {
-            row.get::<Option<String>>("layout")
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some("org.example.daybook.drawer.selfDoc")
-        }))
-    }
-
-    /// The drawers `drawer_id` is nested under, itself included.
-    ///
-    /// This is the `ancestors` CTE rooted at a drawer. A page can carry roster entries for every
-    /// drawer on the node; a poll re-evaluates the affected documents only when the changed drawer
-    /// is its anchor or a descendant of it, so an unrelated roster edit costs nothing.
-    pub async fn drawer_ancestors(&self, drawer_id: &DocId) -> Res<BTreeSet<DocId>> {
-        let mut query = Sql::new(
-            r#"WITH RECURSIVE reached(drawer_id) AS (
-                   SELECT "#,
-        );
-        query.bind(drawer_id.to_string()).push(
-            r#"
-                   UNION
-                   SELECT links.parent_id
-                     FROM reached
-                     JOIN big_cabinet_drawer_children AS links ON links.child_id = reached.drawer_id
-                     JOIN big_cabinet_drawers AS drawer ON drawer.drawer_id = links.parent_id
-                    WHERE json_extract(drawer.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.singleGroup'
-               )
-               SELECT drawer_id FROM reached ORDER BY drawer_id"#,
-        );
-        query
-            .query(&self.sql)
-            .await?
-            .rows
-            .into_iter()
-            .map(|row| Ok(row.get::<String>("drawer_id")?.parse::<DocId>()?))
-            .collect()
-    }
-
     async fn settle(&self, prepared: Prepared) -> Res<()> {
         let mut transaction = self.sql.begin_write().await?;
         let doc_id = prepared.work.doc_id.to_string();
@@ -595,15 +503,7 @@ impl DatumSetStore {
                 .apply_in_context(&mut transaction, mutations)
                 .await?;
         }
-        let mut drawer_rows = false;
         for (key, value) in slots {
-            drawer_rows |= apply_membership(
-                &transaction,
-                &doc_id,
-                &key,
-                prepared.memberships.get(&key).copied(),
-            )
-            .await?;
             match value {
                 DatumMembership::Present {
                     doc_heads,
@@ -645,9 +545,6 @@ impl DatumSetStore {
         )
         .await?;
         transaction.commit().await?;
-        if drawer_rows {
-            self.drawer_changes.send_modify(|changes| *changes += 1);
-        }
         self.settled.send_modify(|settles| *settles += 1);
         self.frontier.notify_changed();
         Ok(())
@@ -925,11 +822,9 @@ impl DatumSetStore {
                     let mut wanted = Vec::new();
                     for (key, membership) in &slots {
                         let tag = key.tag().as_str();
-                        let hydrates = tag == DrawerDocEntry::ID
-                            || tag == DrawerChildEntry::ID
-                            || schemas
-                                .resolve_for_read(tag)
-                                .is_some_and(|schema| schema.compiled().declares_references());
+                        let hydrates = schemas
+                            .resolve_for_read(tag)
+                            .is_some_and(|schema| schema.compiled().declares_references());
                         if matches!(membership, DatumMembership::Present { .. }) && hydrates {
                             let route = DatumRoute {
                                 doc_id: doc_id.clone(),
@@ -990,14 +885,12 @@ impl DatumSetStore {
             return Ok(None);
         };
         let ref_edges = self.reference_edges(&work.doc_id, &slots, &values);
-        let memberships = self.memberships(&work.doc_id, &slots, &values);
         Ok(Some(Prepared {
             work,
             previous,
             slots,
             replace_all,
             ref_edges,
-            memberships,
         }))
     }
 
@@ -1044,51 +937,6 @@ impl DatumSetStore {
             Err(big_hive::ReadError::UnknownHeads(_) | big_hive::ReadError::NotYet(_)) => Ok(None),
             Err(error) => Err(ferr!("{error:?}")),
         }
-    }
-
-    /// The access every live `docEntry` and `childEntry` slot of this projection states, from the
-    /// values the second read hydrated.
-    ///
-    /// A slot whose value is not gate-accepted, does not decode, or names an access level this
-    /// build does not know confers nothing (an unknown level never grants or orders), so it is
-    /// left out and `settle` drops its row, exactly as a removed entry's.
-    fn memberships(
-        &self,
-        doc_id: &DocId,
-        slots: &BTreeMap<DatumKey, DatumMembership>,
-        values: &BTreeMap<DatumRoute, Option<serde_json::Value>>,
-    ) -> BTreeMap<DatumKey, DrawerAccess> {
-        let mut memberships = BTreeMap::new();
-        for (key, membership) in slots {
-            let tag = key.tag().as_str();
-            if !matches!(membership, DatumMembership::Present { .. })
-                || (tag != DrawerDocEntry::ID && tag != DrawerChildEntry::ID)
-            {
-                continue;
-            }
-            let route = DatumRoute {
-                doc_id: doc_id.clone(),
-                datum_key: key.clone(),
-            };
-            let Some(Some(value)) = values.get(&route).cloned() else {
-                continue;
-            };
-            // The value passed the entry's compiled schema in `hydrate`; one the Rust type
-            // still refuses came from a writer and confers nothing, like any unreadable entry.
-            let access = if tag == DrawerDocEntry::ID {
-                serde_json::from_value::<DrawerDocEntry>(value)
-                    .ok()
-                    .and_then(|entry| entry.access.known())
-            } else {
-                serde_json::from_value::<DrawerChildEntry>(value)
-                    .ok()
-                    .and_then(|entry| entry.access.known())
-            };
-            if let Some(access) = access {
-                memberships.insert(key.clone(), access);
-            }
-        }
-        memberships
     }
 
     /// The declared references of every gate-accepted datum in this projection,
@@ -1262,7 +1110,6 @@ impl DatumSetStore {
                 slots: BTreeMap::new(),
                 replace_all: true,
                 ref_edges: BTreeMap::new(),
-                memberships: BTreeMap::new(),
             }));
         }
         if previous
@@ -1275,7 +1122,6 @@ impl DatumSetStore {
                 slots: BTreeMap::new(),
                 replace_all: false,
                 ref_edges: BTreeMap::new(),
-                memberships: BTreeMap::new(),
             }));
         }
         let Some(handle) = held(hive, acting, &work.doc_id).await? else {
@@ -1387,46 +1233,6 @@ fn edges_from(
         })
         .collect()
 }
-
-/// Project one roster slot of the document `drawer` into the drawer membership tables: a
-/// `docEntry/<doc>` slot is the row of `doc` in `drawer`'s doc list, a `childEntry/<child>` slot
-/// the row of `child` under `drawer`; `access` is what the slot states, `None` deleting the row.
-/// Any other tag is not a membership slot. Returns whether a row was written or deleted.
-///
-/// This runs inside the settle transaction of the revision that carries the slot, so the rows and
-/// the frontier revision a poll pages can never disagree about whether a roster slot exists. A
-/// slot whose key does not name a doc (a writer's invention) names no row.
-async fn apply_membership(
-    db: &impl crate::sqlite_rs_alias::Executor,
-    drawer: &str,
-    key: &DatumKey,
-    access: Option<DrawerAccess>,
-) -> Res<bool> {
-    let tag = key.tag().as_str();
-    if tag != DrawerDocEntry::ID && tag != DrawerChildEntry::ID {
-        return Ok(false);
-    }
-    let Some(target) = crate::drawer::entry_target(key) else {
-        return Ok(false);
-    };
-    let (drawer, target) = (drawer.to_owned(), target.to_string());
-    match (tag == DrawerDocEntry::ID, access) {
-        (true, Some(access)) => {
-            crate::drawer::sqlite::put_doc(db, drawer, target, access.as_str().to_owned()).await?;
-        }
-        (true, None) => {
-            crate::drawer::sqlite::remove_doc(db, drawer, target).await?;
-        }
-        (false, Some(access)) => {
-            crate::drawer::sqlite::put_child(db, drawer, target, access.as_str().to_owned()).await?;
-        }
-        (false, None) => {
-            crate::drawer::sqlite::remove_child(db, drawer, target).await?;
-        }
-    }
-    Ok(true)
-}
-
 /// Replace the stored edges of every route in `edges` with the extracted ones. Routes absent from
 /// the map keep their edges, which is how a projection that only re-read some of a document's
 /// datums leaves the others' references alone.
@@ -1455,8 +1261,8 @@ async fn write_edges(
 /// Append the SQL boolean for `predicate` over the candidate document column `doc`.
 ///
 /// Every clause is one indexed question about the candidate document: `EXISTS` over the entries
-/// table for tags and keys, the reference-edge join for `HasReferenceTo`, and a correlated reach
-/// CTE for `InDrawer`. The combinators are the SQL boolean operators, so the caller gets one
+/// table for tags and keys, the reference-edge join for `HasReferenceTo`, and a join of the listing
+/// for `InDrawer`. The combinators are the SQL boolean operators, so the caller gets one
 /// statement and no document set crosses into Rust.
 fn push_predicate(query: &mut Sql, doc: &str, predicate: &Predicate) {
     match predicate {
@@ -1479,11 +1285,7 @@ fn push_predicate(query: &mut Sql, doc: &str, predicate: &Predicate) {
         Predicate::IsDoc { doc_id } => {
             query.push(doc).push(" = ").bind(doc_id.to_string());
         }
-        Predicate::InDrawer {
-            drawer_id,
-            transitive,
-            at_least,
-        } => push_in_drawer(query, doc, drawer_id, *transitive, *at_least),
+        Predicate::InDrawer { drawer_id, .. } => push_in_drawer(query, doc, drawer_id),
         Predicate::HasReferenceTo {
             target_tag,
             target_doc,
@@ -1531,99 +1333,20 @@ fn push_conjunction(
     query.push(")");
 }
 
-/// The reach CTE from `drawer/sqlite/queries/scoped_docs.sql`, correlated on the candidate doc.
-///
-/// `transitive: false` keeps only the root reach row, which drops the child-link branch: the
-/// drawer's own document entries, for a `selfDoc` layout the drawer document itself, and its
-/// own self-doc children — a self-doc child is one of the drawer's own docs (ADR 026 §6),
-/// while a single-group child's docs stay the child's. The root
-/// level is the requested `at_least`, which is the caller's grant on the drawer as far as the
-/// threshold matters: the caller was admitted at that level, and attenuating by a higher grant
-/// cannot change whether a document clears the same threshold.
-fn push_in_drawer(
-    query: &mut Sql,
-    doc: &str,
-    drawer_id: &DocId,
-    transitive: bool,
-    at_least: DrawerAccess,
-) {
-    let level = drawer_level(at_least);
-    query.push(
-        r#"EXISTS (
-            WITH RECURSIVE levels(access, level) AS (
-                VALUES ('Relay', 0), ('Read', 1), ('Write', 2), ('Admin', 3)
-            ), reachable(drawer_id, level) AS (
-                SELECT "#,
-    );
-    query.bind(drawer_id.to_string()).push(", ").bind(level);
-    if transitive {
-        query.push(
-            r#"
-                UNION
-                SELECT links.child_id
-                     , MIN(reachable.level, levels.level)
-                  FROM reachable
-                  JOIN big_cabinet_drawer_children AS links ON links.parent_id = reachable.drawer_id
-                  JOIN levels ON levels.access = links.access
-                  JOIN big_cabinet_drawers AS parent ON parent.drawer_id = reachable.drawer_id
-                 WHERE json_extract(parent.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.singleGroup'"#,
-        );
-    }
-    query.push(
-        r#"
-            ), entries(doc_id, level) AS (
-                SELECT docs.doc_id
-                     , MIN(reachable.level, levels.level)
-                  FROM reachable
-                  JOIN big_cabinet_drawers AS drawer ON drawer.drawer_id = reachable.drawer_id
-                  JOIN big_cabinet_drawer_docs AS docs ON docs.drawer_id = reachable.drawer_id
-                  JOIN levels ON levels.access = docs.access
-                 WHERE json_extract(drawer.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.singleGroup'
-                UNION ALL
-                SELECT reachable.drawer_id
-                     , reachable.level
-                  FROM reachable
-                  JOIN big_cabinet_drawers AS drawer ON drawer.drawer_id = reachable.drawer_id
-                 WHERE json_extract(drawer.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.selfDoc'"#,
-    );
-    if !transitive {
-        // `reachable` holds only the root here, so this adds exactly the root's own
-        // self-doc children at the level their child entry confers.
-        query.push(
-            r#"
-                UNION ALL
-                SELECT links.child_id
-                     , MIN(reachable.level, levels.level)
-                  FROM reachable
-                  JOIN big_cabinet_drawer_children AS links ON links.parent_id = reachable.drawer_id
-                  JOIN levels ON levels.access = links.access
-                  JOIN big_cabinet_drawers AS parent ON parent.drawer_id = reachable.drawer_id
-                  JOIN big_cabinet_drawers AS child ON child.drawer_id = links.child_id
-                 WHERE json_extract(parent.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.singleGroup'
-                   AND json_extract(child.descriptor_json, '$.layout.$type') = 'org.example.daybook.drawer.selfDoc'"#,
-        );
-    }
-    query.push(
-        r#"
-            )
-            SELECT 1
-              FROM entries
-             WHERE entries.doc_id = "#,
-    );
-    query
-        .push(doc)
-        .push(" AND entries.level >= ")
-        .bind(level)
-        .push(")");
-}
 
-fn drawer_level(access: DrawerAccess) -> i64 {
-    match access {
-        DrawerAccess::Relay => 0,
-        DrawerAccess::Read => 1,
-        DrawerAccess::Write => 2,
-        DrawerAccess::Admin => 3,
-    }
+/// `InDrawer`: the candidate is a doc the drawer lists. A drawer's membership is its listing (ADR 073):
+/// the entries the listing worker keeps in `big_cabinet_listing_entries`, joined on the doc id in the
+/// form this index names it. A delisted entry is a doc the drawer hides and is not in; listed and
+/// lapsed ones are, as the drawer host reads the listing. The drawer has no children and no per-doc
+/// level, so `transitive` and `at_least` have nothing to bound: the caller's standing in the drawer
+/// is proved when the poll is authorized, not here.
+fn push_in_drawer(query: &mut Sql, doc: &str, drawer_id: &DocId) {
+    query
+        .push("EXISTS (SELECT 1 FROM big_cabinet_listing_entries AS listed WHERE listed.doc_id = ")
+        .push(doc)
+        .push(" AND listed.drawer = ")
+        .bind(drawer_id.as_bytes().to_vec())
+        .push(" AND listed.state <> 'delisted')");
 }
 
 #[cfg(test)]

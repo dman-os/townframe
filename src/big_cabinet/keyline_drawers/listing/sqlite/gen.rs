@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_drawer_listing_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_listing.sql", sql: include_str!("migrations/001_listing.sql") },
     Migration { version: 2, name: "002_known.sql", sql: include_str!("migrations/002_known.sql") },
+    Migration { version: 3, name: "003_entry_doc_id.sql", sql: include_str!("migrations/003_entry_doc_id.sql") },
 ];
 
 pub const CLEAR_NODES_SQL: &str = include_str!("queries/clear_nodes.sql");
@@ -153,8 +154,8 @@ pub async fn position(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlRes
 }
 
 pub const PUT_ENTRY_SQL: &str = include_str!("queries/put_entry.sql");
-pub async fn put_entry(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>, kind: String, state: String, signer: Vec<u8>, lapsed_at: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(PUT_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(signer), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at)]).await
+pub async fn put_entry(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>, doc_id: String, kind: String, state: String, signer: Vec<u8>, lapsed_at: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(signer), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at)]).await
 }
 
 pub const PUT_NODE_SQL: &str = include_str!("queries/put_node.sql");

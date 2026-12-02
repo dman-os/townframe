@@ -245,6 +245,16 @@ impl DocAccess for KeylineAccess {
         })
     }
 
+    fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
+        Box::pin(async move {
+            self.drawers
+                .listing()
+                .catch_up()
+                .await
+                .map_err(unavailable)
+        })
+    }
+
     fn scoped_docs<'a>(
         &'a self,
         _context: &'a RequestContext,
@@ -297,7 +307,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn standing_in_the_graph_decides_access_and_placement_supplies_into_the_drawer() {
         let (hive, db, who) = hive_with_db(&[1, 2]).await;
-        let drawers = Arc::new(KeylineDrawers::open(&hive, db).await.unwrap());
+        let drawers = Arc::new(KeylineDrawers::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap());
         let access = KeylineAccess::new(Arc::clone(&hive), Acting::node(who[0]), Arc::clone(&drawers));
         let reference = drawers
             .create(who[0], big_cabinet_core::drawer::node::DocKind::everything(), false)
