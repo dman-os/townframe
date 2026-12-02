@@ -1268,9 +1268,9 @@ impl<D: SqliteDb> BigHive<D> {
     /// nothing awaited, as a process that dies does. Only what committed is in the database, and
     /// a transaction that was open is rolled back when its task is dropped. The aborted tasks are
     /// dropped the next time the runtime schedules them, so the caller yields before it opens the
-    /// database again.
-    #[cfg(test)]
-    pub(crate) fn crash(&self) {
+    /// database again. For a consumer's tests that fail the hive under a live service.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn crash(&self) {
         self.loops.group_parts.abort();
         self.loops.pump.abort();
         self.loops.plans.abort();
