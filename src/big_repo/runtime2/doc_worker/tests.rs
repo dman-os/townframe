@@ -178,7 +178,7 @@ fn non_automerge_shadow_node_contracts_out_of_materialized_history() {
             .unwrap()
             .unwrap()
             .0
-            .to_i64(),
+            .as_i64(),
         Some(1)
     );
     assert_eq!(
@@ -186,7 +186,7 @@ fn non_automerge_shadow_node_contracts_out_of_materialized_history() {
             .unwrap()
             .unwrap()
             .0
-            .to_i64(),
+            .as_i64(),
         Some(1)
     );
     assert_eq!(
@@ -194,7 +194,7 @@ fn non_automerge_shadow_node_contracts_out_of_materialized_history() {
             .unwrap()
             .unwrap()
             .0
-            .to_i64(),
+            .as_i64(),
         Some(1)
     );
 }
@@ -818,7 +818,7 @@ async fn late_content_ciphertext_is_recovered_through_checkpoint_envelope() -> R
             .expect("title read")
             .expect("title present")
             .0
-            .to_str()
+            .as_str()
             .expect("title is text"),
         "seed"
     );
@@ -977,7 +977,7 @@ async fn sync_interest_materializes_persisted_content_before_reporting_ready() -
             let (doc, _key) = key.lock(&handle.bundle.doc);
             assert_eq!(
                 doc.get(automerge::ROOT, "title")?
-                    .and_then(|(value, _)| value.to_str().map(str::to_owned)),
+                    .and_then(|(value, _)| value.as_str().map(str::to_owned)),
                 Some("seed".to_owned())
             );
             eyre::Ok(())

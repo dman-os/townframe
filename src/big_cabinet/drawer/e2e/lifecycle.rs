@@ -1480,7 +1480,7 @@ async fn a_pending_successor_is_not_absence_or_a_terminal_answer() {
                 .unwrap()
                 .unwrap()
                 .0
-                .to_bytes()
+                .as_bytes()
                 .expect("a signature entry is a bytes value")
                 .to_vec();
             tx.delete(&signatures, 0).unwrap();
