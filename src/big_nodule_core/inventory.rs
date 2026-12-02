@@ -18,7 +18,7 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
+use big_cabinet_core::drawer::service::HostScope;
 use big_cartridges_core::CartridgeError;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
@@ -315,8 +315,20 @@ impl RoutineScopes {
             serde_json::from_value(serde_json::Value::Object(blobs_flags))
                 .expect("a handle need's flags are fields of the blobs scope")
         });
-        let drawers = (!drawers.is_empty() || create_drawer).then_some(DrawerScope {
-            drawers,
+        // The drawer host names a drawer by its key; an id that is not one (32 bytes) names no drawer,
+        // so a grant naming it reaches nothing.
+        let host_drawers: BTreeMap<_, _> = drawers
+            .iter()
+            .filter_map(|(drawer, access)| {
+                let key = drawer.to_bytes32().ok()?;
+                Some((
+                    big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(key)),
+                    *access,
+                ))
+            })
+            .collect();
+        let drawers = (!host_drawers.is_empty() || create_drawer).then_some(HostScope {
+            drawers: host_drawers,
             create: create_drawer,
         });
         let dispatch = (!operations.is_empty()).then(|| DispatchScope {
@@ -453,7 +465,7 @@ pub struct RoutineScopes {
     /// The docs handle: the cartridge config document and, narrowed to the routine's `#datum`
     /// kinds, each drawer it was granted (ADR 049 §2).
     pub docs: Option<DocScope>,
-    pub drawers: Option<DrawerScope>,
+    pub drawers: Option<HostScope>,
     pub blobs: Option<big_blobs_core::protocol::BlobsScope>,
 }
 

@@ -28,8 +28,9 @@
 use crate::requests::MissingAuthorityLookup;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::drawer::protocol::CreateDrawer;
-use big_cabinet_core::drawer::protocol::DrawerCreated;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchProtocol;
@@ -208,7 +209,7 @@ pub async fn call(
             Body::Json(output) => {
                 if called == CreateDrawer::XRPC.nsid
                     && let Err(refusal) =
-                        grant_created_drawer(caller, &request_context, authority, &output).await
+                        grant_created_drawer(caller, &request_context, &output).await
                 {
                     return refusal;
                 }
@@ -238,14 +239,13 @@ pub async fn call(
 async fn grant_created_drawer(
     caller: &WorkloadCaller,
     request_context: &RequestContext,
-    authority: CapId,
     output: &Value,
 ) -> Result<(), (StatusCode, XrpcBody)> {
-    let created: DrawerCreated = serde_json::from_value(output.clone())
+    let created: DrawerRef = serde_json::from_value(output.clone())
         .expect("dispatch validated createDrawer's output against its Lexicon");
     match caller
         .missing_authority
-        .drawer_created(request_context, authority, created.drawer_id)
+        .drawer_created(request_context, DocId::new(created.drawer.node().0))
         .await
     {
         Ok(true) => Ok(()),

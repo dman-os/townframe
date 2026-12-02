@@ -27,21 +27,25 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-mod blob_discovery;
-mod blobs;
-mod cartridges;
+mod blob_caps;
+mod boot;
 mod costs;
 mod dispatch;
 mod harness;
 mod ladder;
 mod listeners;
 mod many_nodes;
-mod micros;
 mod network;
-mod nodule_wasm;
 mod peers;
 mod relay;
 mod stress;
+
+// Suites that are not in the module list while their dependencies move:
+//
+// - `blobs/`, `blob_discovery/`: the blobs lane. `blob_caps` holds the handful of blobs handles
+//   the other suites mint.
+// - `cartridges`, `nodule_wasm`, `micros`, `dispatch_nodules`, `listeners_nodules`: the nodule
+//   migration (the node does not boot a nodule service until then).
 
 const NOTE: &str = "org.example.note";
 
@@ -76,21 +80,17 @@ async fn secrets() -> Arc<SecretStore> {
     Arc::new(SecretStore::boot_with_store(keyring).await.unwrap())
 }
 
-fn config(secrets: Arc<SecretStore>, sql: Database, storage: big_repo::Storage) -> Config {
+fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
     Config {
-        repo: big_repo::Config {
-            node_identity_seed: [47; 32],
-            storage,
-            scope_key: "big-node-e2e".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        },
+        identity_seed: [47; 32],
+        hive: Default::default(),
         sql,
         schemas: schemas(),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
+        blob_parts: SqliteRuntime::new(Default::default())
+            .ephemeral(&[])
+            .unwrap(),
         blob_storage: big_blobs::Storage::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
@@ -118,6 +118,16 @@ async fn operator_capability(node: &BigNode, scope: DocScope) -> CapId {
 }
 
 async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope) -> CapId {
+    try_mint_capability(node, minter, scope).await.unwrap()
+}
+
+/// [`mint_capability`], or the refusal: a handle over a document the node does not stand in yet is
+/// refused at mint, not at the read.
+async fn try_mint_capability(
+    node: &BigNode,
+    minter: Authorization,
+    scope: DocScope,
+) -> Result<CapId, service_utils_rs::ClientError<big_cabinet_core::doc::DocsError>> {
     node.docs
         .client
         .call_with(
@@ -131,12 +141,22 @@ async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope)
             },
         )
         .await
-        .unwrap()
-        .capability_id
+        .map(|minted| minted.capability_id)
+}
+
+/// The placement of a document the node creates for itself: its default drawer, which the drawer
+/// host creates on first use.
+async fn placement(node: &BigNode) -> String {
+    format!("drawer {}", node.drawers.node_default_drawer().await.unwrap().drawer)
+}
+
+/// The operator's credential, which the node presents on calls made as the operator.
+fn operator(node: &BigNode) -> Authorization {
+    Authorization::identity(node.authority.root)
 }
 
 async fn create(node: &BigNode, command: &str, value: Value) -> WriteReceipt {
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = placement(node).await;
     let capability = capability(
         node,
         DocScope {
@@ -223,12 +243,11 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
 }
 
 async fn shutdown(node: BigNode, stop: StopToken) {
-    let repo = Arc::downgrade(&node.repo);
+    let hive = Arc::downgrade(&node.hive);
     let docs = Arc::downgrade(&node.docs.host);
     let drawers = Arc::downgrade(&node.drawers.host);
     let nodules = Arc::downgrade(&node.nodules.host);
     let cartridges = Arc::downgrade(&node.cartridges.host);
-    let policy = Arc::downgrade(&node.drawer_access);
     let authority = Arc::downgrade(&node.authority.host);
     let authority_service = Arc::downgrade(&node.authority.service);
     let indexes = Arc::clone(&node.indexes);
@@ -243,8 +262,7 @@ async fn shutdown(node: BigNode, stop: StopToken) {
     assert!(cartridges.upgrade().is_none());
     assert!(docs.upgrade().is_none());
     assert!(drawers.upgrade().is_none());
-    assert!(policy.upgrade().is_none());
-    assert!(repo.upgrade().is_none());
+    assert!(hive.upgrade().is_none());
     assert!(authority.upgrade().is_none());
     assert!(authority_service.upgrade().is_none());
 }
@@ -257,7 +275,6 @@ async fn memory_boot_owns_and_joins_every_component() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -278,13 +295,11 @@ async fn memory_boot_owns_and_joins_every_component() {
 async fn disk_config(
     secrets: &Arc<SecretStore>,
     sql: &Database,
-    runtime: &Arc<SqliteRuntime>,
     directory: &Path,
 ) -> Config {
     let mut config = config(
         Arc::clone(secrets),
         sql.clone(),
-        big_repo::Storage::in_directory(runtime, &directory.join("repo"), None).unwrap(),
     );
     config.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
         .await
@@ -299,11 +314,11 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let secrets = secrets().await;
     let sql = runtime.database(&sql_path, &[], "_sqlite_rs_migrations");
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     let identity = (
-        node.repo.local_peer_id(),
+        node.node_id.clone(),
         node.authority.node_issuer.clone(),
         node.docs_actor.actor.actor_id,
         node.docs_actor.actor.public_key.clone(),
@@ -312,7 +327,7 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         node.docs_namespace.namespace_id,
         node.drawers_namespace.namespace_id,
     );
-    let local = node.drawers.local();
+    let default_drawer = node.drawers.node_default_drawer().await.unwrap();
     let value = json!({"$type": NOTE, "value": "persisted"});
     let receipt = create(&node, "persistent-note", value.clone()).await;
     let before = read(&node, &receipt.doc_id).await;
@@ -348,12 +363,12 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         records
     );
     drop(persisted);
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     assert_eq!(
         (
-            node.repo.local_peer_id(),
+            node.node_id.clone(),
             node.authority.node_issuer.clone(),
             node.docs_actor.actor.actor_id,
             node.docs_actor.actor.public_key.clone(),
@@ -364,7 +379,7 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         ),
         identity,
     );
-    assert_eq!(node.drawers.local(), local);
+    assert_eq!(node.drawers.node_default_drawer().await.unwrap(), default_drawer);
     assert_eq!(read(&node, &receipt.doc_id).await, before);
     assert_eq!(create(&node, "persistent-note", value).await, receipt);
     let new_receipt = create(
@@ -397,7 +412,6 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
     let error = match BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     {

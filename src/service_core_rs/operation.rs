@@ -69,6 +69,13 @@ pub enum TransportContext {
     Http,
     /// XRPC over an iroh connection from `endpoint`, which the connection authenticated.
     Iroh { endpoint: EndpointId },
+    /// XRPC over an iroh connection from `endpoint`, acting for `principal`: an endpoint shared by
+    /// several identities (a node's) names the one a request is for, and the host vouches for it
+    /// because `endpoint` holds a live session that `principal`'s key authenticated.
+    IrohSession {
+        endpoint: EndpointId,
+        principal: EndpointId,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

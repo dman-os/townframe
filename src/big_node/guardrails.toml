@@ -6,6 +6,11 @@ allowed_dependencies = [
     "big_blobs_core",
     "big_cabinet",
     "big_cabinet_core",
+    "big_automata",
+    "big_automata_rpc_core",
+    "big_automata_sqlite",
+    "big_hive",
+    "big_hive_iroh",
     "big_dispatch",
     "big_dispatch_core",
     "big_nodule",
@@ -13,8 +18,6 @@ allowed_dependencies = [
     "big_nodule_wasm",
     "big_cartridges",
     "big_cartridges_core",
-    "big_repo",
-    "big_sync",
     "big_sync_core",
     "method_core",
     "micros_nodule",
@@ -34,15 +37,6 @@ features = []
 
 [builds.native]
 features = ["test-support"]
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_node/blob_boot.rs"
-symbol = "module::metadata_capability"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

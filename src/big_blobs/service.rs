@@ -11,9 +11,9 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
-use big_sync::keyed_frontier::SqliteFrontierCodec;
-use big_sync::keyed_frontier::SqliteFrontierSelector;
-use big_sync::keyed_frontier::SqliteKeyedFrontier;
+use keyed_frontier_sqlite::SqliteFrontierCodec;
+use keyed_frontier_sqlite::SqliteFrontierSelector;
+use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::revisioned_store::KeyedFrontierRevisionReader;
@@ -413,9 +413,8 @@ impl BlobService {
 
     /// Requires that `scope` reaches `blob_id` for reading: it is named in `scope.read`, or it
     /// is pinned in a blob inventory of a drawer `scope` reaches at `Read` or more. The drawer
-    /// check is exact: the digest must be pinned in a meta doc of kind `blobInventory` on that
-    /// drawer's public or sensitive root, whatever the inventory is named (a drawer holds
-    /// several), so a handle never reads a blob some other drawer, or no drawer, holds.
+    /// check is exact: the digest must be pinned in an inventory the drawer's descriptor names,
+    /// whatever the inventory is named (a drawer holds several), so a handle never reads a blob some other drawer, or no drawer, holds.
     async fn authorize_read(&self, scope: &BlobsScope, blob_id: &BlobId) -> Result<(), BlobsError> {
         if scope.read.contains(blob_id) {
             return Ok(());
@@ -424,7 +423,6 @@ impl BlobService {
             let held = crate::admission::sqlite::queries::drawer_holds_blob(
                 &self.sql,
                 drawer.to_string(),
-                crate::workers::INVENTORY_KIND.to_owned(),
                 blob_id.to_string(),
             )
             .await

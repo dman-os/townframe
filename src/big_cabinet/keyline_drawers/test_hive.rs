@@ -104,3 +104,15 @@ pub(super) async fn hive_with_db(seeds: &[u8]) -> (Arc<Hive>, Database, Vec<Indi
     }
     (hive, db, who)
 }
+
+/// The datum-set index of the node a test runs, which the listing records its moves in.
+pub(super) async fn index(db: &Database) -> Arc<crate::index::datum_set::DatumSetStore> {
+    Arc::new(
+        crate::index::datum_set::DatumSetStore::new(
+            db.clone(),
+            Arc::new(crate::schema::SchemaRepo::open([]).expect("no groups is a valid repo")),
+        )
+        .await
+        .expect("the index opens on the node's database"),
+    )
+}

@@ -9,7 +9,7 @@
 use crate::peers::Peers;
 use async_trait::async_trait;
 use big_cabinet_core::datum::operation::OperationKind;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_dispatch::Caller;
 use big_dispatch::Operation;
 use big_dispatch::Provider;
@@ -61,69 +61,12 @@ impl Method for GetNodeInfo {
 pub struct NodeInfo {
     /// [`crate::node_id`]: lowercase hex.
     pub node_id: String,
-    /// The drawers the node holds or uses itself. A drawer id is a name, not a capability: it
-    /// grants nothing, but it is what a client needs to mint a handle on the drawer (the
-    /// known-drawers one lists the drawers the node knows, `listKnownDrawers`, which is how a
-    /// client finds the rest).
-    pub drawers: NodeDrawers,
+    /// The default drawer of the node's own realm: where its loose docs go, and the one drawer a
+    /// client needs no search to find (`listDrawers` lists the rest). A drawer reference is a name,
+    /// not a capability: it grants nothing.
+    pub default_drawer: DrawerRef,
     /// `None` when the node has no peers attachment, so it is neither dialable nor dialing.
     pub peers: Option<PeersInfo>,
-}
-
-/// The node's own drawers, as the drawers service and the boot record them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NodeDrawers {
-    /// The drawer of every doc this node holds locally.
-    pub present: DrawerId,
-    /// The drawer of every doc this node created.
-    pub originated: DrawerId,
-    /// The drawers the node itself uses, in no meaningful order; each names its role.
-    pub config: Vec<ConfigDrawer>,
-}
-
-impl NodeDrawers {
-    /// The config drawer in `role`. Every role is reported on every node, so it is always there.
-    pub fn config(&self, role: ConfigDrawerRole) -> &DrawerId {
-        &self
-            .config
-            .iter()
-            .find(|drawer| drawer.role == role)
-            .expect("every config role is reported")
-            .drawer_id
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigDrawer {
-    pub role: ConfigDrawerRole,
-    pub drawer_id: DrawerId,
-}
-
-/// What the node uses a config drawer for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ConfigDrawerRole {
-    /// The list of drawers the node knows (`listKnownDrawers`).
-    KnownDrawers,
-    /// The nodule service's own config documents.
-    NodeConfig,
-    /// The cartridge registry's cartridges.
-    CartridgeRegistry,
-    /// Each cartridge's config document (ADR 044).
-    CartridgeConfig,
-}
-
-impl ConfigDrawerRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::KnownDrawers => "known drawers",
-            Self::NodeConfig => "node config",
-            Self::CartridgeRegistry => "cartridge registry",
-            Self::CartridgeConfig => "cartridge config",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +81,7 @@ pub struct PeersInfo {
 
 struct NodeInfoProvider {
     node_id: String,
-    drawers: NodeDrawers,
+    default_drawer: DrawerRef,
     peers: Option<Peers>,
 }
 
@@ -147,7 +90,7 @@ pub(crate) fn register(
     router: &Router,
     provider_id: &str,
     node_id: String,
-    drawers: NodeDrawers,
+    default_drawer: DrawerRef,
     peers: Option<Peers>,
 ) {
     // The node's facts publish no Lexicon (`GetNodeInfo` is a `Method` only for typed clients), so
@@ -161,7 +104,7 @@ pub(crate) fn register(
             )],
             ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(NodeInfoProvider {
                 node_id,
-                drawers,
+                default_drawer,
                 peers,
             }))),
         )
@@ -209,7 +152,7 @@ impl Provider for NodeInfoProvider {
         Ok(Body::Json(
             serde_json::to_value(NodeInfo {
                 node_id: self.node_id.clone(),
-                drawers: self.drawers.clone(),
+                default_drawer: self.default_drawer.clone(),
                 peers,
             })
             .expect("node info serializes"),

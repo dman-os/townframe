@@ -7,11 +7,13 @@
 //! capabilities it mints.
 
 pub mod access;
+pub mod follow;
 pub mod descriptor_doc;
 pub mod found;
 pub mod host;
 pub mod host_service;
 pub mod listing;
 pub mod members;
+pub mod placement;
 #[cfg(test)]
 mod test_hive;

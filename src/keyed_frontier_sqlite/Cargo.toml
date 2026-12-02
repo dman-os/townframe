@@ -1,0 +1,30 @@
+[package]
+name = "keyed_frontier_sqlite"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+test-support = ["big_sync_core/test-support"]
+
+[dependencies]
+#
+# internal
+utils_rs = { workspace = true, features = ["hash"] }
+big_sync_core.workspace = true
+sqlite_rs.workspace = true
+
+#
+# misc
+tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+big_sync_core = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "rt-multi-thread", "time"] }

@@ -121,6 +121,8 @@ pub struct IrohHttp {
     // Only the peer's id: a handle is cloned per call, its full address set is not.
     peer: iroh::EndpointId,
     max_response_bytes: usize,
+    /// Headers every request carries ([`stamped`](Self::stamped)).
+    stamp: http::HeaderMap,
     // Unbounded so that sending is synchronous; a call has at most one command outstanding.
     connections: mpsc::UnboundedSender<ConnectionCommand>,
 }
@@ -137,6 +139,7 @@ enum ConnectionCommand {
 struct ConnectionActor {
     endpoint: iroh::Endpoint,
     endpoint_addr: iroh::EndpointAddr,
+    alpn: &'static [u8],
     connection: Option<iroh::endpoint::Connection>,
 }
 
@@ -174,7 +177,7 @@ impl ConnectionActor {
         }
         let connection = self
             .endpoint
-            .connect(self.endpoint_addr.clone(), IROH_XRPC_HTTP_ALPN)
+            .connect(self.endpoint_addr.clone(), self.alpn)
             .await
             .map_err(|error| error.to_string())?;
         self.connection = Some(connection.clone());
@@ -203,6 +206,17 @@ impl IrohHttp {
         endpoint_addr: iroh::EndpointAddr,
         max_response_bytes: usize,
     ) -> Self {
+        Self::on(endpoint, endpoint_addr, max_response_bytes, IROH_XRPC_HTTP_ALPN)
+    }
+
+    /// [`Self::new`] for an XRPC server the peer hosts on `alpn` instead of [`IROH_XRPC_HTTP_ALPN`]:
+    /// a node that serves more than one service of the same protocol gives each its own.
+    pub fn on(
+        endpoint: iroh::Endpoint,
+        endpoint_addr: iroh::EndpointAddr,
+        max_response_bytes: usize,
+        alpn: &'static [u8],
+    ) -> Self {
         assert!(
             max_response_bytes > 0,
             "response body limit must be positive"
@@ -216,6 +230,7 @@ impl IrohHttp {
             ConnectionActor {
                 endpoint,
                 endpoint_addr,
+                alpn,
                 connection: None,
             }
             .run(commands),
@@ -223,8 +238,16 @@ impl IrohHttp {
         Self {
             peer,
             max_response_bytes,
+            stamp: http::HeaderMap::new(),
             connections,
         }
+    }
+
+    /// Every request through this handle carries `headers` too: what a caller states of itself on
+    /// each call, such as who it acts for over an endpoint several identities share.
+    pub fn stamped(mut self, headers: http::HeaderMap) -> Self {
+        self.stamp = headers;
+        self
     }
 
     /// The retained connection as it is, closed or not; `None` before the first call connects.
@@ -272,6 +295,11 @@ impl IrohHttp {
             .body(request_body)
             .map_err(|error| error.to_string())?;
         *http.headers_mut() = request.headers;
+        http.headers_mut().extend(
+            self.stamp
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
         // One exchange per stream: the server closes the stream after its response, and so
         // does the driver below, which is what lets it finish.
         http.headers_mut()

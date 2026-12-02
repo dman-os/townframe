@@ -33,8 +33,7 @@ pub mod wire;
 mod e2e;
 
 use big_cabinet::DatumStoreHandle;
-use big_cabinet::DrawerAccess;
-use big_cabinet::Drawers;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
@@ -44,7 +43,6 @@ use big_cabinet::capability::GrantedMethods;
 use big_cabinet::capability::Invocation;
 use big_cabinet::capability::Presenter;
 use big_cabinet::capability::PrivilegedGrants;
-use big_cabinet_core::DocId;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::Authorization;
@@ -56,20 +54,13 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::Uuid7;
-use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::protocol::CREATE_DRAWER_OBJECT;
-use big_cabinet_core::drawer::protocol::CreateDrawer;
-use big_cabinet_core::drawer::protocol::CreateLayout;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersProtocol;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::service::DrawerHostProtocol;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;
@@ -148,9 +139,9 @@ pub fn schema_group() -> SchemaRegistrationGroup<'static> {
 }
 
 /// What the embedder hands the service: the authority it provisions actors from, the docs and
-/// drawers services it reads config from and applies grants through, the node's config drawer, the
-/// registry drawer whose documents installs pin and the shared config drawer (from
-/// [`ensure_shared_config_drawer`]) that holds each cartridge's config document, the subsystem actor it provisions nodule actors under and that actor's registry path, the
+/// drawer-host services it reads config from and mints routine handles through, the default drawer
+/// ([`Placement`]) that holds the node's config document and each cartridge's config document and
+/// whose other documents (the registry's) installs pin, the subsystem actor it provisions nodule actors under and that actor's registry path, the
 /// namespace it mints management handles in,
 /// the dispatch router it registers each admitted nodule's implemented operations in, the dispatch
 /// client and dispatch handle it mints every nodule's own handle from (a
@@ -162,12 +153,11 @@ pub fn schema_group() -> SchemaRegistrationGroup<'static> {
 pub struct NodulesConfig {
     pub authority: Client<AuthorityProtocol>,
     pub docs: Client<DocsProtocol>,
-    pub drawers: Client<DrawersProtocol>,
-    pub config_drawer: DrawerId,
-    /// The nodules actor must hold Read on the registry drawer and Admin on the shared config
-    /// drawer.
-    pub registry_drawer: DrawerId,
-    pub shared_config_drawer: DrawerId,
+    /// The drawer host a routine's drawers handle is minted through.
+    pub drawers: Client<DrawerHostProtocol>,
+    /// The acting individual's default drawer: the node's config document, the cartridge config
+    /// documents and the registry's documents live in it.
+    pub placement: Placement,
     pub actor: OpenedActor,
     pub actor_path: String,
     pub namespace: Namespace,
@@ -452,7 +442,6 @@ impl NoduleService {
             .state
             .ask(|reply| Command::AnswerGrantRequest {
                 context,
-                authorization,
                 request: params.request,
                 answer: params.answer,
                 drawer: params.drawer,
@@ -718,7 +707,6 @@ impl NoduleService {
         self.state
             .ask(|reply| Command::SetGrant {
                 context,
-                authorization,
                 cartridge_id: params.cartridge_id,
                 grant: params.grant,
                 value: params.value,
@@ -1017,15 +1005,25 @@ pub type NodulesHandler = Arc<NoduleService>;
 pub struct Nodules {
     pub host: Arc<Host<NodulesHandler>>,
     pub client: Client<NodulesProtocol>,
-    /// The drawer the service created (or found) for the cartridge config documents.
-    pub shared_config_drawer: DrawerId,
 }
 
 /// Boot the nodule service on `config.sql`, load its config datum store on `config.config_drawer`,
 /// reconcile its inventory, and host it.
 pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), NodulesError> {
     store::migrate(&config.sql).await?;
-    let config_doc = DocId::from(config.config_drawer);
+    // The node's own config document: made once, owned, in the default drawer.
+    let config_doc = match store::config_doc(&config.sql).await? {
+        Some(doc) => doc,
+        None => {
+            let doc = config
+                .placement
+                .create_doc()
+                .await
+                .map_err(|error| NodulesError::Storage(error.to_string()))?;
+            store::set_config_doc(&config.sql, &doc).await?;
+            doc
+        }
+    };
     let doc_cap = config
         .docs
         .call_with(
@@ -1039,19 +1037,13 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
                         config_doc.clone(),
                         big_cabinet_core::doc::DatumKinds::All,
                     )]),
-                    // The registry's documents are only read, at the heads installs pin. The
-                    // shared config drawer holds the cartridge config documents, which are
-                    // created, read and written.
-                    drawers: BTreeMap::from([
-                        (
-                            config.registry_drawer.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Read),
-                        ),
-                        (
-                            config.shared_config_drawer.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
-                        ),
-                    ]),
+                    // The default drawer holds the cartridge config documents, which are created,
+                    // read and written, and the registry's documents, which installs pin and the
+                    // service only reads (the registry writes them; one drawer, so one reach).
+                    drawers: BTreeMap::from([(
+                        config.placement.drawer_doc(),
+                        big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
+                    )]),
                     ..DocScope::default()
                 },
                 rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
@@ -1082,7 +1074,7 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         cartridges_authorization: config.cartridges_authorization,
         blobs: config.blobs,
         blobs_capability: config.blobs_capability,
-        shared_config_drawer: config.shared_config_drawer.clone(),
+        placement: config.placement,
         parent: config.actor,
         parent_path: config.actor_path,
         dispatch: config.dispatch,
@@ -1117,7 +1109,6 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         Nodules {
             host,
             client,
-            shared_config_drawer: config.shared_config_drawer,
         },
         host_stop
             .then(state_stop)
@@ -1126,85 +1117,3 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
     ))
 }
 
-/// What [`ensure_shared_config_drawer`] needs: the drawers service, the nodules actor (it holds
-/// Admin on the drawer afterwards, being its creator), the drawer access policy it is granted
-/// creation through, and the node's database.
-pub struct SharedConfigDrawerConfig<'a> {
-    pub drawers: &'a Drawers,
-    pub actor: &'a OpenedActor,
-    pub access: &'a DrawerAccess,
-    pub sql: Database,
-}
-
-/// The shared config drawer's id, created on the first boot and read back from SQLite on every
-/// later one (ADR 044 §1). It is the cartridge config documents' home: one document per
-/// installed cartridge, holding its settings and grants. It is ADR 038's configuration drawer,
-/// local until sister nodes exist; its sync policy is theirs to decide, and nothing here depends
-/// on it. The nodules actor creates it, so it holds Admin on it.
-///
-/// The nodules actor holds the right to create drawers on every boot, not only while it makes this
-/// one: it is the delegator every routine's drawer handle is minted under, so a routine whose
-/// `uses` takes `create` can be minted it only while the actor holds it (ADR 049 §6.1).
-/// Least privilege applies to the routines' handles, which are `uses` ∩ grants, not to the actor
-/// that mints them. Granting is idempotent, so a later boot re-asserts it at no cost.
-///
-/// A crash between the drawer's creation and the stored id replays the creation under its fixed
-/// command, which the drawer ledger answers with the same drawer while its row is retained; past
-/// that, the first drawer is leaked as an unreferenced empty drawer and a second one made.
-pub async fn ensure_shared_config_drawer(
-    config: SharedConfigDrawerConfig<'_>,
-) -> Result<DrawerId, NodulesError> {
-    store::migrate(&config.sql).await?;
-    let storage = |error: &dyn std::fmt::Display| NodulesError::Storage(error.to_string());
-    let context = RequestContext::root();
-    config
-        .access
-        .grants()
-        .grant(
-            &context,
-            config.actor.actor.actor_id,
-            CREATE_DRAWER_OBJECT.into(),
-            Rights::USE,
-            None,
-        )
-        .await
-        .map_err(|error| storage(&error))?;
-    if let Some(drawer) = store::shared_config_drawer(&config.sql).await? {
-        return Ok(drawer);
-    }
-    let create = config
-        .drawers
-        .client
-        .call_with(
-            context.child(),
-            Authorization::identity(config.actor.capability).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::new(),
-                    create: true,
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .map_err(|error| storage(&error))?;
-    let drawer = config
-        .drawers
-        .client
-        .call(
-            context.child(),
-            CreateDrawer {
-                capability: create.capability_id,
-                command: CommandId::try_from("shared config drawer".to_owned())
-                    .expect("the shared config drawer command is within bounds"),
-                layout: CreateLayout::SingleGroup,
-            },
-        )
-        .await
-        .map_err(|error| storage(&error))?
-        .drawer_id;
-    store::set_shared_config_drawer(&config.sql, &drawer).await?;
-    Ok(drawer)
-}

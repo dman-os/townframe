@@ -37,7 +37,7 @@ use big_cabinet_core::authority::ResolveAuthority;
 use big_cabinet_core::authority::RetractCapability;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::MintDocCapability;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;
 use big_cartridges_core::protocol::AwaitCartridgeGrants;
@@ -431,7 +431,7 @@ impl Micros {
         };
         let drawers = match scopes.drawers.clone() {
             Some(scope) => Some(
-                cx.call(MintDrawerCapability {
+                cx.call(MintHostCapability {
                     capability: Some(parents.actor),
                     scope,
                     rights: Rights::USE,

@@ -6,6 +6,7 @@ _: {
     let
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
+      wash = import ./wash.nix { inherit pkgs; };
       mbx = inputs'.mr-boxington.packages.mbx;
       inherit (tools) rustRust rustAndroid rustFull;
 
@@ -225,6 +226,8 @@ _: {
 
       devTools = with pkgs; [
         mbx
+        # fetches the gitignored wit/deps (x/wit-fetch.ts); see the shell hook
+        wash
         rogcat
         opentofu
         terragrunt
@@ -412,6 +415,18 @@ _: {
             # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
             # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
             unset CC CXX
+            # `wit/deps` is gitignored, so a fresh worktree has none, and every crate that imports
+            # WIT (big_node's guest build through big_ndk, the wasm guests) fails to build. Fetch
+            # them once, with the pinned wash above, when a crate whose lock names packages has
+            # none. A failed fetch (no network) only warns: the shell is still usable.
+            for lock in src/*/wkg.lock; do
+              if grep -q "^\[\[packages\]\]" "$lock" 2>/dev/null && [ ! -d "$(dirname "$lock")/wit/deps" ]; then
+                echo "dev shell: $(dirname "$lock")/wit/deps is missing; running x/wit-fetch.ts" >&2
+                deno run --allow-all x/wit-fetch.ts \
+                  || echo "dev shell: x/wit-fetch.ts failed; run it again once the registries are reachable" >&2
+                break
+              fi
+            done
             if [ -e .env ]; then
               source "$PWD/x/load-dotenv-safe.sh" .env
             fi

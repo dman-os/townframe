@@ -567,7 +567,6 @@ async fn boot_node_allowing(
     let mut config = config(
         Arc::clone(secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     config.allow_host_loopback = allow_host_loopback;
     BigNode::boot(config).await.unwrap()
@@ -1736,7 +1735,8 @@ async fn a_nodule_requiring_built_in_methods_is_ready_after_a_restart() {
         let bindings = Bindings::in_directory(&runtime, directory.path(), None)
             .await
             .unwrap();
-        let mut cfg = config(Arc::clone(&secrets), bindings.sql, bindings.repo);
+        let mut cfg = config(Arc::clone(&secrets), bindings.sql);
+        cfg.blob_parts = bindings.blob_parts;
         cfg.blob_storage = bindings.blobs;
         BigNode::boot(cfg).await.unwrap()
     };
@@ -1809,7 +1809,6 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
     let mut cfg = config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.blob_storage = big_blobs::Storage::filesystem(store.clone()).await.unwrap();
     let (node, stop) = BigNode::boot(cfg).await.unwrap();

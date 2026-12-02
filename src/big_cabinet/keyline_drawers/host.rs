@@ -57,6 +57,7 @@ use super::listing::sqlite;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -94,9 +95,14 @@ fn drawer_bytes(drawer: DrawerId) -> Vec<u8> {
 }
 
 impl KeylineDrawers {
-    /// The drawer service over the node's one database (the hive's own), applying its migrations.
-    pub async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, HostError> {
-        let listing = Listing::open(hive, db.clone()).await?;
+    /// The drawer service over the node's one database (the hive's own), applying its migrations. The listing
+    /// records its moves in `index`, the node's datum-set index.
+    pub async fn open(
+        hive: &Arc<Hive>,
+        db: Database,
+        index: Arc<DatumSetStore>,
+    ) -> Result<Self, HostError> {
+        let listing = Listing::open(hive, db.clone(), index).await?;
         Ok(Self {
             hive: Arc::clone(hive),
             db,
@@ -289,6 +295,25 @@ impl KeylineDrawers {
         Ok(views)
     }
 
+    /// The drawers `by` stands in now, without what they list: [`Self::list_drawers`] for a caller that
+    /// keeps something per drawer and reads the docs another way ([`Listing::subscribe_moves`]).
+    pub async fn held_drawers(&self, by: IndividualId) -> Result<Vec<DrawerRef>, HostError> {
+        self.listing.catch_up().await?;
+        let mut held = Vec::new();
+        for row in sqlite::known_drawers(&self.db, bytes(by)).await? {
+            let drawer = DrawerId::new(big_cabinet_core::drawer::GroupKey(
+                row.drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+            ));
+            if self.listing.standing(Identifier::from(by), drawer).await?.is_some() {
+                held.push(DrawerRef {
+                    drawer,
+                    descriptor: doc_of(&row.descriptor),
+                });
+            }
+        }
+        Ok(held)
+    }
+
     /// Stop showing a drawer `by` lost standing in. Any other drawer is left alone.
     pub async fn dismiss(&self, by: IndividualId, drawer: DrawerId) -> Result<(), HostError> {
         sqlite::forget_lapsed(&self.db, bytes(by), drawer_bytes(drawer)).await?;
@@ -319,6 +344,18 @@ impl KeylineDrawers {
             None => {
                 // rooted in the Drawer node at Edit; `by` is a root too, because keyhive lets a
                 // document's history be started only by a root audience or an Admin of one
+                // A document with no history reads as `Missing` (nothing readable), and the docs
+                // service answers every read of it `Pending`, which would fail a node-local service
+                // that founds its doc and loads it before its first write. So it is founded with the
+                // one change the docs service gives every document: an empty `datums` map.
+                use automerge::transaction::Transactable as _;
+                let mut seed = automerge::Automerge::new();
+                {
+                    let mut tx = seed.transaction();
+                    tx.put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+                        .expect("a fresh document takes its datums map");
+                    tx.commit();
+                }
                 let document = self
                     .hive
                     .create_doc(
@@ -335,7 +372,7 @@ impl KeylineDrawers {
                                 ),
                                 (Principal::Id(Identifier::from(by)), Power::Admin),
                             ]),
-                            content: None,
+                            content: Some(seed),
                             reservation: None,
                         },
                     )
@@ -377,7 +414,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_default_drawer_is_created_once_per_individual_and_cached() {
         let (hive, db, who) = hive_with_db(&[1, 2]).await;
-        let drawers = KeylineDrawers::open(&hive, db.clone()).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap();
         let first = drawers.default_drawer(who[0]).await.unwrap();
         assert_eq!(drawers.default_drawer(who[0]).await.unwrap(), first, "stable");
         let cached = sqlite::default_drawer(&db, bytes(who[0])).await.unwrap().unwrap();
@@ -401,7 +440,9 @@ mod tests {
     async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dismissed() {
         let (hive, db, who) = hive_with_db(&[1, 2]).await;
         let [owner, bob] = [who[0], who[1]];
-        let drawers = KeylineDrawers::open(&hive, db).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap();
         let reference = drawers.create(owner, DocKind::everything(), false).await.unwrap();
         let open = drawers.get(owner, reference.clone()).await.unwrap();
         open.add_member(Identifier::from(bob), MemberLevel::Read).await.unwrap();
@@ -427,7 +468,9 @@ mod tests {
     async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exists_elsewhere() {
         let (hive, db, who) = hive_with_db(&[1, 2, 3, 4]).await;
         let [owner, alice, bob, dana] = [who[0], who[1], who[2], who[3]];
-        let drawers = KeylineDrawers::open(&hive, db).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+            .await
+            .unwrap();
         let reference = drawers.create(owner, DocKind::everything(), false).await.unwrap();
         let open = drawers.get(owner, reference.clone()).await.unwrap();
         open.add_curator(Identifier::from(alice)).await.unwrap();

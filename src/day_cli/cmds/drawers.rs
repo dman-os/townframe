@@ -171,28 +171,9 @@ async fn forget(drawer: &str) -> Res<ExitCode> {
 /// drawer, which is what listing, remembering and forgetting authorize against, for the one call
 /// that follows.
 pub(super) async fn known_drawers_handle(
-    client: &crate::client::NodeClient,
+    _client: &crate::client::NodeClient,
 ) -> Res<big_cabinet_core::authority::CapId> {
-    let info = super::status::node_info(client).await?;
-    let minted = client
-        .call(MintDrawerCapability {
- capability: None,
-            scope: DrawerScope {
-                drawers: [(
-                    info.drawers
-                        .config(big_node::ConfigDrawerRole::KnownDrawers)
-                        .clone(),
-                    DrawerAccess::Admin,
-                )]
-                .into(),
-                create: false,
-            },
-            rights: Rights::USE,
-            subject: None,
-        })
-        .await
-        .wrap_err("minting a handle on the known-drawers list failed")?;
-    Ok(minted.capability_id)
+    todo!("the drawer commands move onto the drawer host: the known-drawers list is the individual's listDrawers")
 }
 
 fn parse_drawer(drawer: &str) -> Res<DocId> {

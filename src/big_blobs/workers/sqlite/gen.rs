@@ -8,24 +8,6 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_document_pins.sql", sql: include_str!("migrations/001_document_pins.sql") },
 ];
 
-pub const DRAWER_DESCRIPTOR_SQL: &str = include_str!("queries/drawer_descriptor.sql");
-pub async fn drawer_descriptor(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String) -> SqlResult<Vec<String>> {
-    let set = db.query(DRAWER_DESCRIPTOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await?;
-    set.all()
-}
-
-pub const DRAWER_MEMBERS_SQL: &str = include_str!("queries/drawer_members.sql");
-pub async fn drawer_members(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String) -> SqlResult<Vec<String>> {
-    let set = db.query(DRAWER_MEMBERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await?;
-    set.all()
-}
-
-pub const ROOT_DRAWERS_SQL: &str = include_str!("queries/root_drawers.sql");
-pub async fn root_drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor, document_id: String) -> SqlResult<Vec<String>> {
-    let set = db.query(ROOT_DRAWERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(document_id)]).await?;
-    set.all()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterDocumentsRow {
     pub document: String,

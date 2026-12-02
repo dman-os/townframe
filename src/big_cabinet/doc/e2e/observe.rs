@@ -174,16 +174,11 @@ async fn a_sole_doc_poll_is_not_woken_by_writes_to_other_documents() {
             hold_ms: 0,
         },
     );
-    let replay = poll.page(0).await.unwrap();
-    assert!(replay.caught_up);
-    assert!(
-        replay
-            .events
-            .iter()
-            .all(|event| event_doc(event) == &watched),
-        "{:?}",
-        replay.events
-    );
+    // The replay is the watched document alone. The index settles a write after the call returns, so the
+    // first datum is waited for: a replay page taken at once could be empty, and the watched document's
+    // first row would then land in the page the unrelated write is expected to leave quiet.
+    let (first, _, _) = poll.next_datum().await;
+    assert_eq!(first, watched);
 
     node.write(
         &alice,
@@ -213,12 +208,6 @@ async fn a_sole_doc_poll_is_not_woken_by_writes_to_other_documents() {
     assert!(matches!(datum, ObservedDatum::Present { .. }), "{datum:?}");
     drop(poll);
     node.stop().await;
-}
-
-fn event_doc(event: &DatumEvent) -> &DocId {
-    match event {
-        DatumEvent::Datum { doc_id, .. } | DatumEvent::Leave { doc_id, .. } => doc_id,
-    }
 }
 
 /// The intxt waiting loop polls, handles the page and polls again with the `through` it was
