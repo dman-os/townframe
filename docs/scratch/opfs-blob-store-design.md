@@ -35,12 +35,12 @@ Status: design only, no implementation until reviewed. Reads against the fork `d
    The sahpool owns a pool of pre-allocated OPFS files in its own directory with exclusive handles, so a store file
    directory beside it does not collide, but both live in the same worker and the same capacity budget.
 
-The 23 commands (`proto::Request`): ListBlobs, Batch, DeleteBlobs, ImportBao, ExportBao, ExportRanges, SyncReader,
-Observe, BlobStatus, ImportBytes, ImportByteStream, BuildOutboard, AddVirtual, AddVirtualWithOutboard, ImportPath,
-ExportPath, ListTags, SetTag, DeleteTags, RenameTag, CreateTag, ListTempTags, CreateTempTag, SyncDb, WaitIdle,
-Shutdown, GcRun (27 variants counting the lifecycle ones; the "23" are the non-lifecycle ones plus the fork's
-SyncReader/AddVirtual pair). Upstream's `from_client` doc lists `ExportBao`, `Observe`, `ImportBao` as the minimum a
-store must answer to be usable by the downloader/provider; everything else may return an error or drop.
+The fork's `proto::Request` has 27 variants (upstream's 23 plus the fork's SyncReader, BuildOutboard, AddVirtual and
+AddVirtualWithOutboard): ListBlobs, Batch, DeleteBlobs, ImportBao, ExportBao, ExportRanges, SyncReader, Observe,
+BlobStatus, ImportBytes, ImportByteStream, BuildOutboard, AddVirtual, AddVirtualWithOutboard, ImportPath, ExportPath,
+ListTags, SetTag, DeleteTags, RenameTag, CreateTag, ListTempTags, CreateTempTag, SyncDb, WaitIdle, Shutdown, GcRun.
+The `Store::from_client` doc (api.rs) says a custom store answers what it supports and errors or drops the rest;
+per the brief the downloader/provider minimum is `ExportBao`, `Observe`, `ImportBao`.
 
 ## 1. Option A: a full store actor over OPFS files
 
@@ -51,7 +51,7 @@ in memory; gc over the metadata.
 - **Commands to implement:** all of them. The ones the downloader/provider need (ImportBao, ExportBao, Observe,
   ExportRanges, BlobStatus, ListBlobs) are about a third; tags, temp tags, batch scopes, gc session freezing,
   DeleteBlobs, ImportBytes/ByteStream, BuildOutboard, virtuals, SyncReader, WaitIdle, SyncDb, Shutdown are the rest.
-  ImportPath/ExportPath are `wasm_browser` stubs in mem already (no filesystem paths in a browser).
+  ImportPath has a `wasm_browser` variant in mem already (no filesystem paths in a browser).
 - **Crash consistency:** designed from scratch against the fs store's ordering rules (section 3). Full control, full
   burden, plus a new copy of the entry/gc/freeze concurrency rules the mem actor has already hardened (the
   `update_unfrozen` + gc freeze interplay, `deferred` queue while a gc session runs).
@@ -83,15 +83,15 @@ B has three variants; only the third is worth building.
     the fork already documents.
   - A `Persistence` trait the actor calls at the few mutation sites: `restore()` at construction (entries + tags),
     `open_data(hash, size) -> SyncFile`, `commit_complete(hash, outboard)`, `commit_partial_progress(hash, bitfield)`,
-    `commit_virtual(hash, ..)`, `delete(hashes)`, `set_tag / delete_tags / rename_tag`. The mem actor has ~6 state
+    `commit_virtual(hash, ..)`, `delete(hashes)`, `set_tag / delete_tags / rename_tag`. The mem actor has a handful of state
     mutation sites for entries (`import_bao`, `finish_import`, `finish_build_outboard`, `AddVirtual*`,
-    `DeleteBlobs`/gc sweep) and ~5 for tags, so the seam is narrow.
+    `DeleteBlobs`/gc sweep) and for tags, so the seam is narrow.
   - `Options { persistence: Option<Arc<dyn Persistence>> }` with `None` = today's behaviour, so the plain mem store
     and every existing test are unaffected.
   - Streaming ImportByteStream: spool to a temp `SyncFile` and compute the outboard incrementally (reusing
     `import_outboard`'s yielding reader over a file instead of `Bytes`), so a large upload never holds the blob in
     the heap.
-- **Commands to implement:** none new. All 23 stay in the one actor; the seam touches the 11 that mutate entries or
+- **Commands to implement:** none new. All 23 stay in the one actor; the seam touches the commands that mutate entries or
   tags and the readers that need `SyncFile`.
 - **Virtual blobs:** free, and stay one implementation across mem/fs/OPFS.
 - **Memory:** data off-heap, outboards resident. 10 GiB of blobs costs ~20 MiB. The real wasm ceiling then becomes
