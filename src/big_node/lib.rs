@@ -64,7 +64,7 @@ use big_repo::BigRepo;
 use big_repo::BigRepoStopToken;
 use big_repo::SharedBigRepo;
 use futures::FutureExt;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;

@@ -41,7 +41,7 @@ use big_repo::BigRepoStopToken;
 use big_repo::Config;
 use big_repo::SharedBigRepo;
 use big_repo::Storage;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;

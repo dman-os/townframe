@@ -4,7 +4,7 @@
 //!   the server served inside the test process by [`crate::cmds::serve::serve`]. It proves that
 //!   one call gives one answer whichever way the node is reached, and covers the lock and the
 //!   stale socket. Readiness is the server's own `ready` callback and shutdown is its `shutdown`
-//!   future, so nothing sleeps or polls. The keyring is the in-process mock that `secrets_rs`
+//!   future, so nothing sleeps or polls. The keyring is the in-process mock that `secret_utils_rs`
 //!   selects under its `test-support` feature.
 //! - **Blackbox layer** (`mod blackbox`): the real `day` binary in a sandbox directory, asserting
 //!   only on process behavior (exit codes, merged stdout and stderr, state left by earlier
@@ -573,7 +573,7 @@ mod library {
         second_server.stop().await;
 
         // The mock keyring is process-wide, as the platform keyring is machine-wide.
-        let secrets = secrets_rs::SecretStore::boot().await.unwrap();
+        let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&first, &second] {
             let seed = dir.settings().unwrap().seed(&secrets).await.unwrap();
             assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 2);
@@ -604,7 +604,7 @@ mod library {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         server.stop().await;
-        let secrets = secrets_rs::SecretStore::boot().await.unwrap();
+        let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         big_node::delete_secrets(
             &secrets,
             &dir.settings().unwrap().seed(&secrets).await.unwrap(),
@@ -692,7 +692,7 @@ mod library {
         dialed_client.stop().await.unwrap();
         dialer.stop().await;
         dialed.stop().await;
-        let secrets = secrets_rs::SecretStore::boot().await.unwrap();
+        let secrets = secret_utils_rs::SecretStore::boot().await.unwrap();
         for dir in [&dialer_dir, &dialed_dir] {
             big_node::delete_secrets(
                 &secrets,
@@ -854,7 +854,7 @@ mod blackbox {
                 .build()
                 .unwrap()
                 .block_on(async {
-                    let secrets = secrets_rs::SecretStore::boot_platform().await?;
+                    let secrets = secret_utils_rs::SecretStore::boot_platform().await?;
                     big_node::delete_secrets(&secrets, &settings.seed(&secrets).await?).await?;
                     secrets.stop().await
                 });

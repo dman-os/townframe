@@ -4,7 +4,7 @@ use crate::authority::{self};
 use crate::capability::DomainCapabilities;
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::Capability;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_utils_rs::StopToken;
 use std::sync::Arc;
 

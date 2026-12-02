@@ -8,7 +8,7 @@
 //!
 //! This module is deliberately dumb: it stores raw bytes. Encryption/decryption
 //! and DEK lifecycle live one layer up (the keyhive storage facade), which
-//! calls into `secrets_rs` for the DEK/AEAD primitives.
+//! calls into `secret_utils_rs` for the DEK/AEAD primitives.
 
 use super::*;
 

@@ -2320,7 +2320,7 @@ async fn init_told_sync_node(
                 layout.repo_root.join("local_state"),
             )
             .await?;
-        let secret_store = secrets_rs::SecretStore::boot().await?;
+        let secret_store = secret_utils_rs::SecretStore::boot().await?;
         let identity = crate::secrets::load_identity(&secret_store, &checkout_id.clone())
             .await?
             .ok_or_else(|| eyre::eyre!("told node identity missing from the secret store"))?;
@@ -2329,7 +2329,7 @@ async fn init_told_sync_node(
             storage: big_repo::Storage::in_directory(
                 &sqlite_runtime,
                 &layout.big_repo_root,
-                Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+                Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
             )?,
             scope_key: Arc::from("daybook-core"),
             hidden_parts: default(),
