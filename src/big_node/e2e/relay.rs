@@ -35,33 +35,20 @@ async fn a_relay_member_holds_a_drawer_it_cannot_read() {
         .await;
 
     let relay = cluster.node(1);
-    let capability = capability(
+    // The relay holds the document's ciphertext but stands in the drawer only as a relay, with no key for
+    // its entries: it cannot even mint a handle that reads it.
+    let minted = try_mint_capability(
         relay,
+        Authorization::identity(relay.drawers_actor.capability),
         DocScope {
             read: DocScope::read_all([note.clone()]),
             ..DocScope::default()
         },
     )
     .await;
-    let read = relay
-        .docs
-        .client
-        .call(
-            RequestContext::root(),
-            ReadDatums {
-                capability,
-                doc_id: note.clone(),
-                at: At::Current,
-                datums: None,
-                optimistic: false,
-            },
-        )
-        .await;
-    // The relay is not refused: it holds the document's ciphertext but has no key for its
-    // entries, so materializing never completes and a read stays pending.
     assert!(
-        matches!(read, Err(ClientError::Method(DocsError::Pending { .. }))),
-        "{read:?}"
+        matches!(minted, Err(ClientError::Method(DocsError::Denied))),
+        "{minted:?}"
     );
     cluster.stop_all().await;
 }

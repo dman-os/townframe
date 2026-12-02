@@ -241,10 +241,19 @@ impl Cluster {
                 wake.notify_one();
             }
         });
+        // The hive moves for a keyhive event, a certificate, a lease: what no peers event or index revision
+        // says, such as a membership that has arrived and lets a node follow a drawer.
+        let mut moves = node.hive.moves();
+        let wake = Arc::clone(&self.wake);
+        let hive = tokio::spawn(async move {
+            while moves.changed().await.is_ok() {
+                wake.notify_one();
+            }
+        });
         member.running = Some(Running {
             node,
             stop,
-            pumps: vec![events, index],
+            pumps: vec![events, index, hive],
         });
     }
 
