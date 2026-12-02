@@ -79,12 +79,3 @@ ceiling = 1
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "a founding plan's answer goes through a caller's one-shot; a closed receiver means the caller dropped its future before the plan ended, and the plan runs to its end all the same (the directory is settled or released inside the task), so there is nobody to tell"
 reference = "docs/scratch/big-hive-runtime.md"
-
-[[exemptions]]
-code = "ERROR_TYPE_ITEMS"
-path = "src/big_hive/facade.rs"
-symbol = "module::BigHive < D >"
-ceiling = 41
-class = "ARCHITECTURAL_EXCEPTION"
-reason = "the hive's whole public surface is its associated items; the 41st is the key of a document's row in the automerge heads part store, which sits beside the two part functions of that store (automerge_heads_part, automerge_heads_all_part) that a local consumer needs with it"
-reference = "docs/scratch/big-hive-runtime.md"

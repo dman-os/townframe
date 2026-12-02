@@ -102,7 +102,6 @@ use std::task::Poll;
 
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
-use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_sqlite::SqlitePartStore;
@@ -1152,34 +1151,12 @@ impl<D: SqliteDb> BigHive<D> {
     /// The part store a local consumer lists **automerge heads** from (`big_repo`'s
     /// `frontier_part_store`): a document's automerge-heads object (the heads of its materialized
     /// copy, with the tree revision they reflect) is a member of the
-    /// [`automerge_heads_part`](Self::automerge_heads_part) of every group part the document's object is in, so
+    /// [`heads::part`](crate::heads::part) of every group part the document's object is in, so
     /// the consumer knows which group parts a document comes from. The parts are local: nobody is
     /// ever granted them, so no peer is served or replays an automerge-heads object (executor law 6). Read it, do
     /// not write it.
     pub fn automerge_heads_part_store(&self) -> HivePartStore<D> {
         self.parts.clone()
-    }
-
-    /// The part that lists the automerge heads of the documents in the group part `group`, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_part(group: &PartKey) -> PartKey {
-        crate::executor::frontier_part(group)
-    }
-
-    /// The part that lists **every** automerge-heads object the scope admits, including those of
-    /// documents in no group part, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_all_part() -> PartKey {
-        crate::executor::frontier_all_part()
-    }
-
-    /// The key of `doc`'s row in the automerge heads part store ([`automerge_heads_part_store`](Self::automerge_heads_part_store)):
-    /// the object whose payload is the heads of the document's materialized copy and the tree
-    /// revision they reflect, and which the parts of [`automerge_heads_part`](Self::automerge_heads_part)
-    /// and [`automerge_heads_all_part`](Self::automerge_heads_all_part) list. A function of the
-    /// document alone: the same key in every individual's view and on every node.
-    pub fn automerge_heads_key(doc: DocumentId) -> ObjKey {
-        crate::facade::directory::automerge_heads_key(doc)
     }
 
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
