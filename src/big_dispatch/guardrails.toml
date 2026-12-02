@@ -8,7 +8,7 @@ allowed_dependencies = [
     "big_dispatch_core",
     "method_core",
     "method_lexicon",
-    "secrets_rs",
+    "secret_utils_rs",
     "service_client_core_rs",
     "service_utils_rs",
     "sqlite_rs",

@@ -5,7 +5,7 @@ use big_cabinet_core::authority::RetractCapability;
 use crate::hive::test_support::TestHive;
 use big_hive::NewDoc;
 use big_hive::Subject;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 
 struct ScopeAccess {
     changes: tokio::sync::watch::Sender<u64>,

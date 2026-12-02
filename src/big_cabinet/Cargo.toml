@@ -27,7 +27,7 @@ big_automata_rpc_core.workspace = true
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true

@@ -54,7 +54,7 @@ use big_nodule::Nodules;
 use big_nodule_exec::executor::NoduleExecutor;
 use big_hive::ServingNode;
 use futures::FutureExt;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;

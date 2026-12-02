@@ -125,7 +125,7 @@ impl StorageConfig {
             Self::Memory => KeyhiveStorage::Memory,
             Self::Disk { path } => KeyhiveStorage::Files(crate::KeyhiveFiles::open(
                 path.join("keyhive"),
-                Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+                Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
             )?),
         })
     }

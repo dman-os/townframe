@@ -1611,7 +1611,7 @@ dependencies = [
  "rand 0.8.8",
  "rand 0.9.5",
  "schemars",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -1728,7 +1728,7 @@ dependencies = [
  "keyring-core",
  "method_core",
  "method_lexicon",
- "secrets_rs",
+ "secret_utils_rs",
  "serde_json",
  "serde_urlencoded",
  "service_client_core_rs",
@@ -1895,6 +1895,8 @@ dependencies = [
  "keyline",
  "keyline_sqlite",
  "rand 0.8.8",
+ "secret_utils_rs",
+ "send_wrapper",
  "serde",
  "serde_json",
  "sqlite_rs",
@@ -1904,6 +1906,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]
@@ -1944,7 +1947,7 @@ dependencies = [
  "http",
  "keyring-core",
  "method_core",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -1995,7 +1998,7 @@ dependencies = [
  "rand 0.8.8",
  "rand 0.9.5",
  "rustix",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -2037,7 +2040,7 @@ dependencies = [
  "keyring-core",
  "method_core",
  "method_lexicon",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "service_client_core_rs",
@@ -2206,7 +2209,7 @@ dependencies = [
  "pretty_assertions",
  "rand 0.8.8",
  "rand 0.9.5",
- "secrets_rs",
+ "secret_utils_rs",
  "sedimentree_core 0.14.2",
  "serde",
  "serde_json",
@@ -4440,7 +4443,7 @@ dependencies = [
  "method_core",
  "rand 0.9.5",
  "reqwest 0.12.28",
- "secrets_rs",
+ "secret_utils_rs",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -13198,21 +13201,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "secrets_rs"
+name = "secret_utils_rs"
 version = "0.1.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
  "chacha20poly1305",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "js-sys",
  "keyring-core",
  "linux-keyutils-keyring-store",
- "rand 0.9.5",
+ "send_wrapper",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "utils_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]

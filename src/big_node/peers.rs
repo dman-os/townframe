@@ -324,7 +324,7 @@ pub(crate) fn endpoint_key_name(node_id: &str) -> String {
 
 /// The node's endpoint key: 32 random bytes made on first use and kept in the node's secrets. It is
 /// the node's own, no individual's.
-pub(crate) async fn endpoint_key(secrets: &secrets_rs::SecretStore, node_id: &str) -> Res<[u8; 32]> {
+pub(crate) async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str) -> Res<[u8; 32]> {
     secrets
         .get_or_create_secret(ENDPOINT_KEY_SERVICE, &endpoint_key_name(node_id), 32)
         .await?

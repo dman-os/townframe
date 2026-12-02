@@ -41,7 +41,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 #
 # internal
 sqlite_rs.workspace = true
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 
 #
 # http, to serve the router in process without a socket

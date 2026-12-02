@@ -36,7 +36,7 @@ use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
 use method_core::Method;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
