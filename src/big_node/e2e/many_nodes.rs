@@ -9,14 +9,12 @@ use std::path::PathBuf;
 const NODES: usize = 20;
 /// Nodes `0..SHARED_RUNTIME` share one `SqliteRuntime`; the rest each have their own.
 const SHARED_RUNTIME: usize = 15;
-/// Nodes `0..3` share one in-memory repo database, told apart by their scope keys.
-const SHARED_MEMORY_REPO: std::ops::Range<usize> = 0..3;
 /// Nodes with a Unix socket, each in a directory of its own with the same file name.
 const LISTENING: [usize; 2] = [3, 4];
 /// Nodes `5..8` live in a directory each.
 const IN_DIRECTORY: std::ops::Range<usize> = 5..8;
-/// Nodes `8..10` keep one on-disk repo database between them, told apart by their scope keys.
-const SHARED_DISK_REPO: std::ops::Range<usize> = 8..10;
+/// Nodes `8..10` keep an on-disk database of their own beside a blob store, outside a node directory.
+const ON_DISK: std::ops::Range<usize> = 8..10;
 /// The nodes that are booted again from their bindings.
 const DURABLE: std::ops::Range<usize> = 5..10;
 
@@ -57,33 +55,22 @@ impl Fleet {
         sql
     }
 
-    /// The config of node `index`. `shared_repo` is the repo database the nodes of
-    /// [`SHARED_MEMORY_REPO`] or [`SHARED_DISK_REPO`] hold together.
-    async fn config(&self, index: usize, shared_repo: Option<&Database>) -> Config {
+    /// The config of node `index`.
+    async fn config(&self, index: usize) -> Config {
         let runtime = Arc::clone(self.runtime(index));
         let home = self.directory.path().join(format!("node-{index}"));
         let mut config = if IN_DIRECTORY.contains(&index) {
-            let bindings = Bindings::in_directory(&runtime, &home, None).await.unwrap();
-            let mut config = config(
-                Arc::clone(&self.secrets[index]),
-                bindings.sql,
-                bindings.repo,
-            );
+            let bindings = Bindings::in_directory(&runtime, &home).await.unwrap();
+            let mut config = config(Arc::clone(&self.secrets[index]), bindings.sql);
             config.blob_storage = bindings.blobs;
             config
-        } else if SHARED_DISK_REPO.contains(&index) {
-            let storage = big_repo::Storage {
-                sql: shared_repo.unwrap().clone(),
-                keyhive: big_repo::KeyhiveStorage::Files(
-                    big_repo::KeyhiveFiles::open(home.join("keyhive"), None).unwrap(),
-                ),
-            };
+        } else if ON_DISK.contains(&index) {
             let sql = runtime.database(
                 self.directory.path().join(format!("node-{index}.sqlite")),
                 &[],
                 "_sqlite_rs_migrations",
             );
-            let mut config = config(Arc::clone(&self.secrets[index]), sql, storage);
+            let mut config = config(Arc::clone(&self.secrets[index]), sql);
             // Its database outlives the node, and with it the blob pairs the core cartridge's
             // handler artifact recorded: the blob store they point into must outlive it too.
             config.blob_storage = big_blobs::Storage::filesystem(home.join("blobs"))
@@ -91,22 +78,10 @@ impl Fleet {
                 .unwrap();
             config
         } else {
-            let storage = if SHARED_MEMORY_REPO.contains(&index) {
-                big_repo::Storage {
-                    sql: shared_repo.unwrap().clone(),
-                    keyhive: big_repo::KeyhiveStorage::Memory,
-                }
-            } else {
-                big_repo::Storage {
-                    sql: self.ephemeral(&runtime).await,
-                    keyhive: big_repo::KeyhiveStorage::Memory,
-                }
-            };
             let sql = self.ephemeral(&runtime).await;
-            config(Arc::clone(&self.secrets[index]), sql, storage)
+            config(Arc::clone(&self.secrets[index]), sql)
         };
-        config.repo.node_identity_seed = [u8::try_from(index).unwrap() + 1; 32];
-        config.repo.scope_key = format!("node-{index}").into();
+        config.identity_seed = [u8::try_from(index).unwrap() + 1; 32];
         if LISTENING.contains(&index) {
             let run = owner_only_directory(&self.directory.path().join(format!("run-{index}")));
             config.listeners = unix(&run.join("node.sock"));
@@ -165,20 +140,12 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
             .collect(),
         ephemeral_homes: Default::default(),
     };
-    let memory_repo = fleet.ephemeral(&fleet.runtimes[0]).await;
-    let disk_repo_path = fleet.directory.path().join("shared-repo.sqlite");
-    let disk_repo = fleet.runtimes[0].database(&disk_repo_path, &[], "_sqlite_rs_migrations");
 
     // Booted together, each on a task of its own: the nodes share nothing but what they were
     // handed.
     let mut configs = Vec::new();
     for index in 0..NODES {
-        let shared = if SHARED_MEMORY_REPO.contains(&index) {
-            &memory_repo
-        } else {
-            &disk_repo
-        };
-        configs.push(fleet.config(index, Some(shared)).await);
+        configs.push(fleet.config(index).await);
     }
     let mut running = join(
         configs
@@ -189,15 +156,13 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     .await;
 
     // Twenty distinct nodes: nothing about one was taken from another.
-    let identities: BTreeSet<_> = running
-        .iter()
-        .map(|running| {
-            (
-                format!("{:?}", running.node.repo.local_peer_id()),
-                format!("{:?}", running.node.authority.service.node_public_key()),
-            )
-        })
-        .collect();
+    let mut identities = BTreeSet::new();
+    for running in &running {
+        identities.insert((
+            running.node.contact_card().await.id().to_bytes(),
+            format!("{:?}", running.node.authority.service.node_public_key()),
+        ));
+    }
     assert_eq!(identities.len(), NODES);
     for running in &running {
         assert_note(running).await;
@@ -246,8 +211,7 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     // Booted again from the same bindings, the durable nodes have their state.
     let mut reboots = Vec::new();
     for (index, receipt, value) in notes {
-        let shared = SHARED_DISK_REPO.contains(&index).then_some(&disk_repo);
-        let config = fleet.config(index, shared).await;
+        let config = fleet.config(index).await;
         reboots.push(async move {
             let (node, stop) = BigNode::boot(config).await.unwrap();
             Running {
@@ -279,7 +243,6 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
 
     // Nothing is left: every database handle is dropped, no ephemeral database's temp
     // directory remains, and the process holds no task it did not hold before.
-    drop((memory_repo, disk_repo));
     for runtime in &fleet.runtimes {
         runtime.drain_workers().await;
         assert_eq!(runtime.live_database_count(), 0);

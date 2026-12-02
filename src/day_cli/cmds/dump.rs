@@ -13,7 +13,6 @@ use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::protocol::DrawerScope;
 use big_cabinet_core::drawer::protocol::GetDrawer;
 use big_cabinet_core::drawer::protocol::ListDocs;
-use big_cabinet_core::drawer::protocol::ListKnownDrawers;
 use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use big_cabinet_core::reference::DatumKey;
 use big_cartridges_core::protocol::ListCartridgeGrants;
@@ -90,45 +89,8 @@ fn parse_doc(doc: &str) -> Res<DocId> {
 /// The drawers are the node's own (`getNodeInfo`: present, originated, and the config drawers
 /// with their roles) and then the known ones, each listed once under its id with the `roles` it
 /// plays on this node and, for a known drawer, its `mirror` setting.
-async fn node(client: &NodeClient) -> Res<serde_json::Value> {
-    let info = super::status::node_info(client).await?;
-    let known = client
-        .call(ListKnownDrawers {
-            capability: super::drawers::known_drawers_handle(client).await?,
-        })
-        .await
-        .wrap_err("listing the known drawers failed")?;
-    // Insertion order of the ids is the report order: the node's own first, then the known ones.
-    let mut entries: Vec<(DocId, Vec<&'static str>, Option<bool>)> = vec![
-        (info.drawers.present.clone(), vec!["present"], None),
-        (info.drawers.originated.clone(), vec!["originated"], None),
-    ];
-    for config in &info.drawers.config {
-        entries.push((config.drawer_id.clone(), vec![config.role.as_str()], None));
-    }
-    for drawer in &known.drawers {
-        match entries.iter_mut().find(|(id, ..)| *id == drawer.drawer_id) {
-            Some((.., mirror)) => *mirror = Some(drawer.mirror),
-            None => entries.push((drawer.drawer_id.clone(), vec![], Some(drawer.mirror))),
-        }
-    }
-    let mut drawers = serde_json::Map::new();
-    for (id, roles, mirror) in entries {
-        let dump = match drawer_dump(client, &id).await {
-            Ok(dump) => dump,
-            Err(error) => json!({ "error": format!("{error:#}") }),
-        };
-        drawers.insert(
-            id.to_string(),
-            json!({ "roles": roles, "mirror": mirror, "dump": dump }),
-        );
-    }
-    Ok(json!({
-        "info": info,
-        "carts": carts(client).await?,
-        "grants": grants(client).await?,
-        "drawers": drawers,
-    }))
+async fn node(_client: &NodeClient) -> Res<serde_json::Value> {
+    todo!("dump the acting individual's drawers through the drawer host (no node-local drawers, no known-drawers list)")
 }
 
 /// The drawer's view and roster, and the datums of its documents and of the drawer's own

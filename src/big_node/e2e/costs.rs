@@ -687,7 +687,6 @@ async fn dispatch_costs(table: &mut Table) {
     let mut config = config(
         secrets().await,
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     config.listeners = Listeners {
         unix_socket: Some(socket.clone()),

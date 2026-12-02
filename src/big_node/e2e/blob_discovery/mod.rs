@@ -432,7 +432,6 @@ async fn selection_fixture() -> SelectionFixture {
     let mut owner_cfg = config(
         Arc::clone(&owner_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     owner_cfg.repo.node_identity_seed = [141; 32];
     owner_cfg.peers = network::peers();
@@ -446,7 +445,6 @@ async fn selection_fixture() -> SelectionFixture {
     let mut reader_cfg = config(
         Arc::clone(&reader_secrets),
         reader_sql,
-        big_repo::Storage::in_directory(&runtime, &dir.path().join("repo"), None).unwrap(),
     );
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
@@ -537,7 +535,6 @@ async fn selecting_only_a_discovers_deep_inventories_and_reopens_without_reselec
     let mut reader_cfg = config(
         Arc::clone(&reader_secrets),
         reader_sql,
-        big_repo::Storage::in_directory(&runtime, &dir.path().join("repo"), None).unwrap(),
     );
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
@@ -639,7 +636,6 @@ async fn transitive_matrix(access: Access, root: MetaRoot, name: &str) {
     let mut cfg = config(
         Arc::clone(&owner_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.repo.node_identity_seed = [146; 32];
     cfg.peers = network::peers();
@@ -647,7 +643,6 @@ async fn transitive_matrix(access: Access, root: MetaRoot, name: &str) {
     let mut cfg = config(
         Arc::clone(&reader_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.repo.node_identity_seed = [147; 32];
     cfg.peers = network::peers();
@@ -704,7 +699,6 @@ async fn relay_discovers_only_public_inventory_and_revocation_preserves_retained
     let mut cfg = config(
         Arc::clone(&owner_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.repo.node_identity_seed = [143; 32];
     cfg.peers = network::peers();
@@ -712,7 +706,6 @@ async fn relay_discovers_only_public_inventory_and_revocation_preserves_retained
     let mut cfg = config(
         Arc::clone(&relay_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.repo.node_identity_seed = [144; 32];
     cfg.peers = network::peers();
@@ -775,7 +768,6 @@ async fn relay_discovers_only_public_inventory_and_revocation_preserves_retained
     let mut cfg = config(
         Arc::clone(&read_secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     cfg.repo.node_identity_seed = [145; 32];
     cfg.peers = network::peers();

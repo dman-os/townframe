@@ -81,7 +81,6 @@ async fn the_built_in_services_claim_their_declared_operations_without_collision
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -179,7 +178,6 @@ async fn get_node_info_reports_the_drawers_the_node_booted_with() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         runtime.ephemeral(&[]).unwrap(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();

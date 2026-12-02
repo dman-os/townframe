@@ -76,17 +76,10 @@ async fn secrets() -> Arc<SecretStore> {
     Arc::new(SecretStore::boot_with_store(keyring).await.unwrap())
 }
 
-fn config(secrets: Arc<SecretStore>, sql: Database, storage: big_repo::Storage) -> Config {
+fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
     Config {
-        repo: big_repo::Config {
-            node_identity_seed: [47; 32],
-            storage,
-            scope_key: "big-node-e2e".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        },
+        identity_seed: [47; 32],
+        hive: Default::default(),
         sql,
         schemas: schemas(),
         secrets,
@@ -257,7 +250,6 @@ async fn memory_boot_owns_and_joins_every_component() {
     let (node, stop) = BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -284,7 +276,6 @@ async fn disk_config(
     let mut config = config(
         Arc::clone(secrets),
         sql.clone(),
-        big_repo::Storage::in_directory(runtime, &directory.join("repo"), None).unwrap(),
     );
     config.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
         .await
@@ -397,7 +388,6 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
     let error = match BigNode::boot(config(
         Arc::clone(&secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     {

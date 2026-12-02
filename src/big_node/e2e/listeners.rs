@@ -106,7 +106,6 @@ async fn boot_listening_requesting(
     let mut config = config(
         Arc::clone(secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     config.listeners = listeners;
     let (node, stop) = BigNode::boot(config).await.unwrap();
@@ -608,7 +607,6 @@ async fn a_stale_socket_is_replaced_but_a_live_socket_or_a_foreign_file_is_not()
     let mut second = config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     second.listeners = unix(&socket);
     let Err(error) = BigNode::boot(second).await else {
@@ -629,7 +627,6 @@ async fn a_stale_socket_is_replaced_but_a_live_socket_or_a_foreign_file_is_not()
     let mut config = config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     config.listeners = unix(&file);
     let Err(error) = BigNode::boot(config).await else {
@@ -654,7 +651,6 @@ async fn a_socket_directory_other_users_can_enter_is_refused() {
     let mut config = config(
         Arc::clone(&secrets),
         sql,
-        big_repo::Storage::memory(&runtime).unwrap(),
     );
     config.listeners = unix(&parent.join("node.sock"));
     let Err(error) = BigNode::boot(config).await else {

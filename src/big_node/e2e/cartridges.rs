@@ -295,7 +295,6 @@ async fn boot_memory(secrets: &Arc<SecretStore>) -> (BigNode, StopToken, Databas
     let (node, stop) = BigNode::boot(config(
         Arc::clone(secrets),
         sql.clone(),
-        big_repo::Storage::memory(&runtime).unwrap(),
     ))
     .await
     .unwrap();
@@ -733,8 +732,6 @@ async fn the_registry_is_rebuilt_from_its_drawer_after_a_restart() {
         let mut config = config(
             Arc::clone(&secrets),
             runtime.database(&sql_path, &[], "_sqlite_rs_migrations"),
-            big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None)
-                .unwrap(),
         );
         config.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
             .await
@@ -785,8 +782,6 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
         let mut config = config(
             Arc::clone(&secrets),
             runtime.database(&sql_path, &[], "_sqlite_rs_migrations"),
-            big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None)
-                .unwrap(),
         );
         config.blob_storage = big_blobs::Storage::filesystem(directory.path().join("blobs"))
             .await
@@ -2142,8 +2137,6 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
         let mut config = config(
             Arc::clone(&secrets),
             runtime.database(&sql_path, &[], "_sqlite_rs_migrations"),
-            big_repo::Storage::in_directory(&runtime, &directory.path().join("repo"), None)
-                .unwrap(),
         );
         // The database outlives the node and records the core cartridge's handler artifact as a
         // blob pair, so the blob store it points into must outlive the node too.

@@ -201,10 +201,10 @@ impl Cluster {
 
     async fn start(&mut self, index: usize) {
         let member = &mut self.members[index];
-        let bindings = Bindings::in_directory(&self.runtime, &member.home, None)
+        let bindings = Bindings::in_directory(&self.runtime, &member.home)
             .await
             .unwrap();
-        let mut cfg = config(Arc::clone(&member.secrets), bindings.sql, bindings.repo);
+        let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
         cfg.blob_storage = bindings.blobs;
         cfg.repo.node_identity_seed = [member.seed; 32];
         cfg.repo.scope_key = member.nickname.into();
