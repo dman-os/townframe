@@ -143,7 +143,11 @@ test("two browser hives found, grant, sync both ways and exchange ephemeral mess
 
   const founded = await ask(a.page, { op: "create_doc" });
   const doc = founded.doc as string;
-  await ask(a.page, { op: "write", doc, key: "from_a", value: "before" });
+  // a refused write (the hive not holding its own just-founded document) must fail here, not
+  // later as a sync that stores the document and never has content to apply
+  expect(
+    await ask(a.page, { op: "write", doc, key: "from_a", value: "before" }),
+  ).toMatchObject({ value: null });
   expect(
     await ask(a.page, {
       op: "grant",
@@ -163,7 +167,9 @@ test("two browser hives found, grant, sync both ways and exchange ephemeral mess
   });
 
   // B writes with the Edit it was granted, and A pulls it back
-  await ask(b.page, { op: "write", doc, key: "from_b", value: "after" });
+  expect(
+    await ask(b.page, { op: "write", doc, key: "from_b", value: "after" }),
+  ).toMatchObject({ value: null });
   await expect.poll(() => syncs(a, b), { timeout: 120_000 }).toBe("Applied");
   expect(await ask(a.page, { op: "read", doc, key: "from_b" })).toMatchObject({
     value: "after",
