@@ -27,9 +27,11 @@ pub mod access;
 mod add_child;
 mod add_doc;
 mod create;
+#[allow(dead_code)]
+mod descriptor_doc;
 mod discovery;
-// Founding is called by the drawer service once the protocol moves onto the descriptor (ADR 073
-// layer 6); until then only its test uses it.
+// Founding and membership are called by the drawer service once the protocol moves onto the
+// descriptor (ADR 073 layer 6, the service wiring); until then only their tests use them.
 #[allow(dead_code)]
 mod found;
 mod get;
@@ -40,7 +42,11 @@ mod ledger;
 mod list;
 mod list_doc_drawers;
 mod list_docs;
+#[allow(dead_code)]
+mod members;
 mod mirror;
+#[cfg(test)]
+mod test_hive;
 mod principal;
 mod remove_child;
 mod remove_doc;
