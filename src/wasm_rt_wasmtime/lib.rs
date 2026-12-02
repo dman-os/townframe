@@ -89,25 +89,40 @@ pub struct WasmtimeRuntime {
     next: AtomicU64,
 }
 
+/// Instances the shared engine's pool holds at once, of each kind (component instances, core
+/// instances, memories, tables). A nodule instantiates per call and a micro holds one instance
+/// for its whole life, so this bounds concurrent calls plus live micros: 256 is far above what a
+/// node runs together, and reserves `256 x 64 MiB` = 16 GiB of address space (untouched until a
+/// guest grows into it), well under a 39-bit mobile address space.
+const POOL_INSTANCES: u32 = 256;
+
+/// Largest linear memory a pooled guest may grow to, matching the 64 MiB micro stores enforce.
+const POOL_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
 /// The configuration of the node's one wasmtime engine, which nodules and micros both run on.
 ///
-/// It is the micros' configuration (what `clay_rt_wasmtime` used to build for itself), because
-/// that is the stricter one and nodules run fine under it:
+/// It is the micros' configuration (what `clay_rt_wasmtime` used to build for itself) with the
+/// pooling allocator nodules need, because that is the stricter one and nodules run fine under it:
 /// - fuel is counted, so a store can be metered (wash sets its own stores to unlimited fuel);
 /// - the component-model async ABI is on, which WASI p3 lifts its streams through;
-/// - linear memory is a static 64 MiB reservation with a one-page guard (wasmtime's default
-///   reserves 4 GiB of address space per memory, which caps a 39-bit address space at tens of
-///   instances), matching the limit micro stores enforce.
+/// - instances come from a pool of [`POOL_INSTANCES`] slots of [`POOL_MEMORY_BYTES`] each:
+///   nodules instantiate on every call, which on-demand allocation makes mmap-heavy. wash only
+///   installs its own pool for a default config, so the pool is named here and wash is handed
+///   this config as is.
 ///
-/// Passing a config to wash turns off the pooling allocator wash would otherwise default on, so
-/// instances are allocated on demand. Both worlds are handed this one policy so that the engine
-/// they share is the same engine whichever of them started it.
+/// Both worlds are handed this one policy so that the engine they share is the same engine
+/// whichever of them started it.
 pub fn engine_config() -> wash_runtime::wasmtime::Config {
+    let mut pool = wash_runtime::wasmtime::PoolingAllocationConfig::default();
+    pool.total_component_instances(POOL_INSTANCES)
+        .total_core_instances(POOL_INSTANCES)
+        .total_memories(POOL_INSTANCES)
+        .total_tables(POOL_INSTANCES)
+        .max_memory_size(POOL_MEMORY_BYTES);
     let mut config = wash_runtime::wasmtime::Config::new();
     config.consume_fuel(true);
     config.wasm_component_model_async(true);
-    config.memory_reservation(64 * 1024 * 1024);
-    config.memory_guard_size(64 * 1024);
+    config.allocation_strategy(wash_runtime::wasmtime::InstanceAllocationStrategy::Pooling(pool));
     config
 }
 
