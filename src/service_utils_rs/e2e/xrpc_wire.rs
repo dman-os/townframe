@@ -11,8 +11,8 @@ use crate::sample::SampleError;
 use crate::sample::SampleProtocol;
 use crate::xrpc::DOMAIN_ERROR_FIELD;
 use crate::xrpc::DOMAIN_ERROR_STATUS;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use url::Url;
 

@@ -1,4 +1,4 @@
-//! The HTTP client that performs the requests [`big_nodule::egress::authorize_net`] allowed, and
+//! The HTTP client that performs the requests [`big_nodule_exec::egress::authorize_net`] allowed, and
 //! the second layer of the `#net` gate: every address a request actually dials is checked.
 //!
 //! `authorize_net` sees only the name in the URL, and a name a guest controls can resolve

@@ -1,5 +1,14 @@
+use crate::Subscribed;
+use crate::SubscriptionTransport;
+use crate::UnaryTransport;
+use crate::xrpc::HttpTransportError;
+use crate::xrpc::XrpcRequest;
+use crate::xrpc::XrpcResponse;
+use crate::xrpc::decode_event_frames;
+use crate::xrpc::encode_subscription;
 use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use irpc::Channels;
 use irpc::Service;
 use irpc::WithChannels;
@@ -9,9 +18,6 @@ use irpc::channel::oneshot;
 use method_core::ContextError;
 use method_core::Subscription;
 use method_core::Unary;
-use service_client_core_rs::Subscribed;
-use service_client_core_rs::SubscriptionTransport;
-use service_client_core_rs::UnaryTransport;
 use service_core_rs::CallOrigin;
 use service_core_rs::ClientError;
 use service_core_rs::Envelope;
@@ -24,8 +30,37 @@ use service_core_rs::TransportContext;
 use std::future::Future;
 use std::sync::Arc;
 
-/// The client service code stores: the core client over the native [`Transport`] of `Proto`.
-pub type Client<Proto> = service_client_core_rs::Client<Transport<Proto>>;
+/// The client service code stores: the core client over the [`Transport`] of `Proto`.
+pub type Client<Proto> = crate::Client<Transport<Proto>>;
+
+/// The XRPC client behind [`Transport::Remote`], object safe so that the transport enum names
+/// no concrete HTTP stack: reqwest and sockets stay in `service_client_native_rs`, a browser
+/// node plugs its MessagePort transport in. Everything is `Send`, as the rest of the dispatch
+/// path is on every target (`Provider` is an `async_trait`); a transport over JS handles wraps
+/// them for the one thread of a worker.
+///
+/// It only moves bytes: [`crate::xrpc`] owns the envelope encoding and decoding on both sides.
+pub trait RemoteXrpc: Send + Sync {
+    /// One unary exchange, as [`HttpTransport::send`].
+    fn send(&self, request: XrpcRequest)
+    -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>>;
+
+    /// Opens the event stream of a subscription: the text frames the server sends, in order,
+    /// ending when it closes the stream. `request` is an [`encode_subscription`] request (a
+    /// GET whose path carries the parameters). Transports that carry unary calls only keep the
+    /// default.
+    fn subscribe(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, String>, HttpTransportError>> {
+        drop(request);
+        Box::pin(async {
+            Err(HttpTransportError {
+                message: "XRPC subscriptions are not carried by this transport".to_owned(),
+            })
+        })
+    }
+}
 
 /// Routes one protocol message into a host in-process, without a wire.
 pub trait InlineRoute<Proto: Service>: Send + Sync {
@@ -40,11 +75,10 @@ pub enum Transport<Proto: Service> {
     Direct(Arc<dyn InlineRoute<Proto>>, CallOrigin),
     /// Messages go through a same-node IRPC queue.
     Irpc(irpc::Client<Proto>, CallOrigin),
-    #[cfg(feature = "xrpc")]
-    Xrpc(crate::xrpc::XrpcClient),
-    /// XRPC to a peer over iroh streams; unary only.
-    #[cfg(feature = "iroh")]
-    Iroh(service_client_iroh_rs::IrohHttp),
+    /// XRPC to a server somewhere else, over whatever carries it: reqwest or a Unix socket
+    /// natively, iroh streams, a MessagePort in a browser. The seam is [`RemoteXrpc`], so this
+    /// crate holds no HTTP client and builds for the browser.
+    Remote(Arc<dyn RemoteXrpc>),
 }
 
 impl<Proto: Service> Transport<Proto> {
@@ -56,14 +90,8 @@ impl<Proto: Service> Transport<Proto> {
         Self::Irpc(client, origin)
     }
 
-    #[cfg(feature = "xrpc")]
-    pub fn xrpc(client: crate::xrpc::XrpcClient) -> Self {
-        Self::Xrpc(client)
-    }
-
-    #[cfg(feature = "iroh")]
-    pub fn iroh(client: service_client_iroh_rs::IrohHttp) -> Self {
-        Self::Iroh(client)
+    pub fn remote(remote: impl RemoteXrpc + 'static) -> Self {
+        Self::Remote(Arc::new(remote))
     }
 
     /// Establishes how `request` reaches the host, overwriting whatever the caller put there:
@@ -76,10 +104,7 @@ impl<Proto: Service> Transport<Proto> {
             Self::Irpc(_, origin) => {
                 request.set_transport(TransportContext::Irpc { origin: *origin })
             }
-            #[cfg(feature = "xrpc")]
-            Self::Xrpc(_) => {}
-            #[cfg(feature = "iroh")]
-            Self::Iroh(_) => {}
+            Self::Remote(_) => {}
         }
     }
 }
@@ -89,10 +114,7 @@ impl<Proto: Service> Clone for Transport<Proto> {
         match self {
             Self::Direct(host, origin) => Self::Direct(Arc::clone(host), *origin),
             Self::Irpc(client, origin) => Self::Irpc(client.clone(), *origin),
-            #[cfg(feature = "xrpc")]
-            Self::Xrpc(client) => Self::Xrpc(client.clone()),
-            #[cfg(feature = "iroh")]
-            Self::Iroh(client) => Self::Iroh(client.clone()),
+            Self::Remote(remote) => Self::Remote(Arc::clone(remote)),
         }
     }
 }
@@ -102,10 +124,7 @@ impl<Proto: Service> std::fmt::Debug for Transport<Proto> {
         formatter.write_str(match self {
             Self::Direct(..) => "direct",
             Self::Irpc(..) => "irpc",
-            #[cfg(feature = "xrpc")]
-            Self::Xrpc(_) => "xrpc",
-            #[cfg(feature = "iroh")]
-            Self::Iroh(_) => "iroh",
+            Self::Remote(_) => "remote",
         })
     }
 }
@@ -132,10 +151,7 @@ where
             && match self {
                 Self::Direct(..) => false,
                 Self::Irpc(client, _) => client.as_local().is_none(),
-                #[cfg(feature = "xrpc")]
-                Self::Xrpc(_) => true,
-                #[cfg(feature = "iroh")]
-                Self::Iroh(_) => true,
+                Self::Remote(_) => true,
             }
         {
             return Err(ClientError::transport(
@@ -172,29 +188,9 @@ where
                             })?
                             .map_err(ClientError::Method)
                     }
-                    #[cfg(feature = "xrpc")]
-                    Self::Xrpc(client) => {
+                    Self::Remote(remote) => {
                         request.context.validate()?;
-                        let Envelope {
-                            context,
-                            metadata,
-                            params,
-                            ..
-                        } = request;
-                        client
-                            .execute_with_metadata::<P, P::Output, P::Error>(
-                                P::XRPC,
-                                context,
-                                &metadata,
-                                &params,
-                            )
-                            .await
-                            .map_err(ClientError::from)
-                    }
-                    #[cfg(feature = "iroh")]
-                    Self::Iroh(client) => {
-                        request.context.validate()?;
-                        UnaryTransport::<P>::call(client, request).await
+                        crate::xrpc::exchange(request, |encoded| remote.send(encoded)).await
                     }
                 }
             }),
@@ -235,26 +231,24 @@ where
                             .map_err(|error| ClientError::transport(error, true))?;
                         Ok(frames(receiver, scope))
                     }
-                    #[cfg(feature = "xrpc")]
-                    Self::Xrpc(client) => {
+                    Self::Remote(remote) => {
                         let Envelope {
                             context,
                             metadata,
                             params,
                             ..
                         } = request;
-                        let receiver = client
-                            .subscribe::<P>(context, &metadata, &params, buffer)
+                        let encoded = encode_subscription(P::XRPC, &context, &metadata, &params)
+                            .map_err(|message| ClientError::transport(message, false))?;
+                        let texts = remote
+                            .subscribe(encoded)
                             .await
-                            .map_err(ClientError::from)?;
-                        Ok(frames(receiver, None))
+                            .map_err(|error| ClientError::transport(error, false))?;
+                        Ok(Subscribed {
+                            frames: decode_event_frames::<P>(texts),
+                            scope: None,
+                        })
                     }
-                    // `service_client_iroh_rs` carries unary calls only; see its crate docs.
-                    #[cfg(feature = "iroh")]
-                    Self::Iroh(_) => Err(ClientError::transport(
-                        "XRPC subscriptions are not carried over iroh",
-                        false,
-                    )),
                 }
             }),
         )

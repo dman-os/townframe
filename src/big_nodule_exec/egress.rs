@@ -25,12 +25,12 @@
 //! method, and the cartridge must hold the matching `grant/net`. The executor then performs the
 //! request itself with its own HTTP client.
 
-use crate::requests::MissingAuthorityLookup;
+use crate::authority::MissingAuthorityLookup;
+use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::CreateDrawer;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchProtocol;
@@ -46,15 +46,15 @@ use method_core::ContextError;
 use method_core::Method as _;
 use serde_json::Value;
 use serde_json::json;
+use service_client_core_rs::transport::Client;
 use service_client_core_rs::xrpc::XrpcBody;
-use service_client_native_rs::Client;
+use service_core_rs::ClientError;
+use service_core_rs::HttpMetadata;
+use service_core_rs::RequestContext;
 use service_core_rs::xrpc::NODULE_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_token;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
-use service_utils_rs::ClientError;
-use service_utils_rs::HttpMetadata;
-use service_utils_rs::RequestContext;
 
 fn json_response(status: StatusCode, body: Value) -> (StatusCode, XrpcBody) {
     (

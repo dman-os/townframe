@@ -18,8 +18,8 @@ use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use method_core::ByteBody;
 use method_core::ByteRange;
 use method_core::Method;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::ClientError;
 

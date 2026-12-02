@@ -7,12 +7,12 @@ allowed_dependencies = [
     "big_blobs_core",
     "big_cabinet_core",
     "big_cartridges_core",
-    "big_dispatch",
+    "big_dispatch_router",
     "big_dispatch_core",
-    "big_nodule",
+    "big_nodule_exec",
     "big_nodule_core",
     "method_core",
-    "service_client_native_rs",
+    "service_client_core_rs",
     "service_core_rs",
     "service_utils_rs",
     "wasm_rt",
@@ -24,7 +24,7 @@ target = "x86_64-unknown-linux-gnu"
 default_features = true
 features = []
 
-# Native only for now: `big_nodule` (the executor seam), `big_dispatch` (the provider contract)
+# Native only for now: `big_nodule_exec` (the executor seam), `big_dispatch_router` (the provider contract)
 # and the native dispatch client are native crates, and `async_trait`'s `Send` futures do not
 # hold in a browser. The wasm32-unknown-unknown half of this executor is `wcmp_wasi`.
 [builds.native]

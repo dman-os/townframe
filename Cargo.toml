@@ -9,6 +9,8 @@ members = [
   "./src/big_cartridges/",
   "./src/big_dispatch_core/",
   "./src/big_dispatch/",
+  "./src/big_dispatch_router/",
+  "./src/big_nodule_exec/",
   "./src/big_nodule_core/",
   "./src/big_nodule/",
   "./src/big_nodule_wasm/",
@@ -173,6 +175,8 @@ method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
 big_dispatch_core = { path = "./src/big_dispatch_core/" }
 big_dispatch = { path = "./src/big_dispatch/" }
+big_dispatch_router = { path = "./src/big_dispatch_router/" }
+big_nodule_exec = { path = "./src/big_nodule_exec/" }
 big_nodule_core = { path = "./src/big_nodule_core/", default-features = false }
 big_nodule = { path = "./src/big_nodule/" }
 big_nodule_wasm = { path = "./src/big_nodule_wasm/" }

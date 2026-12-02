@@ -5,7 +5,7 @@
 //! same hosted handler:
 //!
 //! ```text
-//! Client<Proto>::call(ctx, params)   (service_client_native_rs)
+//! Client<Proto>::call(ctx, params)   (service_client_core_rs::transport)
 //!     ├─ Direct ─ routed inline on the caller's task ──┐
 //!     ├─ Irpc ─── bounded adapter spawns one task ──────┼─► Host<H> ─► layers ─► Handler<P>
 //!     └─ Xrpc ─── HTTP router decodes the request ──────┘
@@ -83,6 +83,7 @@ pub use operation::Reply;
 pub use operation::ResponseEnvelope;
 pub use operation::ResponseMetadata;
 pub use operation::TransportContext;
+pub use service_client_core_rs as __client_core;
 pub use service_client_native_rs as __client_native;
 pub use service_core_rs::Protocol;
 pub use service_core_rs::ProtocolMethods;

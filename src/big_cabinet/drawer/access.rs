@@ -27,7 +27,7 @@ use big_cabinet_core::drawer::protocol::DrawersError;
 use big_cabinet_core::drawer::protocol::drawer_object;
 use big_repo::SharedBigRepo;
 use method_core::ContextError;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;

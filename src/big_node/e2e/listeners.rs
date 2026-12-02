@@ -21,19 +21,19 @@ use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::GetDocAvailability;
 use big_cartridges_core::Digest;
-use big_dispatch::Operation;
-use big_dispatch::Provider;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
 use method_core::Method;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_client_native_rs::DescriptorClient;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
 use service_utils_rs::HttpMetadata;
@@ -735,13 +735,13 @@ struct AlwaysOk;
 impl Provider for AlwaysOk {
     async fn call(
         &self,
-        _: &big_dispatch::Caller,
+        _: &big_dispatch_router::Caller,
         _: &str,
         _: &RequestContext,
         _: &InvocationContext,
         _: Value,
         _: Option<Body>,
-    ) -> Result<Body, big_dispatch::ProviderError> {
+    ) -> Result<Body, big_dispatch_router::ProviderError> {
         Result::Ok(Body::Json(json!({ "ok": true })))
     }
 }

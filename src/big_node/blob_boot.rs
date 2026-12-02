@@ -8,7 +8,7 @@ use big_cabinet_core::doc::DocsProtocol;
 #[cfg(test)]
 use big_cabinet_core::doc::MintDocCapability;
 #[cfg(test)]
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 #[cfg(test)]
 use std::collections::BTreeSet;
 

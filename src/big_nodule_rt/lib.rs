@@ -4,8 +4,8 @@
 //! engine it has.
 //!
 //! A call enters the component as a `wasi:http/handler@0.3.0#handle` request, built by the
-//! shared `big_nodule::wire`, and the guest's outgoing requests go to `dispatch.local`, served by
-//! the shared `big_nodule::egress`. What a backend does not provide (see the `wasm_rt_wcmp` and
+//! shared `big_nodule_exec::wire`, and the guest's outgoing requests go to `dispatch.local`, served by
+//! the shared `big_nodule_exec::egress`. What a backend does not provide (see the `wasm_rt_wcmp` and
 //! wasmtime backend docs: `#net` egress, a working mount, streaming bodies, fuel) shows up as a
 //! refusal from the backend or as the egress's own answer, not as a branch here.
 //!
@@ -29,23 +29,23 @@ use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 use big_cartridges_core::Digest;
 use big_cartridges_core::Revision;
-use big_dispatch::Caller;
-use big_dispatch::Provider;
-use big_dispatch::ProviderError;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
 use big_dispatch_core::Body;
 use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Readiness;
-use big_nodule::XrpcBody;
-use big_nodule::egress::WorkloadCaller;
-use big_nodule::executor::HandlerSpec;
-use big_nodule::executor::Hosted;
-use big_nodule::executor::NoduleExecutor;
-use big_nodule::executor::Reensure;
-use big_nodule::executor::RoutineCapabilities;
-use big_nodule::wire::delivery_headers;
-use big_nodule::wire::gateway_error;
-use big_nodule::wire::provider_result;
+use service_client_core_rs::xrpc::XrpcBody;
+use big_nodule_exec::egress::WorkloadCaller;
+use big_nodule_exec::executor::HandlerSpec;
+use big_nodule_exec::executor::Hosted;
+use big_nodule_exec::executor::NoduleExecutor;
+use big_nodule_exec::executor::Reensure;
+use big_nodule_exec::executor::RoutineCapabilities;
+use big_nodule_exec::wire::delivery_headers;
+use big_nodule_exec::wire::gateway_error;
+use big_nodule_exec::wire::provider_result;
 use bytes::Bytes;
 use futures::StreamExt;
 use method_core::ByteBody;
@@ -449,7 +449,7 @@ impl Provider for RuntimeProvider {
                 XrpcBody::json(serde_json::to_vec(&body).expect("a JSON value serializes"))
             }
             #[cfg(unix)]
-            Some(Body::Descriptors(_)) => return Err(big_nodule::wire::descriptor_body_refused()),
+            Some(Body::Descriptors(_)) => return Err(big_nodule_exec::wire::descriptor_body_refused()),
         };
 
         // The guest sees the contract every XRPC hop speaks, built by the shared `wire`.

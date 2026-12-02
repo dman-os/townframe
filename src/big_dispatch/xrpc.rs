@@ -30,7 +30,7 @@ use big_dispatch_core::Origin;
 use method_core::ContextError;
 use method_core::HttpMethod;
 use serde_json::Value;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::XrpcRouter;
 use service_utils_rs::xrpc::XrpcErrorEnvelope;

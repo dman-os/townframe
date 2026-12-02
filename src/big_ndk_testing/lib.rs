@@ -50,7 +50,7 @@ use big_dispatch_core::Invoke;
 use big_node::BigNode;
 use big_node::Config;
 use big_node::StopToken;
-use big_nodule::executor::NoduleExecutor;
+use big_nodule_exec::executor::NoduleExecutor;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesProtocol;
@@ -396,7 +396,7 @@ impl TestNode {
     where
         M: Unary,
         M::Error: std::fmt::Debug,
-        service_client_native_rs::Transport<NodulesProtocol>:
+        service_client_core_rs::transport::Transport<NodulesProtocol>:
             service_client_core_rs::UnaryTransport<M>,
     {
         self.node

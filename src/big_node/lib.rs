@@ -46,12 +46,12 @@ use big_cartridges::Cartridges;
 use big_cartridges_core::CartridgeId;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
-use big_dispatch::ServiceProvider;
+use big_dispatch_router::ServiceProvider;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
 use big_nodule::Nodules;
-use big_nodule::executor::NoduleExecutor;
+use big_nodule_exec::executor::NoduleExecutor;
 use big_hive::ServingNode;
 use futures::FutureExt;
 use secrets_rs::SecretStore;
@@ -72,8 +72,8 @@ pub type HostedExecutor = (Arc<dyn NoduleExecutor>, service_utils_rs::StopToken)
 pub struct ExecutorDeps {
     /// Where an executor that runs handler bytes reads them.
     pub blobs: Arc<BlobService>,
-    /// How a handler's outgoing calls enter dispatch (see `big_nodule::egress`).
-    pub dispatch: service_client_native_rs::Client<DispatchProtocol>,
+    /// How a handler's outgoing calls enter dispatch (see `big_nodule_exec::egress`).
+    pub dispatch: service_client_core_rs::transport::Client<DispatchProtocol>,
     /// The node's own core cartridge, whose nodule (the micros runtime) every node hosts. An
     /// executor standing in for the wasm one for authors' nodules must still serve this one.
     pub core_cartridge: CartridgeId,
@@ -82,7 +82,7 @@ pub struct ExecutorDeps {
 impl ExecutorDeps {
         fn of(
         blobs: &Arc<BlobService>,
-        dispatch: &service_client_native_rs::Client<DispatchProtocol>,
+        dispatch: &service_client_core_rs::transport::Client<DispatchProtocol>,
         core_cartridge: CartridgeId,
     ) -> Self {
         Self {
@@ -1032,7 +1032,7 @@ enum Stage {
     Peers(peers::PeersStop),
     /// The built-in providers registered in dispatch's router; stopping unbinds them.
     BuiltIns {
-        router: Arc<big_dispatch::Router>,
+        router: Arc<big_dispatch_router::Router>,
         provider_ids: Vec<&'static str>,
     },
 }

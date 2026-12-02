@@ -18,7 +18,7 @@ use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_nodule::XrpcBody;
+use service_client_core_rs::xrpc::XrpcBody;
 use http::HeaderMap;
 use http::StatusCode;
 use method_core::ContextError;

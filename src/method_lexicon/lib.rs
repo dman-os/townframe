@@ -198,7 +198,7 @@ type Assemble = fn() -> Result<Value, MethodLexiconError>;
 
 /// Every built-in method with the function that assembles its Lexicon. One list, so a method
 /// added to a service is one line here; a router that registers a built-in operation missing from
-/// it refuses to start (`big_dispatch::ServiceProvider::register`), so a new method cannot go
+/// it refuses to start (`big_dispatch_router::ServiceProvider::register`), so a new method cannot go
 /// unlisted unnoticed. Each is `(nsid, owning crate, assemble)`: the owner is the crate that
 /// defines the method type, which is how the wire-surface snapshot attributes a Lexicon.
 pub fn builtin_methods() -> impl Iterator<Item = (&'static str, &'static str, Assemble)> {

@@ -1857,8 +1857,8 @@ async fn websocket_subscription_streams_hosted_events() {
     use crate::sample::SampleProtocol;
     use crate::sample::SubscribeEvents;
     use futures::StreamExt;
-    use service_client_native_rs::Client;
-    use service_client_native_rs::Transport;
+    use service_client_core_rs::transport::Client;
+    use service_client_core_rs::transport::Transport;
     let (sample, stop) = crate::sample::boot("initial");
     let mut router = XrpcRouter::new(1024);
     SampleProtocol::mount(&mut router, Arc::clone(&sample.host)).expect("mount sample protocol");

@@ -32,8 +32,8 @@ use opentelemetry_sdk::trace::SpanData;
 use opentelemetry_sdk::trace::SpanExporter;
 use serde::Deserialize;
 use serde::Serialize;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -226,7 +226,7 @@ impl Runtime {
             .await
             .unwrap();
         (
-            Client::new(Transport::xrpc(XrpcClient::new(base, 4096).unwrap())),
+            Client::new(Transport::remote(XrpcClient::new(base, 4096).unwrap())),
             task,
             shutdown,
         )

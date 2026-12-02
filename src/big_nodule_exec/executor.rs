@@ -11,7 +11,7 @@
 //! back). The executor does not touch the router: it calls [`Reensure::request`] on the handle
 //! in the spec and the state actor runs the reconcile that calls `ensure` again.
 
-use crate::requests::MissingAuthorityLookup;
+use crate::authority::MissingAuthorityLookup;
 use async_trait::async_trait;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenedActor;
@@ -20,8 +20,8 @@ use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
 
 use big_cartridges_core::Revision;
-use big_dispatch::Provider;
 use big_dispatch_core::Readiness;
+use big_dispatch_router::Provider;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -110,20 +110,20 @@ pub trait NoduleExecutor: Send + Sync {
 /// `request` has no failure to hide, because the executor is constructed before the state actor
 /// and may outlive it, so a request with nobody left to read it is not an invariant break.
 #[derive(Default)]
-pub(crate) struct ReensureQueue {
+pub struct ReensureQueue {
     pending: Mutex<BTreeSet<CartridgeId>>,
     wake: Notify,
 }
 
 impl ReensureQueue {
-    pub(crate) fn handle(self: &Arc<Self>, cartridge_id: CartridgeId) -> Reensure {
+    pub fn handle(self: &Arc<Self>, cartridge_id: CartridgeId) -> Reensure {
         Reensure {
             cartridge_id,
             queue: Arc::clone(self),
         }
     }
 
-    pub(crate) async fn requested(&self) -> BTreeSet<CartridgeId> {
+    pub async fn requested(&self) -> BTreeSet<CartridgeId> {
         loop {
             let taken = std::mem::take(&mut *self.pending.lock().expect("reensure queue lock"));
             if !taken.is_empty() {

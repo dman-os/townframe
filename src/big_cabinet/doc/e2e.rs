@@ -287,7 +287,7 @@ impl Node {
         heads
     }
 
-    fn client(&self) -> &service_client_native_rs::Client<DocsProtocol> {
+    fn client(&self) -> &service_client_core_rs::transport::Client<DocsProtocol> {
         &self.docs.as_ref().unwrap().client
     }
 

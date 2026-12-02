@@ -2,16 +2,16 @@
 
 use async_trait::async_trait;
 use big_dispatch_core::DispatchProtocol;
-use big_nodule::XrpcBody;
-use big_nodule::egress;
-use big_nodule::egress::WorkloadCaller;
+use service_client_core_rs::xrpc::XrpcBody;
+use big_nodule_exec::egress;
+use big_nodule_exec::egress::WorkloadCaller;
 use bytes::Bytes;
 use futures::StreamExt;
 use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use method_core::ByteBody;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use std::sync::Arc;
 use wasm_rt::Egress;
 
