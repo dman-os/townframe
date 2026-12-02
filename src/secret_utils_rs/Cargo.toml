@@ -1,5 +1,5 @@
 [package]
-name = "secrets_rs"
+name = "secret_utils_rs"
 version.workspace = true
 edition.workspace = true
 

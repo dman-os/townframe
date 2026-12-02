@@ -272,7 +272,7 @@ impl Storage {
     pub fn in_directory(
         runtime: &sqlite_rs::SqliteRuntime,
         directory: &std::path::Path,
-        secrets: Option<Arc<secrets_rs::SecretStore>>,
+        secrets: Option<Arc<secret_utils_rs::SecretStore>>,
     ) -> Res<Self> {
         std::fs::create_dir_all(directory).wrap_err_with(|| {
             format!(

@@ -94,7 +94,7 @@ pub impl big_repo::BigRepoConnection::fn is_closed (& self) -> bool
 pub impl big_repo::BigRepoConnection::fn peer_id (& self) -> PeerKey
 pub impl big_repo::BigRepoStopToken::async fn stop (mut self) -> Res < () >
 pub impl big_repo::HubEventsHold::async fn resume (& self) -> Res < () >
-pub impl big_repo::Storage::fn in_directory (runtime : & sqlite_rs :: SqliteRuntime , directory : & std :: path :: Path , secrets : Option < Arc < secrets_rs :: SecretStore > > ,) -> Res < Self >
+pub impl big_repo::Storage::fn in_directory (runtime : & sqlite_rs :: SqliteRuntime , directory : & std :: path :: Path , secrets : Option < Arc < secret_utils_rs :: SecretStore > > ,) -> Res < Self >
 pub impl big_repo::Storage::fn memory (runtime : & sqlite_rs :: SqliteRuntime) -> Res < Self >
 pub impl big_repo::ephemeral::BigEphemeral::async fn publish (& self , topic : BigEphemeralTopic , payload : Vec < u8 >) -> Res < () >
 pub impl big_repo::ephemeral::BigEphemeral::async fn subscribe (& self , filter : BigEphemeralFilter) -> Res < BigEphemeralSubscription >

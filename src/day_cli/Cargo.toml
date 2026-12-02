@@ -21,7 +21,7 @@ path = "main.rs"
 method_core.workspace = true
 utils_rs.workspace = true
 sqlite_rs.workspace = true
-secrets_rs.workspace = true
+secret_utils_rs.workspace = true
 service_utils_rs.workspace = true
 big_node.workspace = true
 big_dispatch.workspace = true
@@ -81,7 +81,7 @@ shadow-rs = { workspace = true, features = ["build"] }
 [dev-dependencies]
 #
 # internal
-secrets_rs = { workspace = true, features = ["test-support"] }
+secret_utils_rs = { workspace = true, features = ["test-support"] }
 big_blobs_core.workspace = true
 
 #

@@ -31,9 +31,9 @@ use futures::lock::Mutex;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use rand::RngCore;
-use secrets_rs::SecretStore;
-use secrets_rs::decrypt_blob;
-use secrets_rs::encrypt_blob;
+use secret_utils_rs::SecretStore;
+use secret_utils_rs::decrypt_blob;
+use secret_utils_rs::encrypt_blob;
 use subduction_keyhive::storage::KeyhiveStorage;
 use subduction_keyhive::storage::MemoryKeyhiveStorage;
 use subduction_keyhive::storage::StorageHash;
@@ -109,7 +109,7 @@ enum SecretKeySource {
     /// File-backed key fallback (`deks/<dek_id>.v<version>.bin`, 0o600) for
     /// headless systems without an OS keyring.
     FileDek,
-    /// OS key material via the shared `secrets_rs` store.
+    /// OS key material via the shared `secret_utils_rs` store.
     Keyring { store: Arc<SecretStore> },
 }
 
@@ -129,7 +129,7 @@ pub(crate) enum FsKeyhiveStorageError {
     #[error("keyhive fs storage io error: {0}")]
     Io(#[from] io::Error),
     #[error("keyhive secret store error: {0}")]
-    Secrets(#[from] secrets_rs::SecretsError),
+    Secrets(#[from] secret_utils_rs::SecretsError),
     #[error("keyhive sqlite secret storage error: {0}")]
     Sqlite(#[from] crate::store::sqlite::SqliteBigRepoStoreError),
     #[error("corrupt keyhive secret record: {0}")]
@@ -441,7 +441,7 @@ impl FsKeyhiveStorage {
                 .map(Vec::from),
         };
         let key = key.ok_or_else(|| {
-            FsKeyhiveStorageError::Secrets(secrets_rs::SecretsError::Missing(format!(
+            FsKeyhiveStorageError::Secrets(secret_utils_rs::SecretsError::Missing(format!(
                 "key {dek_id} version {version}"
             )))
         })?;

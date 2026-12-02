@@ -16,7 +16,7 @@ path = "lib.rs"
 [features]
 default = ["uniffi"]
 uniffi = ["dep:uniffi"]
-test-support = ["dep:tempfile", "big_repo/test-support", "big_sync/test-support", "secrets_rs/test-support"]
+test-support = ["dep:tempfile", "big_repo/test-support", "big_sync/test-support", "secret_utils_rs/test-support"]
 
 [dependencies]
 #
@@ -32,7 +32,7 @@ daybook_pdk = { workspace = true }
 mltools = { workspace = true, features = ["hf_hub", "tests"] }
 utils_rs = { workspace = true, features = ["hash"] }
 native_utils_rs.workspace = true
-secrets_rs = { workspace = true }
+secret_utils_rs = { workspace = true }
 wash_plugin_wflow.workspace = true
 wash_plugin_sqlite.workspace = true
 wflow = { workspace = true }
@@ -148,7 +148,7 @@ big_repo = { workspace = true, features = ["test-support"] }
 keyhive_core.workspace = true
 subduction_iroh.workspace = true
 big_sync = { workspace = true, features = ["test-support"] }
-secrets_rs = { workspace = true, features = ["test-support"] }
+secret_utils_rs = { workspace = true, features = ["test-support"] }
 tokio-util = { workspace = true }
 wflow = { workspace = true, features = ["test-harness"] }
 insta = { workspace = true, features = ["json"] }
