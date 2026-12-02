@@ -215,6 +215,90 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
     hive.shutdown().await;
 }
 
+/// The certificate reads a listing worker makes (`crate::certificates`), against what the hive
+/// committed: a document supplied into a group names its issuer from either end, a member of the
+/// group stands over the document through it, and the walk past a cursor sees the revocation that
+/// lapses the supply, which both reads then report as conveying nothing.
+#[tokio::test]
+async fn certificate_reads_name_who_supplied_a_document_into_a_group_and_the_walk_sees_it_lapse() {
+    use crate::certificates::Touched;
+    const PAGE: usize = 1024;
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    let me = hive.local_peer_id();
+    let third = peer().await;
+    hive.receive_keyhive_contact_card(&third.get_existing_contact_card().await)
+        .await
+        .expect("the hive takes the third party's card");
+    let third: Identifier = third.id().into();
+    let group = hive.create_group_with_parents(Vec::new()).await.unwrap();
+    let group_id: Identifier = group.into();
+    hive.add_member_to_group(third, group, Power::Read)
+        .await
+        .unwrap();
+    let doc = hive.create_doc().await.expect("the hive founds a document");
+    let subject: Identifier = doc.into();
+    let start = hive.certificates_after(0, PAGE).await;
+    assert!(start.entries.len() < PAGE, "one page holds this history");
+    let cursor = start.through(PAGE);
+    hive.grant_doc_access(doc, group_id, Power::Read)
+        .await
+        .unwrap();
+
+    let supply = |of: &[crate::certificates::Delegated]| {
+        of.iter()
+            .filter(|d| d.subject == subject && d.audience == group_id)
+            .map(|d| (d.issuer, d.power, d.conveys))
+            .collect::<Vec<_>>()
+    };
+    let into = hive.supplies_into(group_id).await;
+    assert_eq!(
+        supply(&into),
+        [(me, Power::Read, Some(Power::Read))],
+        "{into:?}"
+    );
+    let about = hive.delegations_about(&[subject]).await;
+    assert_eq!(
+        supply(&about[&subject]),
+        supply(&into),
+        "both ends name the same supply"
+    );
+    assert_eq!(
+        hive.standing(subject, &[me, group_id, third]).await,
+        [Some(Power::Admin), Some(Power::Read), Some(Power::Read)],
+        "the founder administers it; the group and its member read it"
+    );
+    let granted = hive.certificates_after(cursor, PAGE).await;
+    assert!(granted.entries.iter().all(|entry| entry.seq > cursor));
+    assert!(
+        granted.entries.iter().any(|entry| entry.touched
+            == Touched::Delegation {
+                subject,
+                audience: group_id
+            }),
+        "the walk past the cursor sees the supply: {granted:?}"
+    );
+
+    let cursor = granted.through(PAGE);
+    hive.revoke_doc_access(doc, group_id).await.unwrap();
+    let revoked = hive.certificates_after(cursor, PAGE).await;
+    assert!(
+        revoked.entries.iter().any(|entry| matches!(
+            entry.touched,
+            Touched::Revocation { subject: Some(of), .. } if of == subject
+        )),
+        "the walk sees the revocation, naming the document: {revoked:?}"
+    );
+    assert!(
+        supply(&hive.supplies_into(group_id).await)
+            .iter()
+            .all(|(_, _, conveys)| conveys.is_none()),
+        "the revoked supply is still held and conveys nothing"
+    );
+    assert_eq!(hive.standing(subject, &[third]).await, [None]);
+    hive.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_a_restart() {
     let embedder = TestEmbedder::new().await;
@@ -382,7 +466,18 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     };
     let first = crate::e2e::author_chain(&["a", "b", "c", "d", "e"]);
     let before = rev(&hive).await;
-    held.ingest(first.clone()).await.unwrap();
+    let ingested = held.ingest(first.clone()).await.unwrap();
+    // the receipt carries the heads the burst left; with no other writer they are the document's
+    assert!(
+        ingested
+            .heads
+            .contains(&first.last().expect("five changes").hash())
+    );
+    assert_eq!(
+        ingested.heads,
+        held.read(|doc| doc.get_heads()).await.unwrap(),
+        "ingest answers the document's heads after the burst"
+    );
     assert_eq!(
         rev(&hive).await,
         before + 1,

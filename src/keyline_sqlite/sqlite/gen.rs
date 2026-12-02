@@ -200,14 +200,36 @@ pub async fn delegation_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, dig
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DelegationsIntoRow {
+    pub digest: Vec<u8>,
+    pub issuer: Vec<u8>,
+    pub subject: Vec<u8>,
+    pub power: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for DelegationsIntoRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(DelegationsIntoRow { digest: row.get::<Vec<u8>>("digest")?, issuer: row.get::<Vec<u8>>("issuer")?, subject: row.get::<Vec<u8>>("subject")?, power: row.get::<i64>("power")? })
+    }
+}
+
+pub const DELEGATIONS_INTO_SQL: &str = include_str!("queries/delegations_into.sql");
+pub async fn delegations_into(db: &impl crate::sqlite_rs_alias::QueryExecutor, audience: Vec<u8>) -> SqlResult<Vec<DelegationsIntoRow>> {
+    let set = db.query(DELEGATIONS_INTO_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(audience)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DelegationsOfRow {
     pub digest: Vec<u8>,
+    pub issuer: Vec<u8>,
     pub audience: Vec<u8>,
+    pub power: i64,
 }
 impl crate::sqlite_rs_alias::FromRow for DelegationsOfRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(DelegationsOfRow { digest: row.get::<Vec<u8>>("digest")?, audience: row.get::<Vec<u8>>("audience")? })
+        row.require_width(4)?;
+        Ok(DelegationsOfRow { digest: row.get::<Vec<u8>>("digest")?, issuer: row.get::<Vec<u8>>("issuer")?, audience: row.get::<Vec<u8>>("audience")?, power: row.get::<i64>("power")? })
     }
 }
 

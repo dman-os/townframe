@@ -95,6 +95,7 @@ pub use facade::Subject;
 pub use facade::SyncDocError;
 pub use facade::SyncDocReceipt;
 pub use facade::SyncKeyhiveError;
+pub use facade::certificates;
 pub use hub::Availability;
 pub use hub::Draining;
 pub use keyhive_driver::GroupRef;

@@ -4,5 +4,5 @@
 -- and the delegations' signed bytes are never read; left to itself the planner scans the
 -- table and sorts.
 SELECT DISTINCT subject
-  FROM keyline_certificates INDEXED BY keyline_delegations_by_subject_audience
+  FROM keyline_certificates INDEXED BY keyline_delegations_by_subject_issuer
  WHERE subject IS NOT NULL

@@ -177,6 +177,7 @@ use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod admission;
+pub mod certificates;
 mod connection;
 mod content;
 pub(crate) mod directory;
@@ -1473,10 +1474,34 @@ impl<D: SqliteDb> BigHive<D> {
         reach: Reach,
     ) -> BTreeMap<Identifier, BTreeMap<Identifier, Power>> {
         let members = match reach {
-            Reach::Flattened => self.keyline.members_of(resources).await,
-            Reach::Direct => self.keyline.direct_members_of(resources).await,
-        }
-        .expect("Keyline answers its members");
+            Reach::Flattened => self
+                .keyline
+                .members_of(resources)
+                .await
+                .expect("Keyline answers its members"),
+            // the live delegations' audiences, at the most any of them conveys: a revoked one,
+            // or one whose issuer lost standing, conveys nothing and is left out
+            Reach::Direct => self
+                .keyline
+                .delegations_about(resources)
+                .await
+                .expect("Keyline answers its delegations")
+                .into_iter()
+                .map(|about| {
+                    let mut direct = BTreeMap::<Identifier, Power>::new();
+                    for delegated in about {
+                        let Some(power) = delegated.conveys else {
+                            continue;
+                        };
+                        direct
+                            .entry(delegated.audience)
+                            .and_modify(|held| *held = (*held).max(power))
+                            .or_insert(power);
+                    }
+                    direct
+                })
+                .collect(),
+        };
         resources.iter().copied().zip(members).collect()
     }
 

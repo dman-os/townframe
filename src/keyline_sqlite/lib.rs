@@ -77,6 +77,7 @@ pub use sequence::Page;
 pub use sequence::Touched;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
+pub use store::Delegated;
 pub use store::SqliteKeyline;
 pub use stratum2::Refresh;
 pub use write::Staged;

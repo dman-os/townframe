@@ -48,6 +48,46 @@ use sqlite_rs::SqliteDb;
 /// times, under SQLite's default limit of 32766 variables.
 const MAX_SUBJECTS: usize = 7_000;
 
+/// One delegation the set holds, with the issuer that signed it and what it conveys now
+/// ([`SqliteKeyline::delegations_about`], [`SqliteKeyline::delegations_into`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delegated {
+    pub id: Digest<Delegation>,
+    pub issuer: Identifier,
+    pub subject: Identifier,
+    pub audience: Identifier,
+    /// The power the delegation names.
+    pub power: Power,
+    /// The power it conveys now: `None` when the Keyline does not find it live (its issuer lost
+    /// standing, or a revocation covers it), at most `power` otherwise.
+    pub conveys: Option<Power>,
+}
+
+impl Delegated {
+    /// The delegation of a stored row, with its liveness read through `tx`.
+    async fn read(
+        tx: &impl QueryExecutor,
+        digest: &[u8],
+        issuer: &[u8],
+        subject: Identifier,
+        audience: Identifier,
+        power: i64,
+    ) -> Result<Self, Error> {
+        let id = rows::digest_from_sql(digest);
+        let Reply::Power(conveys) = read::ask(tx, &Question::ConveyedPower(id)).await? else {
+            unreachable!("conveyed power answers a power");
+        };
+        Ok(Self {
+            id,
+            issuer: rows::identifier_from_sql(issuer),
+            subject,
+            audience,
+            power: rows::power_from_sql(power),
+            conveys,
+        })
+    }
+}
+
 /// The Keyline certificate set in a SQLite database.
 ///
 /// Clones share the database handle and the verification memo. The database's own transactions
@@ -193,7 +233,7 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         tx: &impl Executor,
         subject: Identifier,
     ) -> Result<BTreeMap<Identifier, Power>, Error> {
-        match self.ask_in(tx, Question::Members(subject)).await? {
+        match read::ask(tx, &Question::Members(subject)).await? {
             Reply::Members(members) => Ok(members),
             other => unreachable!("members answered with {other:?}"),
         }
@@ -206,10 +246,7 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         subject: Identifier,
         audience: Identifier,
     ) -> Result<Option<Power>, Error> {
-        match self
-            .ask_in(tx, Question::EffectivePower(subject, audience))
-            .await?
-        {
+        match read::ask(tx, &Question::EffectivePower(subject, audience)).await? {
             Reply::Power(power) => Ok(power),
             other => unreachable!("effective_power answered with {other:?}"),
         }
@@ -300,35 +337,64 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         Ok(found)
     }
 
-    /// The audiences of the live delegations about each of `subjects`, with the power each
-    /// delegation conveys (the highest, where an audience holds several), in the order given, in
-    /// one snapshot. Unlike [`members_of`](Self::members_of) this does not follow groups: a
-    /// member that reaches a subject only through a group it belongs to is not listed, and a
-    /// group delegated to is listed as itself. A delegation the Keyline does not find live (its
-    /// issuer lost standing, or a revocation covers it) conveys nothing and is left out.
-    pub async fn direct_members_of(
+    /// Every delegation about each of `subjects`, live or not, with its issuer and what it
+    /// conveys now, in the order given, in one snapshot. The read for a caller that must know who
+    /// signed a grant (whose attestation a listing rests on), which a
+    /// members read folds away. Each delegation costs a point
+    /// read of its liveness on top of the one statement per subject.
+    pub async fn delegations_about(
         &self,
         subjects: &[Identifier],
-    ) -> Result<Vec<BTreeMap<Identifier, Power>>, Error> {
+    ) -> Result<Vec<Vec<Delegated>>, Error> {
         let snapshot = self.snapshot().await?;
-        let mut direct = Vec::with_capacity(subjects.len());
+        let mut about = Vec::with_capacity(subjects.len());
         for subject in subjects {
-            let mut of = BTreeMap::<Identifier, Power>::new();
-            for row in queries::delegations_of(&snapshot.tx, subject.to_bytes().to_vec()).await? {
-                let digest = rows::digest_from_sql(&row.digest);
-                let Reply::Power(Some(power)) =
-                    read::ask(&snapshot.tx, &Question::ConveyedPower(digest)).await?
-                else {
-                    continue;
-                };
-                of.entry(rows::identifier_from_sql(&row.audience))
-                    .and_modify(|held| *held = (*held).max(power))
-                    .or_insert(power);
+            let rows = queries::delegations_of(&snapshot.tx, subject.to_bytes().to_vec()).await?;
+            let mut of = Vec::with_capacity(rows.len());
+            for row in rows {
+                of.push(
+                    Delegated::read(
+                        &snapshot.tx,
+                        &row.digest,
+                        &row.issuer,
+                        *subject,
+                        rows::identifier_from_sql(&row.audience),
+                        row.power,
+                    )
+                    .await?,
+                );
             }
-            direct.push(of);
+            about.push(of);
         }
         snapshot.finish().await?;
-        Ok(direct)
+        Ok(about)
+    }
+
+    /// Every delegation to `audience`, live or not, with its subject, issuer and what it conveys
+    /// now, in one snapshot: what was supplied into a role, and by whom. The reverse of
+    /// [`delegations_about`](Self::delegations_about), one statement on the
+    /// `(audience, subject)` index plus a liveness read per delegation. Unlike
+    /// [`positive_reach_of`](Self::positive_reach_of) it names only the delegations made to
+    /// `audience` itself, not what it reaches through them.
+    pub async fn delegations_into(&self, audience: Identifier) -> Result<Vec<Delegated>, Error> {
+        let snapshot = self.snapshot().await?;
+        let rows = queries::delegations_into(&snapshot.tx, audience.to_bytes().to_vec()).await?;
+        let mut into = Vec::with_capacity(rows.len());
+        for row in rows {
+            into.push(
+                Delegated::read(
+                    &snapshot.tx,
+                    &row.digest,
+                    &row.issuer,
+                    rows::identifier_from_sql(&row.subject),
+                    audience,
+                    row.power,
+                )
+                .await?,
+            );
+        }
+        snapshot.finish().await?;
+        Ok(into)
     }
 
     /// Every subject `audience` has positive standing over, through any chain of delegations
@@ -346,11 +412,6 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
             .iter()
             .map(|subject| rows::identifier_from_sql(subject))
             .collect())
-    }
-
-    /// Answer `question` through `tx`: the answer is a read, and sees what `tx` sees.
-    async fn ask_in(&self, tx: &impl Executor, question: Question) -> Result<Reply, Error> {
-        read::ask(tx, &question).await
     }
 
     pub(crate) async fn snapshot(&self) -> Result<Snapshot<D>, Error> {

@@ -1,8 +1,10 @@
-//! `direct_members_of`: the audiences of a subject's live delegations, without following groups.
-//! `members` is the flattened answer; this is what cabinet asks to know whether a principal was
-//! delegated to itself.
+//! `delegations_about` (by subject) and `delegations_into` (by audience): each delegation with its
+//! issuer and what it conveys now. `members` is the flattened answer; the live audiences of
+//! `delegations_about` are the direct members cabinet asks for to know whether a principal was
+//! delegated to itself, and the issuers are what a listing asks to know who signed a grant.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use future_form::Local;
 use futures::executor::block_on;
@@ -12,6 +14,8 @@ use keyline::power::Power;
 use keyline::test_utils::conformance::ALICE;
 use keyline::test_utils::conformance::BOB;
 use keyline::test_utils::conformance::DOC;
+use keyline::test_utils::conformance::MEMBERS;
+use keyline::test_utils::conformance::MODS;
 use keyline::test_utils::conformance::OWNERS;
 use keyline::test_utils::conformance::d;
 use keyline::test_utils::conformance::r;
@@ -19,12 +23,25 @@ use keyline::test_utils::id;
 
 use super::fresh_db;
 use super::sign;
+use crate::Delegated;
 use crate::SqliteKeyline;
 
+/// The audiences of `of`'s live delegations, at the most any of them conveys.
 fn direct(keyline: &SqliteKeyline<(), sqlite_rs::Database>, of: u8) -> BTreeMap<Identifier, Power> {
-    block_on(keyline.direct_members_of(&[id(of)]))
-        .expect("the direct members read")
+    let mut direct = BTreeMap::new();
+    for delegated in block_on(keyline.delegations_about(&[id(of)]))
+        .expect("the delegations read")
         .remove(0)
+    {
+        let Some(power) = delegated.conveys else {
+            continue;
+        };
+        direct
+            .entry(delegated.audience)
+            .and_modify(|held: &mut Power| *held = (*held).max(power))
+            .or_insert(power);
+    }
+    direct
 }
 
 /// A member that reaches a subject through a group is a member and not a direct one; the group it
@@ -63,5 +80,88 @@ fn a_member_through_a_group_is_not_direct_and_a_revoked_audience_is_neither() {
     assert_eq!(
         direct(&keyline, DOC),
         BTreeMap::from([(id(OWNERS), Power::Admin)])
+    );
+}
+
+/// `(issuer, audience, subject, power, conveys)` of each delegation, as fixture ids: the order
+/// of the reads is the store's, so the tests compare sets.
+fn shapes(
+    of: Vec<Delegated>,
+) -> BTreeSet<(Identifier, Identifier, Identifier, Power, Option<Power>)> {
+    of.into_iter()
+        .map(|d| (d.issuer, d.audience, d.subject, d.power, d.conveys))
+        .collect()
+}
+
+/// A role (MEMBERS) supplied into by two issuers: DOC itself, and ALICE, who holds a second
+/// subject (MODS, standing in for a document: the pool signs only its first eight ids) through a
+/// grant. Both reads name each issuer, and a supply whose issuer loses standing
+/// stays listed and conveys nothing: the listing must see it to de-list it.
+#[test]
+fn the_issuer_of_each_supply_is_read_by_subject_and_by_audience_and_a_lapsed_one_conveys_nothing() {
+    let keyline = SqliteKeyline::<(), _>::new(fresh_db());
+    let alice_holds = d(MODS, ALICE, MODS, Power::Admin);
+    block_on(Keyline::<Local>::insert(
+        &keyline,
+        vec![
+            sign(d(DOC, MEMBERS, DOC, Power::Read)),
+            sign(alice_holds),
+            sign(d(ALICE, MEMBERS, MODS, Power::Read)),
+            // not into MEMBERS: the audience read leaves it out
+            sign(d(DOC, BOB, DOC, Power::Edit)),
+        ],
+    ))
+    .unwrap();
+    let read = Some(Power::Read);
+    assert_eq!(
+        shapes(block_on(keyline.delegations_into(id(MEMBERS))).unwrap()),
+        BTreeSet::from([
+            (id(DOC), id(MEMBERS), id(DOC), Power::Read, read),
+            (id(ALICE), id(MEMBERS), id(MODS), Power::Read, read),
+        ])
+    );
+    let about = |keyline: &SqliteKeyline<(), sqlite_rs::Database>| {
+        shapes(
+            block_on(keyline.delegations_about(&[id(MODS)]))
+                .unwrap()
+                .remove(0),
+        )
+    };
+    assert_eq!(
+        about(&keyline),
+        BTreeSet::from([
+            (
+                id(MODS),
+                id(ALICE),
+                id(MODS),
+                Power::Admin,
+                Some(Power::Admin)
+            ),
+            (id(ALICE), id(MEMBERS), id(MODS), Power::Read, read),
+        ])
+    );
+
+    block_on(Keyline::<Local>::insert(
+        &keyline,
+        vec![sign(r::<()>(MODS, &alice_holds))],
+    ))
+    .unwrap();
+    assert_eq!(
+        about(&keyline),
+        BTreeSet::from([
+            (id(MODS), id(ALICE), id(MODS), Power::Admin, None),
+            (id(ALICE), id(MEMBERS), id(MODS), Power::Read, None),
+        ]),
+        "revoking ALICE lapses her supply: still held, conveying nothing"
+    );
+    assert!(
+        shapes(block_on(keyline.delegations_into(id(MEMBERS))).unwrap()).contains(&(
+            id(ALICE),
+            id(MEMBERS),
+            id(MODS),
+            Power::Read,
+            None
+        )),
+        "the audience read sees the lapse too"
     );
 }
