@@ -28,6 +28,7 @@ mod add_child;
 mod add_doc;
 mod create;
 mod discovery;
+mod found;
 mod get;
 mod grant;
 mod keys;

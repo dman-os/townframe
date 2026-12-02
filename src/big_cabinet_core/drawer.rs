@@ -7,6 +7,7 @@
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
 pub mod listing;
+pub mod node;
 pub mod protocol;
 
 use serde::Deserialize;
