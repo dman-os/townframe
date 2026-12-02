@@ -117,7 +117,8 @@ impl DocsService {
                 big_hive::NewDoc {
                     parents: Vec::new(),
                     content: Some(content),
-                    reservation: Some(reservation),
+                    roots: None,
+                    reservation: Some(&reservation),
                 },
             )
             .await

@@ -112,13 +112,12 @@ impl DocsService {
     /// derives the claims to sign, and the real staging that commits. The signatures are made
     /// between the dry and the real pass, off the loop.
     ///
-    /// The change is built at the heads the checks passed at, as before. A condition that names
-    /// what the document must not have done since (`IfDocUnchanged`, `IfDatumsUnchanged`) is
-    /// checked again by the real pass against the live heads, which a `big_repo` writer did by
-    /// holding the document across the whole commit. The closure of a write cannot read the
-    /// document, only its transaction, whose `get_heads` is the live document's: so a document
-    /// that moved at all while the write was signed is refused as a conflict, and the refusal
-    /// names the datum versions as they now stand, which is `condition` run again.
+    /// The change is built at the heads the checks passed at. A condition that names what the
+    /// document must not have done since (`IfDocUnchanged`, `IfDatumsUnchanged`) is the hive's
+    /// to enforce: the real pass says `if_heads(base)`, which the document's machine checks
+    /// against its live heads in the very serialization that applies the change, so of any
+    /// number of writes that expect the same heads at most one commits. A refusal names the
+    /// datum versions as they now stand, which is `condition` run again.
     pub(super) async fn commit_write(
         &self,
         context: &RequestContext,
@@ -182,34 +181,32 @@ impl DocsService {
             Some(command) => CommitOptions::default().with_message(command.as_str()),
             None => CommitOptions::default(),
         };
-        let unmoved = matches!(
+        let conditional = matches!(
             mode,
             WriteMode::IfDocUnchanged { .. } | WriteMode::IfDatumsUnchanged { .. }
-        )
-        .then(|| base.clone());
+        );
         let codec = Arc::clone(&self.codec);
-        let edit = DocEdit::new(move |tx| -> Result<(), OpError<Moved>> {
-            if let Some(unmoved) = &unmoved
-                && sorted(tx.get_heads()) != *unmoved
-            {
-                return Err(OpError::Typed(Moved::Moved));
-            }
+        let mut edit = DocEdit::new(move |tx| -> Result<(), OpError<DocsError>> {
             let mut plan = plan;
             codec
                 .stage(tx, &mut plan, Some((&claims, &signatures)))
-                .map_err(|error| OpError::Typed(Moved::Refused(error)))?;
+                .map_err(OpError::Typed)?;
             Ok(())
         })
-        .at(base)
+        .at(base.clone())
+        .refuse_absent()
         .commit_with(options);
-        match document.edit(edit).await {
-            Ok(()) => {}
+        if conditional {
+            edit = edit.if_heads(base);
+        }
+        let edited = match document.edit(edit).await {
+            Ok(edited) => edited,
             Err(PlanError::Refused {
-                why: Rejected::Aborted(Moved::Refused(error)),
+                why: Rejected::Aborted(error),
                 ..
             }) => return Err(Failure::Refused(error)),
             Err(PlanError::Refused {
-                why: Rejected::Aborted(Moved::Moved),
+                why: Rejected::HeadsMoved { .. },
                 ..
             }) => {
                 let (doc_id, mode) = (doc_id.clone(), mode.clone());
@@ -218,19 +215,11 @@ impl DocsService {
                 ));
             }
             Err(error) => return Err(Self::edit_failure(&doc_id, error)),
-        }
-        let heads = Self::heads_of(&document).await?;
+        };
+        let heads = edited.heads;
         tracing::debug!(target: "instr", ?instr_handle, ?instr_staged, ?instr_signed, committed = ?instr_start.elapsed(), "INSTR commit_write timing"); // INSTR
         Ok(heads)
     }
-}
-
-/// Why the real pass of a write did not commit: the staging refused it, or the document moved
-/// while its claims were signed.
-#[derive(Debug)]
-enum Moved {
-    Refused(DocsError),
-    Moved,
 }
 
 impl DocsService {
@@ -256,8 +245,11 @@ impl DocsService {
     /// `NoWriteAccess`, a capability can authorize a write the node's own standing refuses), or
     /// the document is not in a state to be written. A failure of the hive's own leaves the
     /// outcome to the boot pass.
-    fn edit_failure(doc_id: &DocId, error: PlanError<Moved, std::convert::Infallible>) -> Failure {
+    fn edit_failure(doc_id: &DocId, error: PlanError<DocsError, std::convert::Infallible>) -> Failure {
         match error {
+            PlanError::Absent(_) => Failure::Refused(DocsError::DocNotFound {
+                doc_id: doc_id.clone(),
+            }),
             PlanError::Denied { .. }
             | PlanError::Refused {
                 why: Rejected::Denied | Rejected::Unreadable,

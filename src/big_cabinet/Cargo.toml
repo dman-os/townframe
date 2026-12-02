@@ -24,9 +24,9 @@ big_automata.workspace = true
 big_automata_rpc_core.workspace = true
 # The keyhive fork `big_hive` runs on (see its manifest): `DocumentId`, `IndividualId` and
 # `Identifier` in cabinet's signatures are the fork's, which are not the `big_repo` pin's.
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
 secrets_rs.workspace = true
 service_client_native_rs.workspace = true
 service_client_core_rs.workspace = true
