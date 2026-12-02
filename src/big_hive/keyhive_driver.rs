@@ -2319,6 +2319,29 @@ where
         }
     }
 
+    /// What a locked run of `who` is given: the op, every view the machines know and `who`'s own,
+    /// the transaction to write into, and what the sibling index holds now.
+    fn run_inputs(
+        &self,
+        who: IndividualId,
+        op: Option<LockedOp>,
+        refill: bool,
+        attached: Attached,
+    ) -> Box<hive::RunInputs> {
+        Box::new(hive::RunInputs {
+            op,
+            refill,
+            named: self.names.documents(),
+            mine: self.names.of(who),
+            attached,
+            index: hive::sibling::Index {
+                ours: self.lanes.keys().copied().collect(),
+                known: self.reach_known(),
+                believed: self.believed(),
+            },
+        })
+    }
+
     /// Whether the index covers every individual that has a machine.
     fn reach_known(&self) -> bool {
         !self.reach_wanted && self.reach_covers.len() == self.lanes.len()
@@ -2643,18 +2666,7 @@ where
                     call,
                     Call::Run {
                         who,
-                        inputs: Box::new(hive::RunInputs {
-                            op,
-                            refill,
-                            named: self.names.documents(),
-                            mine: self.names.of(who),
-                            attached,
-                            index: hive::sibling::Index {
-                                ours: self.lanes.keys().copied().collect(),
-                                known: self.reach_known(),
-                                believed: self.believed(),
-                            },
-                        }),
+                        inputs: self.run_inputs(who, op, refill, attached),
                     },
                     false,
                 )
