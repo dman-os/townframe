@@ -46,7 +46,7 @@ impl DocsService {
         {
             return Ok(receipt);
         }
-        let set = self.schemas(params.datums, &BTreeSet::new())?;
+        let set = self.codec.schemas(params.datums, &BTreeSet::new())?;
         self.commands
             .begin(
                 &params.command,
@@ -58,12 +58,17 @@ impl DocsService {
                 Some(&Detail::Create { owner_id }),
             )
             .await?;
-        let doc_id = self.big_repo.allocate_id().await.map_err(repository)?;
+        // The document's identity is known before it exists, because its claims name it. Nothing
+        // is durable about the reservation: the founding below commits the document with all of
+        // its content in one transaction, or nothing, so a crash before it leaves a command row
+        // whose document the hive does not hold, which boot recovery discards.
+        let reservation = self.hive.reserve_doc();
+        let doc_id = crate::hive::doc_id(reservation.id());
         self.commands.set_document(&params.command, &doc_id).await?;
         let mut plan = Plan {
-            document: &doc_id,
+            document: doc_id.clone(),
             doc_uuid: Uuid7::new(),
-            actor,
+            actor: actor.clone(),
             set,
             remove: BTreeSet::new(),
             now: jiff::Timestamp::now(),
@@ -76,22 +81,14 @@ impl DocsService {
         {
             Ok(initial) => initial,
             Err(error) => {
-                self.big_repo
-                    .abandon_allocation(doc_id.clone())
-                    .await
-                    .map_err(repository)?;
                 self.commands.discard(&params.command).await?;
                 return Err(error);
             }
         };
         let instr_staged = instr_start.elapsed(); // INSTR
-        let document = self
-            .big_repo
-            .commit_id(doc_id.clone(), initial, Vec::new(), &[])
-            .await
-            .map_err(repository)?;
+        let heads = sorted(initial.get_heads());
+        self.found(initial, reservation, &doc_id).await?;
         let instr_committed = instr_start.elapsed(); // INSTR
-        let heads = sorted(document.with_document_read(|doc| doc.get_heads()).await);
         self.settle_create(
             context,
             &params.command,
@@ -103,6 +100,35 @@ impl DocsService {
         .await?;
         tracing::debug!(target: "instr", ?instr_authorized, ?instr_staged, ?instr_committed, total = ?instr_start.elapsed(), "INSTR create timing"); // INSTR
         Ok(WriteReceipt { doc_id, heads })
+    }
+
+    /// Found a document holding `content` as the identity `reservation` names. The founder is the
+    /// individual that acts on the document ([`Acting`]) and is its admin; the hive signs every
+    /// change of `content` as the founder and keeps the Automerge actors inside them.
+    pub(super) async fn found(
+        &self,
+        content: Automerge,
+        reservation: big_hive::DocReservation,
+        doc_id: &DocId,
+    ) -> Result<(), DocsError> {
+        self.hive
+            .create_doc(
+                self.acting.for_doc(doc_id),
+                big_hive::NewDoc {
+                    parents: Vec::new(),
+                    content: Some(content),
+                    reservation: Some(reservation),
+                },
+            )
+            .await
+            .map(drop)
+            .map_err(|error| match error {
+                big_hive::CreateError::Refused => DocsError::Denied,
+                big_hive::CreateError::Unstorable => DocsError::ResourceRefused {
+                    reason: error.to_string(),
+                },
+                big_hive::CreateError::Draining => repository(error),
+            })
     }
 
     /// Persisted identity and content are acknowledged only once the policy has placed the
@@ -126,16 +152,19 @@ impl DocsService {
         self.commands.advance(command, State::Done, heads).await
     }
 
-    /// Stage, sign and commit a plan's change on top of `doc`, a document that is not yet in BigRepo:
+    /// Stage, sign and commit a plan's change on top of `doc`, a document the hive does not hold yet:
     /// empty for a create, the origin's forked changes for a branch.
     pub(super) async fn initial_content(
         &self,
         context: &RequestContext,
         capability: CapId,
-        plan: &mut Plan<'_>,
+        plan: &mut Plan,
         mut doc: Automerge,
     ) -> Result<Automerge, DocsError> {
-        doc.set_actor(doc_actor(&self.node_issuer, plan.document));
+        doc.set_actor(doc_actor(
+            &self.acting.for_doc(&plan.document).to_bytes(),
+            &plan.document,
+        ));
         let claims = if doc.get_heads().is_empty() {
             // A create's dry pass commits on a throwaway empty document instead of rolling back:
             // `Transaction::rollback` undoes a transaction's ops one by one, which for a large
@@ -145,17 +174,20 @@ impl DocsService {
             // datum, and a scratch copy would have to clone the whole fork.
             let mut scratch = Automerge::new();
             scratch.set_actor(doc.get_actor().clone());
-            let (tx, claims) = self.stage(scratch.transaction(), plan, None)?;
+            let mut tx = scratch.transaction();
+            let claims = self.codec.stage(&mut tx, plan, None)?;
             tx.commit();
             claims
         } else {
-            let (tx, claims) = self.stage(doc.transaction(), plan, None)?;
+            let mut tx = doc.transaction();
+            let claims = self.codec.stage(&mut tx, plan, None)?;
             tx.rollback();
             claims
         };
         let signatures = self.sign(context, capability, &claims).await?;
-        let tx = doc.transaction();
-        let (tx, _) = self.stage(tx, plan, Some((&claims, &signatures)))?;
+        let mut tx = doc.transaction();
+        self.codec
+            .stage(&mut tx, plan, Some((&claims, &signatures)))?;
         tx.commit();
         Ok(doc)
     }

@@ -65,13 +65,15 @@ impl DocsService {
             return Ok(receipt);
         }
         let origin = self.handle(&params.doc_id).await?;
-        let fork = origin
-            .with_document_read(|doc| -> Result<Automerge, DocsError> {
+        let fork = {
+            let (context, doc_id, at) = (context.clone(), params.doc_id.clone(), params.at.clone());
+            Self::on_doc(&origin, move |doc| -> Result<Automerge, DocsError> {
                 context.validate()?;
-                let heads = resolve(&params.doc_id, doc, &params.at)?;
+                let heads = resolve(&doc_id, doc, &at)?;
                 doc.fork_at(&heads).map_err(repository)
             })
-            .await?;
+            .await??
+        };
         let detail = Detail::Branch {
             origin: params.doc_id.clone(),
             path: params.path.clone(),
@@ -89,7 +91,8 @@ impl DocsService {
                 Some(&detail),
             )
             .await?;
-        let branch = self.big_repo.allocate_id().await.map_err(repository)?;
+        let reservation = self.hive.reserve_doc();
+        let branch = crate::hive::doc_id(reservation.id());
         self.commands.set_document(&params.command, &branch).await?;
         // The branch's origin: the document's branch datum, pinned at the heads the fork was cut at.
         let origin = DatumPin::new(
@@ -108,10 +111,13 @@ impl DocsService {
             "from": origin,
         });
         let mut plan = Plan {
-            document: &branch,
+            document: branch.clone(),
             doc_uuid: Uuid7::new(),
-            actor: &self.system_actor,
-            set: BTreeMap::from([(branch_key(&branch), (self.branch.clone(), branch_value))]),
+            actor: self.system_actor.clone(),
+            set: BTreeMap::from([(
+                branch_key(&branch),
+                (self.codec.branch.clone(), branch_value),
+            )]),
             remove: BTreeSet::new(),
             now: jiff::Timestamp::now(),
             predecessors: BTreeMap::new(),
@@ -123,20 +129,12 @@ impl DocsService {
         {
             Ok(initial) => initial,
             Err(error) => {
-                self.big_repo
-                    .abandon_allocation(branch.clone())
-                    .await
-                    .map_err(repository)?;
                 self.commands.discard(&params.command).await?;
                 return Err(error);
             }
         };
-        let document = self
-            .big_repo
-            .commit_id(branch.clone(), initial, Vec::new(), &[])
-            .await
-            .map_err(repository)?;
-        let heads = sorted(document.with_document_read(|doc| doc.get_heads()).await);
+        let heads = sorted(initial.get_heads());
+        self.found(initial, reservation, &branch).await?;
         self.commands
             .advance(&params.command, State::Committed, &heads)
             .await?;
@@ -185,17 +183,19 @@ impl DocsService {
         let command = &row.command;
         if !stealth {
             let handle = self.handle(origin).await?;
-            if handle
-                .with_document_read(|doc| committed_change(doc, command))
-                .await
+            let announced = command.clone();
+            if Self::on_doc(&handle, move |doc| committed_change(doc, &announced))
+                .await?
                 .is_none()
             {
                 let branch_datum = branch_key(branch);
-                let value = self
-                    .handle(branch)
-                    .await?
-                    .with_document_read(|doc| -> Result<Json, DocsError> {
-                        let view = doc.fork_at(&row.heads).map_err(repository)?;
+                let (heads, codec, key) = (
+                    row.heads.clone(),
+                    Arc::clone(&self.codec),
+                    branch_datum.clone(),
+                );
+                let value = Self::on_doc(&self.handle(branch).await?, move |doc| -> Result<Json, DocsError> {
+                        let view = doc.fork_at(&heads).map_err(repository)?;
                         let (_, datums) = view
                             .get(automerge::ROOT, "datums")
                             .map_err(repository)?
@@ -203,17 +203,17 @@ impl DocsService {
                         hydrate_value(
                             &view,
                             &datums,
-                            branch_datum.to_string().as_str().into(),
-                            self.branch.compiled(),
+                            key.to_string().as_str().into(),
+                            codec.branch.compiled(),
                         )
                         .map_err(repository)
                     })
-                    .await?;
-                let mut plan = Plan {
-                    document: origin,
+                    .await??;
+                let plan = Plan {
+                    document: origin.clone(),
                     doc_uuid: Uuid7::new(),
-                    actor: &self.system_actor,
-                    set: BTreeMap::from([(branch_datum, (self.branch.clone(), value))]),
+                    actor: self.system_actor.clone(),
+                    set: BTreeMap::from([(branch_datum, (self.codec.branch.clone(), value))]),
                     remove: BTreeSet::new(),
                     now: jiff::Timestamp::now(),
                     predecessors: BTreeMap::new(),
@@ -223,7 +223,7 @@ impl DocsService {
                     context,
                     self.issuer,
                     &WriteMode::AtCurrent,
-                    &mut plan,
+                    plan,
                     Some(command),
                 )
                 .await

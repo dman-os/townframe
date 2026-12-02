@@ -3,7 +3,13 @@ role = "runtime"
 dependency_reason = "Cabinet composes repository storage, signed datums, authority secrets, and hosted services."
 allowed_dependencies = [
     "big_cabinet_core",
+    "big_automata",
+    "big_automata_rpc_core",
+    "big_hive",
     "big_repo",
+    "keyhive_core",
+    "keyhive_crypto",
+    "keyline",
     "big_sync",
     "big_sync_core",
     "method_core",

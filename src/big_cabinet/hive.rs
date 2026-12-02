@@ -1,0 +1,67 @@
+//! The `big_hive` this cabinet runs on, and the one place that decides who acts.
+//!
+//! Every verb of the hive names the individual it acts as (`by`): the hive serves several
+//! individuals out of one database, each with its own keys and its own view of a document. A
+//! cabinet's callers hold capabilities, not individuals, so cabinet's API never takes one. A
+//! document's acting individual is decided here, from the document, by [`Acting::for_doc`].
+//!
+//! Today a node has exactly one individual, so the answer is that one for every document. The
+//! drawer redesign (ADR 073) decides it from the document: a document rooted in one of this
+//! node's realm proxies acts as that realm's device individual, and a document in a drawer acts
+//! as the realm proxy this node holds standing in that drawer through. That needs a
+//! document-to-realm index which does not exist yet, so it is this type's to grow, and no caller
+//! changes when it does.
+
+use big_cabinet_core::DocId;
+use big_cabinet_core::doc::DocsError;
+use big_hive::BigDocHandle;
+use big_hive::BigHive;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use sqlite_rs::Database;
+
+/// The hive of a cabinet: its database is the node's one SQLite database.
+pub type Hive = BigHive<Database>;
+pub type DocHandle = BigDocHandle<Database>;
+
+/// Which individual of the hive acts on a document ([module docs](self)).
+#[derive(Debug, Clone, Copy)]
+pub struct Acting {
+    node: IndividualId,
+}
+
+impl Acting {
+    /// A node whose every document is acted on by its one individual.
+    pub fn node(individual: IndividualId) -> Self {
+        Self { node: individual }
+    }
+
+    pub fn for_doc(&self, _doc: &DocId) -> IndividualId {
+        self.node
+    }
+
+    /// The individual that acts when no document is named: group and membership operations.
+    pub fn for_node(&self) -> IndividualId {
+        self.node
+    }
+}
+
+/// The keyhive identity of a cabinet document. A `DocId` that is not 32 bytes of a valid key is
+/// no document of any hive, which a caller that took it from a request answers as an invalid id.
+pub fn document_id(doc: &DocId) -> Result<DocumentId, DocsError> {
+    let bytes = doc
+        .to_bytes32()
+        .map_err(|_| DocsError::InvalidDocId {
+            doc_id: doc.clone(),
+        })?;
+    let identifier = Identifier::from_bytes(bytes).map_err(|_| DocsError::InvalidDocId {
+        doc_id: doc.clone(),
+    })?;
+    Ok(DocumentId::from(identifier))
+}
+
+/// The cabinet name of a hive document: the same 32 bytes.
+pub fn doc_id(document: DocumentId) -> DocId {
+    DocId::new(document.to_bytes())
+}
