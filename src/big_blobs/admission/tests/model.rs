@@ -287,7 +287,7 @@ fn digest(index: usize) -> BlobId {
 }
 
 fn peer(index: usize) -> PeerKey {
-    PeerKey::new([85 + index as u8; 32])
+    PeerKey::new(&[85 + index as u8; 32])
 }
 
 async fn assert_model(admission: &Admission, model: &AdmissionModel) {

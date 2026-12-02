@@ -5,7 +5,7 @@ async fn reopened_database_preserves_latest_source_state() -> Res<()> {
     let directory = tempfile::tempdir()?;
     let inventory = DocId::new([83; 32]);
     let digest = BlobId::new([84; 32]);
-    let peer = PeerKey::new([85; 32]);
+    let peer = PeerKey::new(&[85; 32]);
     let pins = BTreeMap::from([(digest, 42)]);
     for pin_first in [false, true] {
         let path = directory
@@ -73,7 +73,7 @@ async fn complete_pin_retry_at_the_same_revision_replaces_incomplete_state_after
     let path = directory.path().join("admission-pin-retry.sqlite");
     let inventory = DocId::new([92; 32]);
     let digest = BlobId::new([93; 32]);
-    let peer = PeerKey::new([94; 32]);
+    let peer = PeerKey::new(&[94; 32]);
     let pins = BTreeMap::from([(digest, 42)]);
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     let (admission, stop) =
@@ -196,7 +196,7 @@ async fn final_publication_proof_rearms_a_pair_when_cached_bytes_disappear() -> 
     let (admission, stop) = Admission::boot(runtime.ephemeral(&[])?).await?;
     let inventory = DocId::new([95; 32]);
     let digest = BlobId::new([96; 32]);
-    let peer = PeerKey::new([97; 32]);
+    let peer = PeerKey::new(&[97; 32]);
     admission.select(&inventory, "root", true).await?;
     admission.authorize(&inventory, true).await?;
     admission
@@ -289,7 +289,7 @@ async fn failed_candidate_write_is_rolled_back_and_restart_retries_the_observati
     let path = directory.path().join("admission-observation-fault.sqlite");
     let inventory = DocId::new([101; 32]);
     let digest = BlobId::new([102; 32]);
-    let peer = PeerKey::new([103; 32]);
+    let peer = PeerKey::new(&[103; 32]);
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     let sql = runtime.database(&path, &[], "fixture_migrations");
     let (admission, stop) = Admission::boot(sql.clone()).await?;
@@ -341,7 +341,7 @@ async fn restart_clears_reserved_fetch_and_preserves_same_inventory_gating() -> 
     let inventory = DocId::new([104; 32]);
     let unrelated = DocId::new([105; 32]);
     let digest = BlobId::new([106; 32]);
-    let peer = PeerKey::new([107; 32]);
+    let peer = PeerKey::new(&[107; 32]);
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     let sql = runtime.database(&path, &[], "fixture_migrations");
     let (admission, stop) = Admission::boot(sql).await?;

@@ -622,16 +622,7 @@ impl InlineRoute<DocsProtocol> for MemberDocs {
 async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materializes() -> Res<()>
 {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let (repo, repo_stop) = big_repo::BigRepo::boot(big_repo::Config {
-        node_identity_seed: [126; 32],
-        storage: big_repo::Storage::memory(&runtime).unwrap(),
-        scope_key: "workers-materialization-wake".into(),
-        hidden_parts: Default::default(),
-        automerge_frontier_group_scope: Default::default(),
-        causal_checkpoint_group_scope: Default::default(),
-        group_part_group_scope: Default::default(),
-    })
-    .await?;
+    let hive = crate::test_hive::TestHive::open(&runtime, 126).await;
     let sql = runtime.ephemeral(&[])?;
     // The worker consults the drawer tables to tell a root drawer from a member doc.
     sql.apply_migrations(
@@ -675,7 +666,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::clone(&docs_stub),
         CallOrigin::LocalNode,
     ));
-    let parts: SharedPartStore = Arc::new(big_sync::MemoryPartStore::new());
+    let parts = hive.parts(&runtime, sql.clone()).await;
     let queue = WorkQueue::new(sql.clone()).await?;
     sql.apply_migrations(
         sqlite::queries::MIGRATION_TABLE,
@@ -693,7 +684,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         docs.clone(),
         metadata.clone(),
         Arc::new(|_| Box::pin(async { Ok(false) })),
-        Arc::clone(&parts),
+        parts.clone(),
     )
     .await?;
     let capability = CapId::from_bytes([7; 16]);
@@ -707,8 +698,9 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     let (mirrors, mirrors_stop) = crate::admission::InventoryMirrors::boot(
         sql.clone(),
         Arc::clone(&blobs.service),
-        Arc::clone(&parts),
-        Arc::clone(&repo),
+        parts.clone(),
+        Arc::clone(&hive.hive),
+        hive.acting,
         queue.clone(),
     )
     .await?;
@@ -717,7 +709,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     spawn_worker(
         &tasks,
         WorkerParts {
-            repo: Arc::clone(&repo),
+            hive: Arc::clone(&hive.hive),
             sql: sql.clone(),
             service: Arc::clone(&blobs.service),
             docs,
@@ -734,12 +726,15 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     );
 
     // The member doc exists in the repo (the roster names it) but its datums are not readable.
-    let mut member = automerge::Automerge::new();
-    let mut transaction = member.transaction();
-    automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "seed", true)?;
-    transaction.commit();
-    let handle = repo.create_doc(member).await?;
-    let member = big_repo::automerge_doc_obj_id(handle.document_id());
+    let member = hive.create_doc().await;
+    let handle = hive
+        .hive
+        .get_doc(
+            hive.who,
+            &big_cabinet::hive::document_id(&member)?,
+            big_hive::OpenOptions::default(),
+        )
+        .await?;
     queue.enqueue(&member).await?;
 
     // Only once the worker has been refused the read does the content land, so the member is
@@ -750,25 +745,19 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     docs_stub
         .arrived
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    handle
-        .with_document(|doc| {
-            let mut transaction = doc.transaction();
-            automerge::transaction::Transactable::put(
-                &mut transaction,
-                automerge::ROOT,
-                "content",
-                true,
-            )
-            .unwrap();
-            transaction.commit();
-        })
-        .await?;
+    let mut fork = handle.read(|doc| doc.fork()).await.unwrap();
+    let before = fork.clone();
+    let mut transaction = fork.transaction();
+    automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "content", true)?;
+    transaction.commit();
+    handle.ingest(before.get_changes_added(&fork)).await.unwrap();
     docs_stub.served.notified().await;
 
     stop.stop().await;
     mirrors_stop.stop().await;
     blobs_stop.stop().await;
-    repo_stop.stop().await?;
+    drop(handle);
+    hive.shutdown().await;
     drop(policy);
     Ok(())
 }

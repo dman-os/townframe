@@ -1,8 +1,11 @@
+use big_automata::part_store::PartStoreServe as _;
+use big_automata::part_store::PolicyChange;
 use super::*;
 use crate::sync::DownloadPeers;
 use crate::work_queue::WorkQueue;
-use big_repo::SharedBigRepo;
-use big_repo::SharedPartStore;
+use crate::parts::Parts;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
@@ -32,8 +35,9 @@ impl InventoryMirrors {
     pub(crate) async fn boot(
         sql: Database,
         service: Arc<crate::BlobService>,
-        parts: SharedPartStore,
-        repo: SharedBigRepo,
+        parts: Parts,
+        hive: Arc<Hive>,
+        acting: Acting,
         queue: WorkQueue,
     ) -> Res<(Self, StopToken)> {
         let (admission, owner_stop) = Admission::boot(sql).await?;
@@ -44,7 +48,8 @@ impl InventoryMirrors {
             projection: project::Projection {
                 service,
                 parts,
-                repo,
+                hive,
+                acting,
             },
             downloads,
             #[cfg(test)]
@@ -105,7 +110,13 @@ impl InventoryMirrors {
     pub(crate) async fn refresh_authorization(&self, inventory: &DocId) -> Res<()> {
         let readable = self.projection.readable(inventory).await?;
         self.admission.authorize(inventory, readable).await?;
-        crate::permissions::seed(&self.projection.repo, &self.projection.parts, inventory).await
+        // Who may read the inventory's part is a verdict the part store asks the hive for, so a
+        // change of it only needs the parked reads of that part to judge again.
+        self.projection
+            .parts
+            .store()
+            .policy_changed(PolicyChange::Parts(vec![crate::workers::inventory_part(inventory)]));
+        Ok(())
     }
 
     pub(crate) async fn refresh_policy(&self) -> Res<()> {

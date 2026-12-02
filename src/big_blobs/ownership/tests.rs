@@ -143,8 +143,6 @@ async fn cancelled_publication_commits_claims_and_drains_external_io_before_rele
 #[tokio::test]
 async fn cancelled_virtual_publication_serializes_inspection_claim_membership_and_release()
 -> Res<()> {
-    use big_sync::HostPartStore as _;
-
     let h = Harness::new().await?;
     let (cipher, plaintext) = add_encrypted(
         &h.store,
@@ -164,10 +162,12 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     let tag = h.store.tags().temp_tag(HashAndFormat::raw(cipher)).await?;
     h.ownership.stage(upload.clone(), tag).await?;
     h.ownership.resolve_pair(&id).await?;
-    let parts = Arc::new(big_sync::MemoryPartStore::new());
-    let part = big_sync_core::PartKey::new([107; 32]);
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let hive = crate::test_hive::TestHive::open(&runtime, 107).await;
+    let parts = hive.parts(&runtime, h.sql.clone()).await;
+    let part = big_automata_rpc_core::PartKey::new(&[107; 32]);
     let target = part.clone();
-    let membership = Arc::clone(&parts);
+    let membership = parts.clone();
     let (inspected, inspection) = oneshot::channel();
     let (claim, claiming) = oneshot::channel();
     let (committed, commitment) = oneshot::channel();
@@ -210,11 +210,9 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
             context.claim("inventory:publication", &[id]).await?;
             committed.send(()).unwrap();
             publishing.await?;
-            membership.ensure_part(target.clone()).await?;
             membership
-                .set_obj_payload(id.into(), serde_json::json!({"lengthOctets": size}))
+                .publish(id.into(), serde_json::json!({"lengthOctets": size}), target)
                 .await?;
-            membership.add_obj_to_parts(id.into(), vec![target]).await?;
             drop(guards);
             Ok(())
         })
@@ -239,24 +237,22 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     );
     assert!(h.rooted("owned", &id).await?);
     assert!(h.rooted("owned", &plain_id).await?);
-    assert_eq!(parts.member_count(part.clone()).await?, 0);
+    assert_eq!(parts.member_count(&part).await?, 0);
     assert!(h.provider.reader_for(&cipher).is_some());
     publish.send(()).unwrap();
     release.await?;
-    assert_eq!(parts.member_count(part.clone()).await?, 1);
+    assert_eq!(parts.member_count(&part).await?, 1);
     assert!(h.provider.reader_for(&cipher).is_some());
     assert!(has_pair_tags(&h.store, cipher).await?);
-    let membership = Arc::clone(&parts);
+    let membership = parts.clone();
     let target = part.clone();
     let (removed, removal) = oneshot::channel();
     let (release, releasing) = oneshot::channel();
     let mut unpublishing = Box::pin(h.ownership.publish(move |context| {
         Box::pin(async move {
             assert!(context.provider().reader_for(&cipher).is_some());
-            membership
-                .remove_obj_from_part(id.into(), target.clone())
-                .await?;
-            assert_eq!(membership.member_count(target).await?, 0);
+            membership.withdraw(id.into(), target.clone()).await?;
+            assert_eq!(membership.member_count(&target).await?, 0);
             assert!(context.provider().reader_for(&cipher).is_some());
             removed.send(()).unwrap();
             releasing.await?;
@@ -267,7 +263,7 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     }));
     assert!(futures::poll!(unpublishing.as_mut()).is_pending());
     removal.await?;
-    assert_eq!(parts.member_count(part).await?, 0);
+    assert_eq!(parts.member_count(&part).await?, 0);
     assert!(h.rooted("owned", &id).await?);
     assert!(h.rooted("owned", &plain_id).await?);
     assert!(h.provider.reader_for(&cipher).is_some());

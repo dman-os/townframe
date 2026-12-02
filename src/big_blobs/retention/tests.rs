@@ -10,8 +10,8 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::GroupKey;
-use big_sync::HostPartStore;
-use big_sync::MemoryPartStore;
+use crate::parts::Parts;
+use crate::test_hive::TestHive;
 use futures::future::BoxFuture;
 use service_client_native_rs::InlineRoute;
 use service_client_native_rs::Transport;
@@ -249,7 +249,8 @@ struct Harness {
     sql: Database,
     docs: Arc<DocsStub>,
     service: Arc<BlobService>,
-    parts: Arc<MemoryPartStore>,
+    parts: Parts,
+    _hive: TestHive,
     stop: StopToken,
 }
 
@@ -289,11 +290,14 @@ impl Harness {
             },
         })
         .await?;
+        let hive = TestHive::open(&runtime, 31).await;
+        let parts = hive.parts(&runtime, sql.clone()).await;
         Ok(Self {
             sql,
             docs: Arc::new(DocsStub::default()),
             service: blobs.service,
-            parts: Arc::new(MemoryPartStore::new()),
+            parts,
+            _hive: hive,
             stop,
         })
     }
@@ -308,7 +312,7 @@ impl Harness {
             )),
             self.docs.metadata(),
             self.docs.writable(),
-            Arc::clone(&self.parts) as SharedPartStore,
+            self.parts.clone(),
         )
         .await
     }
@@ -807,7 +811,7 @@ async fn denied_writer_effects_survive_restart_and_pin_uncertainty() -> Res<()> 
         )),
         h.docs.metadata(),
         h.docs.writable(),
-        Arc::clone(&h.parts) as SharedPartStore,
+        h.parts.clone(),
     )
     .await?;
     h.docs.0.lock().unwrap().write_errors.clear();

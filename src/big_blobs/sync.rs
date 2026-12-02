@@ -1,13 +1,12 @@
 use crate::InventoryMirrors;
 use crate::interlude::*;
 use big_blobs_core::BlobId;
-use big_sync::SyncBackend;
-use big_sync::SyncTaskRunOutcome;
-use big_sync_core::ObjKey;
-use big_sync_core::PeerKey;
-use big_sync_core::SyncCompletionDeets;
-use big_sync_core::SyncTaskCompletion;
-use big_sync_core::part_store::ObjPayload;
+use big_automata::driver::ObjJob;
+use big_automata::driver::Settle;
+use big_automata::driver::SyncBackend;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::part::ObjPayload;
 use std::collections::BTreeMap;
 use tokio::sync::watch;
 
@@ -117,7 +116,7 @@ impl BlobSyncBackend {
         &self,
         peer: PeerKey,
         object: &ObjKey,
-        parts: Vec<big_sync_core::PartKey>,
+        parts: &[big_automata_rpc_core::PartKey],
         payload: Option<&ObjPayload>,
         present: bool,
     ) -> Res<()> {
@@ -127,7 +126,7 @@ impl BlobSyncBackend {
             let inventory = self
                 .mirrors
                 .admission
-                .inventory(&part)
+                .inventory(part)
                 .await?
                 .ok_or_else(|| {
                     eyre::eyre!("blob observation names an unregistered inventory part")
@@ -141,30 +140,42 @@ impl BlobSyncBackend {
     }
 }
 
-#[async_trait]
-impl SyncBackend for BlobSyncBackend {
-    async fn sync_obj(
-        &self,
-        peer_id: PeerKey,
-        obj_id: ObjKey,
-        parts: Vec<big_sync_core::PartKey>,
-        remote_payload: Option<ObjPayload>,
-    ) -> Res<SyncTaskRunOutcome> {
-        self.observe(peer_id, &obj_id, parts, remote_payload.as_ref(), true)
+/// A peer's replay of an inventory part names the digests it holds: what this backend does with
+/// one is **observe** it (the admission machine decides which peer to fetch from, and the bytes
+/// move over iroh-blobs, not through the part sync), so a job is settled at once and never asks
+/// for a fetch. A job's `add` and `remove` are notifications that the peer's part gained or lost
+/// the object, which is exactly what an observation records.
+/// One peer's blobs backend: the driver runs one backend per (peer, backend), and a job does not
+/// name the peer it came from, so the peer is part of the backend.
+#[derive(Clone)]
+pub struct PeerBlobs {
+    backend: BlobSyncBackend,
+    peer: PeerKey,
+}
+
+impl BlobSyncBackend {
+    /// The backend of `peer`'s sync driver.
+    pub fn for_peer(&self, peer: PeerKey) -> PeerBlobs {
+        PeerBlobs {
+            backend: self.clone(),
+            peer,
+        }
+    }
+}
+
+impl SyncBackend for PeerBlobs {
+    async fn record(&self, job: ObjJob) -> Res<Settle> {
+        self.backend
+            .observe(self.peer.clone(), &job.obj, &job.add, job.payload.as_ref(), true)
             .await?;
-        Ok(SyncTaskRunOutcome::Completion(SyncTaskCompletion {
-            obj_id,
-            deets: SyncCompletionDeets::Noop,
-        }))
+        self.backend
+            .observe(self.peer.clone(), &job.obj, &job.remove, None, false)
+            .await?;
+        Ok(Settle::Done)
     }
 
-    async fn remove_obj_from_parts(
-        &self,
-        peer_id: PeerKey,
-        obj_id: ObjKey,
-        parts: Vec<big_sync_core::PartKey>,
-    ) -> Res<()> {
-        self.observe(peer_id, &obj_id, parts, None, false).await
+    async fn fetch(&self, _job: ObjJob) -> Res<()> {
+        unreachable!("the blobs backend settles every job on record and never asks for a fetch")
     }
 }
 
