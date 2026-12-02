@@ -2,7 +2,6 @@ use automerge::Automerge;
 use automerge::ChangeHash;
 use automerge::ObjId;
 use automerge::ObjType;
-use automerge::PatchLog;
 use automerge::Prop;
 use automerge::ROOT;
 use automerge::ReadDoc;
@@ -18,21 +17,10 @@ use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::query::Predicate;
-use big_repo::AutomergeFrontierEvent;
-use big_repo::AutomergeFrontierRevisionStore;
-use big_repo::AutomergeFrontierSelector;
-use big_repo::AutomergeFrontierTarget;
-use big_repo::BigRepoLocalFilter;
-use big_repo::BigRepoLocalNotification;
-use big_repo::DocLookup;
-use big_repo::SharedBigRepo;
-use big_sync::SqliteDeltaWalkerStateRepo;
+use big_hive::OpenOptions;
 use big_sync::keyed_frontier::SqliteFrontierCodec;
 use big_sync::keyed_frontier::SqliteFrontierSelector;
 use big_sync::keyed_frontier::SqliteKeyedFrontier;
-use big_sync_core::concurrent_delta_walker::ConcurrentDeltaRead;
-use big_sync_core::concurrent_delta_walker::ConcurrentDeltaWalker;
-use big_sync_core::delta_walker_state::DeltaWalkerStateRepo;
 use big_sync_core::keyed_frontier::FrontierEntry;
 use big_sync_core::keyed_frontier::KeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontierError;
@@ -56,6 +44,9 @@ use utils_rs::prelude::async_trait;
 use utils_rs::prelude::ferr;
 
 use super::datum_ref::DatumRefEdge;
+use crate::hive::Acting;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
 use crate::doc::gate::Gate;
 use crate::doc::gate::Verdict;
 use crate::schema::SchemaRepo;
@@ -63,6 +54,8 @@ use crate::schema::SchemaRepo;
 mod queries {
     include!("datum_set/sqlite/gen.rs");
 }
+
+mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";
 const DMETA_KEY: &str = "org.example.daybook.dmeta/main";
@@ -156,8 +149,8 @@ impl SqliteFrontierCodec for DatumSetCodec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DocState {
     heads: Option<Vec<ChangeHash>>,
-    epoch: Option<[u8; 32]>,
-    cursor: u64,
+    /// The key epoch the heads were published at (`big_hive::executor::Frontier::epoch`).
+    epoch: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -187,7 +180,6 @@ struct Prepared {
 pub struct DatumSetStore {
     sql: Database,
     frontier: SqliteKeyedFrontier<DatumSetCodec>,
-    input_state: SqliteDeltaWalkerStateRepo,
     /// The compiled schemas that decide which datum tags declare references,
     /// and therefore which routes this worker extracts edges for.
     schemas: Arc<SchemaRepo>,
@@ -211,15 +203,11 @@ impl DatumSetStore {
             Arc::new(Notify::new()),
         )
         .await?;
-        let input_state =
-            SqliteDeltaWalkerStateRepo::new(sql.clone(), DATUM_SET_ID, "automerge-frontier")
-                .await?;
         let (settled, _) = tokio::sync::watch::channel(0);
         let (drawer_changes, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             sql,
             frontier,
-            input_state,
             schemas,
             settled: Arc::new(settled),
             drawer_changes: Arc::new(drawer_changes),
@@ -253,13 +241,14 @@ impl DatumSetStore {
     ///
     /// Coverage is ancestry, not equality: the document may have moved on past `heads` by the
     /// time it settles, and that settles them too. There is no timeout and no retry: the wait is
-    /// woken by the settle counter alone. The worker parks a document it cannot read (missing
-    /// dependencies, not yet materialized); a document that is not materialized here is refused
+    /// woken by the settle counter alone. The worker retries a document it cannot read yet (missing
+    /// dependencies) after a backoff; a document the hive does not hold is refused
     /// with an error rather than waited on, since the worker would never settle it. A local write
-    /// leaves its document materialized, so that refusal is a broken invariant, not a lag.
+    /// leaves its document held, so that refusal is a broken invariant, not a lag.
     pub(crate) async fn settled_through(
         &self,
-        repo: &SharedBigRepo,
+        hive: &Arc<Hive>,
+        acting: &Acting,
         doc_id: &DocId,
         heads: &[ChangeHash],
     ) -> Res<()> {
@@ -267,30 +256,29 @@ impl DatumSetStore {
         // still wakes it.
         let mut settled = self.settled.subscribe();
         loop {
-            let handle = match repo.get_doc_for_projection(doc_id).await? {
-                DocLookup::Ready(handle) => handle,
-                DocLookup::Missing | DocLookup::PendingMaterialization => {
-                    return Err(ferr!(
-                        "document {doc_id} is not materialized, so the worker cannot settle it"
-                    ));
-                }
+            let Some(handle) = held(hive, acting, doc_id).await? else {
+                return Err(ferr!(
+                    "document {doc_id} is not held, so the worker cannot settle it"
+                ));
             };
             if let Some(DocState {
                 heads: Some(settled_heads),
                 ..
             }) = self.doc_state(doc_id).await?
             {
+                let wanted = heads.to_vec();
                 let covered = handle
-                    .with_document(|doc| {
+                    .read(move |doc| {
                         // `get_changes(have)` is every change `have` does not already cover.
                         let uncovered: BTreeSet<ChangeHash> = doc
                             .get_changes(&settled_heads)
                             .into_iter()
                             .map(|change| change.hash())
                             .collect();
-                        heads.iter().all(|head| !uncovered.contains(head))
+                        wanted.iter().all(|head| !uncovered.contains(head))
                     })
-                    .await?;
+                    .await
+                    .map_err(|error| ferr!("{error:?}"))?;
                 if covered {
                     return Ok(());
                 }
@@ -333,8 +321,14 @@ impl DatumSetStore {
         ))
     }
 
+    /// The position of the walk over the hive's heads part: the part-store revision the worker
+    /// has settled every document through.
     pub async fn source_revision(&self) -> Res<u64> {
-        Ok(self.input_state.progress().await?.upstream_revision)
+        Ok(queries::walk_position(&self.sql)
+            .await?
+            .map_or(0, |position| {
+                u64::try_from(position).expect("a stored walk position is not negative")
+            }))
     }
 
     async fn doc_state(&self, doc_id: &DocId) -> Res<Option<DocState>> {
@@ -569,13 +563,6 @@ impl DatumSetStore {
         let stored: Option<DocState> = stored
             .map(|bytes| serde_json::from_slice(&bytes))
             .transpose()?;
-        if stored
-            .as_ref()
-            .is_some_and(|state| state.cursor >= prepared.work.state.cursor)
-        {
-            transaction.rollback().await?;
-            return Ok(());
-        }
         if stored != prepared.previous {
             return Err(ferr!(
                 "datum-set document changed during preparation: {doc_id}"
@@ -649,7 +636,7 @@ impl DatumSetStore {
         }
         // Replace the edges of every route this projection scanned. Doing it in
         // the entries' transaction is what lets a reader ask for the edges as of
-        // one datum-set revision: both move with the same cursor.
+        // one datum-set revision: both move with the same revision.
         write_edges(&transaction, prepared.ref_edges).await?;
         queries::put_doc(
             &transaction,
@@ -889,34 +876,121 @@ impl<'a> DocView<'a> {
     }
 }
 
+/// What the first read of a projection finds in the document: the slots, and the routes whose
+/// values the second read hydrates.
+struct Slots {
+    slots: BTreeMap<DatumKey, DatumMembership>,
+    replace_all: bool,
+    /// The gate-accepted routes the projection needs the value of: those of tags that declare
+    /// references, and the drawer roster entries.
+    wanted: Vec<DatumRoute>,
+}
+
 impl DatumSetStore {
-    /// One read of the document, projected into the datum memberships it states
+    /// One projection of the document at `work`'s heads, into the datum memberships it states
     /// and the declared references those memberships publish.
     ///
-    /// `None` defers the delta instead of settling a partial view: the document
-    /// is missing changes its heads name, so neither the membership nor the
-    /// value a reference-declaring datum hydrates to is visible yet.
-    fn project(
+    /// The hive lends the document to a closure on its own loop, so the projection is two reads:
+    /// the first, of the live document, derives the slots and judges each value the projection
+    /// needs through the gate (both read the document at the heads without a transaction); the
+    /// second, in a transaction automerge scopes to the heads, hydrates the accepted values. The
+    /// edges and the drawer access are then derived from those values off the loop.
+    ///
+    /// `None` defers the delta instead of settling a partial view: the document is missing
+    /// changes its heads name, so neither the membership nor the value a reference-declaring
+    /// datum hydrates to is visible yet. The worker runs it again after a backoff.
+    async fn project(
         &self,
-        doc: &mut Automerge,
+        handle: &DocHandle,
         work: Work,
         previous: Option<DocState>,
     ) -> Res<Option<Prepared>> {
-        let Some(heads) = work.state.heads.as_deref() else {
+        let Some(heads) = work.state.heads.clone() else {
             return Ok(None);
         };
-        if !doc.get_missing_deps(heads).is_empty() {
-            return Ok(None);
-        }
-        let (slots, replace_all) = {
+        let first = {
+            let heads = heads.clone();
+            let schemas = Arc::clone(&self.schemas);
+            let doc_id = work.doc_id.clone();
             let baseline = previous
-                .as_ref()
+                .clone()
                 .filter(|state| state.epoch == work.state.epoch);
-            let view = DocView::new(doc, heads)?;
-            view.project(baseline)?
+            handle
+                .read(move |doc| -> Res<Option<Slots>> {
+                    if !doc.get_missing_deps(&heads).is_empty() {
+                        return Ok(None);
+                    }
+                    let view = DocView::new(doc, &heads)?;
+                    let (slots, replace_all) = view.project(baseline.as_ref())?;
+                    let mut wanted = Vec::new();
+                    for (key, membership) in &slots {
+                        let tag = key.tag().as_str();
+                        let hydrates = tag == DrawerDocEntry::ID
+                            || tag == DrawerChildEntry::ID
+                            || schemas
+                                .resolve_for_read(tag)
+                                .is_some_and(|schema| schema.compiled().declares_references());
+                        if matches!(membership, DatumMembership::Present { .. }) && hydrates {
+                            let route = DatumRoute {
+                                doc_id: doc_id.clone(),
+                                datum_key: key.clone(),
+                            };
+                            if accepted(doc, &heads, &route) {
+                                wanted.push(route);
+                            }
+                        }
+                    }
+                    Ok(Some(Slots {
+                        slots,
+                        replace_all,
+                        wanted,
+                    }))
+                })
+                .await
+                .map_err(|error| ferr!("{error:?}"))??
         };
-        let ref_edges = self.reference_edges(doc, &work.doc_id, heads, &slots)?;
-        let memberships = self.memberships(doc, &work.doc_id, heads, &slots)?;
+        let Some(Slots {
+            mut slots,
+            mut replace_all,
+            wanted,
+        }) = first
+        else {
+            return Ok(None);
+        };
+        if previous
+            .as_ref()
+            .is_some_and(|state| state.heads == work.state.heads)
+        {
+            // Only the key epoch moved: the projection is a full one (a baseline is only valid at
+            // its epoch), but the document states what it stated, so what the index already holds
+            // is not written again. A consumer following the frontier sees a revision only for a
+            // datum that changed.
+            let stored: BTreeMap<DatumKey, (Vec<ChangeHash>, Vec<ChangeHash>, u64)> = self
+                .query(DatumSetQuery::Doc(work.doc_id.clone()))
+                .await?
+                .into_iter()
+                .map(|record| {
+                    (
+                        record.route.datum_key,
+                        (record.doc_heads, record.datum_heads, record.clock),
+                    )
+                })
+                .collect();
+            slots.retain(|key, membership| match membership {
+                DatumMembership::Present {
+                    doc_heads,
+                    datum_heads,
+                    clock,
+                } => stored.get(key) != Some(&(doc_heads.clone(), datum_heads.clone(), *clock)),
+                DatumMembership::Removed { .. } => stored.contains_key(key),
+            });
+            replace_all = false;
+        }
+        let Some(values) = self.hydrate(handle, heads, wanted).await? else {
+            return Ok(None);
+        };
+        let ref_edges = self.reference_edges(&work.doc_id, &slots, &values);
+        let memberships = self.memberships(&work.doc_id, &slots, &values);
         Ok(Some(Prepared {
             work,
             previous,
@@ -927,19 +1001,63 @@ impl DatumSetStore {
         }))
     }
 
-    /// The access every live `docEntry` and `childEntry` slot of this projection states, read at
-    /// the delta's heads with the same gate-and-hydrate path the reference edges use.
+    /// The values `routes` state at `heads`, hydrated under their schemas in a transaction at the
+    /// heads: `None` for a route whose value does not decode. The routes are gate-accepted
+    /// already ([`accepted`]): a rejected or pending datum's value is not what its signatures
+    /// cover. The outer `None` is a document that does not (or not yet) carry the heads.
+    async fn hydrate(
+        &self,
+        handle: &DocHandle,
+        heads: Vec<ChangeHash>,
+        routes: Vec<DatumRoute>,
+    ) -> Res<Option<BTreeMap<DatumRoute, Option<serde_json::Value>>>> {
+        if routes.is_empty() {
+            return Ok(Some(BTreeMap::new()));
+        }
+        let schemas = Arc::clone(&self.schemas);
+        let read = handle
+            .read_at(heads, move |tx| -> Res<_> {
+                let Some((Value::Object(ObjType::Map), datums)) = tx.get(ROOT, "datums")? else {
+                    return Ok(routes.into_iter().map(|route| (route, None)).collect());
+                };
+                let mut values = BTreeMap::new();
+                for route in routes {
+                    let value = schemas
+                        .resolve_for_read(route.datum_key.tag().as_str())
+                        .and_then(|schema| {
+                            hydrate_value(
+                                &*tx,
+                                &datums,
+                                route.datum_key.to_string().as_str().into(),
+                                schema.compiled(),
+                            )
+                            .ok()
+                        });
+                    values.insert(route, value);
+                }
+                Ok(values)
+            })
+            .await;
+        match read {
+            Ok(values) => Ok(Some(values?)),
+            // the live document does not hold the heads (yet), or is not readable now
+            Err(big_hive::ReadError::UnknownHeads(_) | big_hive::ReadError::NotYet(_)) => Ok(None),
+            Err(error) => Err(ferr!("{error:?}")),
+        }
+    }
+
+    /// The access every live `docEntry` and `childEntry` slot of this projection states, from the
+    /// values the second read hydrated.
     ///
     /// A slot whose value is not gate-accepted, does not decode, or names an access level this
     /// build does not know confers nothing (an unknown level never grants or orders), so it is
     /// left out and `settle` drops its row, exactly as a removed entry's.
     fn memberships(
         &self,
-        doc: &mut Automerge,
         doc_id: &DocId,
-        heads: &[ChangeHash],
         slots: &BTreeMap<DatumKey, DatumMembership>,
-    ) -> Res<BTreeMap<DatumKey, DrawerAccess>> {
+        values: &BTreeMap<DatumRoute, Option<serde_json::Value>>,
+    ) -> BTreeMap<DatumKey, DrawerAccess> {
         let mut memberships = BTreeMap::new();
         for (key, membership) in slots {
             let tag = key.tag().as_str();
@@ -948,18 +1066,14 @@ impl DatumSetStore {
             {
                 continue;
             }
-            let schema = self
-                .schemas
-                .resolve_for_read(tag)
-                .expect("the core schemas declare the drawer entry tags");
             let route = DatumRoute {
                 doc_id: doc_id.clone(),
                 datum_key: key.clone(),
             };
-            let Some(value) = accepted_value(doc, &route, heads, schema.compiled())? else {
+            let Some(Some(value)) = values.get(&route).cloned() else {
                 continue;
             };
-            // The value passed the entry's compiled schema in `accepted_value`; one the Rust type
+            // The value passed the entry's compiled schema in `hydrate`; one the Rust type
             // still refuses came from a writer and confers nothing, like any unreadable entry.
             let access = if tag == DrawerDocEntry::ID {
                 serde_json::from_value::<DrawerDocEntry>(value)
@@ -974,7 +1088,7 @@ impl DatumSetStore {
                 memberships.insert(key.clone(), access);
             }
         }
-        Ok(memberships)
+        memberships
     }
 
     /// The declared references of every gate-accepted datum in this projection,
@@ -985,11 +1099,10 @@ impl DatumSetStore {
     /// declares no `reference` position can never publish an edge.
     fn reference_edges(
         &self,
-        doc: &mut Automerge,
         doc_id: &DocId,
-        heads: &[ChangeHash],
         slots: &BTreeMap<DatumKey, DatumMembership>,
-    ) -> Res<BTreeMap<DatumRoute, Vec<DatumRefEdge>>> {
+        values: &BTreeMap<DatumRoute, Option<serde_json::Value>>,
+    ) -> BTreeMap<DatumRoute, Vec<DatumRefEdge>> {
         let mut edges = BTreeMap::new();
         for (key, membership) in slots {
             let DatumMembership::Present { .. } = membership else {
@@ -1005,30 +1118,29 @@ impl DatumSetStore {
                 doc_id: doc_id.clone(),
                 datum_key: key.clone(),
             };
-            edges.insert(
-                route.clone(),
-                edges_from(doc, &route, heads, schema.compiled())?,
-            );
+            let value = values.get(&route).and_then(Option::as_ref);
+            edges.insert(route.clone(), edges_from(&route, value, schema.compiled()));
         }
-        Ok(edges)
+        edges
     }
 
     /// Catch the reference edges up with the tags this build newly declares references on.
     ///
     /// The worker extracts edges only for the revisions it projects, so a tag whose schema starts
-    /// declaring a `reference` position has stored entries and no edges: the frontier has already
-    /// moved past them. `big_cabinet_datum_set_ref_tags` records the tags caught up this way; at
-    /// boot, before the worker consumes anything, every unseen reference tag re-extracts from its
-    /// stored entries at the `doc_heads` each entry recorded — the revision that entry itself
+    /// declaring a `reference` position has stored entries and no edges: the heads part has
+    /// already moved past them. `big_cabinet_datum_set_ref_tags` records the tags caught up this
+    /// way; at boot, before the worker walks anything, every unseen reference tag re-extracts from
+    /// its stored entries at the `doc_heads` each entry recorded — the revision that entry itself
     /// describes, so the edges agree with the membership beside them.
     ///
     /// A tag is marked seen only once every document holding its entries was read and every one of
     /// its routes extracted. One that is not local stays unseen and is retried at the next boot:
-    /// the frontier does not re-emit a document that materializes at heads the index already
+    /// the walk does not re-emit a document that materializes at heads the index already
     /// settled, so skipping it here would leave its edges empty for good.
     pub(crate) async fn backfill_reference_tags(
         &self,
-        repo: &SharedBigRepo,
+        hive: &Arc<Hive>,
+        acting: Acting,
         concurrency: NonZeroUsize,
     ) -> Res<()> {
         let seen: BTreeSet<String> = queries::ref_tags(&self.sql).await?.into_iter().collect();
@@ -1057,9 +1169,9 @@ impl DatumSetStore {
                     break;
                 };
                 let store = self.clone();
-                let repo = Arc::clone(repo);
+                let hive = Arc::clone(hive);
                 let unseen = Arc::clone(&unseen);
-                tasks.push(async move { store.backfill_doc(&repo, &unseen, doc_id).await });
+                tasks.push(async move { store.backfill_doc(&hive, acting, &unseen, doc_id).await });
             }
             let Some(extracted) = tasks.next().await else {
                 break;
@@ -1079,65 +1191,70 @@ impl DatumSetStore {
     /// Whether every one of `doc`'s stored routes in `tags` had its edges extracted.
     async fn backfill_doc(
         &self,
-        repo: &SharedBigRepo,
+        hive: &Arc<Hive>,
+        acting: Acting,
         tags: &BTreeSet<String>,
         doc_id: DocId,
     ) -> Res<bool> {
-        let handle = match repo.get_doc_for_projection(&doc_id).await? {
-            DocLookup::Ready(handle) => handle,
-            DocLookup::Missing | DocLookup::PendingMaterialization => return Ok(false),
+        let Some(handle) = held(hive, &acting, &doc_id).await? else {
+            return Ok(false);
         };
-        let routes: Vec<(DatumRoute, Vec<ChangeHash>)> = self
-            .query(DatumSetQuery::Doc(doc_id))
-            .await?
-            .into_iter()
-            .filter(|record| tags.contains(record.route.datum_key.tag().as_str()))
-            .map(|record| (record.route, record.doc_heads))
-            .collect();
+        // The routes that were stored at the same heads are read together.
+        let mut by_heads: BTreeMap<Vec<ChangeHash>, Vec<DatumRoute>> = BTreeMap::new();
+        for record in self.query(DatumSetQuery::Doc(doc_id)).await? {
+            if tags.contains(record.route.datum_key.tag().as_str()) {
+                by_heads
+                    .entry(record.doc_heads)
+                    .or_default()
+                    .push(record.route);
+            }
+        }
         let mut edges = BTreeMap::new();
         let mut extracted = true;
-        handle
-            .with_document(|doc| -> Res<()> {
-                for (route, heads) in &routes {
-                    let Some(schema) = self
-                        .schemas
-                        .resolve_for_read(route.datum_key.tag().as_str())
-                    else {
-                        continue;
-                    };
-                    // Stored heads the document no longer carries cannot be read; leave the tag
-                    // unseen so a later boot retries once the changes are local.
-                    if !doc.get_missing_deps(heads).is_empty() {
-                        extracted = false;
-                        continue;
-                    }
-                    edges.insert(
-                        route.clone(),
-                        edges_from(doc, route, heads, schema.compiled())?,
-                    );
-                }
-                Ok(())
-            })
-            .await??;
+        for (heads, routes) in by_heads {
+            // Stored heads the document no longer carries cannot be read; leave the tag
+            // unseen so a later boot retries once the changes are local.
+            let first = {
+                let (heads, routes) = (heads.clone(), routes.clone());
+                handle
+                    .read(move |doc| {
+                        doc.get_missing_deps(&heads).is_empty().then(|| {
+                            routes
+                                .into_iter()
+                                .filter(|route| accepted(doc, &heads, route))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .await
+                    .map_err(|error| ferr!("{error:?}"))?
+            };
+            let Some(accepted_routes) = first else {
+                extracted = false;
+                continue;
+            };
+            let Some(values) = self.hydrate(&handle, heads, accepted_routes).await? else {
+                extracted = false;
+                continue;
+            };
+            for route in routes {
+                let Some(schema) = self
+                    .schemas
+                    .resolve_for_read(route.datum_key.tag().as_str())
+                else {
+                    continue;
+                };
+                let value = values.get(&route).and_then(Option::as_ref);
+                edges.insert(route.clone(), edges_from(&route, value, schema.compiled()));
+            }
+        }
         write_edges(&self.sql, edges).await?;
         Ok(extracted)
     }
 
-    async fn prepare(&self, repo: &SharedBigRepo, work: Work) -> Res<Option<Prepared>> {
+    /// The projection of `work`'s document, ready to settle: `None` when it cannot be made yet
+    /// (the hive does not hold the document, or not the heads), which the worker retries.
+    async fn prepare(&self, hive: &Arc<Hive>, acting: &Acting, work: Work) -> Res<Option<Prepared>> {
         let previous = self.doc_state(&work.doc_id).await?;
-        if previous
-            .as_ref()
-            .is_some_and(|state| state.cursor >= work.state.cursor)
-        {
-            return Ok(Some(Prepared {
-                work,
-                previous,
-                slots: BTreeMap::new(),
-                replace_all: false,
-                ref_edges: BTreeMap::new(),
-                memberships: BTreeMap::new(),
-            }));
-        }
         if work.state.heads.is_none() {
             return Ok(Some(Prepared {
                 work,
@@ -1161,173 +1278,37 @@ impl DatumSetStore {
                 memberships: BTreeMap::new(),
             }));
         }
-        let handle = match repo.get_doc_for_projection(&work.doc_id).await? {
-            DocLookup::Ready(handle) => handle,
-            DocLookup::Missing | DocLookup::PendingMaterialization => return Ok(None),
+        let Some(handle) = held(hive, acting, &work.doc_id).await? else {
+            return Ok(None);
         };
-        // Extraction pins the doc at the delta's heads, which automerge only
-        // offers through a transaction, so the projection takes the doc mutably
-        // even though it writes nothing to it.
-        handle
-            .with_document(|doc| self.project(doc, work, previous))
-            .await?
+        self.project(&handle, work, previous).await
     }
 
-    pub async fn run(&self, repo: SharedBigRepo, concurrency: NonZeroUsize) -> Res<()> {
-        self.run_until(repo, concurrency, std::future::pending(), &mut None)
+    /// Run the worker until it is stopped: [`worker::drive`] over the hive's heads part.
+    pub async fn run(
+        &self,
+        hive: Arc<Hive>,
+        acting: Acting,
+        concurrency: NonZeroUsize,
+    ) -> Res<()> {
+        self.run_until(hive, acting, concurrency, std::future::pending(), &mut None)
             .await
     }
 
     pub(crate) async fn run_until(
         &self,
-        repo: SharedBigRepo,
+        hive: Arc<Hive>,
+        acting: Acting,
         concurrency: NonZeroUsize,
         shutdown: impl std::future::Future<Output = ()> + Send,
         ready: &mut Option<tokio::sync::oneshot::Sender<Res<()>>>,
     ) -> Res<()> {
-        // Before consuming anything: the frontier only carries revisions the worker has not settled
+        // Before walking anything: the walk only carries documents the worker has not settled
         // yet, so the edges of a tag that newly declares references would never be extracted from
         // the entries already stored for it.
-        self.backfill_reference_tags(&repo, concurrency).await?;
-        let source = AutomergeFrontierRevisionStore::new(repo.frontier_part_store());
-        self.drive(
-            &source,
-            AutomergeFrontierSelector {
-                targets: vec![AutomergeFrontierTarget::All],
-            },
-            repo,
-            concurrency,
-            shutdown,
-            ready,
-        )
-        .await
-    }
-
-    async fn drive<S>(
-        &self,
-        source: &S,
-        selector: S::Selector,
-        repo: SharedBigRepo,
-        concurrency: NonZeroUsize,
-        shutdown: impl std::future::Future<Output = ()> + Send,
-        ready: &mut Option<tokio::sync::oneshot::Sender<Res<()>>>,
-    ) -> Res<()>
-    where
-        S: RevisionedStore<
-                Revision = u64,
-                Entry = AutomergeFrontierEvent,
-                Error = utils_rs::prelude::eyre::Report,
-            >,
-    {
-        let (_registration, mut wakes) = repo
-            .subscribe_local_listener(BigRepoLocalFilter { doc_id: None })
+        self.backfill_reference_tags(&hive, acting, concurrency)
             .await?;
-        let reader = source.open(selector, self.source_revision().await?).await?;
-        let mut walker: ConcurrentDeltaWalker<'_, S, _, DocId> = ConcurrentDeltaWalker::open(
-            reader,
-            self.input_state.clone(),
-            |event: &AutomergeFrontierEvent| match event {
-                AutomergeFrontierEvent::Changed { doc_id, .. }
-                | AutomergeFrontierEvent::Removed { doc_id, .. } => doc_id.clone(),
-            },
-        )
-        .await?;
-        if let Some(ready) = ready.take() {
-            ready.send(Ok(())).expect("index boot waits for readiness");
-        }
-        let tasks = FuturesUnordered::new();
-        let mut pending: BTreeMap<DocId, Work> = BTreeMap::new();
-        let mut running = BTreeSet::new();
-        let mut ready_work = BTreeSet::new();
-        let mut parked = BTreeSet::new();
-        let mut early_wakes = BTreeSet::new();
-        let mut stopping = false;
-        tokio::pin!(shutdown, tasks);
-        loop {
-            if !stopping {
-                while tasks.len() < concurrency.get() {
-                    let Some(doc_id) = ready_work.pop_first() else {
-                        break;
-                    };
-                    let work = pending
-                        .get(&doc_id)
-                        .expect("queued work is pending")
-                        .clone();
-                    assert!(running.insert(work.doc_id.clone()));
-                    let store = self.clone();
-                    let repo = Arc::clone(&repo);
-                    tasks.push(async move {
-                        let prepared = store.prepare(&repo, work.clone()).await;
-                        (work, prepared)
-                    });
-                }
-            } else if tasks.is_empty() {
-                return Ok(());
-            }
-            let available = concurrency.get().saturating_sub(tasks.len());
-            tokio::select! {
-                biased;
-                () = &mut shutdown, if !stopping => stopping = true,
-                completion = tasks.next(), if !tasks.is_empty() => {
-                    let (work, prepared) = completion.expect("active preparation completes");
-                    assert!(running.remove(&work.doc_id));
-                    let prepared = prepared?;
-                    if pending.get(&work.doc_id).is_some_and(|latest| latest.state.cursor > work.state.cursor) {
-                        ready_work.insert(work.doc_id);
-                        continue;
-                    }
-                    match prepared {
-                        Some(prepared) => {
-                            self.settle(prepared).await?;
-                            walker.ack(work.doc_id.clone(), work.state.cursor).await?;
-                            pending.remove(&work.doc_id);
-                            early_wakes.remove(&work.doc_id);
-                        }
-                        None => {
-                            if early_wakes.remove(&work.doc_id) {
-                                ready_work.insert(work.doc_id);
-                            } else {
-                                parked.insert(work.doc_id);
-                            }
-                        }
-                    }
-                }
-                read = walker.next(NonZeroUsize::new(available.max(1)).expect("positive batch")), if !stopping && available > 0 => {
-                    match read? {
-                        ConcurrentDeltaRead::ReplayComplete { .. } => {},
-                        ConcurrentDeltaRead::Entries { entries, .. } => for delta in entries {
-                            let (heads, epoch) = match delta.entry {
-                                AutomergeFrontierEvent::Changed { heads, causal_epoch, .. } => {
-                                    let mut heads = heads.to_vec(); heads.sort_unstable(); heads.dedup(); (Some(heads), causal_epoch)
-                                }
-                                AutomergeFrontierEvent::Removed { .. } => (None, None),
-                            };
-                            let work = Work { doc_id: delta.key, state: DocState { heads, epoch, cursor: delta.cursor } };
-                            if pending.get(&work.doc_id).is_some_and(|old| old.state.cursor >= work.state.cursor) { continue; }
-                            parked.remove(&work.doc_id);
-                            if !running.contains(&work.doc_id) {
-                                ready_work.insert(work.doc_id.clone());
-                            }
-                            pending.insert(work.doc_id.clone(), work);
-                        },
-                    }
-                }
-                notifications = wakes.recv(), if !stopping => {
-                    for notification in notifications.ok_or_else(|| ferr!("datum-set materialization listener closed"))? {
-                        let doc_id = match notification {
-                            BigRepoLocalNotification::DocCreated { doc_id, .. } | BigRepoLocalNotification::DocImported { doc_id, .. }
-                            | BigRepoLocalNotification::DocHeadsUpdated { doc_id, .. } | BigRepoLocalNotification::DocMaterializationReady { doc_id, .. } => doc_id,
-                            BigRepoLocalNotification::DocMaterializationPending { .. } => continue,
-                        };
-                        if parked.remove(&doc_id) {
-                            ready_work.insert(doc_id);
-                        } else if running.contains(&doc_id) {
-                            early_wakes.insert(doc_id);
-                        }
-                    }
-                }
-            }
-        }
+        worker::drive(self, hive, acting, concurrency, shutdown, ready).await
     }
 }
 
@@ -1359,55 +1340,41 @@ impl RevisionedStore for DatumSetStore {
     }
 }
 
-/// The value `route` states at `heads`, `None` unless the gate accepts the datum and its value
-/// hydrates under `schema`.
-///
-/// The caller has already established that the document carries those heads, so extraction is not
-/// allowed to park here. Only a gate-accepted value is read: a rejected or pending datum's value
-/// is not what its signatures cover, and an accepted but undecodable value states nothing the
-/// schema can read.
-fn accepted_value(
-    doc: &mut Automerge,
-    route: &DatumRoute,
-    heads: &[ChangeHash],
-    schema: &CompiledSchema,
-) -> Res<Option<serde_json::Value>> {
-    let Verdict::Accepted {
-        native: Some(_), ..
-    } = Gate::new(doc, heads).verify(&route.datum_key)
-    else {
-        return Ok(None);
-    };
-    let tx = doc
-        .transaction_at(PatchLog::null(), heads)
-        .expect("a null patch log matches any document");
-    let value = (|| -> Res<Option<serde_json::Value>> {
-        let Some((Value::Object(ObjType::Map), datums)) = tx.get(ROOT, "datums")? else {
-            return Ok(None);
-        };
-        Ok(hydrate_value(
-            &tx,
-            &datums,
-            route.datum_key.to_string().as_str().into(),
-            schema,
-        )
-        .ok())
-    })();
-    tx.rollback();
-    value
+/// The hive's handle on `doc_id`, if the hive holds the document. The hive answers a handle for
+/// any id, and its waiting reads wait for a document that is not held for ever, which a worker
+/// must not do.
+async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
+    let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
+    let handle = hive
+        .get_doc(acting.for_doc(doc_id), &document, OpenOptions::default())
+        .await
+        .map_err(|error| ferr!("{error:?}"))?;
+    Ok(handle.is_held().await.then_some(handle))
 }
 
-/// The edges one route's value states at `heads`; see [`accepted_value`] for what counts.
+/// Whether the gate accepts the datum `route` names at `heads` with a value, the precondition of
+/// reading its value: a rejected or pending datum's value is not what its signatures cover.
+fn accepted(doc: &Automerge, heads: &[ChangeHash], route: &DatumRoute) -> bool {
+    matches!(
+        Gate::new(doc, heads).verify(&route.datum_key),
+        Verdict::Accepted {
+            native: Some(_),
+            ..
+        }
+    )
+}
+
+/// The edges one route's hydrated value states, as [`DatumSetStore::hydrate`] gives it: none for
+/// a value that is not there (not gate-accepted, or not decodable under the schema).
 fn edges_from(
-    doc: &mut Automerge,
     route: &DatumRoute,
-    heads: &[ChangeHash],
+    value: Option<&serde_json::Value>,
     schema: &CompiledSchema,
-) -> Res<Vec<DatumRefEdge>> {
-    let Some(value) = accepted_value(doc, route, heads, schema)? else {
-        return Ok(Vec::new());
+) -> Vec<DatumRefEdge> {
+    let Some(value) = value else {
+        return Vec::new();
     };
-    Ok(declared_references(schema, &value)
+    declared_references(schema, value)
         .into_iter()
         .map(|found| DatumRefEdge {
             origin: route.clone(),
@@ -1418,7 +1385,7 @@ fn edges_from(
             },
             ref_heads: found.heads,
         })
-        .collect())
+        .collect()
 }
 
 /// Project one roster slot of the document `drawer` into the drawer membership tables: a

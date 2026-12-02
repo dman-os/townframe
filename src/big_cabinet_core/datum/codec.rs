@@ -60,6 +60,7 @@ pub use references::declared_references;
 #[cfg(test)]
 pub(crate) use target::reconcile_json;
 pub use target::reconcile_json_atomic;
+pub use target::reconcile_json_in;
 pub(super) use validation::CarriedSchemaRetriever;
 pub use validation::CompiledSchema;
 pub use walk::Stored;

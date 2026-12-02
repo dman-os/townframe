@@ -14,12 +14,12 @@ impl DocsService {
             .authorize_read(context, &caller.authority, &params.doc_id)
             .await?;
         let document = self.handle(&params.doc_id).await?;
-        document
-            .with_document_read(|doc| {
-                context.validate()?;
-                list_datums(&params.doc_id, doc, &params.at, params.with_authors, &kinds)
-            })
-            .await
+        let context = context.clone();
+        Self::on_doc(&document, move |doc| {
+            context.validate()?;
+            list_datums(&params.doc_id, doc, &params.at, params.with_authors, &kinds)
+        })
+        .await?
     }
 }
 

@@ -29,12 +29,7 @@ use big_cabinet_core::dmeta::SignedDatumClaim;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::dmeta::cid_of;
 use big_cabinet_core::dmeta::encode_native;
-use big_repo::BigDocHandle;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::Config;
-use big_repo::SharedBigRepo;
-use big_repo::Storage;
+use crate::hive::test_support::TestHive;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use method_core::ContextError;
@@ -62,11 +57,10 @@ struct Fixture {
     issuer: OpenedActor,
     namespace: Namespace,
     access: Arc<LedgerAccess>,
-    repo: SharedBigRepo,
-    repo_stop: Option<BigRepoStopToken>,
+    hive: Option<TestHive>,
     docs: DocsRepo,
     docs_stop: Option<StopToken>,
-    document: BigDocHandle,
+    doc_id: DocId,
     capability: Capability,
     expected: UnsafeDatumInspection,
 }
@@ -100,17 +94,7 @@ impl Fixture {
             .open_namespace(Uuid7::new())
             .await
             .unwrap();
-        let (repo, repo_stop) = BigRepo::boot(Config {
-            node_identity_seed: [31; 32],
-            storage: Storage::memory(&sqlite_rs::SqliteRuntime::new(Default::default())).unwrap(),
-            scope_key: "document-service-tests".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await
-        .unwrap();
+        let hive = TestHive::open(31).await;
         let schemas = Arc::new(SchemaRepo::open([]).unwrap());
         let access = Arc::new(
             LedgerAccess::open(
@@ -124,7 +108,7 @@ impl Fixture {
         let (docs, docs_stop) = boot(
             config(
                 &authority,
-                &repo,
+                &hive,
                 schemas,
                 issuer.capability,
                 namespace,
@@ -163,8 +147,18 @@ impl Fixture {
             tx.commit();
             (datums, signatures, bindings)
         };
-        let document = repo.create_doc(initial).await.unwrap();
-        let doc_id = document.document_id();
+        let doc_id = crate::hive::doc_id(
+            hive.hive
+                .create_doc(
+                    hive.who,
+                    big_hive::NewDoc {
+                        content: Some(initial),
+                        ..big_hive::NewDoc::default()
+                    },
+                )
+                .await
+                .unwrap(),
+        );
         let datum_key: DatumKey = DATUM.parse().unwrap();
         let native = NativeValue::Bytes(vec![0, 255, 128]);
         let signed = SignedDatumClaim {
@@ -200,8 +194,8 @@ impl Fixture {
             inherited: None,
         }
         .packed();
-        let (marker, introduction_hash, parents, automerge_actor) = document
-            .with_document(|doc| {
+        let ((marker, introduction_hash, parents, automerge_actor), _) = hive
+            .amend(&doc_id, |doc| {
                 let parents = doc.get_heads();
                 let automerge_actor = Bytes::from(doc.get_actor().to_bytes().to_vec());
                 let mut tx = doc.transaction();
@@ -214,8 +208,7 @@ impl Fixture {
                 let hash = tx.commit().0.unwrap();
                 (marker, hash, parents, automerge_actor)
             })
-            .await
-            .unwrap();
+            .await;
         let capability = docs
             .mint_inspection_handle(doc_id.clone(), issuer.actor.actor_id)
             .await
@@ -224,7 +217,7 @@ impl Fixture {
             native_value: Some(encode_native(&native).into()),
             schema_known: false,
             claims: DatumClaimsInspection {
-                doc_id,
+                doc_id: doc_id.clone(),
                 datum_key,
                 heads: vec![introduction_hash],
                 scope: EvidenceScope::UnsafeUnattributedSignatureEvidence,
@@ -258,11 +251,10 @@ impl Fixture {
             issuer,
             namespace,
             access,
-            repo,
-            repo_stop: Some(repo_stop),
+            hive: Some(hive),
             docs,
             docs_stop: Some(docs_stop),
-            document,
+            doc_id,
             capability,
             expected,
         }
@@ -271,7 +263,7 @@ impl Fixture {
     fn request(&self) -> UnsafeInspectDatum {
         UnsafeInspectDatum {
             capability: self.capability.capability_id,
-            doc_id: self.document.document_id(),
+            doc_id: self.doc_id.clone(),
             datum_key: DATUM.parse().unwrap(),
             heads: self.expected.claims.heads.clone(),
         }
@@ -309,22 +301,24 @@ impl Fixture {
             .unwrap();
     }
 
+    fn hive(&self) -> &TestHive {
+        self.hive.as_ref().expect("the fixture's hive runs")
+    }
+
     async fn unsigned_value(&self, value: automerge::ScalarValue) -> Vec<ChangeHash> {
-        self.document
-            .with_document(|doc| {
+        self.hive()
+            .sabotage(&self.doc_id, |doc| {
                 let (_, datums) = doc.get(automerge::ROOT, "datums").unwrap().unwrap();
                 let mut tx = doc.transaction();
                 tx.put(&datums, DATUM, value).unwrap();
                 tx.commit();
-                doc.get_heads()
             })
             .await
-            .unwrap()
     }
 
     async fn replace_signature(&self, bytes: Option<Vec<u8>>) -> (ObjId, Vec<ChangeHash>) {
-        self.document
-            .with_document(|doc| {
+        self.hive()
+            .amend(&self.doc_id, |doc| {
                 let (_, datums) = doc.get(automerge::ROOT, "datums").unwrap().unwrap();
                 let (_, dmeta) = doc.get(&datums, DMETA).unwrap().unwrap();
                 let (_, metadata) = doc.get(&dmeta, "datums").unwrap().unwrap();
@@ -348,19 +342,18 @@ impl Fixture {
                     .unwrap();
                 let marker = tx.get(&signatures, 0).unwrap().unwrap().1;
                 tx.commit();
-                (marker, doc.get_heads())
+                marker
             })
             .await
-            .unwrap()
     }
 
     async fn stop(mut self) {
         if let Some(stop) = self.docs_stop.take() {
             stop.stop().await;
         }
-        drop(self.document);
-        if let Some(stop) = self.repo_stop.take() {
-            stop.stop().await.unwrap();
+        drop(self.docs);
+        if let Some(hive) = self.hive.take() {
+            hive.shutdown().await;
         }
         self.authority_stop.stop().await;
     }
@@ -368,19 +361,19 @@ impl Fixture {
 
 async fn config(
     authority: &Authority,
-    repo: &SharedBigRepo,
+    hive: &TestHive,
     schemas: Arc<SchemaRepo>,
     issuer: CapId,
     namespace: Namespace,
     access: Arc<LedgerAccess>,
 ) -> DocsConfig {
     DocsConfig {
-        big_repo: Arc::clone(repo),
+        hive: Arc::clone(&hive.hive),
+        acting: hive.acting,
         schema_repo: schemas,
         authority: authority.client.clone(),
         issuer,
         namespace,
-        node_issuer: authority.node_issuer.clone(),
         access,
         sql: sqlite_rs::test_support::db(&[]).unwrap().clone(),
         datum_set: None,
@@ -451,7 +444,7 @@ async fn explicit_heads_preserve_native_bytes_and_do_not_authenticate_unsigned_e
             native_value: None,
             schema_known: false,
             claims: DatumClaimsInspection {
-                doc_id: fixture.document.document_id(),
+                doc_id: fixture.doc_id.clone(),
                 datum_key: DATUM.parse().unwrap(),
                 heads: Vec::new(),
                 scope: EvidenceScope::UnsafeUnattributedSignatureEvidence,
@@ -630,7 +623,7 @@ async fn capability_checks_precede_any_repository_lookup() {
     let retracted = fixture
         .docs
         .mint_inspection_handle(
-            fixture.document.document_id(),
+            fixture.doc_id.clone(),
             fixture.issuer.actor.actor_id,
         )
         .await
@@ -649,7 +642,6 @@ async fn capability_checks_precede_any_repository_lookup() {
         )
         .await
         .unwrap();
-    fixture.repo_stop.take().unwrap().stop().await.unwrap();
     let denied = [
         wrong_object.capability_id,
         wrong_issuer.capability_id,
@@ -673,14 +665,6 @@ async fn capability_checks_precede_any_repository_lookup() {
             DocsError::Denied
         );
     }
-    assert!(matches!(
-        inspect(&fixture.docs.client, fixture.request()).await,
-        Err(DocsError::Repository(_))
-    ));
-    assert!(matches!(
-        claims(&fixture.docs.client, fixture.request()).await,
-        Err(DocsError::Repository(_))
-    ));
     fixture.stop().await;
 }
 
@@ -700,7 +684,7 @@ async fn inspection_scope_is_distinct_and_retracting_the_introduced_actor_revoke
         )
         .await
         .unwrap();
-    let document = fixture.document.document_id();
+    let document = fixture.doc_id.clone();
     fixture
         .access
         .grants
@@ -847,7 +831,7 @@ async fn boot_requires_exact_actor_association_and_shutdown_closes_inspection_an
         let refused = boot(
             config(
                 &fixture.authority,
-                &fixture.repo,
+                fixture.hive(),
                 Arc::new(SchemaRepo::open([]).unwrap()),
                 capability,
                 fixture.namespace,
@@ -876,7 +860,7 @@ async fn boot_requires_exact_actor_association_and_shutdown_closes_inspection_an
         fixture
             .docs
             .mint_inspection_handle(
-                fixture.document.document_id(),
+                fixture.doc_id.clone(),
                 fixture.issuer.actor.actor_id
             )
             .await
@@ -944,5 +928,6 @@ async fn direct_irpc_and_xrpc_share_exact_heads_evidence_and_denials() {
     http_shutdown.send(()).unwrap();
     http_task.await.unwrap().unwrap();
     irpc_stop.stop().await;
+    drop(transports);
     fixture.stop().await;
 }

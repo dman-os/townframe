@@ -102,6 +102,7 @@ pub use codec::declared_references;
 pub use codec::hydrate_value;
 #[cfg(feature = "schemars")]
 pub use codec::reconcile_json_atomic;
+pub use codec::reconcile_json_in;
 #[cfg(feature = "schemars")]
 pub use universe::Bundle;
 #[cfg(feature = "schemars")]

@@ -24,11 +24,7 @@ use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumPatch;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::Config;
-use big_repo::SharedBigRepo;
-use big_repo::Storage;
+use crate::hive::test_support::TestHive;
 use secrets_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -142,8 +138,7 @@ struct TestHarness {
     authority: Authority,
     authority_stop: Option<StopToken>,
     access: Arc<LedgerAccess>,
-    repo: SharedBigRepo,
-    repo_stop: Option<BigRepoStopToken>,
+    hive: Option<TestHive>,
     docs: Option<DocsRepo>,
     docs_stop: Option<StopToken>,
     datum_stop: Option<StopToken>,
@@ -184,17 +179,7 @@ impl TestHarness {
                 .await
                 .unwrap(),
         );
-        let (repo, repo_stop) = BigRepo::boot(Config {
-            node_identity_seed: [53; 32],
-            storage: Storage::memory(&sqlite_rs::SqliteRuntime::new(Default::default())).unwrap(),
-            scope_key: "datum-store-tests".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await
-        .unwrap();
+        let hive = TestHive::open_with_seed(authority.service.node_seed()).await;
         let datum_set = Arc::new(
             DatumSetStore::new(
                 sqlite_rs::test_support::db(&[]).unwrap().clone(),
@@ -206,13 +191,14 @@ impl TestHarness {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let repo_clone = Arc::clone(&repo);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
                     store
                         .run_until(
-                            repo_clone,
+                            hive,
+                            acting,
                             NonZeroUsize::new(4).unwrap(),
                             owner.cancelled(),
                             &mut None,
@@ -223,12 +209,12 @@ impl TestHarness {
                 .unwrap();
         }
         let (docs, docs_stop) = boot_docs(DocsConfig {
-            big_repo: Arc::clone(&repo),
+            hive: Arc::clone(&hive.hive),
+            acting: hive.acting,
             schema_repo: test_schemas(),
             authority: authority.client.clone(),
             issuer: docs_actor.capability,
             namespace: docs_namespace,
-            node_issuer: authority.node_issuer.clone(),
             access: Arc::clone(&access) as Arc<dyn DocAccess>,
             sql,
             datum_set: Some(datum_set),
@@ -240,8 +226,7 @@ impl TestHarness {
             authority,
             authority_stop: Some(authority_stop),
             access,
-            repo,
-            repo_stop: Some(repo_stop),
+            hive: Some(hive),
             docs: Some(docs),
             docs_stop: Some(docs_stop),
             datum_stop: Some(datum_stop),
@@ -357,19 +342,7 @@ impl TestHarness {
     }
 
     async fn sabotage(&self, doc_id: &DocId, edit: impl FnOnce(&mut Automerge)) -> Vec<ChangeHash> {
-        let handle = match self.repo.get_doc(doc_id).await.unwrap() {
-            big_repo::DocLookup::Ready(handle) => handle,
-            _ => panic!("document is local"),
-        };
-        handle
-            .with_document(|doc| {
-                edit(doc);
-                let mut heads = doc.get_heads();
-                heads.sort();
-                heads
-            })
-            .await
-            .unwrap()
+        self.hive.as_ref().unwrap().sabotage(doc_id, edit).await
     }
 
     async fn stop(mut self) {
@@ -380,8 +353,8 @@ impl TestHarness {
         if let Some(stop) = self.datum_stop.take() {
             stop.stop().await;
         }
-        if let Some(stop) = self.repo_stop.take() {
-            stop.stop().await.unwrap();
+        if let Some(hive) = self.hive.take() {
+            hive.shutdown().await;
         }
         self.authority_stop.take().unwrap().stop().await;
     }
@@ -501,6 +474,7 @@ async fn load_mutate_at_and_noop_preserve_sibling_datums() {
     assert!(full_read.datums.contains_key(&other_key("foreign")));
 
     store_stop.stop().await;
+    drop(store);
     harness.stop().await;
 }
 
@@ -620,6 +594,7 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
 
     drop(watch);
     store_stop.stop().await;
+    drop(store);
     harness.stop().await;
 }
 
@@ -743,5 +718,7 @@ async fn rejected_entry_is_preserved_and_access_loss_surfaces_on_empty_and_popul
     drop(bob_watch);
     bob_stop.stop().await;
     store_stop.stop().await;
+    drop(store);
+    drop(bob_store);
     harness.stop().await;
 }

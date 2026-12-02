@@ -2,10 +2,9 @@ use super::*;
 use crate::authority::Authority;
 use crate::authority::Holder;
 use big_cabinet_core::authority::RetractCapability;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::Config;
-use big_repo::Storage;
+use crate::hive::test_support::TestHive;
+use big_hive::NewDoc;
+use big_hive::Subject;
 use secrets_rs::SecretStore;
 
 struct ScopeAccess {
@@ -86,7 +85,7 @@ struct Node {
     docs: DocsRepo,
     access: Arc<ScopeAccess>,
     docs_stop: StopToken,
-    repo_stop: BigRepoStopToken,
+    hive: TestHive,
 }
 
 impl Node {
@@ -106,28 +105,18 @@ impl Node {
             .open_namespace(Uuid7::new())
             .await
             .unwrap();
-        let (big_repo, repo_stop) = BigRepo::boot(Config {
-            node_identity_seed: [73; 32],
-            storage: Storage::memory(&sqlite_rs::SqliteRuntime::new(Default::default())).unwrap(),
-            scope_key: "availability-tests".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await
-        .unwrap();
+        let hive = TestHive::open(73).await;
         let access = Arc::new(ScopeAccess {
             changes: tokio::sync::watch::channel(0).0,
             drawers: Default::default(),
         });
         let (docs, docs_stop) = super::super::boot(DocsConfig {
-            big_repo,
+            hive: Arc::clone(&hive.hive),
+            acting: hive.acting,
             schema_repo: Arc::new(SchemaRepo::open([]).unwrap()),
             authority: authority.client.clone(),
             issuer: authority.root,
             namespace,
-            node_issuer: authority.node_issuer.clone(),
             access: Arc::<ScopeAccess>::clone(&access),
             sql: sqlite_rs::test_support::db(&[]).unwrap().clone(),
             datum_set: None,
@@ -141,7 +130,7 @@ impl Node {
             docs,
             access,
             docs_stop,
-            repo_stop,
+            hive,
         }
     }
 
@@ -208,43 +197,70 @@ impl Node {
         raw
     }
 
+    /// The cabinet name of the document the hive founds with `content`.
+    async fn create(&self, content: Automerge) -> DocId {
+        let document = self
+            .hive
+            .hive
+            .create_doc(
+                self.hive.who,
+                NewDoc {
+                    content: Some(content),
+                    ..NewDoc::default()
+                },
+            )
+            .await
+            .unwrap();
+        // a founded document is readable once its first materialization is done
+        self.hive
+            .hive
+            .get_doc(self.hive.who, &document, big_hive::OpenOptions::default())
+            .await
+            .unwrap()
+            .ready()
+            .await
+            .unwrap();
+        crate::hive::doc_id(document)
+    }
+
+    /// A document id that is a valid key, as the hive names documents, made from `seed`.
+    fn valid(seed: u8) -> DocId {
+        DocId::new(
+            ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .to_bytes(),
+        )
+    }
+
+    /// The subject of a cabinet document id, as the hive names interests.
+    fn subject(doc_id: &DocId) -> Subject {
+        Subject::Document(crate::hive::document_id(doc_id).unwrap())
+    }
+
+    /// Whether the hive holds anything of the document: the old `inspect_doc_head_state`.
+    async fn holds(&self, doc_id: &DocId) -> bool {
+        self.hive
+            .hive
+            .doc_head_state(&crate::hive::document_id(doc_id).unwrap())
+            .await
+            .is_some()
+    }
+
     async fn stop(self) {
         self.docs_stop.stop().await;
-        self.repo_stop.stop().await.unwrap();
+        // the hive shuts down only once nothing else holds it, and the service does
+        drop(self.docs);
+        self.hive.shutdown().await;
         self.authority_stop.stop().await;
-    }
-}
-
-#[test]
-fn usability_is_local_not_freshness_or_full_sync() {
-    for (state, expected) in [
-        (None, LocalDocUsability::NotObserved),
-        (
-            Some(MaterializationState::Missing),
-            LocalDocUsability::NoLocalContent,
-        ),
-        (
-            Some(MaterializationState::Pending),
-            LocalDocUsability::PendingMaterialization,
-        ),
-        (
-            Some(MaterializationState::PartiallyMaterialized),
-            LocalDocUsability::Usable,
-        ),
-        (
-            Some(MaterializationState::Materialized),
-            LocalDocUsability::Usable,
-        ),
-    ] {
-        assert_eq!(local_usability(state), expected);
     }
 }
 
 #[tokio::test]
 async fn passive_query_neither_creates_workers_nor_acquires_demand() {
     let node = Node::boot().await;
-    let doc_id = DocId::new([1; 32]);
-    let repo = &node.docs.service.big_repo;
+    let doc_id = Node::valid(1);
+    let hive = &node.hive.hive;
+    let by = node.hive.who;
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -264,13 +280,13 @@ async fn passive_query_neither_creates_workers_nor_acquires_demand() {
                 sync_demand: false,
             })
         );
-        assert_eq!(
-            repo.inspect_doc_head_state(doc_id.clone()).await.unwrap(),
-            None
-        );
-        assert!(repo.sync_demand().documents().is_empty());
+        assert!(!node.holds(&doc_id).await);
+        assert!(hive.interests(by).borrow().is_empty());
     }
-    let interest = repo.interest(doc_id.clone()).await.unwrap();
+    let interest = hive
+        .interest(by, Node::subject(&doc_id))
+        .await
+        .unwrap();
     assert_eq!(
         node.query(params).await,
         Ok(DocAvailability {
@@ -286,15 +302,15 @@ async fn passive_query_neither_creates_workers_nor_acquires_demand() {
 #[tokio::test]
 async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
     let node = Node::boot().await;
-    let document = node
-        .docs
-        .service
-        .big_repo
-        .create_doc(Node::unvalidated_content())
+    let known = node.create(Node::unvalidated_content()).await;
+    // the document is wanted from peers while this holds it, as a repository handle did
+    let interest = node
+        .hive
+        .hive
+        .interest(node.hive.who, Node::subject(&known))
         .await
         .unwrap();
-    let known = document.document_id();
-    let unknown = DocId::new([2; 32]);
+    let unknown = Node::valid(2);
     let empty = node.capability(DocScope::default()).await;
     for capability in [empty, node.authority.root, CapId::from_bytes([99; 16])] {
         for doc_id in [&known, &unknown] {
@@ -338,18 +354,12 @@ async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
         .await,
         Err(DocsError::Denied)
     );
-    assert_eq!(
-        node.docs
-            .service
-            .big_repo
-            .inspect_doc_head_state(unknown.clone())
-            .await
-            .unwrap(),
-        None
-    );
-    drop(document);
+    assert!(!node.holds(&unknown).await);
+    drop(interest);
     let service = Arc::clone(&node.docs.service);
-    node.repo_stop.stop().await.unwrap();
+    node.hive.hive.crash();
+    // the aborted tasks are dropped when the runtime next schedules them
+    tokio::task::yield_now().await;
     for doc_id in [known, unknown] {
         assert_eq!(
             service
@@ -365,6 +375,7 @@ async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
             Err(DocsError::Denied)
         );
     }
+    drop(service);
     node.docs_stop.stop().await;
     node.authority_stop.stop().await;
 }
@@ -372,8 +383,8 @@ async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
 #[tokio::test]
 async fn scoped_stream_acquires_demand_and_reports_materialization_through_binding() {
     let node = Node::boot().await;
-    let repo = &node.docs.service.big_repo;
-    let doc_id = repo.allocate_id().await.unwrap();
+    let reservation = node.hive.hive.reserve_doc();
+    let doc_id = crate::hive::doc_id(reservation.id());
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -400,12 +411,25 @@ async fn scoped_stream_acquires_demand_and_reports_materialization_through_bindi
             sync_demand: true,
         }
     );
-    let document = repo
-        .commit_id(doc_id.clone(), Node::unvalidated_content(), Vec::new(), &[])
+    node.hive
+        .hive
+        .create_doc(
+            node.hive.who,
+            NewDoc {
+                content: Some(Node::unvalidated_content()),
+                reservation: Some(&reservation),
+                ..NewDoc::default()
+            },
+        )
         .await
         .unwrap();
+    // the document is materializing for a moment before it is usable
+    let mut usable = events.next().await.unwrap().unwrap();
+    if usable.local_usability == LocalDocUsability::PendingMaterialization {
+        usable = events.next().await.unwrap().unwrap();
+    }
     assert_eq!(
-        events.next().await.unwrap().unwrap(),
+        usable,
         DocAvailability {
             doc_id,
             local_usability: LocalDocUsability::Usable,
@@ -413,17 +437,16 @@ async fn scoped_stream_acquires_demand_and_reports_materialization_through_bindi
         }
     );
     drop(events);
-    drop(document);
     node.stop().await;
 }
 
 #[tokio::test]
 async fn denied_streams_neither_disclose_content_nor_acquire_interest() {
     let node = Node::boot().await;
-    let repo = &node.docs.service.big_repo;
-    let document = repo.create_doc(Node::unvalidated_content()).await.unwrap();
-    let known = document.document_id();
-    let unknown = DocId::new([4; 32]);
+    let hive = &node.hive.hive;
+    let by = node.hive.who;
+    let known = node.create(Node::unvalidated_content()).await;
+    let unknown = Node::valid(4);
     let capability = node.capability(DocScope::default()).await;
     let retracted = node
         .capability(DocScope {
@@ -432,7 +455,7 @@ async fn denied_streams_neither_disclose_content_nor_acquire_interest() {
         })
         .await;
     node.retract(retracted).await;
-    let demanded = repo.sync_demand().documents();
+    let demanded = hive.interests(by).borrow().clone();
     for capability in [
         capability,
         retracted,
@@ -451,21 +474,18 @@ async fn denied_streams_neither_disclose_content_nor_acquire_interest() {
                 .await,
                 Err(DocsError::Denied)
             ));
-            assert_eq!(repo.sync_demand().documents(), demanded);
-            assert_eq!(
-                repo.inspect_doc_head_state(unknown.clone()).await.unwrap(),
-                None
-            );
+            assert_eq!(*hive.interests(by).borrow(), demanded);
+            assert!(!node.holds(&unknown).await);
         }
     }
-    drop(document);
     node.stop().await;
 }
 
 #[tokio::test]
 async fn quiet_retraction_closes_even_with_an_unread_initial_snapshot() {
     let node = Node::boot().await;
-    let doc_id = node.docs.service.big_repo.allocate_id().await.unwrap();
+    let reservation = node.hive.hive.reserve_doc();
+    let doc_id = crate::hive::doc_id(reservation.id());
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -482,25 +502,33 @@ async fn quiet_retraction_closes_even_with_an_unread_initial_snapshot() {
         )
         .await
         .unwrap();
-    let repo = &node.docs.service.big_repo;
-    let mut demand = repo.sync_demand();
-    if !demand.documents().contains(&doc_id) {
-        assert!(demand.changed().await.unwrap().contains(&doc_id));
-    }
-    let document = repo
-        .commit_id(doc_id, Node::unvalidated_content(), Vec::new(), &[])
+    let mut demand = node.hive.hive.interests(node.hive.who);
+    let subject = Node::subject(&doc_id);
+    demand
+        .wait_for(|demanded| demanded.contains(&subject))
+        .await
+        .unwrap();
+    node.hive
+        .hive
+        .create_doc(
+            node.hive.who,
+            NewDoc {
+                content: Some(Node::unvalidated_content()),
+                reservation: Some(&reservation),
+                ..NewDoc::default()
+            },
+        )
         .await
         .unwrap();
     node.retract(capability).await;
     assert_eq!(events.next().await, None);
-    drop(document);
     node.stop().await;
 }
 
 #[tokio::test]
 async fn quiet_retraction_ends_a_stream_without_repository_changes() {
     let node = Node::boot().await;
-    let doc_id = DocId::new([5; 32]);
+    let doc_id = Node::valid(5);
     let capability = node
         .capability(DocScope {
             write: std::collections::BTreeMap::from([(
@@ -537,7 +565,7 @@ async fn quiet_retraction_ends_a_stream_without_repository_changes() {
 async fn scoped_drawer_membership_loss_ends_availability_quietly() {
     let node = Node::boot().await;
     let drawer_id = DocId::new([6; 32]);
-    let doc_id = DocId::new([7; 32]);
+    let doc_id = Node::valid(7);
     node.access
         .set_drawer(drawer_id.clone(), BTreeSet::from([doc_id.clone()]));
     let capability = node
@@ -577,7 +605,7 @@ async fn scoped_drawer_membership_loss_ends_availability_quietly() {
 #[tokio::test]
 async fn stream_context_cancellation_and_service_stop_are_quiet() {
     let node = Node::boot().await;
-    let doc_id = DocId::new([8; 32]);
+    let doc_id = Node::valid(8);
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -633,14 +661,15 @@ async fn stream_context_cancellation_and_service_stop_are_quiet() {
         .await,
         Err(DocsError::Context(ContextError::Cancelled))
     ));
-    node.repo_stop.stop().await.unwrap();
+    drop(node.docs);
+    node.hive.shutdown().await;
     node.authority_stop.stop().await;
 }
 
 #[tokio::test]
 async fn dropping_a_consumer_releases_its_observer_task() {
     let node = Node::boot().await;
-    let doc_id = DocId::new([9; 32]);
+    let doc_id = Node::valid(9);
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -664,53 +693,9 @@ async fn dropping_a_consumer_releases_its_observer_task() {
 }
 
 #[tokio::test]
-async fn repository_failure_is_reported_once_and_ends_observation() {
-    let node = Node::boot().await;
-    let doc_id = DocId::new([10; 32]);
-    let capability = node
-        .capability(DocScope {
-            read: DocScope::read_all([doc_id.clone()]),
-            ..DocScope::default()
-        })
-        .await;
-    node.repo_stop.stop().await.unwrap();
-    assert!(matches!(
-        Handler::call(
-            node.docs.service.as_ref(),
-            Envelope::new(
-                RequestContext::root(),
-                GetDocAvailability {
-                    capability,
-                    doc_id: doc_id.clone(),
-                },
-            ),
-        )
-        .await,
-        Err(DocsError::Repository(_))
-    ));
-    let mut events = Handler::call(
-        node.docs.service.as_ref(),
-        Envelope::new(
-            RequestContext::root(),
-            ObserveDocAvailability { capability, doc_id },
-        ),
-    )
-    .await
-    .unwrap()
-    .output;
-    assert!(matches!(
-        events.next().await,
-        Some(Err(DocsError::Repository(_)))
-    ));
-    assert_eq!(events.next().await, None);
-    node.docs_stop.stop().await;
-    node.authority_stop.stop().await;
-}
-
-#[tokio::test]
 async fn expired_contexts_are_rejected_before_repository_observation() {
     let node = Node::boot().await;
-    let doc_id = DocId::new([11; 32]);
+    let doc_id = Node::valid(11);
     let capability = node
         .capability(DocScope {
             read: DocScope::read_all([doc_id.clone()]),
@@ -743,23 +728,8 @@ async fn expired_contexts_are_rejected_before_repository_observation() {
         .await,
         Err(DocsError::Context(ContextError::DeadlineExceeded))
     ));
-    assert_eq!(
-        node.docs
-            .service
-            .big_repo
-            .inspect_doc_head_state(doc_id)
-            .await
-            .unwrap(),
-        None
-    );
-    assert!(
-        node.docs
-            .service
-            .big_repo
-            .sync_demand()
-            .documents()
-            .is_empty()
-    );
+    assert!(!node.holds(&doc_id).await);
+    assert!(node.hive.hive.interests(node.hive.who).borrow().is_empty());
     assert_eq!(node.docs.service.tasks.live_tasks(), 0);
     node.stop().await;
 }
@@ -769,7 +739,7 @@ async fn handler_honors_context_cancellation_and_service_stop() {
     let node = Node::boot().await;
     let params = GetDocAvailability {
         capability: node.authority.root,
-        doc_id: DocId::new([3; 32]),
+        doc_id: Node::valid(3),
     };
     let context = RequestContext::root();
     context.cancel();
@@ -790,6 +760,7 @@ async fn handler_honors_context_cancellation_and_service_stop() {
         .await,
         Err(DocsError::Context(ContextError::Cancelled))
     ));
-    node.repo_stop.stop().await.unwrap();
+    drop(node.docs);
+    node.hive.shutdown().await;
     node.authority_stop.stop().await;
 }

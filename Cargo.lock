@@ -1576,9 +1576,13 @@ dependencies = [
 name = "big_cabinet"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "atproto-dasl",
  "automerge",
+ "big_automata",
+ "big_automata_rpc_core",
  "big_cabinet_core",
+ "big_hive",
  "big_repo",
  "big_sync",
  "big_sync_core",
@@ -1589,9 +1593,14 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
  "keyring-core",
  "method_core",
  "proptest",
+ "rand 0.8.8",
  "rand 0.9.5",
  "schemars",
  "secrets_rs",
@@ -1609,6 +1618,7 @@ dependencies = [
  "url",
  "utils_rs",
  "uuid",
+ "web-time",
  "zeroize",
 ]
 
