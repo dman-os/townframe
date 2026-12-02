@@ -739,6 +739,11 @@ impl Actor {
         };
         self.blob
             .register_peer_addr(PeerKey::new(&peer.to_bytes()), addr);
+        // A node pulls the part of its own principal from a peer, which serves it only if it declared
+        // it: the embedder declares the part of every peer it is connected to, as the hive's own
+        // iroh suite does on introducing one. The group-part worker derives it in the background and
+        // it is served once ready.
+        self.hive.index_group_parts(&[peer]).await;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();
         let spawned = self.tasks.spawn(async move {
