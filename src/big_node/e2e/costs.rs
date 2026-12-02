@@ -515,7 +515,7 @@ async fn long_test_cost_table() {
     }
     table.fact(format!(
         "node directory grew {} bytes per note",
-        (disk(cluster.home(0)) - home) / count as u64,
+        disk(cluster.home(0)).saturating_sub(home) / count as u64,
     ));
     let (changes, saved) = document(cluster.node(0), &notes[0]).await;
     table.fact(format!(

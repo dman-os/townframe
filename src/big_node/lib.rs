@@ -467,6 +467,9 @@ impl BigNode {
             })
             .await?;
             stop.stages.push(Stage::Service(docs_stop));
+            // Settles what a crash left in the command ledger before anything else uses the docs; a ledger it
+            // cannot read fails the boot, which unwinds the stages already running.
+            docs.recover().await?;
             // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
             // interest of its own, so this follower asserts it for as long as the drawers list them.
             let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();

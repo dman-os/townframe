@@ -506,6 +506,8 @@ impl Cluster {
             Err(big_cabinet::keyline_drawers::host::HostError::Drawer(
                 big_cabinet::keyline_drawers::members::DrawerError::Absent
                 | big_cabinet::keyline_drawers::members::DrawerError::NotADescriptor
+                // The descriptor is held but its keys have not arrived: it reads as unreadable.
+                | big_cabinet::keyline_drawers::members::DrawerError::Descriptor(_)
                 | big_cabinet::keyline_drawers::members::DrawerError::Denied { .. },
             )) => false,
             Err(error) => panic!(

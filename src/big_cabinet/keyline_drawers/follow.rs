@@ -65,14 +65,24 @@ pub async fn follow(
                 held.insert(doc, interest);
             }
         }
-        tokio::select! {
-            biased;
-            () = &mut cancelled => return Ok(()),
-            changed = listing.changed() => {
-                changed.expect("the listing outlives the follower");
-            }
-            changed = moves.changed() => {
-                changed.expect("the hive outlives the follower");
+        // Waits for the listing to move. The hive moves for every write and lease, so a move only
+        // brings the listing up to date (a read of the certificate head when nothing arrived):
+        // reading every drawer on each of them would make a write cost what the drawers hold.
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut cancelled => return Ok(()),
+                changed = listing.changed() => {
+                    changed.expect("the listing outlives the follower");
+                    break;
+                }
+                changed = moves.changed() => {
+                    changed.expect("the hive outlives the follower");
+                    drawers.listing().catch_up().await?;
+                    if listing.has_changed().expect("the listing outlives the follower") {
+                        break;
+                    }
+                }
             }
         }
     }
