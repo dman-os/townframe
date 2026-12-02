@@ -195,6 +195,9 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
             .await?,
         big_cabinet::authority::delete_wrapping_key(secrets, &node_id).await?,
         secrets
+            .delete_secret(peers::ENDPOINT_KEY_SERVICE, &peers::endpoint_key_name(&node_id))
+            .await?,
+        secrets
             .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
             .await?,
     ];
@@ -278,8 +281,8 @@ pub struct BigNode {
 struct Attachments {
     listeners: Listeners,
     peers: Option<peers::PeersConfig>,
-    /// The key the peers service's endpoint is built from: the node's keyhive identity.
-    identity: [u8; 32],
+    /// The key the peers service's endpoint is built from: the node's own, when it has peers.
+    endpoint_key: Option<[u8; 32]>,
     /// The node's serving node, which the peers service serves on its endpoint.
     serving: Arc<ServingNode<Database>>,
 }
@@ -318,7 +321,9 @@ impl BigNode {
                 attach_peers(
                     self,
                     config,
-                    attachments.identity,
+                    attachments
+                        .endpoint_key
+                        .expect("a node with peers config has an endpoint key"),
                     &attachments.serving,
                     stop,
                 )
@@ -384,7 +389,10 @@ impl BigNode {
             let attachments = Attachments {
                 listeners: config.listeners.clone(),
                 peers: config.peers.clone(),
-                identity: config.identity_seed,
+                endpoint_key: match config.peers {
+                    Some(_) => Some(peers::endpoint_key(&config.secrets, &node_id).await?),
+                    None => None,
+                },
                 serving: Arc::clone(&node_hive.serving),
             };
             stop.stages.push(Stage::Hive(node_hive));

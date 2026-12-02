@@ -26,18 +26,22 @@ fn loopback() -> PeersConfig {
     }
 }
 
-/// One key is the keyhive identity, the Subduction signer and the Iroh endpoint's secret key.
+/// The endpoint's key is the node's own: not its individual's, and the same across restarts because it
+/// is kept in the node's secrets.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_endpoint_key_is_the_keyhive_identity() {
+async fn the_endpoint_key_is_the_nodes_own_and_survives_restarts() {
     utils_rs::testing::setup_tracing_once();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let (node, stop) = node(160, secrets().await, &runtime, loopback()).await;
-    let peers = node.peers.as_ref().expect("peers were configured");
-    assert_eq!(
-        peers.addr().id.as_bytes(),
-        &node.contact_card().await.id().to_bytes()
-    );
-    shutdown(node, stop).await;
+    let secrets = secrets().await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (node, stop) = node(160, Arc::clone(&secrets), &runtime, loopback()).await;
+        let id = *node.peers.as_ref().unwrap().addr().id.as_bytes();
+        assert_ne!(id, node.contact_card().await.id().to_bytes());
+        ids.push(id);
+        shutdown(node, stop).await;
+    }
+    assert_eq!(ids[0], ids[1]);
 }
 
 /// A node with no network config has no peers attachment.
