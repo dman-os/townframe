@@ -14,8 +14,12 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-utils_rs = { path = "../utils_rs", default-features = false }
+#
+# internal
+utils_rs.workspace = true
 
+#
+# misc
 getrandom = "0.4.3"
 # getrandom 0.3.x is pulled in transitively (ahash/irpc-iroh/jobserver) and
 # needs the wasm_js backend for the hydrate (wasm32-unknown-unknown) build.
@@ -105,6 +109,10 @@ bin-features = ["ssr"]
 # closure keeps root-workspace feature unification out of hydrate builds.
 [workspace]
 
+[workspace.dependencies]
+#
+# internal
+utils_rs = { path = "../utils_rs", default-features = false }
 # hyper plus a fix for the h1 server panicking on wasm32-unknown-unknown (see the root
 # Cargo.toml); kept the same in every workspace that has hyper in its graph. The upstream PR
 # is not opened yet.

@@ -10,7 +10,12 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
+#
+# internal
 sqlite_rs.workspace = true
+
+#
+# misc
 future_form.workspace = true
 thiserror.workspace = true
 futures.workspace = true

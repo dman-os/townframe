@@ -10,16 +10,22 @@ workspace = true
 path = "lib.rs"
 
 [dependencies]
-big_blobs_core = { path = "../big_blobs_core" }
-big_cabinet = { path = "../big_cabinet" }
-big_cabinet_core = { path = "../big_cabinet_core", features = ["schemars"] }
+#
+# internal
+big_blobs_core.workspace = true
+big_cabinet.workspace = true
+big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
 big_repo.workspace = true
 big_sync.workspace = true
 big_sync_core.workspace = true
+method_core.workspace = true
 service_client_native_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs = { workspace = true, features = ["hash"] }
+
+#
+# misc
 async-trait.workspace = true
 automerge.workspace = true
 serde.workspace = true
@@ -29,7 +35,8 @@ blake3.workspace = true
 rand.workspace = true
 bytes.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
+rustix = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 tracing.workspace = true
 iroh.workspace = true
@@ -43,10 +50,10 @@ irpc.workspace = true
 surelock.workspace = true
 fs4.workspace = true
 url.workspace = true
+tempfile.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
 subduction_iroh.workspace = true
-tempfile.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

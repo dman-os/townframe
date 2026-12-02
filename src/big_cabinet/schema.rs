@@ -22,6 +22,7 @@ use big_cabinet_core::datum::UniverseError;
 use big_cabinet_core::datum::admit_lexicon;
 use big_cabinet_core::dmeta::BranchPath;
 use big_cabinet_core::dmeta::Dmeta;
+use big_cabinet_core::dpath::DpathClaim;
 use big_cabinet_core::drawer::Drawer;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
@@ -31,7 +32,7 @@ use big_cabinet_core::drawer::DrawerSuccessor;
 use big_cabinet_core::drawer::KnownDrawerEntry;
 use big_cabinet_core::drawer::SelfDocLayout;
 use big_cabinet_core::drawer::SingleGroupLayout;
-use big_cabinet_core::reference::DEFS_NSID;
+use big_cabinet_core::reference::node_type_libraries;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,14 +40,11 @@ use std::sync::LazyLock;
 use std::sync::RwLock;
 use thiserror::Error;
 
-/// The reference defs Lexicon ([`big_cabinet_core::reference::defs_lexicon`]), carried for every
-/// registration.
-static DEFS: LazyLock<Value> = LazyLock::new(big_cabinet_core::reference::defs_lexicon);
-
 static CORE: LazyLock<Universe> = LazyLock::new(|| {
     Universe::collect([
         Declaration::of::<Dmeta>().expect("dmeta is a well-formed datum declaration"),
         Declaration::of::<BranchPath>().expect("branch is a well-formed datum declaration"),
+        Declaration::of::<DpathClaim>().expect("dpath is a well-formed datum declaration"),
         Declaration::of::<Drawer>().expect("drawer is a well-formed datum declaration"),
         // A published union's members are carried as their own lexicons at admission, whether or
         // not the union is open.
@@ -84,7 +82,7 @@ fn core_schemas() -> impl Iterator<Item = SchemaHandle> {
             .enumerate()
             .filter(|(other, _)| *other != index)
             .map(|(_, other)| &other.file)
-            .chain(std::iter::once(&*DEFS))
+            .chain(node_type_libraries())
             .collect();
         let compiled = bundle
             .validate_lexicon(&datum.id, &lexicon.file, &carried)
@@ -94,6 +92,7 @@ fn core_schemas() -> impl Iterator<Item = SchemaHandle> {
                 datum_tag: datum.id.clone(),
                 lexicon: lexicon.file.clone(),
                 sidecar: Some(Arc::clone(&sidecar)),
+                supplement: None,
                 compiled,
             }),
         }
@@ -200,6 +199,8 @@ struct KnownSchema {
     datum_tag: String,
     lexicon: Value,
     sidecar: Option<Arc<OwnedSidecar>>,
+    /// The sidecar document a registration brought as data, for a group with no sidecar bundle.
+    supplement: Option<Value>,
     compiled: CompiledSchema,
 }
 
@@ -217,6 +218,25 @@ impl SchemaHandle {
     }
     pub fn compiled(&self) -> &CompiledSchema {
         &self.inner.compiled
+    }
+    /// The datum's sidecar JSON Schema document: the one its group's bundle renders, or the
+    /// supplement its registration carried. `None` for a datum with neither.
+    pub fn sidecar_document(&self) -> Option<Value> {
+        match (&self.inner.sidecar, &self.inner.supplement) {
+            // A bundle names a datum by its Rust type, not by the NSID the tag is.
+            (Some(sidecar), _) => {
+                let bundle = sidecar.borrowed();
+                let datum = bundle
+                    .cartridge
+                    .datums
+                    .iter()
+                    .find(|datum| datum.id == self.inner.datum_tag)?;
+                bundle
+                    .document(&datum.name)
+                    .map(|schema| serde_json::to_value(schema).expect("a schema is a JSON value"))
+            }
+            (None, supplement) => supplement.clone(),
+        }
     }
     pub fn sidecar(&self) -> Option<Bundle<'_>> {
         self.inner
@@ -250,13 +270,17 @@ impl KnownSchemas {
     ) -> Result<(), SchemaRepoError> {
         let known = &mut self.known;
         for group in groups {
-            if let Some(copy) = group
-                .carried_lexicons
-                .iter()
-                .find(|file| file.get("id").and_then(Value::as_str) == Some(DEFS_NSID))
-                && copy != &*DEFS
-            {
-                return Err(SchemaRepoError::ConflictingDefs(DEFS_NSID.to_owned()));
+            for library in node_type_libraries() {
+                if let Some(copy) = group
+                    .carried_lexicons
+                    .iter()
+                    .find(|file| file.get("id") == library.get("id"))
+                    && copy != library
+                {
+                    return Err(SchemaRepoError::ConflictingDefs(
+                        library["id"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
             }
             let mut tags = std::collections::BTreeSet::new();
             for registration in &group.registrations {
@@ -282,13 +306,18 @@ impl KnownSchemas {
                 if known.contains_key(tag) {
                     return Err(SchemaRepoError::DuplicateDatumTag(tag.clone()));
                 }
-                // The reference defs are carried for every registration, so any Lexicon can refer to
-                // them. A group's own copy is a vendored one and must be the node's.
+                // The node's type libraries (the reference defs) are carried for every
+                // registration, so any Lexicon can refer to them. A group's own copy is a
+                // vendored one and must be the node's.
                 let carried: Vec<_> = group
                     .carried_lexicons
                     .iter()
-                    .filter(|file| file.get("id").and_then(Value::as_str) != Some(DEFS_NSID))
-                    .chain(std::iter::once(&*DEFS))
+                    .filter(|file| {
+                        !node_type_libraries()
+                            .iter()
+                            .any(|library| library.get("id") == file.get("id"))
+                    })
+                    .chain(node_type_libraries())
                     .chain(
                         group
                             .registrations
@@ -321,6 +350,7 @@ impl KnownSchemas {
                             datum_tag: tag.clone(),
                             lexicon: registration.lexicon.clone(),
                             sidecar: sidecar.clone(),
+                            supplement: registration.supplement.clone(),
                             compiled,
                         }),
                     },
@@ -399,6 +429,11 @@ impl SchemaRepo {
             .write()
             .expect("schema repo lock is not poisoned")
             .retire(owner);
+    }
+
+    /// Every known schema, by tag: the snapshot generator publishes these as data.
+    pub fn schemas(&self) -> Vec<SchemaHandle> {
+        self.read().known.values().cloned().collect()
     }
 
     /// Whether `datum_tag` belongs to the boot set: known to the node itself rather than

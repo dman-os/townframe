@@ -22,6 +22,12 @@ use std::sync::Arc;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+tokio::task_local! {
+    /// Set while a host's handler runs: a call made on such a task is a nested hop of a request
+    /// already being served, not a fresh one.
+    static SERVING: ();
+}
+
 #[derive(Clone)]
 pub enum Dispatch {
     Inline,
@@ -65,8 +71,17 @@ impl<H: Send + Sync + 'static> Host<H> {
         span
     }
 
+    /// Serves `request` where it entered: the XRPC router's and the direct transport's entry.
+    ///
+    /// A request made from inside a handler of any host is a nested hop of a request already
+    /// being served, and runs inline on that handler's task. Any other request (from the wire, a
+    /// test, or an in-process library such as the CLI's client) is fresh, and runs on a task of
+    /// this host's own, so its chain of in-process hops starts at the base of a fresh stack
+    /// rather than on whatever stack the caller was polled on. One incoming request is thus one
+    /// spawn however many services it passes through. Dropping the caller aborts that task, as
+    /// it would drop an inline handler.
     pub async fn invoke<P>(
-        &self,
+        self: &Arc<Self>,
         request: Envelope<P>,
     ) -> Result<crate::ResponseEnvelope<P::Output>, P::Error>
     where
@@ -74,7 +89,37 @@ impl<H: Send + Sync + 'static> Host<H> {
         H: Handler<P>,
     {
         let span = Self::request_span(&request);
-        self.invoke_inner(request).instrument(span).await
+        self.serve(request, span).await
+    }
+
+    /// [`Host::invoke`] under a span the caller keeps (a subscription pumps under it too).
+    async fn serve<P>(
+        self: &Arc<Self>,
+        request: Envelope<P>,
+        span: tracing::Span,
+    ) -> Result<crate::ResponseEnvelope<P::Output>, P::Error>
+    where
+        P: Method,
+        H: Handler<P>,
+    {
+        if SERVING.try_with(|()| ()).is_ok() {
+            return self.invoke_inner(request).instrument(span).await;
+        }
+        let host = Arc::clone(self);
+        let Some(task) = self
+            .spawner
+            .spawn(async move { host.invoke_inner(request).await }.instrument(span))
+        else {
+            return Err(ContextError::Cancelled.into());
+        };
+        match n0_future::task::AbortOnDropHandle::new(task).await {
+            Ok(result) => result,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                // The runtime is shutting down and cancelled the task.
+                Err(_) => Err(ContextError::Cancelled.into()),
+            },
+        }
     }
 
     async fn invoke_inner<P>(
@@ -98,9 +143,16 @@ impl<H: Send + Sync + 'static> Host<H> {
         // The handler is polled first: a result that is ready in the same poll as a cancel or the
         // deadline is the call's outcome, not discarded for a `Cancelled` the caller would have to
         // treat as unknown.
+        //
+        // The handler's future is boxed as a `dyn Future + Send`, not its concrete type, so proving
+        // this call `Send` (which spawning a fresh request requires) stops here instead of looking
+        // through every hop the handler makes: through dispatch, that proof overflowed the trait
+        // solver. It runs inside `SERVING` so that hops it makes are nested, not fresh.
+        let call: BoxFuture<'_, Result<crate::ResponseEnvelope<P::Output>, P::Error>> =
+            Box::pin(self.handler.call(request));
         tokio::select! {
             biased;
-            result = Box::pin(self.handler.call(request)) => result,
+            result = SERVING.scope((), call) => result,
             _ = self.spawner.cancelled() => Err(ContextError::Cancelled.into()),
             _ = context.cancellation.cancelled() => Err(ContextError::Cancelled.into()),
             _ = context.expired() => Err(ContextError::DeadlineExceeded.into()),
@@ -212,7 +264,7 @@ impl<H: Send + Sync + 'static> Host<H> {
                 Dispatch::Inline => {
                     let context = request.context.clone();
                     let span = Self::request_span(&request);
-                    let response = match self.invoke_inner(request).instrument(span.clone()).await {
+                    let response = match self.serve(request, span.clone()).await {
                         Ok(response) => response,
                         Err(error) => {
                             drop(tx.try_send(Err(error)).await);
@@ -361,12 +413,11 @@ macro_rules! service_protocol {
         impl<H> $crate::Route<H> for $protocol
         where H: Send + Sync + 'static $(+ $crate::Handler<$params>)* $(+ $crate::Handler<$stream_params>)* {
             fn route(host: std::sync::Arc<$crate::Host<H>>, dispatch: $crate::Dispatch, message: $message) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-                Box::pin(async move {
-                    match message {
-                        $( $message::$variant(message) => host.unary(dispatch, message).await, )*
-                        $( $message::$stream_variant(message) => host.stream(dispatch, message).await, )*
-                    }
-                })
+                // One box per arm, not one `async` block over every arm: see `bind_service_protocol!`.
+                match message {
+                    $( $message::$variant(message) => Box::pin(host.unary(dispatch, message)), )*
+                    $( $message::$stream_variant(message) => Box::pin(host.stream(dispatch, message)), )*
+                }
             }
             fn mount(router: &mut $crate::XrpcRouter, host: std::sync::Arc<$crate::Host<H>>) -> Result<(), $crate::xrpc::XrpcRegistrationError> {
                 $( router.mount::<$params, H>(std::sync::Arc::clone(&host))?; )*
@@ -431,13 +482,15 @@ macro_rules! bind_service_protocol {
         where H: Send + Sync + 'static $(+ $crate::Handler<$params>)* $(+ $crate::Handler<$stream_params>)* {
             fn route(self: std::sync::Arc<Self>, dispatch: $crate::Dispatch, message: $message) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
                 use $message as Message;
-                Box::pin(async move {
-                    let host = std::sync::Arc::clone(&self.0);
-                    match message {
-                        $( Message::$variant(message) => host.unary(dispatch, message).await, )*
-                        $( Message::$stream_variant(message) => host.stream(dispatch, message).await, )*
-                    }
-                })
+                // Each arm boxes its own operation's future rather than one `async` block
+                // awaiting whichever arm matched: a debug build gives every arm of such a block
+                // its own stack slot, so its poll frame was the sum of all the protocol's
+                // operation futures (228 KB for the drawer service) on every hop.
+                let host = std::sync::Arc::clone(&self.0);
+                match message {
+                    $( Message::$variant(message) => Box::pin(host.unary(dispatch, message)), )*
+                    $( Message::$stream_variant(message) => Box::pin(host.stream(dispatch, message)), )*
+                }
             }
 
             fn mount(router: &mut $crate::XrpcRouter, binding: std::sync::Arc<Self>) -> Result<(), $crate::xrpc::XrpcRegistrationError> {
@@ -504,11 +557,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_result_ready_in_the_same_poll_as_a_cancel_wins() {
-        // The request's own cancellation, which every call watches.
+        // The request's own cancellation, which every call watches. The call is a nested hop
+        // (inside `SERVING`), which runs inline: a fresh call runs on a task of the host's own,
+        // whose first poll comes after the cancel and is refused by `validate`, as it should be.
         let ready = Arc::new(AtomicBool::new(false));
         let (host, stop) = Host::new(Racer(Arc::clone(&ready)));
         let context = RequestContext::root();
-        let mut call = std::pin::pin!(host.invoke(Envelope::new(context.clone(), Race)));
+        let mut call =
+            std::pin::pin!(SERVING.scope((), host.invoke(Envelope::new(context.clone(), Race))));
         assert!(futures::poll!(&mut call).is_pending());
         ready.store(true, Ordering::Release);
         context.cancel();

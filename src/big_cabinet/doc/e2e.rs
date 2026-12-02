@@ -13,6 +13,7 @@ mod list_costs;
 mod model;
 mod observe;
 mod peer;
+mod text_profile;
 mod wire;
 mod write_costs;
 mod writes;
@@ -33,6 +34,7 @@ use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::DatumDecl;
 use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::DocId;
+use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
 use big_repo::BigRepo;
 use big_repo::BigRepoStopToken;
@@ -330,6 +332,7 @@ impl Node {
                 RequestContext::root(),
                 Authorization::identity(actor.capability).metadata(),
                 MintDocCapability {
+                    capability: None,
                     scope,
                     rights: Rights::USE,
                     subject: None,
@@ -384,7 +387,10 @@ impl Node {
                         .capability(
                             actor,
                             DocScope {
-                                write: BTreeSet::from([document.clone()]),
+                                write: std::collections::BTreeMap::from([(
+                                    document.clone(),
+                                    big_cabinet_core::doc::DatumKinds::All,
+                                )]),
                                 ..DocScope::default()
                             },
                         )
@@ -415,7 +421,7 @@ impl Node {
                         .capability(
                             actor,
                             DocScope {
-                                read: BTreeSet::from([document.clone()]),
+                                read: DocScope::read_all([document.clone()]),
                                 ..DocScope::default()
                             },
                         )
@@ -443,7 +449,7 @@ impl Node {
                     .capability(
                         actor,
                         DocScope {
-                            read: BTreeSet::from([document.clone()]),
+                            read: DocScope::read_all([document.clone()]),
                             ..DocScope::default()
                         },
                     )

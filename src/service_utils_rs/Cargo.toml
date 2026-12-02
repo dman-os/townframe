@@ -23,11 +23,14 @@ iroh-http = [
 ]
 
 [dependencies]
+#
+# internal
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
 service_client_native_rs.workspace = true
 service_client_iroh_rs = { workspace = true, optional = true }
+
 #
 # async
 futures.workspace = true
@@ -64,9 +67,14 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+#
+# internal
 # The tests serve over TCP and Unix sockets and call through the HTTP client.
-service_utils_rs = { path = ".", features = ["net"] }
+service_utils_rs = { workspace = true, features = ["net"] }
 service_client_native_rs = { workspace = true, features = ["xrpc"] }
+
+#
+# misc
 url.workspace = true
 tempfile.workspace = true
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }

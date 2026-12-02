@@ -16,7 +16,6 @@ use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::dmeta::NativeReadBudget;
 use big_cabinet_core::dmeta::NativeReadError;
 use big_cabinet_core::dmeta::NativeValue;
-use big_cabinet_core::dmeta::SignatureBytes;
 use big_cabinet_core::dmeta::SignatureId;
 use big_cabinet_core::dmeta::SignedDatumClaim;
 use big_cabinet_core::dmeta::Uuid7;
@@ -73,7 +72,7 @@ impl From<NativeReadError> for ClaimHistoryError {
         match error {
             NativeReadError::Automerge(error) => error.into(),
             NativeReadError::Unsupported(kind) => Self::Unsupported(kind),
-            NativeReadError::ResourceLimit(limit) => Self::ResourceRefused(limit),
+            NativeReadError::ResourceLimit { limit, .. } => Self::ResourceRefused(limit.name()),
         }
     }
 }
@@ -173,18 +172,22 @@ pub fn reconstruct_current_claims(
 ) -> Result<Vec<ClaimHistoryEntry>, ClaimHistoryError> {
     let mut state = Reconstruction::new(doc, datum_key, budget);
     state.check_heads(heads)?;
-    let entries = state.entries(heads)?;
+    let entries = super::gate::instr(super::gate::ENTRIES_CURRENT, || state.entries(heads))?; // INSTR
     let mut results = Vec::with_capacity(entries.len());
     for entry in entries {
         let result = (|| {
             let hash = entry.hash;
-            if !entry.is_map {
+            if matches!(entry.form, EntryForm::Other) {
                 return Err(ClaimHistoryError::MalformedWitness(
-                    "signature entry is not a map",
+                    "signature entry is neither bytes nor a map",
                 ));
             }
             let claim = state.claim_for_entry(hash, entry.marker.clone())?;
-            if state.read_signature(&entry.marker, heads)? != claim.signature {
+            if super::gate::instr(super::gate::READ_SIGNATURE, || {
+                state.read_signature(&entry, heads)
+            })? != claim.signature
+            {
+                // INSTR
                 return Err(ClaimHistoryError::MalformedWitness(
                     "signature entry changed after introduction",
                 ));
@@ -209,7 +212,18 @@ struct SignatureKey {
 struct SignatureEntry {
     marker: ObjId,
     hash: ChangeHash,
-    is_map: bool,
+    form: EntryForm,
+}
+
+/// What an element of a datum's `signatures` list holds. An ordinary entry is one bytes scalar
+/// (ADR 020, the dmeta cut, item 2), whose value is kept here so reading it again costs nothing;
+/// an entry that carries a message or an inherited witness is a map whose members are read at the
+/// heads the entry is read at. Anything else is not a signature entry.
+#[derive(Clone)]
+enum EntryForm {
+    Packed(Vec<u8>),
+    Carried,
+    Other,
 }
 
 struct Reconstruction<'a> {
@@ -245,12 +259,15 @@ impl<'a> Reconstruction<'a> {
 
     fn verdict(&self, result: Result<ReconstructedClaim, ClaimHistoryError>) -> ClaimHistoryResult {
         let result = result.and_then(|claim| {
-            SignedDatumClaim {
-                claim: claim.claim.clone(),
-                actor_public_key: claim.actor_public_key.clone(),
-                signature: claim.signature.signature.clone(),
-            }
-            .verify()
+            super::gate::instr(super::gate::SIG_VERIFY, || {
+                SignedDatumClaim {
+                    // INSTR
+                    claim: claim.claim.clone(),
+                    actor_public_key: claim.actor_public_key.clone(),
+                    signature: claim.signature.signature.clone(),
+                }
+                .verify()
+            })
             .map_err(|_| ClaimHistoryError::InvalidSignature)?;
             Ok(claim)
         });
@@ -334,22 +351,25 @@ impl Reconstruction<'_> {
         let parents = change.deps;
         let automerge_actor = change.actor.into_owned();
         let resulting_heads = vec![hash];
-        let entry = self
-            .entries(&resulting_heads)?
+        let entry = super::gate::instr(super::gate::ENTRIES, || self.entries(&resulting_heads))? // INSTR
             .into_iter()
             .find(|entry| entry.marker == marker)
             .ok_or(ClaimHistoryError::MalformedWitness(
                 "marker outside target signature set",
             ))?;
-        if !entry.is_map || entry.hash != hash {
+        if matches!(entry.form, EntryForm::Other) || entry.hash != hash {
             return Err(ClaimHistoryError::MalformedWitness(
                 "signature marker introduction",
             ));
         }
-        let signature = self.read_signature(&marker, &resulting_heads)?;
+        let signature = super::gate::instr(super::gate::READ_SIGNATURE, || {
+            self.read_signature(&entry, &resulting_heads)
+        })?; // INSTR
         let (actor_public_key, actor_url, certificate) =
-            self.actor_binding(signature.actor_uuid, &resulting_heads)?;
-        let aliases = self.aliases(&resulting_heads)?;
+            super::gate::instr(super::gate::ACTOR_BINDING, || {
+                self.actor_binding(signature.actor_uuid, &resulting_heads)
+            })?; // INSTR
+        let aliases = super::gate::instr(super::gate::ALIASES, || self.aliases(&resulting_heads))?; // INSTR
         let (claim, native) = if let Some(witness) = &signature.inherited {
             if signature.message.is_some() {
                 return Err(ClaimHistoryError::MalformedWitness(
@@ -368,9 +388,10 @@ impl Reconstruction<'_> {
             }
             (claim, None)
         } else {
-            let encoded = self
-                .datum_value(&resulting_heads)?
-                .map(|value| encode_native(&value));
+            let encoded = super::gate::instr(super::gate::DATUM_VALUE, || {
+                self.datum_value(&resulting_heads)
+            })? // INSTR
+            .map(|value| encode_native(&value));
             let claim = DatumClaim {
                 // A signature reaches other documents unchanged through branches and merges, so
                 // the document its claim names is read from the binding of its `docUuid` at the
@@ -387,7 +408,9 @@ impl Reconstruction<'_> {
                     ClaimOperation::Remove
                 },
                 value_cid: encoded.as_deref().map(cid_of),
-                predecessors: self.predecessor_ids(&parents)?,
+                predecessors: super::gate::instr(super::gate::PREDECESSORS, || {
+                    self.predecessor_ids(&parents)
+                })?, // INSTR
             };
             if let Some(message) = &signature.message
                 && claim
@@ -431,7 +454,7 @@ impl Reconstruction<'_> {
     ) -> Result<Vec<SignatureId>, ClaimHistoryError> {
         let mut ids = Vec::new();
         for entry in self.entries(heads)? {
-            if !entry.is_map {
+            if matches!(entry.form, EntryForm::Other) {
                 continue;
             }
             let resulting_heads = [entry.hash];
@@ -444,10 +467,12 @@ impl Reconstruction<'_> {
                 Err(error) if !error.pending() => continue,
                 Err(error) => return Err(error),
             };
-            if !introduced.is_some_and(|item| item.is_map && item.hash == entry.hash) {
+            let Some(introduced) = introduced
+                .filter(|item| !matches!(item.form, EntryForm::Other) && item.hash == entry.hash)
+            else {
                 continue;
-            }
-            let signature = match self.read_signature(&entry.marker, &resulting_heads) {
+            };
+            let signature = match self.read_signature(&introduced, &resulting_heads) {
                 Ok(signature) => signature,
                 Err(error) if !error.pending() => continue,
                 Err(error) => return Err(error),
@@ -506,7 +531,14 @@ impl Reconstruction<'_> {
                                 .hash_for_opid(&marker)
                                 .expect("an observed operation belongs to an applied change"),
                             marker,
-                            is_map: value == Value::Object(ObjType::Map),
+                            form: match value {
+                                Value::Scalar(scalar) => match scalar.as_ref() {
+                                    ScalarValue::Bytes(packed) => EntryForm::Packed(packed.clone()),
+                                    _ => EntryForm::Other,
+                                },
+                                Value::Object(ObjType::Map) => EntryForm::Carried,
+                                Value::Object(_) => EntryForm::Other,
+                            },
                         });
                     }
                 }
@@ -624,47 +656,52 @@ impl Reconstruction<'_> {
             .map_err(|_| ClaimHistoryError::MalformedWitness("UUID version"))
     }
 
+    /// The entry as a signature: an ordinary one is decoded from its packed bytes, which a peer
+    /// wrote, so a wrong length or format byte is malformed evidence and never a panic; a carried
+    /// one is a map whose `signature` member is the same packed value, beside its message and
+    /// witness.
     fn read_signature(
         &mut self,
-        marker: &ObjId,
+        entry: &SignatureEntry,
         heads: &[ChangeHash],
     ) -> Result<DatumSignature, ClaimHistoryError> {
-        let actor_uuid = Self::uuid(&self.text(marker, "actorUuid", heads)?)?;
-        let bytes = self
-            .bytes(marker, "signature", heads)?
-            .ok_or(ClaimHistoryError::MalformedWitness("signature bytes"))?;
-        let signature = SignatureBytes::try_from(bytes.as_slice())
-            .map_err(|_| ClaimHistoryError::MalformedWitness("signature length"))?;
-        let message = self.bytes(marker, "message", heads)?;
-        let inherited = self.maps(marker, "inherited", heads)?;
-        let inherited = match inherited.as_slice() {
-            [] => None,
-            [witness] => Some(InheritedWitness {
-                extra: Default::default(),
-                origin_doc: self
-                    .text(witness, "originDoc", heads)?
-                    .parse()
-                    .map_err(|_| ClaimHistoryError::MalformedWitness("origin document"))?,
-                message: self
-                    .bytes(witness, "message", heads)?
-                    .ok_or(ClaimHistoryError::MalformedWitness("inherited message"))?,
-                value: self.bytes(witness, "value", heads)?,
-            }),
-            _ => {
-                return Err(ClaimHistoryError::MalformedWitness(
-                    "conflicting inherited witnesses",
-                ));
+        let malformed = |_| ClaimHistoryError::MalformedWitness("signature entry");
+        let marker = &entry.marker;
+        match &entry.form {
+            EntryForm::Packed(packed) => DatumSignature::from_packed(packed).map_err(malformed),
+            EntryForm::Other => Err(ClaimHistoryError::MalformedWitness(
+                "signature entry is neither bytes nor a map",
+            )),
+            EntryForm::Carried => {
+                let packed = self
+                    .bytes(marker, "signature", heads)?
+                    .ok_or(ClaimHistoryError::MalformedWitness("signature bytes"))?;
+                let mut signature =
+                    DatumSignature::from_packed(packed.as_slice()).map_err(malformed)?;
+                signature.message = self.bytes(marker, "message", heads)?;
+                let inherited = self.maps(marker, "inherited", heads)?;
+                signature.inherited = match inherited.as_slice() {
+                    [] => None,
+                    [witness] => Some(InheritedWitness {
+                        extra: Default::default(),
+                        origin_doc: self
+                            .text(witness, "originDoc", heads)?
+                            .parse()
+                            .map_err(|_| ClaimHistoryError::MalformedWitness("origin document"))?,
+                        message: self
+                            .bytes(witness, "message", heads)?
+                            .ok_or(ClaimHistoryError::MalformedWitness("inherited message"))?,
+                        value: self.bytes(witness, "value", heads)?,
+                    }),
+                    _ => {
+                        return Err(ClaimHistoryError::MalformedWitness(
+                            "conflicting inherited witnesses",
+                        ));
+                    }
+                };
+                Ok(signature)
             }
-        };
-        let doc_uuid = Self::uuid(&self.text(marker, "docUuid", heads)?)?;
-        Ok(DatumSignature {
-            extra: Default::default(),
-            actor_uuid,
-            signature,
-            doc_uuid,
-            message,
-            inherited,
-        })
+        }
     }
 
     fn actor_binding(
@@ -727,43 +764,27 @@ impl Reconstruction<'_> {
         bound.ok_or(ClaimHistoryError::MalformedWitness("unbound document UUID"))
     }
 
+    /// The aliases bound to this datum at `heads`: the union of `uuids` across every copy of its
+    /// metadata map. Concurrent creators of the datum each created `datums[key]`, so Automerge
+    /// keeps several maps there and shows one; reading only the visible one would drop the
+    /// other creators' aliases. This is a read of the datum's own entries, never a scan of the
+    /// document, and each entry read is charged to the frontier budget, which bounds what a
+    /// hostile document can make a verifier read.
     fn aliases(&mut self, heads: &[ChangeHash]) -> Result<Vec<Uuid7>, ClaimHistoryError> {
         let mut aliases = Vec::new();
         let doc = self.doc;
-        let target = self.datum_key.to_string();
-        for dmeta in self.dmeta_maps(heads)? {
-            for index in self.maps(&dmeta, "datumUuids", heads)? {
+        for meta in self.datum_metas(heads)? {
+            for index in self.maps(&meta, "uuids", heads)? {
                 let length = doc.length_at(&index, heads);
                 self.account(heads, length)?;
                 for item in doc.map_range_at(&index, .., heads) {
-                    if !item.conflict {
-                        self.account(heads, 1)?;
-                        if matches!(
-                            item.value,
-                            automerge::ValueRef::Scalar(automerge::ScalarValueRef::Str(ref text))
-                                if text.as_ref() == target.as_str()
-                        ) {
-                            aliases.push(Self::uuid(item.key.as_ref())?);
-                        }
-                        continue;
+                    if !matches!(
+                        item.value,
+                        automerge::ValueRef::Scalar(automerge::ScalarValueRef::Boolean(true))
+                    ) {
+                        return Err(ClaimHistoryError::MalformedWitness("datum UUID alias"));
                     }
-                    let values = doc.get_all_at(&index, item.key.as_ref(), heads)?;
-                    self.account(heads, values.len())?;
-                    let mut matches = false;
-                    let mut other = false;
-                    for (value, _) in values {
-                        if value.to_str() == Some(target.as_str()) {
-                            matches = true;
-                        } else {
-                            other = true;
-                        }
-                    }
-                    if matches && other {
-                        return Err(ClaimHistoryError::MalformedWitness("rebound datum UUID"));
-                    }
-                    if matches {
-                        aliases.push(Self::uuid(item.key.as_ref())?);
-                    }
+                    aliases.push(Self::uuid(item.key.as_ref())?);
                 }
             }
         }

@@ -2,7 +2,7 @@
 //!
 //! There is no service behind it (no state to host, no client to hold), so it is a [`Provider`]
 //! registered directly in dispatch's router, next to the providers that front the hosted
-//! services. It is what lets `day status` and any other client learn the same facts over a
+//! services. It is what lets `day node status` and any other client learn the same facts over a
 //! socket that an embedder reads in process through [`crate::BigNode::node_id`] and
 //! [`crate::BigNode::peers`].
 
@@ -17,7 +17,12 @@ use big_dispatch::ProviderError;
 use big_dispatch::ProviderKind;
 use big_dispatch::ProviderState;
 use big_dispatch::Router;
+use big_dispatch_core::Body;
 use big_dispatch_core::InvocationContext;
+
+use method_core::ContextError;
+use method_core::Method;
+use method_core::XrpcMethod;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -28,18 +33,97 @@ use std::sync::Arc;
 /// The NSID of the node info query. It takes no input.
 pub const GET_NODE_INFO: &str = "org.example.daybook.node.getNodeInfo";
 
+/// The node info query ([`GET_NODE_INFO`]). It takes no input. The node's facts publish no
+/// Lexicon (there is no service behind them), so unlike the hosted services' methods there is no
+/// schema projection here; the type exists so a client calls it as any other method.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetNodeInfo {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum NodeInfoError {
+    #[error("request context failed: {0}")]
+    Context(#[from] ContextError),
+    /// The peers service answered that it is stopped: the node is coming down under this call.
+    #[error("the node is unavailable: {0}")]
+    Unavailable(String),
+}
+
+impl Method for GetNodeInfo {
+    type Output = NodeInfo;
+    type Error = NodeInfoError;
+    const XRPC: XrpcMethod = XrpcMethod::query(GET_NODE_INFO);
+}
+
 /// What the node says about itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeInfo {
     /// [`crate::node_id`]: lowercase hex.
     pub node_id: String,
-    /// The drawer that holds this node's known-drawers list. A drawer id is a name, not a
-    /// capability: it grants nothing, but it is what a client needs to mint the handle that
-    /// lists the drawers the node knows (`listKnownDrawers`), which is how it finds drawer ids.
-    pub known_drawers_id: DrawerId,
+    /// The drawers the node holds or uses itself. A drawer id is a name, not a capability: it
+    /// grants nothing, but it is what a client needs to mint a handle on the drawer (the
+    /// known-drawers one lists the drawers the node knows, `listKnownDrawers`, which is how a
+    /// client finds the rest).
+    pub drawers: NodeDrawers,
     /// `None` when the node has no peers attachment, so it is neither dialable nor dialing.
     pub peers: Option<PeersInfo>,
+}
+
+/// The node's own drawers, as the drawers service and the boot record them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDrawers {
+    /// The drawer of every doc this node holds locally.
+    pub present: DrawerId,
+    /// The drawer of every doc this node created.
+    pub originated: DrawerId,
+    /// The drawers the node itself uses, in no meaningful order; each names its role.
+    pub config: Vec<ConfigDrawer>,
+}
+
+impl NodeDrawers {
+    /// The config drawer in `role`. Every role is reported on every node, so it is always there.
+    pub fn config(&self, role: ConfigDrawerRole) -> &DrawerId {
+        &self
+            .config
+            .iter()
+            .find(|drawer| drawer.role == role)
+            .expect("every config role is reported")
+            .drawer_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigDrawer {
+    pub role: ConfigDrawerRole,
+    pub drawer_id: DrawerId,
+}
+
+/// What the node uses a config drawer for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfigDrawerRole {
+    /// The list of drawers the node knows (`listKnownDrawers`).
+    KnownDrawers,
+    /// The nodule service's own config documents.
+    NodeConfig,
+    /// The cartridge registry's cartridges.
+    CartridgeRegistry,
+    /// Each cartridge's config document (ADR 044).
+    CartridgeConfig,
+}
+
+impl ConfigDrawerRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KnownDrawers => "known drawers",
+            Self::NodeConfig => "node config",
+            Self::CartridgeRegistry => "cartridge registry",
+            Self::CartridgeConfig => "cartridge config",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +138,7 @@ pub struct PeersInfo {
 
 struct NodeInfoProvider {
     node_id: String,
-    known_drawers_id: DrawerId,
+    drawers: NodeDrawers,
     peers: Option<Peers>,
 }
 
@@ -63,10 +147,11 @@ pub(crate) fn register(
     router: &Router,
     provider_id: &str,
     node_id: String,
-    known_drawers_id: DrawerId,
+    drawers: NodeDrawers,
     peers: Option<Peers>,
 ) {
-    // The node's facts are not a `Method` and publish no Lexicon, so calls are unchecked.
+    // The node's facts publish no Lexicon (`GetNodeInfo` is a `Method` only for typed clients), so
+    // calls are unchecked.
     router
         .register(
             provider_id,
@@ -76,7 +161,7 @@ pub(crate) fn register(
             )],
             ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(NodeInfoProvider {
                 node_id,
-                known_drawers_id,
+                drawers,
                 peers,
             }))),
         )
@@ -92,7 +177,8 @@ impl Provider for NodeInfoProvider {
         _request: &RequestContext,
         _context: &InvocationContext,
         _input: Value,
-    ) -> Result<Value, ProviderError> {
+        _body: Option<Body>,
+    ) -> Result<Body, ProviderError> {
         assert_eq!(
             operation, GET_NODE_INFO,
             "the router only resolves NSIDs this provider registered"
@@ -120,11 +206,13 @@ impl Provider for NodeInfoProvider {
                 })
             }
         };
-        Ok(serde_json::to_value(NodeInfo {
-            node_id: self.node_id.clone(),
-            known_drawers_id: self.known_drawers_id.clone(),
-            peers,
-        })
-        .expect("node info serializes"))
+        Ok(Body::Json(
+            serde_json::to_value(NodeInfo {
+                node_id: self.node_id.clone(),
+                drawers: self.drawers.clone(),
+                peers,
+            })
+            .expect("node info serializes"),
+        ))
     }
 }

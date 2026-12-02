@@ -31,6 +31,7 @@ pub(super) async fn collection(node: &BigNode, name: &str) -> DocId {
             RequestContext::root(),
             Authorization::identity(node.drawers_actor.capability).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: DrawerScope {
                     create: true,
                     ..Default::default()
@@ -65,6 +66,7 @@ async fn child(node: &BigNode, parent: &DocId, child: &DocId) {
             RequestContext::root(),
             Authorization::identity(node.drawers_actor.capability).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: DrawerScope {
                     create: false,
                     drawers: BTreeMap::from([
@@ -171,7 +173,10 @@ async fn replace_slot(node: &BigNode, drawer: &DocId, document: &DocId) {
                 capability: capability(
                     node,
                     DocScope {
-                        write: BTreeSet::from([drawer.clone()]),
+                        write: std::collections::BTreeMap::from([(
+                            drawer.clone(),
+                            big_cabinet_core::doc::DatumKinds::All,
+                        )]),
                         ..Default::default()
                     },
                 )
@@ -251,6 +256,7 @@ async fn self_doc(node: &BigNode, parent: &DocId, inventory: &DocId) -> BlobId {
             RequestContext::root(),
             Authorization::identity(node.drawers_actor.capability).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: DrawerScope {
                     create: true,
                     drawers: BTreeMap::from([(parent.clone(), Access::Admin)]),
@@ -299,7 +305,7 @@ async fn self_doc(node: &BigNode, parent: &DocId, inventory: &DocId) -> BlobId {
         .await
         .unwrap();
     node.docs.client.call(RequestContext::root(), WriteDatums {
-        capability: capability(node, DocScope { write: BTreeSet::from([document.clone()]), ..Default::default() }).await,
+        capability: capability(node, DocScope { write: std::collections::BTreeMap::from([(document.clone(), big_cabinet_core::doc::DatumKinds::All)]), ..Default::default() }).await,
         command: None, doc_id: document.clone(), mode: WriteMode::AtCurrent,
         set: BTreeMap::from([(DatumKey::from_text(Blob::ID, "self").unwrap(), json!({
             "mime":"application/octet-stream", "digest":imported.info.blob_id.digest_str(), "lengthOctets":imported.info.length_octets,

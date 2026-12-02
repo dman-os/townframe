@@ -13,15 +13,15 @@ impl DocsService {
     async fn read(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         params: ReadDatums,
     ) -> Result<DatumsRead, DocsError> {
-        let caller = self.invocation(context, params.capability).await?;
-        self.authorize(
-            context,
-            &caller.authority,
-            AccessRequest::Read(&params.doc_id),
-        )
-        .await?;
+        let caller = self
+            .invocation(context, metadata, params.capability)
+            .await?;
+        let kinds = self
+            .authorize_read(context, &caller.authority, &params.doc_id)
+            .await?;
         if let Some(key) = params
             .datums
             .iter()
@@ -36,10 +36,18 @@ impl DocsService {
         document
             .with_document(|doc| -> Result<DatumsRead, DocsError> {
                 context.validate()?;
-                let heads = resolve(doc, &params.at)?;
+                let heads = resolve(&params.doc_id, doc, &params.at)?;
                 let keys = match &params.datums {
-                    Some(keys) => keys.clone(),
-                    None => present_keys(doc, &heads)?,
+                    Some(keys) => {
+                        if keys.iter().any(|key| !kinds.allows(key)) {
+                            return Err(DocsError::Denied);
+                        }
+                        keys.clone()
+                    }
+                    None => present_keys(doc, &heads)?
+                        .into_iter()
+                        .filter(|key| kinds.allows(key))
+                        .collect(),
                 };
                 let verdicts: Vec<_> = {
                     let gate = Gate::new(doc, &heads);
@@ -56,16 +64,18 @@ impl DocsService {
                 let verdicts: Vec<_> = verdicts
                     .into_iter()
                     .map(|(key, verdict)| {
-                        let version = match &verdict {
-                            Verdict::Accepted { datum_heads, .. }
-                            | Verdict::Pending { datum_heads, .. } => {
-                                datum_version(doc, datum_heads.clone())
-                            }
-                            Verdict::Rejected { .. } => DatumVersion {
-                                heads: Vec::new(),
-                                clock: 0,
-                            },
-                        };
+                        let version =
+                            crate::doc::gate::instr(crate::doc::gate::VERSION, || match &verdict {
+                                // INSTR
+                                Verdict::Accepted { datum_heads, .. }
+                                | Verdict::Pending { datum_heads, .. } => {
+                                    datum_version(doc, datum_heads.clone())
+                                }
+                                Verdict::Rejected { .. } => DatumVersion {
+                                    heads: Vec::new(),
+                                    clock: 0,
+                                },
+                            }); // INSTR
                         (key, verdict, version)
                     })
                     .collect();
@@ -88,7 +98,10 @@ impl DocsService {
                         Verdict::Accepted { native: None, .. } => DatumRead::Absent { version },
                         Verdict::Accepted { authors, .. } => {
                             let datums = present(&key).expect("an accepted value is present");
-                            match self.json(&tx, datums, &key) {
+                            match crate::doc::gate::instr(crate::doc::gate::HYDRATE_READ, || {
+                                self.json(&tx, datums, &key)
+                            }) {
+                                // INSTR
                                 Ok(value) => DatumRead::Accepted {
                                     value,
                                     version,
@@ -121,6 +134,9 @@ impl Handler<ReadDatums> for DocsService {
         &self,
         request: Envelope<ReadDatums>,
     ) -> Result<ResponseEnvelope<DatumsRead>, DocsError> {
-        Ok(self.read(&request.context, request.params).await?.into())
+        Ok(self
+            .read(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }

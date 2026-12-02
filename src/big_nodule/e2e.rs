@@ -6,6 +6,8 @@ use crate::Nodules;
 use crate::NodulesConfig;
 use crate::boot;
 use crate::executor::NoduleExecutor;
+use big_blobs_core::BlobsScope;
+use big_blobs_core::MintBlobsCapability;
 use big_cabinet::Authority;
 use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
@@ -19,6 +21,7 @@ use big_cabinet::SchemaRepo;
 use big_cabinet::drawer::access::DrawerWorker;
 use big_cabinet::index::Indexes;
 use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumPin;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -26,35 +29,64 @@ use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::CreateDoc;
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::doc::DatumsRead;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::EntryAccess;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerScope;
 use big_cabinet_core::drawer::protocol::GrantDrawer;
 use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
-use big_cartridges_core::Contribution;
-use big_cartridges_core::NoduleContribution;
+use big_cartridges_core::ComponentExport;
+use big_cartridges_core::MicroContribution;
+use big_cartridges_core::Necessity;
+use big_cartridges_core::Nodule as ManifestNodule;
+use big_cartridges_core::Permbind;
+use big_cartridges_core::PermbindMethod;
+
+use big_cartridges_core::Routine;
+use big_cartridges_core::RoutineImpl;
+use big_cartridges_core::RoutineUse;
+use big_cartridges_core::config::CartridgeInstall;
+use big_cartridges_core::config::Component;
+use big_cartridges_core::config::GrantBody;
+use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::example_cartridge;
+use big_cartridges_core::protocol::CartridgeInstallRecord;
+use big_cartridges_core::protocol::CartridgesError;
+use big_cartridges_core::protocol::CartridgesScope;
+use big_cartridges_core::protocol::ClearCartridgeConfig;
+use big_cartridges_core::protocol::GetCartridge;
+use big_cartridges_core::protocol::GetCartridgeVersion;
+use big_cartridges_core::protocol::InstallCartridge;
+use big_cartridges_core::protocol::ListCartridgeInstalls;
+use big_cartridges_core::protocol::MintCartridgesCapability;
+use big_cartridges_core::protocol::ObserveCartridgeInstalls;
+use big_cartridges_core::protocol::PublishCartridgeVersion;
+use big_cartridges_core::protocol::SetCartridgeEnabled;
+use big_cartridges_core::protocol::SetCartridgeGrant;
+use big_cartridges_core::protocol::UninstallCartridge;
+use big_cartridges_core::registry::version_pin;
+use big_cartridges_core::test_support::FixtureCartridge;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::Readiness;
-use big_nodule_core::Config;
-use big_nodule_core::Nodule;
-use big_nodule_core::config::NoduleSettings;
-use big_nodule_core::protocol::AdmitNodule;
-use big_nodule_core::protocol::ConfigureNodule;
+
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::ListNodules;
 use big_nodule_core::protocol::MintNoduleCapability;
@@ -64,12 +96,10 @@ use big_nodule_core::protocol::NoduleScope;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::NodulesMessage;
 use big_nodule_core::protocol::NodulesProtocol;
-use big_nodule_core::protocol::SetNoduleDrawerGrants;
-use big_nodule_core::protocol::SetNoduleEnabled;
-use big_nodule_core::protocol::UninstallNodule;
 use big_repo::BigRepo;
 use big_repo::BigRepoStopToken;
 use big_repo::Storage;
+use futures::StreamExt;
 use indexmap::IndexMap;
 use irpc::Channels;
 use irpc::WithChannels;
@@ -91,22 +121,23 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+mod dev_takeover;
 mod dispatch;
 mod executor;
 mod init;
+mod installs;
 mod resolution;
+mod routing;
 mod schemas;
-mod substitution;
 
 const NODULES_PATH: &str = "nodules";
 const NOTE: &str = "org.example.note";
 
-/// A package whose nodule declares one record lexicon and, when `settings` is set, a config
-/// schema with one boolean `thumbnails` setting defaulting to `true`.
-fn cartridge(id: &str, version: &str, settings: bool) -> Cartridge {
+/// A package whose nodule declares one record lexicon and, when `settings` is set, one settings
+/// datum with a boolean `thumbnails` member.
+fn cartridge(id: &str, version: &str, settings: bool) -> FixtureCartridge {
     let nodule_id = format!("org.example.{}", id.rsplit('/').next().unwrap());
-    let mut nodule = Nodule::default();
-    nodule.lexicons.push(lexicon(json!({
+    let item = lexicon(json!({
         "lexicon": 1,
         "id": format!("{nodule_id}.item"),
         "defs": {
@@ -116,11 +147,14 @@ fn cartridge(id: &str, version: &str, settings: bool) -> Cartridge {
                 "record": { "type": "object", "properties": {} }
             }
         }
-    })));
+    }));
+    let mut lexicons = vec![item];
+    let nodule = ManifestNodule::default();
     if settings {
-        nodule.lexicons.push(lexicon(json!({
+        let settings_id = format!("{nodule_id}.settings");
+        lexicons.push(lexicon(json!({
             "lexicon": 1,
-            "id": format!("{nodule_id}.settings"),
+            "id": settings_id,
             "defs": {
                 "main": {
                     "type": "object",
@@ -128,66 +162,110 @@ fn cartridge(id: &str, version: &str, settings: bool) -> Cartridge {
                 }
             }
         })));
-        nodule.config = Some(Config {
-            schema: format!("{nodule_id}.settings"),
-            defaults: Some(settings_of(true)),
-            extra: Default::default(),
-        });
     }
-    let mut cartridge = Cartridge::new(id.parse().unwrap(), version.parse().unwrap());
+    let mut cartridge = FixtureCartridge::new(Cartridge::new(
+        id.parse().unwrap(),
+        version.parse().unwrap(),
+    ));
     cartridge.authority = Some(nodule_id);
+    cartridge.nodule = Some(nodule);
+    cartridge.settings = settings
+        .then(|| {
+            format!("org.example.{}.settings", id.rsplit('/').next().unwrap())
+                .parse()
+                .unwrap()
+        })
+        .into_iter()
+        .collect();
+    for file in lexicons {
+        cartridge.with_lexicon(file);
+    }
     cartridge
-        .contributions
-        .push(Contribution::Nodule(NoduleContribution {
-            schema: Nodule::ID.into(),
-            description: lexicon(serde_json::to_value(nodule).unwrap()),
+}
+
+fn nodule_mut(cartridge: &mut FixtureCartridge) -> &mut ManifestNodule {
+    cartridge.nodule.as_mut().expect("fixture carries a nodule")
+}
+
+fn add_routine(
+    cartridge: &mut FixtureCartridge,
+    key: &str,
+    operation: &str,
+    component: &str,
+    export: &str,
+    uses: BTreeMap<String, RoutineUse>,
+) {
+    nodule_mut(cartridge).routines.insert(
+        key.into(),
+        Routine {
+            r#impl: RoutineImpl::ComponentExport(ComponentExport {
+                component: component.into(),
+                export: export.into(),
+                extra: Default::default(),
+            }),
+            implements: operation.parse().unwrap(),
+            uses,
             extra: Default::default(),
-        }));
-    cartridge
+        },
+    );
+}
+
+fn add_method(
+    cartridge: &mut FixtureCartridge,
+    binding: &str,
+    operation: &str,
+    necessity: Necessity,
+    min_revision: Option<u32>,
+) {
+    cartridge.permbinds.insert(
+        binding.into(),
+        Permbind::Method(PermbindMethod {
+            nsid: operation.parse().unwrap(),
+            description: binding.into(),
+            necessity,
+            min_revision,
+            extra: Default::default(),
+        }),
+    );
 }
 
 fn lexicon(value: Value) -> IndexMap<String, Value> {
     serde_json::from_value(value).unwrap()
 }
 
-fn settings_of(thumbnails: bool) -> IndexMap<String, Value> {
-    [("thumbnails".to_owned(), json!(thumbnails))]
-        .into_iter()
-        .collect()
-}
-
-/// The authority prefix the nodule service is granted dispatch over in these tests: no nodule can
-/// be granted anything outside it.
-const OPERATIONS_CEILING: &str = "org.example";
-
 /// The schemas the nodule config document and its test notes need.
 fn test_schemas() -> Arc<SchemaRepo> {
     Arc::new(
-        SchemaRepo::open([
-            crate::schema_group(),
-            blob_schemas(),
-            SchemaRegistrationGroup::new(
-                None,
-                [SchemaRegistration::new(
-                    NOTE,
-                    json!({
-                        "lexicon": 1,
-                        "id": NOTE,
-                        "defs": {"main": {"type": "record", "key": "tid", "record": {
-                            "type": "object",
-                            "required": ["value"],
-                            "properties": {"value": {"type": "string"}}
-                        }}}
-                    }),
-                )],
-                Vec::new(),
-            ),
-        ])
+        SchemaRepo::open(
+            [crate::schema_group()]
+                .into_iter()
+                .chain(big_cartridges::schema_groups())
+                .chain([
+                    Node::blob_schemas(),
+                    SchemaRegistrationGroup::new(
+                        None,
+                        [SchemaRegistration::new(
+                            NOTE,
+                            json!({
+                                "lexicon": 1,
+                                "id": NOTE,
+                                "defs": {"main": {"type": "record", "key": "tid", "record": {
+                                    "type": "object",
+                                    "required": ["value"],
+                                    "properties": {"value": {"type": "string"}}
+                                }}}
+                            }),
+                        )],
+                        Vec::new(),
+                    ),
+                ]),
+        )
         .expect("schemas"),
     )
 }
 
-/// The operator introduces the nodule service to dispatch over [`OPERATIONS_CEILING`]: a handle
+/// The operator introduces the nodule service to dispatch over every authority, privilege
+/// included (only a grant the node itself makes carries it on), as `big_node` boots it: a handle
 /// bound to `nodules_actor`, with `DELEGATE` so the service can bind each nodule's own handle
 /// to that nodule.
 async fn grant_nodule_dispatch(
@@ -201,8 +279,10 @@ async fn grant_nodule_dispatch(
             RequestContext::root(),
             Authorization::identity(authority.root).metadata(),
             MintDispatchCapability {
+                capability: None,
                 scope: DispatchScope {
-                    authorities: [OPERATIONS_CEILING.to_owned()].into(),
+                    authorities: [DispatchScope::ALL_AUTHORITIES.to_owned()].into(),
+                    privileged: method_lexicon::privileged_methods(),
                     ..Default::default()
                 },
                 rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
@@ -230,6 +310,19 @@ struct Node {
     drawers_stop: StopToken,
     drawers_actor: OpenedActor,
     nodules_actor: OpenedActor,
+    /// Where the pinned versions live (a registry drawer, as `big_node` creates it) and where
+    /// the cartridge config documents live (the shared config drawer the service creates).
+    registry_drawer: DrawerId,
+    shared_config_drawer: DrawerId,
+    /// The blob store the registry stages component bytes from, and the registry service the
+    /// nodule service resolves pinned versions through, booted as `big_node` boots them.
+    blobs: big_blobs::Blobs,
+    blobs_stop: StopToken,
+    cartridges: big_cartridges::Cartridges,
+    cartridges_stop: StopToken,
+    /// The read-only handle the nodule service presents to the registry (see
+    /// [`NodulesConfig::cartridges_authorization`]).
+    cartridges_authorization: Authorization,
     docs: DocsRepo,
     drawers: Drawers,
     sql: TestDb,
@@ -237,23 +330,16 @@ struct Node {
     dispatch: Dispatch,
     dispatch_stop: StopToken,
     /// What the nodule service mints every nodule's dispatch handle from: the operator's grant of
-    /// everything under [`OPERATIONS_CEILING`].
+    /// every method, privileged ones included.
     dispatch_authority: CapId,
     nodules: Nodules,
     executor: Option<Arc<dyn NoduleExecutor>>,
+    allow_slot_takeover: bool,
+    /// The grants the node makes its core cartridge at each boot (see
+    /// [`crate::CoreCartridge::grants`]): [`installs::core_grants`] unless a test sets others
+    /// before it restarts the service.
+    core_grants: BTreeMap<GrantKey, GrantBody>,
     stop: Option<StopToken>,
-}
-
-/// The `Blob` datum Lexicon, which the nodule config document's artifact references need and the
-/// embedder (big_node, through big_blobs) registers beside [`crate::schema_group`].
-fn blob_schemas() -> SchemaRegistrationGroup<'static> {
-    let bundle = big_cabinet_core::datum::Bundle::new(&big_blobs_core::UNIVERSE, Vec::new());
-    let registrations = bundle
-        .lexicons()
-        .expect("blob declarations publish lexicons")
-        .into_iter()
-        .map(|lexicon| SchemaRegistration::new(lexicon.id, lexicon.file));
-    SchemaRegistrationGroup::new(Some(bundle), registrations, Vec::new())
 }
 
 async fn node() -> Node {
@@ -261,6 +347,14 @@ async fn node() -> Node {
 }
 
 async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
+    node_with_takeover(executor, false).await
+}
+
+/// [`node_with`] on a node whose `dev.allow_slot_takeover` is `allow_slot_takeover`.
+async fn node_with_takeover(
+    executor: Option<Arc<dyn NoduleExecutor>>,
+    allow_slot_takeover: bool,
+) -> Node {
     let keyring = keyring_core::mock::Store::new().expect("mock keyring")
         as Arc<keyring_core::CredentialStore>;
     let secrets = SecretStore::boot_with_store(keyring)
@@ -286,16 +380,7 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
     let drawers_actor = open("drawers").await.expect("drawers actor");
     let nodules_actor = open(NODULES_PATH).await.expect("nodules actor");
     let dispatch_actor = open("dispatch").await.expect("dispatch actor");
-    let dispatch_namespace = authority
-        .service
-        .open_namespace(dispatch_actor.actor.actor_id)
-        .await
-        .expect("dispatch namespace");
-    let (dispatch, dispatch_stop) = big_dispatch::boot(DispatchConfig {
-        authority: authority.client.clone(),
-        namespace: dispatch_namespace,
-        operator: authority.service.operator_uuid(),
-    });
+    let (dispatch, dispatch_stop) = Node::boot_dispatch(&authority, &dispatch_actor).await;
     let docs_namespace = authority
         .service
         .open_namespace(docs_actor.actor.actor_id)
@@ -331,7 +416,6 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
         authority.client.clone(),
         drawers_actor.capability,
         drawers_namespace,
-        authority.service.operator_uuid(),
         (*sql).clone(),
         Arc::clone(&indexes.datum_set),
     )
@@ -356,13 +440,25 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
     let (drawers, drawers_stop) = big_cabinet::boot_drawers(DrawerConfig { worker: &worker })
         .await
         .expect("drawers boot");
-    grant_drawer_admin(
+    let (registry_drawer, shared_config_drawer) = boot_config_drawers(
         &drawers,
         &drawers_actor,
-        &drawers.local().config_id,
-        nodules_actor.actor.actor_id,
+        &drawer_access,
+        &nodules_actor,
+        &sql,
     )
     .await;
+    let (blobs, blobs_stop, cartridges, cartridges_stop, cartridges_authorization) =
+        Node::boot_registry(
+            &authority,
+            &docs,
+            &drawers,
+            &drawers_actor,
+            &registry_drawer,
+            &nodules_actor,
+            &sql,
+        )
+        .await;
     let dispatch_authority =
         grant_nodule_dispatch(&authority, &dispatch, nodules_actor.actor.actor_id).await;
     let (nodules, stop) = boot_nodules(
@@ -370,11 +466,18 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
         &docs,
         &drawers,
         &nodules_actor,
+        &registry_drawer,
+        &shared_config_drawer,
         &dispatch,
         dispatch_authority,
+        &cartridges,
+        cartridges_authorization,
+        &blobs,
         &sql,
         &schemas,
         executor.clone(),
+        allow_slot_takeover,
+        installs::core_grants(),
     )
     .await
     .expect("nodule service boot");
@@ -390,6 +493,13 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
         drawers_stop,
         drawers_actor,
         nodules_actor,
+        registry_drawer,
+        shared_config_drawer,
+        blobs,
+        blobs_stop,
+        cartridges,
+        cartridges_stop,
+        cartridges_authorization,
         docs,
         drawers,
         sql,
@@ -399,15 +509,66 @@ async fn node_with(executor: Option<Arc<dyn NoduleExecutor>>) -> Node {
         dispatch_authority,
         nodules,
         executor,
+        allow_slot_takeover,
+        core_grants: installs::core_grants(),
         stop: Some(stop),
     }
 }
 
-async fn grant_drawer_admin(
+/// The drawers the nodule service works in, as `big_node` boots them: the node's config drawer
+/// (Admin to the service), the registry drawer whose versions installs pin (Read), and the shared
+/// config drawer the service creates for the cartridge config documents. Returns the last two.
+async fn boot_config_drawers(
+    drawers: &Drawers,
+    drawers_actor: &OpenedActor,
+    drawer_access: &PolicyAccess,
+    nodules_actor: &OpenedActor,
+    sql: &TestDb,
+) -> (DrawerId, DrawerId) {
+    grant_drawer(
+        drawers,
+        drawers_actor,
+        &drawers.local().config_id,
+        nodules_actor.actor.actor_id,
+        DrawerAccess::Admin,
+    )
+    .await;
+    let registry_drawer =
+        big_cartridges::ensure_registry_drawer(big_cartridges::RegistryDrawerConfig {
+            drawers,
+            actor: drawers_actor,
+            access: drawer_access,
+            sql: (**sql).clone(),
+        })
+        .await
+        .expect("registry drawer");
+    grant_drawer(
+        drawers,
+        drawers_actor,
+        &registry_drawer,
+        nodules_actor.actor.actor_id,
+        DrawerAccess::Read,
+    )
+    .await;
+    let shared_config_drawer =
+        crate::ensure_shared_config_drawer(crate::SharedConfigDrawerConfig {
+            drawers,
+            actor: nodules_actor,
+            access: drawer_access,
+            sql: (**sql).clone(),
+        })
+        .await
+        .expect("shared config drawer");
+    (registry_drawer, shared_config_drawer)
+}
+
+/// The drawers actor, as the drawer's owner, grants `access` on `drawer_id` to `subject_id`.
+async fn grant_drawer(
     drawers: &Drawers,
     grantor: &OpenedActor,
     drawer_id: &DrawerId,
     subject_id: big_cabinet_core::dmeta::Uuid7,
+    access: DrawerAccess,
 ) {
     let cap = drawers
         .client
@@ -415,6 +576,7 @@ async fn grant_drawer_admin(
             RequestContext::root(),
             Authorization::identity(grantor.capability).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: DrawerScope {
                     drawers: BTreeMap::from([(drawer_id.clone(), DrawerAccess::Admin)]),
                     create: false,
@@ -433,7 +595,8 @@ async fn grant_drawer_admin(
                 capability: cap.capability_id,
                 drawer_id: drawer_id.clone(),
                 subject_id,
-                access: DrawerAccess::Admin,
+                access,
+                durable: false,
             },
         )
         .await
@@ -449,37 +612,379 @@ async fn boot_nodules(
     docs: &DocsRepo,
     drawers: &Drawers,
     nodules_actor: &OpenedActor,
+    registry_drawer: &DrawerId,
+    shared_config_drawer: &DrawerId,
     dispatch: &Dispatch,
     dispatch_authority: CapId,
+    cartridges: &big_cartridges::Cartridges,
+    cartridges_authorization: Authorization,
+    blobs: &big_blobs::Blobs,
     sql: &TestDb,
     schemas: &Arc<SchemaRepo>,
     executor: Option<Arc<dyn NoduleExecutor>>,
+    allow_slot_takeover: bool,
+    core_grants: BTreeMap<GrantKey, GrantBody>,
 ) -> Result<(Nodules, StopToken), NodulesError> {
+    // As `big_node` does: the operator introduces the service's delegator blobs handle.
+    let blobs_capability = blobs
+        .client
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(authority.root).metadata(),
+            MintBlobsCapability {
+                capability: None,
+                scope: BlobsScope {
+                    put: true,
+                    ..Default::default()
+                },
+                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
+                subject: Some(nodules_actor.actor.actor_id),
+            },
+        )
+        .await
+        .expect("the operator mints the nodule service's blobs delegator")
+        .capability_id;
     let namespace = authority
         .service
         .open_namespace(nodules_actor.actor.actor_id)
         .await
         .expect("nodules namespace");
+    // The micros subsystem actor the core nodule acts as, and the delegators the operator
+    // introduces to it, opened and minted as `big_node` does: the nodule service's own are bound
+    // to `nodules`, of which `micros` is no descendant.
+    let micros = authority
+        .client
+        .call(
+            RequestContext::root(),
+            OpenActor {
+                parent: authority.root,
+                path: "micros".into(),
+                rights: Rights::all(),
+            },
+        )
+        .await
+        .expect("micros actor");
+    let micros_subject = micros.actor.actor_id;
+    let delegators = crate::CoreDelegators {
+        dispatch: grant_nodule_dispatch(authority, dispatch, micros_subject).await,
+        docs: docs
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(authority.root).metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        drawers: BTreeMap::from([(
+                            shared_config_drawer.clone(),
+                            big_cabinet_core::doc::DrawerReach::all_kinds(DrawerAccess::Write),
+                        )]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
+                    subject: Some(micros_subject),
+                },
+            )
+            .await
+            .expect("the operator mints the micros docs delegator")
+            .capability_id,
+        blobs: blobs
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(authority.root).metadata(),
+                MintBlobsCapability {
+                    capability: None,
+                    scope: BlobsScope {
+                        put: true,
+                        ..Default::default()
+                    },
+                    rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
+                    subject: Some(micros_subject),
+                },
+            )
+            .await
+            .expect("the operator mints the micros blobs delegator")
+            .capability_id,
+    };
     boot(NodulesConfig {
         authority: authority.client.clone(),
         docs: docs.client.clone(),
         drawers: drawers.client.clone(),
         config_drawer: drawers.local().config_id.clone(),
+        registry_drawer: registry_drawer.clone(),
+        shared_config_drawer: shared_config_drawer.clone(),
         actor: nodules_actor.clone(),
         actor_path: NODULES_PATH.into(),
         namespace,
-        operator: authority.service.operator_uuid(),
         dispatch: Arc::clone(&dispatch.router),
         dispatch_client: dispatch.client.clone(),
         dispatch_authority,
+        cartridges: cartridges.client.clone(),
+        cartridges_authorization,
+        blobs: blobs.client.clone(),
+        blobs_capability,
         executor,
         schemas: Arc::clone(schemas),
+        allow_slot_takeover,
+        core_cartridge: crate::CoreCartridge {
+            id: installs::core_cartridge_id(),
+            version: installs::CORE_VERSION.parse().unwrap(),
+            actor: micros,
+            delegators,
+            grants: core_grants,
+        },
         sql: (**sql).clone(),
+        granted: cartridges.granted.clone(),
     })
     .await
 }
 
 impl Node {
+    /// Boots dispatch under its own actor's namespace.
+    async fn boot_dispatch(
+        authority: &Authority,
+        dispatch_actor: &OpenedActor,
+    ) -> (Dispatch, StopToken) {
+        let namespace = authority
+            .service
+            .open_namespace(dispatch_actor.actor.actor_id)
+            .await
+            .expect("dispatch namespace");
+        big_dispatch::boot(DispatchConfig {
+            authority: authority.client.clone(),
+            namespace,
+        })
+    }
+
+    /// The `Blob` datum Lexicon, which the nodule config document's artifact references need and the
+    /// embedder (big_node, through big_blobs) registers beside [`crate::schema_group`].
+    fn blob_schemas() -> SchemaRegistrationGroup<'static> {
+        let bundle = big_cabinet_core::datum::Bundle::new(&big_blobs_core::UNIVERSE, Vec::new());
+        let registrations = bundle
+            .lexicons()
+            .expect("blob declarations publish lexicons")
+            .into_iter()
+            .map(|lexicon| SchemaRegistration::new(lexicon.id, lexicon.file));
+        SchemaRegistrationGroup::new(Some(bundle), registrations, Vec::new())
+    }
+
+    /// Boots the blob store and the registry service over `registry_drawer`, as `big_node` does,
+    /// and mints the read-only handle the nodule service presents to the registry.
+    async fn boot_registry(
+        authority: &Authority,
+        docs: &DocsRepo,
+        drawers: &Drawers,
+        drawers_actor: &OpenedActor,
+        registry_drawer: &DrawerId,
+        nodules_actor: &OpenedActor,
+        sql: &TestDb,
+    ) -> (
+        big_blobs::Blobs,
+        StopToken,
+        big_cartridges::Cartridges,
+        StopToken,
+        Authorization,
+    ) {
+        let open = |path: &str| {
+            authority.client.call(
+                RequestContext::root(),
+                OpenActor {
+                    parent: authority.root,
+                    path: path.into(),
+                    rights: Rights::all(),
+                },
+            )
+        };
+        let cartridges_actor = open("cartridges").await.expect("cartridges actor");
+        let blobs_actor = open("blobs").await.expect("blobs actor");
+        let blobs_namespace = authority
+            .service
+            .open_namespace(blobs_actor.actor.actor_id)
+            .await
+            .expect("blobs namespace");
+        let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
+            upload_hold_grace: None,
+            storage: big_blobs::Storage::memory().expect("blob storage"),
+            sql: (*sql).clone(),
+            authority: authority.client.clone(),
+            namespace: blobs_namespace,
+        })
+        .await
+        .expect("blobs boot");
+        grant_drawer(
+            drawers,
+            drawers_actor,
+            registry_drawer,
+            cartridges_actor.actor.actor_id,
+            DrawerAccess::Admin,
+        )
+        .await;
+        let cartridges_namespace = authority
+            .service
+            .open_namespace(cartridges_actor.actor.actor_id)
+            .await
+            .expect("cartridges namespace");
+        let (cartridges, cartridges_stop) =
+            big_cartridges::boot(big_cartridges::CartridgesConfig {
+                authority: authority.client.clone(),
+                docs: docs.client.clone(),
+                drawers: drawers.client.clone(),
+                registry_drawer: registry_drawer.clone(),
+                actor: cartridges_actor,
+                namespace: cartridges_namespace,
+                blobs: Arc::clone(&blobs.service),
+                node_key: big_cartridges::NodeKey {
+                    public_key: authority.service.node_public_key(),
+                    sign: Arc::new({
+                        let service = Arc::clone(&authority.service);
+                        move |message: &[u8]| {
+                            let payload = message
+                                .strip_prefix(big_cartridges_core::signature::SIGNING_DOMAIN)
+                                .expect("the registry only signs cartridge signing messages");
+                            service.sign_as_node(
+                                big_cartridges_core::signature::SIGNING_DOMAIN,
+                                payload,
+                            )
+                        }
+                    }),
+                },
+                sql: (*sql).clone(),
+            })
+            .await
+            .expect("cartridges boot");
+        let cartridges_authorization = Authorization {
+            authority: cartridges
+                .client
+                .call_with(
+                    RequestContext::root(),
+                    Authorization::identity(authority.root).metadata(),
+                    MintCartridgesCapability {
+                        scope: CartridgesScope::default(),
+                        rights: Rights::USE,
+                        subject: Some(nodules_actor.actor.actor_id),
+                    },
+                )
+                .await
+                .expect("a read-only registry handle")
+                .capability_id,
+            signer: nodules_actor.capability,
+        };
+        (
+            blobs,
+            blobs_stop,
+            cartridges,
+            cartridges_stop,
+            cartridges_authorization,
+        )
+    }
+
+    /// Writes `set` straight into the node's config drawer document, as any client holding a
+    /// capability on it can, bypassing the nodule service's own validation.
+    async fn write_config_datums(&self, set: BTreeMap<DatumKey, Value>) -> WriteReceipt {
+        let config_doc = DocId::from(self.drawers.local().config_id.clone());
+        let doc_cap = self
+            .docs
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(self.drawers_actor.capability).metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        write: std::collections::BTreeMap::from([(
+                            config_doc.clone(),
+                            big_cabinet_core::doc::DatumKinds::All,
+                        )]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap();
+        self.docs
+            .client
+            .call(
+                RequestContext::root(),
+                WriteDatums {
+                    capability: doc_cap.capability_id,
+                    command: None,
+                    doc_id: config_doc,
+                    mode: WriteMode::AtCurrent,
+                    set,
+                    remove: BTreeSet::new(),
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Writes `set` straight into the cartridge's config document, past the nodule service.
+    async fn write_cartridge_datums(
+        &self,
+        cartridge_id: &str,
+        set: BTreeMap<DatumKey, Value>,
+    ) -> WriteReceipt {
+        let doc_id = self.install_of(cartridge_id).await.config_doc;
+        let capability = self
+            .docs
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        write: std::collections::BTreeMap::from([(
+                            doc_id.clone(),
+                            big_cabinet_core::doc::DatumKinds::All,
+                        )]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap()
+            .capability_id;
+        self.docs
+            .client
+            .call(
+                RequestContext::root(),
+                WriteDatums {
+                    capability,
+                    command: None,
+                    doc_id,
+                    mode: WriteMode::AtCurrent,
+                    set,
+                    remove: BTreeSet::new(),
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Waits for the nodule service to reconcile the node's config document at `receipt`'s heads.
+    /// The heads a record observes are the node document's, then each cartridge document's.
+    async fn reconciled_at(&self, receipt: &WriteReceipt, cartridge_id: &str) -> NoduleRecord {
+        loop {
+            let record = self.get(self.operator(), cartridge_id).await.unwrap();
+            if record.observed_heads.starts_with(&receipt.heads) {
+                break record;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// [`Self::restart_nodules`] on a node whose `dev.allow_slot_takeover` is now `allow`.
+    async fn restart_with_takeover(&mut self, allow: bool) {
+        self.allow_slot_takeover = allow;
+        self.restart_nodules().await.unwrap();
+    }
+
     /// Stop the nodule service alone, the way a node restart retires it before the authority.
     async fn restart_nodules(&mut self) -> Result<(), NodulesError> {
         self.stop.take().expect("booted").stop().await;
@@ -488,11 +993,18 @@ impl Node {
             &self.docs,
             &self.drawers,
             &self.nodules_actor,
+            &self.registry_drawer,
+            &self.shared_config_drawer,
             &self.dispatch,
             self.dispatch_authority,
+            &self.cartridges,
+            self.cartridges_authorization,
+            &self.blobs,
             &self.sql,
             &self.schemas,
             self.executor.clone(),
+            self.allow_slot_takeover,
+            self.core_grants.clone(),
         )
         .await?;
         self.nodules = nodules;
@@ -504,6 +1016,8 @@ impl Node {
         if let Some(stop) = self.stop.take() {
             stop.stop().await;
         }
+        self.cartridges_stop.stop().await;
+        self.blobs_stop.stop().await;
         self.drawers_stop.stop().await;
         self.worker_stop.stop().await;
         drop(self.worker.take());
@@ -519,13 +1033,9 @@ impl Node {
         Authorization::identity(self.authority.root)
     }
 
-    async fn call<P>(
-        &self,
-        authorization: Authorization,
-        params: P,
-    ) -> Result<P::Output, NodulesError>
+    async fn call<P>(&self, authorization: Authorization, params: P) -> Result<P::Output, P::Error>
     where
-        P: Method<Output: method_core::Wire, Error = NodulesError>,
+        P: Method<Output: method_core::Wire>,
         NodulesProtocol: From<Envelope<P>>,
         NodulesMessage: From<WithChannels<Envelope<P>, NodulesProtocol>>,
         Envelope<P>: Channels<NodulesProtocol, Tx = Reply<P>, Rx = NoReceiver>,
@@ -540,19 +1050,285 @@ impl Node {
             })
     }
 
+    /// Publishes `cartridge` through the registry as the operator, the way a publisher does:
+    /// its component bytes go into the blob store, its payloads are staged into the registry
+    /// document, and the envelope (signed as the example namespace when unsigned) carrying the
+    /// staged pins is published. Returns the pin of the version at the heads it was published at.
+    async fn publish(&self, cartridge: FixtureCartridge) -> DatumPin {
+        let put = self
+            .blobs
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                MintBlobsCapability {
+                    capability: None,
+                    scope: BlobsScope {
+                        put: true,
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .expect("a blob put handle")
+            .capability_id;
+        for bytes in cartridge.blobs.values() {
+            self.blobs
+                .put(
+                    RequestContext::root(),
+                    put,
+                    method_core::ByteBody::from_bytes(bytes.clone()),
+                )
+                .await
+                .expect("a component's bytes");
+        }
+        // A version is published once: the registry refuses another envelope under its label, so a
+        // test that installs the same fixture again (after a refusal at install, say) reuses it.
+        let existing = self
+            .cartridges
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                GetCartridgeVersion {
+                    id: cartridge.id.clone(),
+                    version: cartridge.version.clone(),
+                },
+            )
+            .await;
+        if existing.is_err() {
+            let staged = self
+                .cartridges
+                .client
+                .call_with(
+                    RequestContext::root(),
+                    self.operator().metadata(),
+                    cartridge.stage_request(),
+                )
+                .await
+                .expect("the version's payloads stage");
+            self.cartridges
+                .client
+                .call_with(
+                    RequestContext::root(),
+                    self.operator().metadata(),
+                    PublishCartridgeVersion {
+                        envelope: cartridge.publishable(staged),
+                    },
+                )
+                .await
+                .expect("the version publishes");
+        }
+        let record = self
+            .cartridges
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                GetCartridge {
+                    id: cartridge.id.clone(),
+                },
+            )
+            .await
+            .expect("the published cartridge");
+        let heads = self.read_doc(record.doc_id.clone()).await.heads;
+        version_pin(record.doc_id, &cartridge.version, heads)
+    }
+
+    /// Installs `cartridge` as `authorization`.
+    async fn install_cartridge(
+        &self,
+        authorization: Authorization,
+        cartridge: FixtureCartridge,
+    ) -> Result<CartridgeInstallRecord, CartridgesError> {
+        let pin = self.publish(cartridge).await;
+        self.call(authorization, InstallCartridge { cartridge: pin })
+            .await
+    }
+
+    /// Installs `cartridge` as `authorization` and reports its nodule as it stands.
     async fn admit(
         &self,
         authorization: Authorization,
-        cartridge: Cartridge,
-    ) -> Result<NoduleRecord, NodulesError> {
+        cartridge: FixtureCartridge,
+    ) -> Result<NoduleRecord, CartridgesError> {
+        let installed = self.install_cartridge(authorization, cartridge).await?;
+        // The caller may not read the nodule it just installed (a handle minted with `admit` only).
+        Ok(self
+            .get(self.operator(), &installed.cartridge_id.to_string())
+            .await
+            .expect("an installed cartridge's nodule"))
+    }
+
+    /// The install row of `cartridge_id`.
+    async fn install_of(&self, cartridge_id: &str) -> CartridgeInstall {
+        self.call(self.operator(), ListCartridgeInstalls {})
+            .await
+            .unwrap()
+            .installs
+            .into_iter()
+            .find(|record| record.cartridge_id == id(cartridge_id))
+            .expect("an installed cartridge")
+            .install
+    }
+
+    /// Everything the cartridge's config document holds, read as the operator.
+    async fn cartridge_doc(&self, cartridge_id: &str) -> DatumsRead {
+        self.read_doc(self.install_of(cartridge_id).await.config_doc)
+            .await
+    }
+
+    /// Everything the document holds, read as the operator.
+    async fn read_doc(&self, doc_id: DocId) -> DatumsRead {
+        let capability = self
+            .docs
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: DocScope {
+                        read: DocScope::read_all([doc_id.clone()]),
+                        ..DocScope::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap()
+            .capability_id;
+        self.docs
+            .client
+            .call(
+                RequestContext::root(),
+                ReadDatums {
+                    capability,
+                    doc_id,
+                    at: At::Current,
+                    datums: None,
+                    optimistic: false,
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn set_grant(
+        &self,
+        authorization: Authorization,
+        cartridge_id: &str,
+        grant: GrantKey,
+        value: Option<GrantBody>,
+    ) -> Result<(), CartridgesError> {
         self.call(
             authorization,
-            AdmitNodule {
-                cartridge,
-                drawers: None,
+            SetCartridgeGrant {
+                cartridge_id: id(cartridge_id),
+                grant,
+                value,
             },
         )
         .await
+    }
+
+    /// Sets the nodule's drawer grants to exactly `drawers`: the other drawer grants it holds are
+    /// revoked and each of these is granted as a datum of its own.
+    async fn set_drawers(
+        &self,
+        cartridge_id: &str,
+        drawers: BTreeMap<DrawerId, DrawerAccess>,
+    ) -> NoduleRecord {
+        let held: Vec<GrantKey> = self
+            .cartridge_doc(cartridge_id)
+            .await
+            .datums
+            .keys()
+            .filter_map(GrantKey::from_datum_key)
+            .filter(|grant| matches!(grant, GrantKey::Drawer(_)))
+            .collect();
+        for grant in held {
+            let GrantKey::Drawer(drawer) = &grant else {
+                unreachable!("filtered to drawer grants");
+            };
+            if !drawers.contains_key(drawer) {
+                self.set_grant(self.operator(), cartridge_id, grant, None)
+                    .await
+                    .unwrap();
+            }
+        }
+        for (drawer, access) in drawers {
+            self.set_grant(
+                self.operator(),
+                cartridge_id,
+                GrantKey::Drawer(drawer),
+                Some(GrantBody::access(access.into())),
+            )
+            .await
+            .unwrap();
+        }
+        self.get(self.operator(), cartridge_id).await.unwrap()
+    }
+
+    /// Sets the methods the nodule may invoke to exactly `methods`: the other method and
+    /// authority grants it holds are revoked and each of these is granted as a datum of its own.
+    async fn set_methods(&self, cartridge_id: &str, methods: DispatchScope) -> NoduleRecord {
+        let held: Vec<GrantKey> = self
+            .cartridge_doc(cartridge_id)
+            .await
+            .datums
+            .keys()
+            .filter_map(GrantKey::from_datum_key)
+            .filter(|grant| matches!(grant, GrantKey::Method(_) | GrantKey::Authority(_)))
+            .collect();
+        let wanted: BTreeSet<GrantKey> = methods
+            .operations
+            .iter()
+            .cloned()
+            .map(GrantKey::Method)
+            .chain(methods.authorities.iter().cloned().map(GrantKey::Authority))
+            .collect();
+        for grant in held {
+            if !wanted.contains(&grant) {
+                self.set_grant(self.operator(), cartridge_id, grant, None)
+                    .await
+                    .unwrap();
+            }
+        }
+        for grant in wanted {
+            self.set_grant(
+                self.operator(),
+                cartridge_id,
+                grant,
+                Some(GrantBody::present()),
+            )
+            .await
+            .unwrap();
+        }
+        self.get(self.operator(), cartridge_id).await.unwrap()
+    }
+
+    /// The `micros` subsystem actor: opening a path that exists opens the same actor.
+    async fn micros_actor(&self) -> OpenedActor {
+        self.authority
+            .client
+            .call(
+                RequestContext::root(),
+                OpenActor {
+                    parent: self.authority.root,
+                    path: "micros".into(),
+                    rights: Rights::all(),
+                },
+            )
+            .await
+            .expect("micros actor")
+    }
+
+    async fn micros_actor_id(&self) -> Uuid7 {
+        self.micros_actor().await.actor.actor_id
     }
 
     async fn get(
@@ -624,7 +1400,10 @@ impl Node {
                     parent: self.nodules_actor.capability,
                     path: format!(
                         "{NODULES_PATH}/{}",
-                        crate::store::actor_segment(cartridge_id)
+                        big_nodule_core::actor_segment(
+                            &cartridge_id.name,
+                            &cartridge_id.to_string()
+                        )
                     ),
                     rights: Rights::USE | Rights::NARROW,
                 },
@@ -656,7 +1435,6 @@ async fn admission_provisions_a_durable_actor_and_management_state_persists() {
     assert_eq!(record.cartridge_id, id(example_cartridge!("photos")));
     assert!(!record.enabled);
     assert_eq!(record.readiness, Readiness::Disabled);
-    assert_eq!(record.config, Some(settings_of(true)));
     assert_eq!(record.error, None);
     assert!(!record.observed_heads.is_empty());
     assert_eq!(record.applied_heads.as_ref(), Some(&record.observed_heads));
@@ -672,38 +1450,22 @@ async fn admission_provisions_a_durable_actor_and_management_state_persists() {
     let enabled = node
         .call(
             operator,
-            SetNoduleEnabled {
+            SetCartridgeEnabled {
                 cartridge_id: id(example_cartridge!("photos")),
+                component: Component::Nodule,
                 enabled: true,
             },
         )
         .await
         .unwrap();
-    assert_eq!(enabled.readiness, Readiness::Ready);
-    let configured = node
-        .call(
-            operator,
-            ConfigureNodule {
-                cartridge_id: id(example_cartridge!("photos")),
-                settings: settings_of(false),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(configured.config, Some(settings_of(false)));
-    assert!(matches!(
-        node.call(
-            operator,
-            ConfigureNodule {
-                cartridge_id: id(example_cartridge!("photos")),
-                settings: [("thumbnails".to_owned(), json!("no"))]
-                    .into_iter()
-                    .collect(),
-            }
-        )
-        .await,
-        Err(NodulesError::Rejected(_))
-    ));
+    assert!(enabled.install.nodule.is_some_and(|nodule| nodule.enabled));
+    assert_eq!(
+        node.get(operator, example_cartridge!("photos"))
+            .await
+            .unwrap()
+            .readiness,
+        Readiness::Ready
+    );
     node.admit(
         operator,
         cartridge(example_cartridge!("schema"), "0.1.0", false),
@@ -711,22 +1473,11 @@ async fn admission_provisions_a_durable_actor_and_management_state_persists() {
     .await
     .unwrap();
     assert!(matches!(
-        node.call(
-            operator,
-            ConfigureNodule {
-                cartridge_id: id(example_cartridge!("schema")),
-                settings: IndexMap::new(),
-            }
-        )
-        .await,
-        Err(NodulesError::NoConfigSchema(_))
-    ));
-    assert!(matches!(
         node.get(operator, example_cartridge!("missing")).await,
         Err(NodulesError::UnknownCartridge(_))
     ));
 
-    // An upgrade keeps the nodule's actor and the operator's settings.
+    // An upgrade keeps the nodule's actor and its enablement.
     let upgraded = node
         .admit(
             operator,
@@ -740,7 +1491,6 @@ async fn admission_provisions_a_durable_actor_and_management_state_persists() {
         actor.actor.actor_id
     );
     assert!(upgraded.enabled);
-    assert_eq!(upgraded.config, Some(settings_of(false)));
 
     node.restart_nodules().await.unwrap();
     let recovered = node
@@ -760,7 +1510,6 @@ async fn admission_provisions_a_durable_actor_and_management_state_persists() {
         .await
         .unwrap();
     assert!(!schema.enabled);
-    assert_eq!(schema.config, None);
     node.shutdown().await;
 }
 
@@ -783,27 +1532,22 @@ async fn an_enabled_cartridge_holds_its_authority_against_equal_and_nested_prefi
         ("parent", "org.example"),
     ] {
         // A nodule that declares nothing, so only its authority is in question.
-        let mut rival = Cartridge::new(
+        let mut rival = FixtureCartridge::new(Cartridge::new(
             big_cartridges_core::test_support::cartridge_id(name),
             "1.0.0".parse().unwrap(),
-        );
-        rival
-            .contributions
-            .push(Contribution::Nodule(NoduleContribution {
-                schema: Nodule::ID.into(),
-                description: lexicon(serde_json::to_value(Nodule::default()).unwrap()),
-                extra: Default::default(),
-            }));
+        ));
+        rival.nodule = Some(Default::default());
         rival.authority = Some(authority.into());
         // Installing a rival is not holding: the prefix is refused at enablement, which is what
-        // lets a substitute for a cartridge be installed beside it.
+        // lets a dev build for a cartridge be installed beside it.
         let rival_id = rival.id.clone();
         node.admit(operator, rival).await.unwrap();
         let refused = node
             .call(
                 operator,
-                SetNoduleEnabled {
+                SetCartridgeEnabled {
                     cartridge_id: rival_id,
+                    component: Component::Nodule,
                     enabled: true,
                 },
             )
@@ -850,13 +1594,34 @@ async fn only_the_operator_and_handles_it_narrowed_administer_nodules() {
             cartridge(example_cartridge!("intruder"), "1.0.0", false)
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
     );
     assert_eq!(node.list(bystander).await, Err(NodulesError::Denied));
     assert_eq!(
         node.mint(bystander, scope(false, &[]), Rights::USE).await,
         Err(NodulesError::Denied)
     );
+
+    // A handle is bound to the actor it was minted for: another actor presenting the id under
+    // its own signer is refused, whatever the handle would let its holder do.
+    let held = node
+        .mint(
+            operator,
+            scope(true, &[example_cartridge!("photos")]),
+            Rights::USE | Rights::NARROW,
+        )
+        .await
+        .unwrap();
+    let stolen = Authorization {
+        authority: held.authority,
+        signer: bystander.signer,
+    };
+    assert_eq!(node.list(stolen).await, Err(NodulesError::Denied));
+    assert_eq!(
+        node.mint(stolen, scope(false, &[]), Rights::USE).await,
+        Err(NodulesError::Denied)
+    );
+    assert!(node.list(held).await.is_ok());
 
     let photos_only = node
         .mint(
@@ -885,13 +1650,14 @@ async fn only_the_operator_and_handles_it_narrowed_administer_nodules() {
             cartridge(example_cartridge!("photos"), "1.1.0", true)
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
     );
     assert!(
         node.call(
             photos_only,
-            SetNoduleEnabled {
+            SetCartridgeEnabled {
                 cartridge_id: id(example_cartridge!("photos")),
+                component: Component::Nodule,
                 enabled: true,
             }
         )
@@ -938,25 +1704,46 @@ async fn only_the_operator_and_handles_it_narrowed_administer_nodules() {
         Err(NodulesError::Authority(_))
     ));
     assert_eq!(
-        node.call(
+        node.set_grant(
             photos_only,
-            SetNoduleDrawerGrants {
-                cartridge_id: id(example_cartridge!("schema")),
-                drawers: BTreeMap::new(),
-            }
+            example_cartridge!("schema"),
+            GrantKey::Drawer(node.drawers.local().present_id.clone()),
+            None
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
     );
     assert_eq!(
         node.call(
             photos_only,
-            UninstallNodule {
+            UninstallCartridge {
                 cartridge_id: id(example_cartridge!("schema")),
             }
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
+    );
+    assert_eq!(
+        node.call(
+            photos_only,
+            ClearCartridgeConfig {
+                cartridge_id: id(example_cartridge!("schema")),
+            }
+        )
+        .await,
+        Err(CartridgesError::Denied)
+    );
+    // The install rows a handle reads are its own cartridges'.
+    let rows = node
+        .call(photos_only, ListCartridgeInstalls {})
+        .await
+        .unwrap()
+        .installs;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.cartridge_id.clone())
+            .collect::<Vec<_>>(),
+        vec![id(example_cartridge!("photos"))]
     );
     node.shutdown().await;
 }
@@ -993,7 +1780,7 @@ async fn an_admit_scoped_handle_admits_only_its_own_cartridges() {
             cartridge(example_cartridge!("schema"), "0.1.0", false)
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
     );
     node.admit(
         operator,
@@ -1007,7 +1794,7 @@ async fn an_admit_scoped_handle_admits_only_its_own_cartridges() {
             cartridge(example_cartridge!("schema"), "0.2.0", false)
         )
         .await,
-        Err(NodulesError::Denied)
+        Err(CartridgesError::Denied)
     );
     assert_eq!(
         node.get(operator, example_cartridge!("schema"))
@@ -1019,89 +1806,104 @@ async fn an_admit_scoped_handle_admits_only_its_own_cartridges() {
     node.shutdown().await;
 }
 
-/// `cartridge(.., true)` whose settings schema also requires a string `endpoint`, so settings written
-/// against the plain revision no longer conform to it.
-fn cartridge_requiring_endpoint(id: &str, version: &str) -> Cartridge {
+/// A package whose nodule lists a settings NSID its Lexicons do not declare, which admission
+/// refuses.
+fn cartridge_with_undeclared_settings(id: &str, version: &str) -> FixtureCartridge {
     let mut cartridge = cartridge(id, version, true);
-    let Some(Contribution::Nodule(contribution)) = cartridge.contributions.first_mut() else {
-        panic!("test cartridges carry a nodule contribution");
-    };
-    let settings = &mut contribution.description["lexicons"][1]["defs"]["main"];
-    settings["required"] = json!(["endpoint"]);
-    settings["properties"]["endpoint"] = json!({ "type": "string" });
-    contribution.description["config"]["defaults"]["endpoint"] = json!("https://example.org");
+    cartridge
+        .settings
+        .insert("org.example.photos.missing".parse().unwrap());
     cartridge
 }
 
+/// `micros` is the micro runtime as the service is the nodule runtime (ADR 049 section 6.1): the
+/// actor the delegators of everything a micro can be granted are bound to, which proves a
+/// reach over a drawer against its own standing. So a drawer granted to a cartridge that ships a
+/// micro is held by `micros` until the grant is revoked, and one granted to a cartridge with no
+/// micro is not.
 #[tokio::test]
-async fn an_upgrade_that_invalidates_settings_is_refused_and_repaired_without_losing_actor_or_grants()
- {
+async fn micros_stands_on_a_drawer_granted_to_a_cartridge_with_a_micro_until_it_is_revoked() {
     let node = node().await;
     let operator = node.operator();
     let present = node.drawers.local().present_id.clone();
-    grant_drawer_admin(
-        &node.drawers,
-        &node.drawers_actor,
-        &present,
-        node.nodules_actor.actor.actor_id,
-    )
-    .await;
-    let v1 = node
-        .call(
-            operator,
-            AdmitNodule {
-                cartridge: cartridge(example_cartridge!("photos"), "1.0.0", true),
-                drawers: Some(BTreeMap::from([(present.clone(), DrawerAccess::Write)])),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(v1.error, None);
-    assert!(v1.drawers[&present].granted);
-    node.call(
+    let micros = node.micros_actor().await;
+    let reach = || DocScope {
+        drawers: BTreeMap::from([(
+            present.clone(),
+            big_cabinet_core::doc::DrawerReach::all_kinds(DrawerAccess::Read),
+        )]),
+        ..DocScope::default()
+    };
+    let micros_mints = async || {
+        node.docs
+            .client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(micros.capability).metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: reach(),
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map(|_| ())
+    };
+    node.admit(
         operator,
-        ConfigureNodule {
-            cartridge_id: id(example_cartridge!("photos")),
-            settings: settings_of(false),
-        },
+        cartridge_with_micro(example_cartridge!("photos"), "1.0.0"),
     )
     .await
     .unwrap();
+    node.admit(
+        operator,
+        cartridge(example_cartridge!("schema"), "1.0.0", true),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        micros_mints().await,
+        Err(ClientError::Method(DocsError::Denied))
+    ));
 
-    // The upgrade is admitted; the nodule is refused because the saved settings lack `endpoint`.
-    let refused = node
-        .admit(
-            operator,
-            cartridge_requiring_endpoint(example_cartridge!("photos"), "2.0.0"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(refused.version, Some("2.0.0".parse().unwrap()));
-    assert_eq!(refused.readiness, Readiness::Refused);
-    assert!(refused.error.as_deref().unwrap().contains("endpoint"));
-    assert_eq!(refused.config, Some(settings_of(false)));
-    assert_eq!(refused.actor, v1.actor, "the durable actor is kept");
-    // Existing reconcile semantics: a refused nodule is not Admitted, so its applied grants are
-    // retracted. The desired grants stay in config and return on repair.
-    assert!(refused.drawers.is_empty());
+    // A cartridge with no micro gets the service its drawer and `micros` nothing.
+    node.set_grant(
+        operator,
+        example_cartridge!("schema"),
+        GrantKey::Drawer(present.clone()),
+        Some(GrantBody::access(DrawerAccess::Read.into())),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        micros_mints().await,
+        Err(ClientError::Method(DocsError::Denied))
+    ));
 
-    let mut repaired = settings_of(false);
-    repaired.insert("endpoint".into(), json!("https://example.org"));
-    let record = node
-        .call(
-            operator,
-            ConfigureNodule {
-                cartridge_id: id(example_cartridge!("photos")),
-                settings: repaired.clone(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(record.error, None);
-    assert_eq!(record.readiness, Readiness::Disabled);
-    assert_eq!(record.config, Some(repaired));
-    assert_eq!(record.actor, v1.actor);
-    assert!(record.drawers[&present].granted);
+    node.set_grant(
+        operator,
+        example_cartridge!("photos"),
+        GrantKey::Drawer(present.clone()),
+        Some(GrantBody::access(DrawerAccess::Read.into())),
+    )
+    .await
+    .unwrap();
+    micros_mints().await.expect("micros stands on the drawer");
+
+    // The standing ends with the last grant of the drawer to a cartridge that ships a micro.
+    node.set_grant(
+        operator,
+        example_cartridge!("photos"),
+        GrantKey::Drawer(present.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        micros_mints().await,
+        Err(ClientError::Method(DocsError::Denied))
+    ));
     node.shutdown().await;
 }
 
@@ -1113,30 +1915,14 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     let placement = format!("drawer {present}");
     let note_key: DatumKey = format!("{NOTE}/main").parse().unwrap();
 
-    // Admit with a desired grant on `present` before `nodules_actor` has Admin on `present`:
-    // the desired grant is persisted in config, but the binding is reported as blocked.
-    let blocked = node
-        .call(
-            operator,
-            AdmitNodule {
-                cartridge: cartridge(example_cartridge!("photos"), "1.0.0", true),
-                drawers: Some(BTreeMap::from([(present.clone(), DrawerAccess::Write)])),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(blocked.applied_heads, None);
-    assert!(blocked.error.is_some());
-    assert_eq!(
-        blocked.drawers.get(&present),
-        Some(&NoduleGrantStatus {
-            desired: DrawerAccess::Write,
-            granted: false,
-            error: blocked.drawers[&present].error.clone(),
-        })
-    );
-    assert!(blocked.drawers[&present].error.is_some());
-
+    // The grant call itself grants `present` to the service's actor on the operator's authority,
+    // so nothing is staged before it.
+    node.admit(
+        operator,
+        cartridge(example_cartridge!("photos"), "1.0.0", true),
+    )
+    .await
+    .unwrap();
     let actor = node.actor_at(&id(example_cartridge!("photos"))).await;
     assert!(matches!(
         node.docs
@@ -1145,6 +1931,7 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
                 RequestContext::root(),
                 Authorization::identity(actor.capability).metadata(),
                 MintDocCapability {
+                    capability: None,
                     scope: DocScope {
                         create: BTreeSet::from([placement.clone()]),
                         ..DocScope::default()
@@ -1157,19 +1944,13 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
         Err(ClientError::Method(DocsError::Denied))
     ));
 
-    // Once the operator grants `nodules_actor` Admin on `present`, reconciliation applies the
-    // desired grant and the nodule actor can mint doc capabilities on `present`.
-    grant_drawer_admin(
-        &node.drawers,
-        &node.drawers_actor,
-        &present,
-        node.nodules_actor.actor.actor_id,
-    )
-    .await;
+    // Once the operator grants the drawer, the nodule actor can mint doc capabilities on it.
     let applied = node
-        .get(operator, example_cartridge!("photos"))
-        .await
-        .unwrap();
+        .set_drawers(
+            example_cartridge!("photos"),
+            BTreeMap::from([(present.clone(), DrawerAccess::Write)]),
+        )
+        .await;
     assert_eq!(applied.error, None);
     assert_eq!(
         applied.applied_heads.as_ref(),
@@ -1191,6 +1972,7 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
             RequestContext::root(),
             Authorization::identity(actor.capability).metadata(),
             MintDocCapability {
+                capability: None,
                 scope: DocScope {
                     create: BTreeSet::from([placement.clone()]),
                     ..DocScope::default()
@@ -1222,15 +2004,11 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     // Downgrading to Read retracts the Edit source capability (invalidating `create_cap`) and
     // leaves only Read access.
     let downgraded = node
-        .call(
-            operator,
-            SetNoduleDrawerGrants {
-                cartridge_id: id(example_cartridge!("photos")),
-                drawers: BTreeMap::from([(present.clone(), DrawerAccess::Read)]),
-            },
+        .set_drawers(
+            example_cartridge!("photos"),
+            BTreeMap::from([(present.clone(), DrawerAccess::Read)]),
         )
-        .await
-        .unwrap();
+        .await;
     assert_eq!(
         downgraded.drawers.get(&present),
         Some(&NoduleGrantStatus {
@@ -1264,8 +2042,9 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
             RequestContext::root(),
             Authorization::identity(actor.capability).metadata(),
             MintDocCapability {
+                capability: None,
                 scope: DocScope {
-                    read: BTreeSet::from([receipt.doc_id.clone()]),
+                    read: DocScope::read_all([receipt.doc_id.clone()]),
                     ..DocScope::default()
                 },
                 rights: Rights::USE,
@@ -1297,11 +2076,12 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
         .unwrap();
     assert_eq!(after_restart, downgraded);
 
-    // Uninstalling removes the config datums and retracts the Read grant capability, while
-    // re-admitting the same cartridge reopens the same durable actor.
+    // Uninstalling removes the install datums and retracts the Read grant capability, while
+    // re-installing the same cartridge reopens the same durable actor and finds the grant
+    // the cartridge's config document kept.
     node.call(
         operator,
-        UninstallNodule {
+        UninstallCartridge {
             cartridge_id: id(example_cartridge!("photos")),
         },
     )
@@ -1343,11 +2123,19 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
             .actor_id,
         actor.actor.actor_id
     );
+    assert_eq!(
+        readmitted.drawers.get(&present),
+        Some(&NoduleGrantStatus {
+            desired: DrawerAccess::Read,
+            granted: true,
+            error: None,
+        })
+    );
     node.shutdown().await;
 }
 
 #[tokio::test]
-async fn invalid_imported_config_is_refused_per_nodule_and_repairable() {
+async fn invalid_imported_grants_are_refused_per_nodule_and_repairable() {
     let node = node().await;
     let operator = node.operator();
     node.admit(
@@ -1363,64 +2151,42 @@ async fn invalid_imported_config_is_refused_per_nodule_and_repairable() {
     .await
     .unwrap();
 
-    // Simulate an invalid imported settings datum written directly to the config drawer doc.
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
-    let doc_cap = node
-        .docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(node.drawers_actor.capability).metadata(),
-            MintDocCapability {
-                scope: DocScope {
-                    write: BTreeSet::from([config_doc.clone()]),
-                    ..DocScope::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .unwrap();
-    let bad_settings_key: DatumKey =
-        format!("{}/{}", NoduleSettings::ID, example_cartridge!("photos"))
-            .parse()
-            .unwrap();
+    // Simulate a grant datum that states a value its kind of grant does not take (an access level
+    // on a method grant), written straight into the cartridge's config document as a synced edit
+    // would land.
+    let bad_grant = GrantKey::Method("org.example.remote.ping".to_owned());
     let bad_receipt = node
-        .docs
-        .client
-        .call(
-            RequestContext::root(),
-            WriteDatums {
-                capability: doc_cap.capability_id,
-                command: None,
-                doc_id: config_doc,
-                mode: WriteMode::AtCurrent,
-                set: BTreeMap::from([(
-                    bad_settings_key,
-                    json!({
-                        "$type": NoduleSettings::ID,
-                        "values": { "thumbnails": "not-a-bool" }
-                    }),
-                )]),
-                remove: BTreeSet::new(),
-            },
+        .write_cartridge_datums(
+            example_cartridge!("photos"),
+            BTreeMap::from([(
+                bad_grant.datum_key(),
+                json!({ "$type": big_cartridges_core::config::MethodGrant::ID, "access": "Read" }),
+            )]),
         )
-        .await
-        .unwrap();
+        .await;
 
     let refused = loop {
         let record = node
             .get(operator, example_cartridge!("photos"))
             .await
             .unwrap();
-        if record.observed_heads == bad_receipt.heads {
+        if bad_receipt
+            .heads
+            .iter()
+            .all(|head| record.observed_heads.contains(head))
+        {
             break record;
         }
         tokio::task::yield_now().await;
     };
     assert_eq!(refused.readiness, Readiness::Refused);
-    assert!(refused.error.is_some());
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("org.example.remote.ping")
+    );
     let healthy = node
         .get(operator, example_cartridge!("schema"))
         .await
@@ -1428,19 +2194,324 @@ async fn invalid_imported_config_is_refused_per_nodule_and_repairable() {
     assert_eq!(healthy.readiness, Readiness::Disabled);
     assert_eq!(healthy.error, None);
 
-    // Repairing the settings via ConfigureNodule restores the nodule to Admitted.
+    // Setting the grant again replaces the damaged datum and restores the nodule.
+    node.set_grant(
+        operator,
+        example_cartridge!("photos"),
+        bad_grant,
+        Some(GrantBody::present()),
+    )
+    .await
+    .unwrap();
     let repaired = node
+        .get(operator, example_cartridge!("photos"))
+        .await
+        .unwrap();
+    assert_eq!(repaired.readiness, Readiness::Disabled);
+    assert_eq!(repaired.error, None);
+    node.shutdown().await;
+}
+
+/// `cartridge(.., true)` that also contributes a micro (its component is a second artifact), so
+/// the install has a member for each component, under one pin.
+fn cartridge_with_micro(id: &str, version: &str) -> FixtureCartridge {
+    let mut cartridge = cartridge(id, version, true);
+    cartridge.with_wasm("micro", b"micro component");
+    cartridge.micro = Some(MicroContribution {
+        uses: Default::default(),
+        component: "micro".into(),
+        schema: "org.example.clay.micro".into(),
+        description: Default::default(),
+        extra: Default::default(),
+    });
+    cartridge
+}
+
+/// The datum the photos nodule declares as its settings, under its own NSID.
+fn photos_settings_key() -> DatumKey {
+    DatumKey::from_text("org.example.photos.settings", "main").unwrap()
+}
+
+fn photos_settings(thumbnails: bool) -> Value {
+    json!({ "$type": "org.example.photos.settings", "thumbnails": thumbnails })
+}
+
+#[tokio::test]
+async fn clearing_the_config_deletes_settings_and_grants_of_both_components_and_keeps_the_install()
+{
+    let node = node().await;
+    let operator = node.operator();
+    let photos = example_cartridge!("photos");
+    node.admit(operator, cartridge_with_micro(photos, "1.0.0"))
+        .await
+        .unwrap();
+    node.call(
+        operator,
+        SetCartridgeEnabled {
+            cartridge_id: id(photos),
+            component: Component::Nodule,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    node.write_cartridge_datums(
+        photos,
+        BTreeMap::from([(photos_settings_key(), photos_settings(true))]),
+    )
+    .await;
+    let nodule_grant = GrantKey::Method("org.example.remote.ping".to_owned());
+    let other_grant = GrantKey::Authority("org.example.remote".to_owned());
+    for grant in [&nodule_grant, &other_grant] {
+        node.set_grant(operator, photos, grant.clone(), Some(GrantBody::present()))
+            .await
+            .unwrap();
+    }
+    let before = node.cartridge_doc(photos).await;
+    for key in [
+        photos_settings_key(),
+        nodule_grant.datum_key(),
+        other_grant.datum_key(),
+    ] {
+        assert!(before.datums.contains_key(&key), "{key}");
+    }
+
+    node.call(
+        operator,
+        ClearCartridgeConfig {
+            cartridge_id: id(photos),
+        },
+    )
+    .await
+    .unwrap();
+    let after = node.cartridge_doc(photos).await;
+    assert_eq!(
+        after.datums.keys().cloned().collect::<Vec<_>>(),
+        vec![big_cartridges_core::config::config_identity_key()],
+        "only the identity that names the document is left"
+    );
+    let record = node.get(operator, photos).await.unwrap();
+    assert!(record.enabled, "the install is untouched");
+    assert_eq!(record.methods, None);
+
+    // A cartridge that is not installed has a document too, and clearing it works the same.
+    let schema = example_cartridge!("schema");
+    node.admit(operator, cartridge(schema, "0.1.0", true))
+        .await
+        .unwrap();
+    node.set_grant(
+        operator,
+        schema,
+        GrantKey::Method("org.example.remote.ping".to_owned()),
+        Some(GrantBody::present()),
+    )
+    .await
+    .unwrap();
+    let doc_id = node.install_of(schema).await.config_doc;
+    node.call(
+        operator,
+        UninstallCartridge {
+            cartridge_id: id(schema),
+        },
+    )
+    .await
+    .unwrap();
+    node.call(
+        operator,
+        ClearCartridgeConfig {
+            cartridge_id: id(schema),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(node.read_doc(doc_id).await.datums.len(), 1);
+    assert!(matches!(
+        node.call(
+            operator,
+            ClearCartridgeConfig {
+                cartridge_id: id(example_cartridge!("never")),
+            },
+        )
+        .await,
+        Err(CartridgesError::UnknownCartridge(_))
+    ));
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn grants_are_separate_datums_so_two_made_separately_both_apply() {
+    let node = node().await;
+    let operator = node.operator();
+    let photos = example_cartridge!("photos");
+    let present = node.drawers.local().present_id.clone();
+    let originated = node.drawers.local().originated_id.clone();
+    node.admit(operator, cartridge(photos, "1.0.0", true))
+        .await
+        .unwrap();
+
+    // Each grant is written alone, and the second does not disturb the first: they are two
+    // datums, so the document never has to be rewritten as a whole.
+    node.set_grant(
+        operator,
+        photos,
+        GrantKey::Drawer(present.clone()),
+        Some(GrantBody::access(EntryAccess::Read)),
+    )
+    .await
+    .unwrap();
+    let one = node.cartridge_doc(photos).await;
+    node.set_grant(
+        operator,
+        photos,
+        GrantKey::Drawer(originated.clone()),
+        Some(GrantBody::access(EntryAccess::Write)),
+    )
+    .await
+    .unwrap();
+    let both = node.cartridge_doc(photos).await;
+    let key = |drawer: &DrawerId| GrantKey::Drawer(drawer.clone()).datum_key();
+    assert_eq!(both.datums[&key(&present)], one.datums[&key(&present)]);
+    assert!(both.datums.contains_key(&key(&originated)));
+
+    let record = node.get(operator, photos).await.unwrap();
+    assert_eq!(record.error, None);
+    assert_eq!(
+        record.drawers.get(&present),
+        Some(&NoduleGrantStatus {
+            desired: DrawerAccess::Read,
+            granted: true,
+            error: None,
+        })
+    );
+    assert_eq!(
+        record.drawers.get(&originated),
+        Some(&NoduleGrantStatus {
+            desired: DrawerAccess::Write,
+            granted: true,
+            error: None,
+        })
+    );
+
+    // A grant states what its kind takes, and a cartridge that is not installed has no grants.
+    assert!(matches!(
+        node.set_grant(
+            operator,
+            photos,
+            GrantKey::Method("org.example.remote.ping".to_owned()),
+            Some(GrantBody::access(EntryAccess::Read)),
+        )
+        .await,
+        Err(CartridgesError::Rejected(_))
+    ));
+    assert!(matches!(
+        node.call(
+            operator,
+            SetCartridgeGrant {
+                cartridge_id: id(example_cartridge!("never")),
+                grant: GrantKey::Method("org.example.remote.ping".to_owned()),
+                value: Some(GrantBody::present()),
+            },
+        )
+        .await,
+        Err(CartridgesError::UnknownCartridge(_))
+    ));
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_nodule_and_its_micro_share_one_pin_and_are_enabled_independently() {
+    let node = node().await;
+    let operator = node.operator();
+    let photos = example_cartridge!("photos");
+    node.admit(operator, cartridge_with_micro(photos, "1.0.0"))
+        .await
+        .unwrap();
+    let install = node.install_of(photos).await;
+    assert_eq!(
+        install.nodule.as_ref().map(|member| member.enabled),
+        Some(false)
+    );
+    assert_eq!(
+        install.micro.as_ref().map(|member| member.enabled),
+        Some(false)
+    );
+
+    // The live feed shows the rows now and after each change.
+    let mut feed = node
+        .nodules
+        .client
+        .subscribe_with_metadata(Envelope::with_metadata(
+            RequestContext::root(),
+            operator.metadata(),
+            ObserveCartridgeInstalls {},
+        ))
+        .await
+        .unwrap()
+        .output;
+    let first = feed.next().await.unwrap().unwrap();
+    assert_eq!(first.installs.len(), 1);
+    assert_eq!(first.installs[0].install, install);
+
+    let micro_on = node
         .call(
             operator,
-            ConfigureNodule {
-                cartridge_id: id(example_cartridge!("photos")),
-                settings: settings_of(false),
+            SetCartridgeEnabled {
+                cartridge_id: id(photos),
+                component: Component::Micro,
+                enabled: true,
             },
         )
         .await
         .unwrap();
-    assert_eq!(repaired.readiness, Readiness::Disabled);
-    assert_eq!(repaired.config, Some(settings_of(false)));
-    assert_eq!(repaired.error, None);
+    assert_eq!(micro_on.install.cartridge, install.cartridge, "one pin");
+    assert_eq!(
+        micro_on
+            .install
+            .nodule
+            .as_ref()
+            .map(|member| member.enabled),
+        Some(false)
+    );
+    assert_eq!(
+        micro_on.install.micro.as_ref().map(|member| member.enabled),
+        Some(true)
+    );
+    let next = feed.next().await.unwrap().unwrap();
+    assert_eq!(next.installs[0].install, micro_on.install);
+    assert_eq!(
+        node.get(operator, photos).await.unwrap().readiness,
+        Readiness::Disabled,
+        "the nodule stays disabled while its micro runs"
+    );
+
+    node.call(
+        operator,
+        SetCartridgeEnabled {
+            cartridge_id: id(photos),
+            component: Component::Nodule,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let next = feed.next().await.unwrap().unwrap();
+    let row = &next.installs[0].install;
+    assert!(row.nodule.as_ref().unwrap().enabled && row.micro.as_ref().unwrap().enabled);
+    assert_eq!(row.cartridge, install.cartridge);
+
+    // A micro-only cartridge installs and is no nodule at all.
+    let mut micro_only = FixtureCartridge::new(Cartridge::new(
+        example_cartridge!("panel").parse().unwrap(),
+        "1.0.0".parse().unwrap(),
+    ));
+    let with_micro = cartridge_with_micro(photos, "1.0.0");
+    micro_only.with_wasm("micro", b"micro component");
+    micro_only.micro = with_micro.micro.clone();
+    node.install_cartridge(operator, micro_only).await.unwrap();
+    assert_eq!(
+        node.install_of(example_cartridge!("panel")).await.nodule,
+        None
+    );
+    assert_eq!(node.list(operator).await.unwrap(), vec![id(photos)]);
     node.shutdown().await;
 }

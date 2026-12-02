@@ -35,9 +35,6 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
           "name": "Denied"
         },
         {
-          "name": "DocNotFound"
-        },
-        {
           "name": "InvalidCommand"
         },
         {
@@ -56,7 +53,14 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
           "name": "Repository"
         },
         {
+          "name": "DocNotFound"
+        },
+        {
           "name": "UnknownHeads"
+        },
+        {
+          "description": "A document id arrived in a request that is not the 32 bytes every document id is. Ids are\nvariable-width keys on the wire (ADR 012), but a document's id is its ed25519 key, so\nonly a 32-byte one can name a document; refusing here keeps the width from ever reaching\nthe repository, where it is an invariant.",
+          "name": "InvalidDocId"
         },
         {
           "name": "CommandInFlight"
@@ -75,6 +79,13 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
         },
         {
           "name": "InvalidValue"
+        },
+        {
+          "description": "A datum whose slot carries meaning (a dpath claim's slot is its dpath) was written under a\nslot that does not spell one.",
+          "name": "InvalidSlot"
+        },
+        {
+          "name": "ValueTooLarge"
         },
         {
           "name": "Conflict"

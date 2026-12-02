@@ -63,6 +63,7 @@ async fn registry_capability(node: &BigNode) -> CapId {
             RequestContext::root(),
             Authorization::identity(node.drawers_actor.capability).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: DrawerScope {
                     drawers: BTreeMap::from([(
                         node.drawers.local().known_drawers_id,
@@ -177,15 +178,15 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
             .call_with(
                 RequestContext::root(),
                 Authorization::identity(node.authority.root).metadata(),
-                big_dispatch_core::Invoke {
-                    operation: crate::GET_NODE_INFO.to_owned(),
-                    input: json!({}),
-                    context: Default::default(),
-                },
+                big_dispatch_core::Invoke::json(
+                    crate::GET_NODE_INFO,
+                    json!({}),
+                    Default::default(),
+                ),
             )
             .await
             .unwrap();
-        serde_json::from_value(output.output).unwrap()
+        serde_json::from_value(output.body.into_json()).unwrap()
     }
 
     let before = info(&dialer).await;
@@ -224,6 +225,52 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     shutdown(bare_node, bare_stop).await;
     shutdown(dialer, dialer_stop).await;
     shutdown(dialed, dialed_stop).await;
+}
+
+/// A pinned listen port is the port the endpoint binds and advertises, and it survives a restart,
+/// so a peer holding the node's ticket can still dial it; an unpinned node takes a free port.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
+    utils_rs::testing::setup_tracing_once();
+    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+    // A port the OS just handed out and released: free for the boot that follows.
+    let port = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let pinned = || PeersConfig {
+        loopback_only: true,
+        listen_port: Some(port),
+        ..Default::default()
+    };
+    let ports = |node: &BigNode| -> Vec<u16> {
+        node.peers
+            .as_ref()
+            .unwrap()
+            .addr()
+            .ip_addrs()
+            .map(std::net::SocketAddr::port)
+            .collect()
+    };
+    for _ in 0..2 {
+        let (node, stop) = node(171, secrets().await, &runtime, pinned()).await;
+        assert_eq!(ports(&node), vec![port]);
+        shutdown(node, stop).await;
+    }
+    let (unpinned, stop) = node(
+        172,
+        secrets().await,
+        &runtime,
+        PeersConfig {
+            loopback_only: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(!ports(&unpinned).is_empty());
+    assert!(!ports(&unpinned).contains(&0));
+    shutdown(unpinned, stop).await;
 }
 
 /// Both nodes hold read access to both drawers; only the drawer the reader mirrors replicates,
@@ -293,6 +340,78 @@ async fn default_policy_replicates_mirrored_drawers_only() {
             .await
             .unwrap()
     );
+
+    shutdown(reader, reader_stop).await;
+    shutdown(owner, owner_stop).await;
+}
+
+/// ADR 054 section 5: a drawer the reader only knows (never mirrors) still streams its roster.
+/// The reader pulls the descriptor doc and subscribes the meta group, so a doc the owner adds to
+/// the drawer afterwards shows in the reader's roster, while the docs group stays unsubscribed
+/// and neither that doc nor the earlier one replicates.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_drawers_roster_streams_without_mirroring_it() {
+    utils_rs::testing::setup_tracing_once();
+    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+    let peers = || PeersConfig {
+        loopback_only: true,
+        sweep_interval: std::time::Duration::from_millis(200),
+        ..Default::default()
+    };
+    let (owner, owner_stop) = node(165, secrets().await, &runtime, peers()).await;
+    let (reader, reader_stop) = node(166, secrets().await, &runtime, peers()).await;
+
+    let drawer = collection(&owner, "known-only").await;
+    let before = create_in(&owner, &drawer, "doc-before", "before").await;
+    invite(&owner, &reader, &drawer, Access::Read).await;
+    remember(&reader, &drawer, false).await;
+
+    let owner_key = owner.repo.local_peer_id();
+    let mut events = reader.peers.as_ref().unwrap().subscribe();
+    let link = network::link(&owner, &reader).await;
+    link.sync_keyhive(&owner, &reader).await;
+    doc_synced(&mut events, &owner_key, &drawer).await;
+
+    let after = create_in(&owner, &drawer, "doc-after", "after").await;
+    // The roster is inline on the drawer's descriptor doc, so the reader has the new roster when
+    // its copy of that doc has the owner's heads. Every roster change on the owner reaches the
+    // reader as a DocSynced of that doc.
+    let heads = |node: &BigNode| {
+        let drawer = drawer.clone();
+        let repo = Arc::clone(&node.repo);
+        async move {
+            match repo.get_doc(&drawer).await.unwrap() {
+                big_repo::DocLookup::Ready(handle) => {
+                    handle
+                        .with_document_read(|doc| {
+                            let mut heads = doc.get_heads();
+                            heads.sort();
+                            heads
+                        })
+                        .await
+                }
+                _ => Vec::new(),
+            }
+        }
+    };
+    let owned = heads(&owner).await;
+    loop {
+        if heads(&reader).await == owned {
+            break;
+        }
+        match events.recv().await {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                panic!("the peers service stopped")
+            }
+        }
+    }
+    for member in [before, after] {
+        assert!(
+            !reader.repo.contains_sedimentree_id(member).await.unwrap(),
+            "a known drawer's member content must not replicate without mirroring"
+        );
+    }
 
     shutdown(reader, reader_stop).await;
     shutdown(owner, owner_stop).await;

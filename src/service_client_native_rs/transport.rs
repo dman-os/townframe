@@ -123,6 +123,30 @@ where
     ) -> Result<ResponseEnvelope<P::Output>, ClientError<P::Error>> {
         let context = request.context.clone();
         self.stamp(&mut request);
+        // A byte body is a stream moved with the message (ADR 042 §2). Only a transport that
+        // moves the message itself carries it: a wire would silently drop the request stream
+        // (it is not serialized) and cannot return the response one, so it is refused here.
+        if (P::XRPC.input_encoding.is_bytes()
+            || matches!(P::XRPC.input_encoding, method_core::Encoding::Descriptors)
+            || P::XRPC.output_encoding.is_bytes())
+            && match self {
+                Self::Direct(..) => false,
+                Self::Irpc(client, _) => client.as_local().is_none(),
+                #[cfg(feature = "xrpc")]
+                Self::Xrpc(_) => true,
+                #[cfg(feature = "iroh")]
+                Self::Iroh(_) => true,
+            }
+        {
+            return Err(ClientError::transport(
+                format!(
+                    "`{}` has a byte body, which only an in-process client carries; over HTTP it is the raw body of `/xrpc/{}` on the node's router",
+                    P::XRPC.nsid,
+                    P::XRPC.nsid
+                ),
+                false,
+            ));
+        }
         within_deadline(
             &context,
             Box::pin(async {

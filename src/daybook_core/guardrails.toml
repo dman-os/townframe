@@ -357,7 +357,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_TEST_MOD"
 path = "src/daybook_core/blobs/pin_worker.rs"
 symbol = "module::tests"
-ceiling = 1141
+ceiling = 1133
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: move large inline #[cfg(test)] modules to a sibling file so test and production edits do not conflict"
 reference = "docs/scratch/agent-guardrails-open-items.md"
@@ -704,3 +704,219 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 "src/daybook_core/progress/sqlite/migrations/001_progress.sql" = "b5a44f62a6e73cb6c95724498132d79b47e77dda8b356f2869fd0e4629e8aac7"
 "src/daybook_core/rt/sqlite/migrations/001_dispatch_init.sql" = "d9aa0c7bfc351de816f375ed45cee0d9574935a104be4f888db9d3ae36bc2c2b"
 "src/daybook_core/sqlite/migrations/001_kvstore.sql" = "779cb26b883b8ae107f1046566639a82cc98ab44706631aecc7583d623e6d061"
+
+[[exemptions]]
+code = "ERROR_DEPENDENCY_GROUP"
+path = "src/daybook_core/Cargo.toml"
+symbol = "dependency-groups"
+ceiling = 5
+class = "LEGACY_DEBT"
+reason = "internal crates are not yet grouped under a `#` / `# internal` comment header: move them into one group at the top of each dependency table"
+reference = "docs/scratch/nodule-runtime-ledger.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/permission_writer.rs"
+symbol = "module::tests::part_members_in"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/permission_writer.rs"
+symbol = "module::tests::prune_admitted_log"
+ceiling = 3
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/permission_writer.rs"
+symbol = "module::tests::registered_readers"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/permission_writer.rs"
+symbol = "module::tests::the_permission_machine_registers_exactly_one_retention_reader_for_its_scope"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pin_worker.rs"
+symbol = "module::Ctx::replace_doc_branch_state"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pin_worker.rs"
+symbol = "module::tests::plug_events_progress_row"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pin_worker.rs"
+symbol = "module::tests::walker_progress_identities"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pins_part_worker.rs"
+symbol = "module::Ctx::load_branch_states_in"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pins_part_worker.rs"
+symbol = "module::Ctx::load_doc_states"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/blobs/pins_part_worker.rs"
+symbol = "module::Ctx::replace_branch_state_in"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::a_durable_entry_finishes_residuals_and_marks_done"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::an_uncommitted_pending_add_is_abandoned_and_its_row_dropped"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::discarding_a_staged_add_is_idempotent_and_leaves_a_commit_intact"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::outbox_state"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::the_key_retry_contract_holds_for_done_and_inflight_rows"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/drawer/tests.rs"
+symbol = "module::the_ttl_purge_takes_done_rows_only"
+ceiling = 2
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/index/facet_set.rs"
+symbol = "module::delete_blob_digest_routes"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/index/facet_set.rs"
+symbol = "module::delete_routes"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/index/facet_set.rs"
+symbol = "module::insert_blob_digest_routes"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/index/facet_set.rs"
+symbol = "module::insert_routes"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/index/facet_set.rs"
+symbol = "module::load_route_keys"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/sync/tests.rs"
+symbol = "module::facet_set_hash_rows"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/daybook_core/sync/tests.rs"
+symbol = "module::inventory_part_rows"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+reference = "docs/scratch/agent-guardrails-open-items.md"

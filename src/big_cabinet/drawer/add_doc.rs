@@ -3,8 +3,6 @@
 use super::ledger::Op;
 use super::*;
 use crate::doc::pipeline::digest;
-use big_cabinet_core::doc::At;
-use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_repo::keyhive_core::principal::identifier::Identifier;
 use std::collections::BTreeSet;
@@ -30,9 +28,7 @@ impl Core {
         docs_group: &BigKeyhiveGroup,
         doc: &DocId,
     ) -> Result<Option<Access>, DrawersError> {
-        let key =
-            ed25519_dalek::VerifyingKey::from_bytes(&doc.to_bytes32().map_err(keyhive_error)?)
-                .map_err(|_| keyhive_error(format!("{doc} is not a valid Ed25519 point")))?;
+        let key = keyhive_key(doc)?;
         Ok(self
             .big_repo
             .keyhive()
@@ -49,32 +45,7 @@ impl Core {
         drawer: &DrawerId,
     ) -> Result<WriteReceipt, DrawersError> {
         let read = self
-            .as_signer(
-                context,
-                self.issuer,
-                DocScope {
-                    read: [drawer.clone()].into(),
-                    ..Default::default()
-                },
-                |Authorization {
-                     authority: capability,
-                     ..
-                 }| async move {
-                    self.docs()
-                        .call(
-                            context.child(),
-                            ReadDatums {
-                                capability,
-                                doc_id: drawer.clone(),
-                                at: At::Current,
-                                datums: Some(BTreeSet::new()),
-                                optimistic: false,
-                            },
-                        )
-                        .await
-                        .map_err(docs_error)
-                },
-            )
+            .read_datums(context, drawer, Some(BTreeSet::new()))
             .await?;
         Ok(WriteReceipt {
             doc_id: drawer.clone(),
@@ -90,7 +61,11 @@ impl Core {
         doc: &DocId,
         access: Access,
     ) -> Result<Option<WriteReceipt>, DrawersError> {
-        if self.state.doc_entry(drawer, doc).await? == Some(access) {
+        if self
+            .roster_entry(context, drawer, &doc_entry_key(doc))
+            .await?
+            == Some(access)
+        {
             return Ok(None);
         }
         let entry = DrawerDocEntry::new(access);
@@ -106,9 +81,12 @@ impl Core {
                 BTreeSet::new(),
             )
             .await?;
+        // The membership row is not written here: the datum-set worker projects it from the roster
+        // datum in the settle of the revision that carries it, and the crash point sits before the
+        // barrier below to show that nothing this service does afterwards is needed for it.
         #[cfg(test)]
         self.crash_at(super::CrashPoint::RosterWritten)?;
-        self.state.put_doc(drawer, doc, access).await?;
+        self.settle_roster(&receipt).await?;
         Ok(Some(receipt))
     }
 
@@ -180,13 +158,19 @@ impl Core {
         }))
         .await?;
         narrowed.extend(published);
-        tracing::debug!(?instr_issued, ?instr_reconciled, published = ?instr_start.elapsed(), drawers = drawers.len(), "INSTR enter timing"); // INSTR
+        tracing::debug!(target: "instr", ?instr_issued, ?instr_reconciled, published = ?instr_start.elapsed(), drawers = drawers.len(), "INSTR enter timing"); // INSTR
         futures::future::try_join_all(drawers.iter().enumerate().map(|(index, drawer)| {
             let written = narrowed.remove(&index).flatten();
             async move {
                 match written {
                     Some(receipt) => Ok(receipt),
-                    None => self.roster_receipt(context, drawer).await,
+                    // Already listed, perhaps by an attempt that died before the worker
+                    // settled its entry: the rows must catch up before the caller reads them.
+                    None => {
+                        let receipt = self.roster_receipt(context, drawer).await?;
+                        self.settle_roster(&receipt).await?;
+                        Ok(receipt)
+                    }
                 }
             }
         }))
@@ -222,10 +206,13 @@ impl DrawerService {
     async fn add_doc(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         params: AddDoc,
     ) -> Result<WriteReceipt, DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let actor = &caller.signer;
         // Conferring Admin on the doc takes Admin on the drawer; any other level takes Write.
         let needed = if params.access == Access::Admin {
@@ -238,7 +225,7 @@ impl DrawerService {
         // Granting the docs group on a doc gives away what the caller holds on it: the `reach`
         // handle must itself reach the doc at the level it confers, through whatever path carries
         // it. It may be a handle lent by whoever asked for the entry, not the drawer's own.
-        let reach = core.invocation(context, params.reach).await?;
+        let reach = core.invocation(context, metadata, params.reach).await?;
         if core
             .doc_level(context, &reach.authority, &params.doc_id)
             .await?
@@ -280,7 +267,10 @@ impl Handler<AddDoc> for DrawerService {
         &self,
         request: Envelope<AddDoc>,
     ) -> Result<ResponseEnvelope<WriteReceipt>, DrawersError> {
-        Ok(self.add_doc(&request.context, request.params).await?.into())
+        Ok(self
+            .add_doc(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }
 

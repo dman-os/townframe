@@ -8,7 +8,9 @@
 //! `big_cabinet_core::datum`. The `datum` macro in the `macros` crate emits against this API
 //! through the path it is given with `runtime = …`.
 
+mod dpath;
 mod member;
+mod nsid;
 mod shape;
 mod value;
 mod wire;
@@ -16,10 +18,14 @@ mod wire;
 /// For the `datum` macro, which joins a const authority to a member's name at compile time.
 #[doc(hidden)]
 pub use const_format;
+pub use dpath::Dpath;
+pub use dpath::InvalidDpath;
 pub use member::DatumMember;
 pub use member::is_nsid;
 pub use member::is_nsid_authority;
 pub use member::str_eq;
+pub use nsid::InvalidNsid;
+pub use nsid::Nsid;
 pub use shape::DatumShape;
 pub use shape::Openness;
 pub use shape::Shape;
@@ -67,7 +73,10 @@ mod tests {
 
     #[test]
     fn the_runtime_argument_routes_the_emitted_items() {
-        assert_eq!(<Declared as DatumMember>::ID, "org.example.runtime.declared");
+        assert_eq!(
+            <Declared as DatumMember>::ID,
+            "org.example.runtime.declared"
+        );
         assert_eq!(
             <Declared as DatumShape>::SHAPE,
             Shape::Object {

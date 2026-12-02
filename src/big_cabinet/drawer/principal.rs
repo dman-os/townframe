@@ -23,14 +23,12 @@ impl Core {
                 .ok_or(DrawersError::UnknownPeer(*peer)),
             Principal::Group { group_id: group } => {
                 ed25519_dalek::VerifyingKey::from_bytes(&group.0)
-                    .map_err(|_| keyhive_error(format!("{group} is not a valid Ed25519 point")))?;
+                    .map_err(|_| DrawersError::InvalidKey(group.to_string()))?;
                 self.big_repo
                     .get_group_by_id(group.0)
                     .await
                     .map(Into::into)
-                    .ok_or_else(|| {
-                        DrawersError::Keyhive(format!("group {group} is not in keyhive"))
-                    })
+                    .ok_or(DrawersError::UnknownPrincipal(*group))
             }
         }
     }
@@ -145,10 +143,13 @@ impl DrawerService {
     async fn invite(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         params: InvitePrincipal,
     ) -> Result<(), DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let actor = &caller.signer;
         core.authorize(context, &caller.authority, &params.drawer_id, Access::Admin)
             .await?;
@@ -179,10 +180,13 @@ impl DrawerService {
     async fn revoke_principal(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         params: RevokePrincipal,
     ) -> Result<(), DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let actor = &caller.signer;
         core.authorize(context, &caller.authority, &params.drawer_id, Access::Admin)
             .await?;
@@ -212,7 +216,10 @@ impl Handler<InvitePrincipal> for DrawerService {
         &self,
         request: Envelope<InvitePrincipal>,
     ) -> Result<ResponseEnvelope<()>, DrawersError> {
-        Ok(self.invite(&request.context, request.params).await?.into())
+        Ok(self
+            .invite(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }
 
@@ -222,7 +229,7 @@ impl Handler<RevokePrincipal> for DrawerService {
         request: Envelope<RevokePrincipal>,
     ) -> Result<ResponseEnvelope<()>, DrawersError> {
         Ok(self
-            .revoke_principal(&request.context, request.params)
+            .revoke_principal(&request.context, &request.metadata, request.params)
             .await?
             .into())
     }

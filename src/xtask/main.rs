@@ -8,8 +8,8 @@ mod interlude {
     pub use utils_rs::prelude::*;
 }
 
+mod cli;
 mod guardrails;
-mod plug;
 mod sql;
 
 use clap::builder::styling::AnsiColor;
@@ -18,7 +18,7 @@ use crate::interlude::*;
 
 fn main() -> Res<()> {
     dotenv_flow::dotenv_flow().ok();
-    utils_rs::setup_tracing()?;
+    utils_rs::tracing::setup_tracing()?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -29,7 +29,7 @@ async fn main_main() -> Res<()> {
     use clap::Parser;
     match Args::parse().command {
         Commands::Sql { command } => sql::dispatch(&workspace_root().await?, command).await,
-        Commands::Plug { command } => plug::dispatch(command).await,
+        Commands::Cli { command } => cli::dispatch(&workspace_root().await?, command),
         Commands::Guardrails { command } => guardrails::dispatch(&workspace_root().await?, command),
     }
 }
@@ -77,10 +77,10 @@ enum Commands {
         #[command(subcommand)]
         command: sql::SqlCmd,
     },
-    /// Plug packaging.
-    Plug {
+    /// The `day` CLI's reference documentation: the Markdown reference and the man pages.
+    Cli {
         #[command(subcommand)]
-        command: plug::PlugCmd,
+        command: cli::CliCmd,
     },
     /// Source guardrails: lint, API snapshots, build contracts, and validation receipts.
     Guardrails {

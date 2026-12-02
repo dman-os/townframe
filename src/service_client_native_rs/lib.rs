@@ -10,9 +10,15 @@
 //! The crate builds for `wasm32-unknown-unknown` without the `xrpc` feature, which adds the
 //! transport that needs reqwest and tokio's sockets (`XrpcClient` and `Transport::Xrpc`).
 
+#[cfg(unix)]
+pub mod fd;
 mod transport;
 pub mod xrpc;
 
+#[cfg(unix)]
+pub use fd::DescriptorClient;
+#[cfg(unix)]
+pub use fd::DescriptorClientError;
 pub use transport::Client;
 pub use transport::InlineRoute;
 pub use transport::Transport;

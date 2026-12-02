@@ -85,12 +85,15 @@ macro_rules! declare_service_protocol {
 
 #[macro_export]
 macro_rules! service_method {
-    ($params:ty => $output:ty, $error:ty, $kind:ident($nsid:literal)) => {
+    ($params:ty => $output:ty, $error:ty, $kind:ident($nsid:literal) $(, $attribute:ident $(($($argument:expr),*))?)*) => {
         impl ::method_core::Method for $params {
             type Output = $output;
             type Error = $error;
-            const XRPC: ::method_core::XrpcMethod = ::method_core::XrpcMethod::$kind($nsid)
-                .with_schemas(stringify!($output), stringify!($error));
+            // `bytes_input` and `bytes_output` declare a byte body; a method with a byte output
+            // names `::method_core::ByteBody` as its `$output`.
+            const XRPC: ::method_core::XrpcMethod =
+                ::method_core::XrpcMethod::$kind($nsid).with_output_schema(stringify!($output))
+                    $(.$attribute($($($argument),*)?))*;
         }
         ::method_core::__method_schema!($params, $output, $error);
     };
@@ -99,7 +102,7 @@ macro_rules! service_method {
             type Output = ::method_core::EventStream<$event, $error>;
             type Error = $error;
             const XRPC: ::method_core::XrpcMethod = ::method_core::XrpcMethod::subscription($nsid)
-                .with_schemas(stringify!($event), stringify!($error));
+                .with_output_schema(stringify!($event));
         }
         impl ::method_core::Subscription for $params {
             type Event = $event;

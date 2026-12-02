@@ -12,17 +12,22 @@ edition.workspace = true
 workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+#
+# internal
 # `test-support` carries the memory backend and cursor table the host syncs into.
-big_automata = { path = "../big_automata", features = ["test-support"] }
-big_automata_rpc = { path = "../big_automata_rpc" }
-big_automata_rpc_core = { path = "../big_automata_rpc_core" }
+big_automata = { workspace = true, features = ["automerge", "test-support"] }
+big_automata_rpc = { workspace = true }
+big_automata_rpc_core = { workspace = true }
 method_core.workspace = true
 service_utils_rs = { workspace = true, features = ["iroh-http"] }
 service_client_iroh_rs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
 # The crypto provider is the host's choice (`service_client_iroh_rs` takes none): rustls over
 # `ring`, which builds for wasm32-unknown-unknown.
 iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
-utils_rs.workspace = true
 web-time.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

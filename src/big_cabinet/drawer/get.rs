@@ -8,10 +8,13 @@ impl DrawerService {
     async fn get(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         params: GetDrawer,
     ) -> Result<DrawerView, DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let access = core
             .level(context, &caller.authority, &params.drawer_id)
             .await?
@@ -21,6 +24,10 @@ impl DrawerService {
             .await?
             .ok_or_else(|| DrawersError::UnknownDrawer(params.drawer_id.clone()))?;
         let (record, descriptor) = core.rescan(context, &record).await?;
+        // The doc and child rows are the datum-set worker's projection of the roster; this is
+        // the drawer as its doc says now, so wait for the worker to catch up with it.
+        let current = core.roster_receipt(context, &record.drawer_id).await?;
+        core.settle_roster(&current).await?;
         let mut meta_docs = core.state.meta_docs_of(&record.drawer_id).await?;
         if access < Access::Read {
             meta_docs.remove(&MetaRoot::Sensitive);
@@ -42,7 +49,10 @@ impl Handler<GetDrawer> for DrawerService {
         &self,
         request: Envelope<GetDrawer>,
     ) -> Result<ResponseEnvelope<DrawerView>, DrawersError> {
-        Ok(self.get(&request.context, request.params).await?.into())
+        Ok(self
+            .get(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }
 

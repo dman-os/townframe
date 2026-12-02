@@ -19,11 +19,16 @@ iroh = ["dep:service_client_iroh_rs"]
 xrpc = ["dep:reqwest", "tokio/net"]
 
 [dependencies]
-rand.workspace = true
+#
+# internal
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
 service_client_iroh_rs = { workspace = true, optional = true }
+
+#
+# misc
+rand.workspace = true
 futures.workspace = true
 # Channels, `select!` and the I/O traits only; the runtime is n0-future's.
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
@@ -35,6 +40,7 @@ http.workspace = true
 uuid = { version = "1", features = ["v7"] }
 reqwest = { workspace = true, optional = true }
 serde_urlencoded = "0.7"
+thiserror.workspace = true
 base64 = "0.22"
 sha1 = "0.10"
 

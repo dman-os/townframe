@@ -825,7 +825,11 @@ ensures the four local drawers (`present_id`, `originated_id`, `known_drawers_id
 `config_id`. Portable desired configuration lives as independently addressed datums in
 that config drawer (`org.example.daybook.nodule.install/<cartridge_id>`,
 `org.example.daybook.nodule.settings/<cartridge_id>`, and
-`org.example.daybook.nodule.grants/<cartridge_id>` in `big_nodule_core::config`), projected
+`org.example.daybook.nodule.grants/<cartridge_id>` in `big_nodule_core::config`; ADR 044
+replaced these with a pinned `cartridges.install` datum here and a config document per
+cartridge for its settings and one grant datum per grant, and replaced the
+`admitNodule`, `configureNodule`, `setNoduleEnabled`, `setNoduleDrawerGrants` and
+`uninstallNodule` calls below with the cartridge-level install methods), projected
 through [`DatumStoreHandle`](../../src/big_cabinet/datum_store.rs) (`AtHeads` mutations,
 single-frontier hydration, and invalidation-driven partial refresh without touching
 unowned keys or discarding unknown/invalid entries). Admitting a package writes its
@@ -866,7 +870,7 @@ and denied.
 **Deferred:** the wflow service and durable procedures (a separate PR after the wflow
 rework); POSIX providers; triage and processors; BigTasks; network and XRPC exposure;
 consumers of command and view bindings; single-instance services; generalising
-`NoduleGrants` to operation grants.
+`NoduleGrants` to method grants.
 
 ### First implementation stage: catalog and runtime management
 
@@ -1043,7 +1047,7 @@ decisions in full.
   and `EveryStart`. Done-ness is host-local and keyed by (cartridge, init key, revision), so there is
   no synced `PerInstall`. Readiness is gated by `Initializing`/`InitFailed` instead of queues.
   Local targets are called directly on the provider, and foreign targets go through dispatch
-  under the nodule's operation grant. Waiters are woken on any readiness transition.
+  under the nodule's method grant. Waiters are woken on any readiness transition.
 - **Downgrades (review §5).** Allowed as an explicit runtime action. They are a runtime concern,
   not a catalog one. Automatic acceptance only ever moves forward (ADR 028 §3).
 - **Retired prefixes (review §6).** Not addressed in this PR. Reserving historical NSIDs or

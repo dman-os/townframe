@@ -68,6 +68,34 @@ async fn a_doc_created_in_a_drawer_belongs_to_it_and_to_the_local_drawers() {
 
     node.grant(&alice, &drawer, &bob, Access::Write).await;
     node.write_note(&bob, &doc, "edited").await.unwrap();
+    let drawer_capability = node
+        .mint_doc(
+            &bob,
+            DocScope {
+                drawers: BTreeMap::from([(
+                    drawer.clone(),
+                    big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
+                )]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (key, value) = note("drawer capability");
+    node.docs()
+        .call(
+            RequestContext::root(),
+            WriteDatums {
+                capability: drawer_capability,
+                command: None,
+                doc_id: doc.clone(),
+                mode: WriteMode::AtCurrent,
+                set: BTreeMap::from([(key, value)]),
+                remove: BTreeSet::new(),
+            },
+        )
+        .await
+        .unwrap();
 
     node.drawers()
         .call(
@@ -97,6 +125,7 @@ async fn a_doc_created_in_a_drawer_belongs_to_it_and_to_the_local_drawers() {
                 drawer_id: drawer.clone(),
                 subject_id: bob.actor.actor_id,
                 access: Access::Read,
+                durable: false,
             },
         )
         .await
@@ -624,7 +653,10 @@ async fn a_self_doc_drawer_is_the_doc_itself() {
                     .mint_doc(
                         &alice,
                         DocScope {
-                            write: [doc.clone()].into(),
+                            write: std::collections::BTreeMap::from([(
+                                doc.clone(),
+                                big_cabinet_core::doc::DatumKinds::All,
+                            )]),
                             ..Default::default()
                         },
                     )
@@ -756,6 +788,94 @@ async fn serving_requests_leaves_no_service_handles_in_the_authority() {
             "round {round} left service handles behind"
         );
     }
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn list_doc_drawers_names_the_drawers_the_presented_authority_reaches_the_doc_through() {
+    let node = Node::boot().await;
+    let alice = node.creator("alice").await;
+    let home = node.collection(&alice, "home").await;
+    let shared = node.collection(&alice, "shared").await;
+    let other = node.collection(&alice, "other").await;
+    let doc = node.create_doc(&alice, &home, "recipe").await.unwrap();
+    node.add_doc(&alice, "share recipe", &shared, &doc, Access::Read)
+        .await
+        .unwrap();
+    let home_access = node.view(&alice, &home).await.unwrap().docs[&doc];
+
+    // The operator reaches every drawer: the doc's two collections and the local drawers every
+    // doc is entered into, in drawer id order, each at the access its entry confers.
+    let operator = Authorization::identity(node.authority.root);
+    let listed = node.list_doc_drawers(operator, &doc).await.unwrap();
+    assert!(
+        listed.is_sorted_by_key(|entry| entry.drawer_id.clone()),
+        "listing is ordered by drawer id: {listed:?}"
+    );
+    let by_drawer: BTreeMap<DrawerId, Access> = listed
+        .into_iter()
+        .map(|entry| (entry.drawer_id, entry.access))
+        .collect();
+    assert_eq!(by_drawer[&home], home_access);
+    assert_eq!(by_drawer[&shared], Access::Read);
+    assert!(!by_drawer.contains_key(&other));
+    for local in node.local().both() {
+        assert!(by_drawer.contains_key(local), "the local drawer {local}");
+    }
+
+    // An ordinary actor reaches the doc through the drawers it holds grants on, bounded by the
+    // entry: bob holds Write on `shared`, so he gets the entry's Read and nothing through `home`.
+    let bob = node.actor("bob").await;
+    node.grant(&alice, &shared, &bob, Access::Write).await;
+    assert_eq!(
+        node.list_doc_drawers(Authorization::identity(bob.capability), &doc)
+            .await
+            .unwrap(),
+        vec![DocDrawer {
+            drawer_id: shared.clone(),
+            access: Access::Read
+        }]
+    );
+
+    // A scoped handle lists only the drawers it names, at the scope's access bounded by the entry.
+    let via_shared = node.drawer_capability(&alice, &[&shared]).await.unwrap();
+    assert_eq!(
+        node.list_doc_drawers(
+            Authorization {
+                authority: via_shared,
+                signer: alice.capability
+            },
+            &doc
+        )
+        .await
+        .unwrap(),
+        vec![DocDrawer {
+            drawer_id: shared.clone(),
+            access: Access::Read
+        }]
+    );
+    let via_other = node.drawer_capability(&alice, &[&other]).await.unwrap();
+    assert!(
+        node.list_doc_drawers(
+            Authorization {
+                authority: via_other,
+                signer: alice.capability
+            },
+            &doc
+        )
+        .await
+        .unwrap()
+        .is_empty(),
+        "a handle naming only a drawer the doc is not in reaches it through nothing"
+    );
+
+    // A doc in no drawer answers an empty list, not an error.
+    assert!(
+        node.list_doc_drawers(operator, &DocId::new([9; 32]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     node.stop().await;
 }
 
@@ -897,7 +1017,10 @@ async fn an_entry_with_an_unknown_access_level_is_carried_without_granting_or_br
                     .mint_doc(
                         &alice,
                         DocScope {
-                            write: [shared.clone()].into(),
+                            write: std::collections::BTreeMap::from([(
+                                shared.clone(),
+                                big_cabinet_core::doc::DatumKinds::All,
+                            )]),
                             ..Default::default()
                         },
                     )
@@ -1271,7 +1394,10 @@ async fn metadata_protocol_respects_root_and_child_audiences() {
             .mint_doc(
                 &alice,
                 DocScope {
-                    drawers: BTreeMap::from([(drawers[0].clone(), held)]),
+                    drawers: BTreeMap::from([(
+                        drawers[0].clone(),
+                        big_cabinet_core::doc::DrawerReach::all_kinds(held),
+                    )]),
                     ..Default::default()
                 },
             )
@@ -1289,7 +1415,7 @@ async fn metadata_protocol_respects_root_and_child_audiences() {
             .unwrap();
         let narrowed = node
             .core()
-            .invocation(&RequestContext::root(), scoped)
+            .invocation(&RequestContext::root(), &Default::default(), scoped)
             .await
             .unwrap()
             .authority;
@@ -1308,7 +1434,11 @@ async fn metadata_protocol_respects_root_and_child_audiences() {
             );
             assert_eq!(
                 node.core()
-                    .reach(&RequestContext::root(), actor.actor.actor_id, doc)
+                    .reach(
+                        &RequestContext::root(),
+                        Holder::Actor(actor.actor.actor_id),
+                        doc
+                    )
                     .await
                     .unwrap()
                     .map(|(access, _)| access),
@@ -1318,7 +1448,7 @@ async fn metadata_protocol_respects_root_and_child_audiences() {
                 .mint_doc(
                     &actor,
                     DocScope {
-                        read: BTreeSet::from([doc.clone()]),
+                        read: DocScope::read_all([doc.clone()]),
                         ..Default::default()
                     },
                 )
@@ -1379,7 +1509,10 @@ async fn metadata_protocol_respects_root_and_child_audiences() {
                 .mint_doc(
                     &actor,
                     DocScope {
-                        write: BTreeSet::from([doc.clone()]),
+                        write: std::collections::BTreeMap::from([(
+                            doc.clone(),
+                            big_cabinet_core::doc::DatumKinds::All,
+                        )]),
                         ..Default::default()
                     },
                 )
@@ -1435,8 +1568,9 @@ async fn metadata_only_capability_does_not_grant_drawer_or_content() {
                 }
                 .metadata(),
                 MintDocCapability {
+                    capability: None,
                     scope: DocScope {
-                        read: BTreeSet::from([created.doc_id.clone()]),
+                        read: DocScope::read_all([created.doc_id.clone()]),
                         ..Default::default()
                     },
                     rights: Rights::USE | Rights::NARROW,
@@ -1516,15 +1650,18 @@ async fn metadata_only_capability_does_not_grant_drawer_or_content() {
         }
         for scope in [
             DocScope {
-                drawers: BTreeMap::from([(home.clone(), Access::Read)]),
+                drawers: BTreeMap::from([(
+                    home.clone(),
+                    big_cabinet_core::doc::DrawerReach::all_kinds(Access::Read),
+                )]),
                 ..Default::default()
             },
             DocScope {
-                read: BTreeSet::from([home.clone()]),
+                read: DocScope::read_all([home.clone()]),
                 ..Default::default()
             },
             DocScope {
-                read: BTreeSet::from([content.clone()]),
+                read: DocScope::read_all([content.clone()]),
                 ..Default::default()
             },
         ] {
@@ -1539,6 +1676,7 @@ async fn metadata_only_capability_does_not_grant_drawer_or_content() {
                             }
                             .metadata(),
                             MintDocCapability {
+                                capability: None,
                                 scope,
                                 rights: Rights::USE,
                                 subject: Some(holder.actor.actor_id),

@@ -34,6 +34,7 @@ mod keys;
 mod known;
 mod ledger;
 mod list;
+mod list_doc_drawers;
 mod list_docs;
 mod mirror;
 mod principal;
@@ -42,7 +43,7 @@ mod remove_doc;
 mod revoke;
 mod state;
 mod successor;
-mod sqlite {
+pub(crate) mod sqlite {
     include!("drawer/sqlite/gen.rs");
 }
 
@@ -75,6 +76,7 @@ use self::ledger::Ledger;
 use self::state::MetaDocRows;
 use self::state::State;
 use crate::authority::DomainAuthority;
+use crate::authority::Holder;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
 use crate::grants::GrantError;
@@ -111,6 +113,8 @@ use big_cabinet_core::drawer::protocol::CREATE_DRAWER_OBJECT;
 use big_cabinet_core::drawer::protocol::CreateDrawer;
 use big_cabinet_core::drawer::protocol::CreateLayout;
 use big_cabinet_core::drawer::protocol::CreateMetaDoc;
+use big_cabinet_core::drawer::protocol::DocDrawer;
+use big_cabinet_core::drawer::protocol::DocDrawers;
 use big_cabinet_core::drawer::protocol::DrawerCreated;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerRecord;
@@ -125,6 +129,7 @@ use big_cabinet_core::drawer::protocol::GrantDrawer;
 use big_cabinet_core::drawer::protocol::InvitePrincipal;
 use big_cabinet_core::drawer::protocol::KnownDrawer;
 use big_cabinet_core::drawer::protocol::KnownDrawers;
+use big_cabinet_core::drawer::protocol::ListDocDrawers;
 use big_cabinet_core::drawer::protocol::ListDocs;
 use big_cabinet_core::drawer::protocol::ListDrawers;
 use big_cabinet_core::drawer::protocol::ListKnownDrawers;
@@ -157,6 +162,7 @@ use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
 use service_utils_rs::Host;
+use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
@@ -179,18 +185,16 @@ pub(crate) struct Projection {
     pub(crate) capabilities: DomainCapabilities,
     pub(crate) grants: Arc<Grants>,
     pub(crate) actor: Actor,
-    /// The authority's root identity, the node operator (ADR 033 section 5). It holds no
-    /// standing grants and needs none: see [`Projection::granted`].
-    pub(crate) operator: Uuid7,
     pub(crate) state: State,
     pub(crate) datum_set: Arc<crate::index::DatumSetStore>,
     pub(crate) ledger: Ledger,
     pub(crate) commands: tokio::sync::mpsc::Sender<access::PolicyCommand>,
 }
 
-/// The projection rows a drawer doc's roster datums state.
+/// What a drawer doc's roster datums state that this service reads back itself: the child
+/// entries (discovery follows them) and the meta-doc references. The doc entries are not read
+/// back: the datum-set worker projects those into membership rows.
 struct RosterRows {
-    docs: BTreeMap<DocId, Access>,
     children: BTreeMap<DrawerId, Access>,
     meta_docs: BTreeMap<String, DrawerMetaDoc>,
 }
@@ -259,6 +263,7 @@ impl Drawers {
                 context.child(),
                 authorization.metadata(),
                 MintDrawerCapability {
+                    capability: None,
                     scope: DrawerScope {
                         drawers: BTreeMap::from([(drawer_id.clone(), access)]),
                         create: false,
@@ -283,11 +288,10 @@ impl Handler<MintDrawerCapability> for DrawerService {
         request: Envelope<MintDrawerCapability>,
     ) -> Result<ResponseEnvelope<Capability>, DrawersError> {
         let params = request.params;
-        let authorization = Authorization::from_metadata(&request.metadata)?;
         let caller = self
             .core
             .capabilities
-            .source::<DrawerScope>(&request.context, authorization)
+            .minter::<DrawerScope>(&request.context, &request.metadata, params.capability)
             .await
             .map_err(authority_error)?;
         if !caller.rights.contains(Rights::NARROW) || !params.rights.is_subset_of(caller.rights) {
@@ -295,11 +299,11 @@ impl Handler<MintDrawerCapability> for DrawerService {
         }
         let mut dependencies = Vec::new();
         for (drawer, access) in &params.scope.drawers {
-            match &caller.authority {
-                DomainAuthority::Identity(actor) => {
+            match caller.authority.holder() {
+                Some(holder) => {
                     let (held, proof) = self
                         .core
-                        .effective(&request.context, *actor, drawer)
+                        .effective(&request.context, holder, drawer)
                         .await?
                         .ok_or(DrawersError::Denied)?;
                     if held < *access {
@@ -307,7 +311,7 @@ impl Handler<MintDrawerCapability> for DrawerService {
                     }
                     dependencies.extend(proof);
                 }
-                DomainAuthority::Scoped(_) => {
+                None => {
                     self.core
                         .authorize(&request.context, &caller.authority, drawer, *access)
                         .await?;
@@ -359,6 +363,7 @@ service_utils_rs::bind_service_protocol! {
             SetDrawerSuccessor(SetDrawerSuccessor),
             ResolveDrawerSuccessor(ResolveDrawerSuccessor),
             ListDrawers(ListDrawers),
+            ListDocDrawers(ListDocDrawers),
             GrantDrawer(GrantDrawer),
             RevokeDrawer(RevokeDrawer),
             InvitePrincipal(InvitePrincipal),
@@ -413,8 +418,21 @@ pub(crate) fn docs_error(error: ClientError<DocsError>) -> DrawersError {
     }
 }
 
+/// A Keyhive operation failing is storage or the engine, never the caller's doing: the
+/// caller-input conditions (`InvalidKey`, `UnknownPrincipal`, `UnknownPeer`) are checked and typed
+/// before the operation runs.
 pub(crate) fn keyhive_error(error: impl std::fmt::Display) -> DrawersError {
     DrawersError::Keyhive(error.to_string())
+}
+
+/// A doc id as the Keyhive identifier it is: 32 bytes naming an Ed25519 point. The id is caller
+/// input (or content synced from a peer), so another width or a point off the curve is refused
+/// as `InvalidKey` here rather than asserted deeper in Keyhive.
+pub(crate) fn keyhive_key(doc: &DocId) -> Result<ed25519_dalek::VerifyingKey, DrawersError> {
+    doc.to_bytes32()
+        .ok()
+        .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
+        .ok_or_else(|| DrawersError::InvalidKey(doc.to_string()))
 }
 
 impl Projection {
@@ -431,10 +449,11 @@ impl Core {
     pub(crate) async fn invocation(
         &self,
         context: &RequestContext,
+        metadata: &HttpMetadata,
         capability: CapId,
     ) -> Result<Invocation<DrawerScope>, DrawersError> {
         self.capabilities
-            .resolve(context, capability)
+            .resolve(context, metadata, capability)
             .await
             .map_err(authority_error)
     }
@@ -465,6 +484,7 @@ impl Core {
                 context.child(),
                 Authorization::identity(self.issuer).metadata(),
                 MintDocCapability {
+                    capability: None,
                     scope,
                     rights: Rights::USE,
                     subject: None,
@@ -490,23 +510,26 @@ impl Projection {
     pub(crate) async fn granted(
         &self,
         context: &RequestContext,
-        actor: Uuid7,
+        holder: Holder,
         bounds: BTreeMap<DrawerId, state::Reach>,
     ) -> Result<Option<(Access, Vec<CapId>)>, DrawersError> {
-        // The operator is the cabinet's superuser: it holds Admin on every drawer this node
-        // projects without a standing grant, so what it reaches is what Admin on each bounding
-        // drawer reaches (a doc at the level it is entered, a drawer through its links). That is
-        // what lets the operator turn its own standing into a handle on a drawer that synced in
-        // from a peer, where no local grant exists for anyone. Its proof is the identity
-        // capability it presents, which every minted handle already depends on, so there is no
-        // grant to cite here.
-        if actor == self.operator {
-            return Ok(bounds
-                .values()
-                .filter_map(|bound| bound.apply(Access::Admin))
-                .max()
-                .map(|access| (access, Vec::new())));
-        }
+        // The operator, the holder of the authority's root capability, is the cabinet's
+        // superuser: it holds Admin on every drawer this node projects without a standing grant,
+        // so what it reaches is what Admin on each bounding drawer reaches (a doc at the level it
+        // is entered, a drawer through its links). That is what lets the operator turn its own
+        // standing into a handle on a drawer that synced in from a peer, where no local grant
+        // exists for anyone. Its proof is the root capability it presents, which every minted
+        // handle already depends on, so there is no grant to cite here.
+        let actor = match holder {
+            Holder::Operator => {
+                return Ok(bounds
+                    .values()
+                    .filter_map(|bound| bound.apply(Access::Admin))
+                    .max()
+                    .map(|access| (access, Vec::new())));
+            }
+            Holder::Actor(actor) => actor,
+        };
         let candidates: Vec<_> = bounds
             .iter()
             .flat_map(|(drawer, bound)| {
@@ -550,7 +573,7 @@ impl Core {
     pub(crate) async fn effective(
         &self,
         context: &RequestContext,
-        actor: Uuid7,
+        holder: Holder,
         drawer: &DrawerId,
     ) -> Result<Option<(Access, Vec<CapId>)>, DrawersError> {
         let mut bounds = self
@@ -567,13 +590,13 @@ impl Core {
                 .await?;
         }
         bounds.insert(drawer.clone(), state::Reach::ordinary(Access::Admin));
-        self.granted(context, actor, bounds).await
+        self.granted(context, holder, bounds).await
     }
 
     pub(crate) async fn reach(
         &self,
         context: &RequestContext,
-        actor: Uuid7,
+        holder: Holder,
         doc: &DocId,
     ) -> Result<Option<(Access, Vec<CapId>)>, DrawersError> {
         let mut bounds = self.state.ancestors(state::ScopeTarget::Doc(doc)).await?;
@@ -585,7 +608,7 @@ impl Core {
             }
             bounds = self.state.ancestors(state::ScopeTarget::Doc(doc)).await?;
         }
-        self.granted(context, actor, bounds).await
+        self.granted(context, holder, bounds).await
     }
 
     pub(crate) async fn level(
@@ -595,8 +618,12 @@ impl Core {
         drawer: &DrawerId,
     ) -> Result<Option<Access>, DrawersError> {
         match authority {
-            DomainAuthority::Identity(actor) => Ok(self
-                .effective(context, *actor, drawer)
+            DomainAuthority::Operator | DomainAuthority::Identity(_) => Ok(self
+                .effective(
+                    context,
+                    authority.holder().expect("not a scoped authority"),
+                    drawer,
+                )
                 .await?
                 .map(|(access, _)| access)),
             DomainAuthority::Scoped(scope) => {
@@ -629,8 +656,12 @@ impl Core {
         doc: &DocId,
     ) -> Result<Option<Access>, DrawersError> {
         match authority {
-            DomainAuthority::Identity(actor) => Ok(self
-                .reach(context, *actor, doc)
+            DomainAuthority::Operator | DomainAuthority::Identity(_) => Ok(self
+                .reach(
+                    context,
+                    authority.holder().expect("not a scoped authority"),
+                    doc,
+                )
                 .await?
                 .map(|(access, _)| access)),
             DomainAuthority::Scoped(scope) => {
@@ -667,7 +698,7 @@ impl Core {
         match authority {
             // The operator creates drawers without a grant, as it reaches every drawer without
             // one (see `Projection::granted`).
-            DomainAuthority::Identity(actor) if *actor == self.operator => Ok(Vec::new()),
+            DomainAuthority::Operator => Ok(Vec::new()),
             DomainAuthority::Identity(actor) => {
                 let proof = self
                     .grants
@@ -716,7 +747,10 @@ impl Core {
             context,
             self.issuer,
             DocScope {
-                write: [drawer.clone()].into(),
+                write: std::collections::BTreeMap::from([(
+                    drawer.clone(),
+                    big_cabinet_core::doc::DatumKinds::All,
+                )]),
                 ..Default::default()
             },
             |Authorization {
@@ -742,13 +776,12 @@ impl Core {
         .await
     }
 
-    /// Split a drawer doc's datums into the rows the projection stores: doc entries, child
-    /// entries (both only at access levels this build knows), and meta-doc references by kind.
+    /// Split a drawer doc's datums into child entries (only at access levels this build knows)
+    /// and meta-doc references by kind.
     fn read_roster(
         drawer_id: &DrawerId,
         datums: BTreeMap<DatumKey, big_cabinet_core::doc::DatumRead>,
     ) -> Result<RosterRows, DrawersError> {
-        let mut docs = BTreeMap::new();
         let mut children = BTreeMap::new();
         let mut meta_docs = BTreeMap::new();
         for (key, datum) in datums {
@@ -776,7 +809,7 @@ impl Core {
                 meta_docs.insert(format!("{kind}/{name}"), entry);
                 continue;
             }
-            if tag != DrawerDocEntry::ID && tag != DrawerChildEntry::ID {
+            if tag != DrawerChildEntry::ID {
                 continue;
             }
             let Some(target) = entry_target(&key) else {
@@ -787,62 +820,98 @@ impl Core {
             let unreadable = |error: serde_json::Error| {
                 DrawersError::RosterUnreadable(format!("{key} on {drawer_id}: {error}"))
             };
-            if tag == DrawerDocEntry::ID {
-                let entry: big_cabinet_core::drawer::DrawerDocEntry =
-                    serde_json::from_value(value).map_err(unreadable)?;
-                if let Some(access) = entry.access.known() {
-                    docs.insert(target, access);
-                }
-            } else {
-                let entry: big_cabinet_core::drawer::DrawerChildEntry =
-                    serde_json::from_value(value).map_err(unreadable)?;
-                if let Some(access) = entry.access.known() {
-                    children.insert(target, access);
-                }
+            let entry: big_cabinet_core::drawer::DrawerChildEntry =
+                serde_json::from_value(value).map_err(unreadable)?;
+            if let Some(access) = entry.access.known() {
+                children.insert(target, access);
             }
         }
         Ok(RosterRows {
-            docs,
             children,
             meta_docs,
         })
     }
 
-    /// Every datum `doc` currently carries, read as this service at current heads.
-    pub(crate) async fn read_all_datums(
+    /// The datums `doc` currently carries (`None` for every one), read as this service at current
+    /// heads, with the heads they were read at.
+    pub(crate) async fn read_datums(
         &self,
         context: &RequestContext,
         doc: &DocId,
-    ) -> Result<BTreeMap<DatumKey, big_cabinet_core::doc::DatumRead>, DrawersError> {
-        let read = self
-            .as_signer(
+        datums: Option<std::collections::BTreeSet<DatumKey>>,
+    ) -> Result<big_cabinet_core::doc::DatumsRead, DrawersError> {
+        self.as_signer(
+            context,
+            self.issuer,
+            DocScope {
+                read: DocScope::read_all([doc.clone()]),
+                ..Default::default()
+            },
+            |Authorization {
+                 authority: capability,
+                 ..
+             }| async move {
+                self.docs()
+                    .call(
+                        context.child(),
+                        big_cabinet_core::doc::ReadDatums {
+                            capability,
+                            doc_id: doc.clone(),
+                            at: big_cabinet_core::doc::At::Current,
+                            datums,
+                            optimistic: false,
+                        },
+                    )
+                    .await
+                    .map_err(docs_error)
+            },
+        )
+        .await
+    }
+
+    /// The access the roster entry `key` (a `docEntry` or `childEntry`) on `drawer` states, read
+    /// from the drawer doc itself rather than from the membership rows: the rows lag the doc until
+    /// the datum-set worker settles, and an idempotent operation must judge by what the roster
+    /// says. `None` when the slot is absent, or holds a value that confers nothing (not accepted,
+    /// or an access level this build does not know), the same entries the rows omit.
+    pub(crate) async fn roster_entry(
+        &self,
+        context: &RequestContext,
+        drawer: &DrawerId,
+        key: &DatumKey,
+    ) -> Result<Option<Access>, DrawersError> {
+        let mut read = self
+            .read_datums(
                 context,
-                self.issuer,
-                DocScope {
-                    read: [doc.clone()].into(),
-                    ..Default::default()
-                },
-                |Authorization {
-                     authority: capability,
-                     ..
-                 }| async move {
-                    self.docs()
-                        .call(
-                            context.child(),
-                            big_cabinet_core::doc::ReadDatums {
-                                capability,
-                                doc_id: doc.clone(),
-                                at: big_cabinet_core::doc::At::Current,
-                                datums: None,
-                                optimistic: false,
-                            },
-                        )
-                        .await
-                        .map_err(docs_error)
-                },
+                drawer,
+                Some(std::collections::BTreeSet::from([key.clone()])),
             )
             .await?;
-        Ok(read.datums)
+        let Some(big_cabinet_core::doc::DatumRead::Accepted { value, .. }) =
+            read.datums.remove(key)
+        else {
+            return Ok(None);
+        };
+        let access = if key.tag().as_str() == DrawerDocEntry::ID {
+            serde_json::from_value::<DrawerDocEntry>(value)
+                .ok()
+                .map(|entry| entry.access)
+        } else {
+            serde_json::from_value::<DrawerChildEntry>(value)
+                .ok()
+                .map(|entry| entry.access)
+        };
+        Ok(access.and_then(|access| access.known()))
+    }
+
+    /// Wait until the datum-set worker has settled the roster write `receipt` describes, so the
+    /// membership rows reflect it: the read-your-writes barrier every roster writer and every
+    /// reader of the rows that must see a prior write crosses.
+    pub(crate) async fn settle_roster(&self, receipt: &WriteReceipt) -> Result<(), DrawersError> {
+        self.datum_set
+            .settled_through(&self.big_repo, &receipt.doc_id, &receipt.heads)
+            .await
+            .map_err(|error| DrawersError::Storage(error.to_string()))
     }
 
     async fn admit_meta_docs(
@@ -909,6 +978,10 @@ impl Core {
         context: &RequestContext,
         drawer_id: &DrawerId,
     ) -> Result<Option<DrawerRecord>, DrawersError> {
+        // A request names the drawer by an id that is not looked up in the projection first
+        // (`GetDrawer`, `RememberDrawer`, successors): refuse a non-document-width id here rather
+        // than letting discovery read a document it can never have.
+        DocsError::ensure_doc_id(drawer_id).map_err(DrawersError::Docs)?;
         if let Some(record) = self.state.drawer(drawer_id).await? {
             return Ok(Some(record));
         }
@@ -929,7 +1002,7 @@ impl Core {
                     context,
                     self.issuer,
                     DocScope {
-                        read: [drawer_id.clone()].into(),
+                        read: DocScope::read_all([drawer_id.clone()]),
                         ..Default::default()
                     },
                     |Authorization {
@@ -956,7 +1029,7 @@ impl Core {
                             {
                                 Ok(read) => Ok(Some(read)),
                                 Err(ClientError::Method(
-                                    DocsError::DocNotFound | DocsError::Pending { .. },
+                                    DocsError::DocNotFound { .. } | DocsError::Pending { .. },
                                 )) => Ok(None),
                                 Err(error) => Err(docs_error(error)),
                             }
@@ -979,6 +1052,10 @@ impl Core {
             };
             let initial = crate::drawer::create::record_of(&drawer_id, &descriptor);
             let (record, _) = self.rescan(context, &initial).await?;
+            // The child links are the datum-set worker's projection of this roster; wait for it
+            // to have settled the doc just read before following them.
+            let current = self.roster_receipt(context, &drawer_id).await?;
+            self.settle_roster(&current).await?;
             for (child_id, _) in self.state.children_of(&drawer_id).await? {
                 if visited.insert(child_id.clone()) && self.state.drawer(&child_id).await?.is_none()
                 {
@@ -1020,7 +1097,7 @@ impl Core {
         self.big_repo
             .get_group_by_id(key.0)
             .await
-            .ok_or_else(|| DrawersError::Keyhive(format!("group {key} is not in keyhive")))
+            .ok_or(DrawersError::UnknownGroup(key))
     }
 
     /// A known single-group drawer's three groups — public metadata, docs, sensitive metadata,
@@ -1082,6 +1159,7 @@ impl DrawerService {
                 }
             }
         }
+        self.core.ledger.purge_done().await?;
         Ok(())
     }
 }

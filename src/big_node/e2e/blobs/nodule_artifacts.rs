@@ -3,25 +3,22 @@
 
 use super::super::*;
 use super::all_datums;
-use super::blob_cap;
-use big_blobs::BlobService;
+use super::put_cap;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
 use big_blobs_core::Jwk;
-use big_blobs_core::PutBlob;
 use big_cabinet_core::datum::DatumMember;
-use big_cartridges_core::Artifact;
 use big_cartridges_core::Cartridge;
-use big_cartridges_core::Contribution;
-use big_cartridges_core::Digest;
-use big_cartridges_core::NoduleContribution;
+use big_cartridges_core::ComponentExport;
+use big_cartridges_core::Nodule;
+use big_cartridges_core::Routine;
+use big_cartridges_core::RoutineImpl;
 use big_cartridges_core::example_cartridge;
-use big_nodule_core::Handler;
-use big_nodule_core::Nodule;
+use big_cartridges_core::protocol::UninstallCartridge;
+use big_cartridges_core::test_support::FixtureCartridge;
 use big_nodule_core::config::artifact_key;
-use big_nodule_core::protocol::AdmitNodule;
-use big_nodule_core::protocol::UninstallNodule;
+use method_core::ByteBody;
 use std::time::Duration;
 
 const CARTRIDGE: &str = example_cartridge!("artifacts");
@@ -53,69 +50,57 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     .await
     .unwrap();
     let config_doc = DocId::from(node.drawers.local().config_id.clone());
-    assert!(retained(&sql, &config_doc).await.is_empty());
 
     let bytes = b"handler component bytes";
     let info = node
         .blobs
-        .client
-        .call(
+        .put(
             RequestContext::root(),
-            PutBlob {
-                capability: blob_cap(&node, BlobService::put_object().into(), Vec::new()).await,
-                bytes: bytes.to_vec(),
-            },
+            put_cap(&node).await,
+            ByteBody::from_bytes(bytes.to_vec()),
         )
         .await
         .unwrap();
-    let nodule = Nodule {
-        handler: Some(Handler {
-            artifact: "handler".into(),
+    let mut nodule = Nodule::default();
+    nodule.routines.insert(
+        "org.example.other.ping".into(),
+        Routine {
+            r#impl: RoutineImpl::ComponentExport(ComponentExport {
+                component: "handler".into(),
+                export: "handle".into(),
+                extra: Default::default(),
+            }),
+            implements: "org.example.other.ping".parse().unwrap(),
+            uses: Default::default(),
             extra: Default::default(),
-        }),
-        implements: vec!["org.example.other.ping".into()],
-        ..Default::default()
-    };
-    let mut cartridge = Cartridge::new(CARTRIDGE.parse().unwrap(), "1.0.0".parse().unwrap());
-    cartridge.artifacts.push(Artifact {
-        key: "handler".into(),
-        digest: Digest(info.blob_id.to_bytes32()),
-        size: Some(bytes.len() as u64),
-        media_type: Some("application/wasm".into()),
-        extra: Default::default(),
-    });
-    cartridge
-        .contributions
-        .push(Contribution::Nodule(NoduleContribution {
-            schema: Nodule::ID.into(),
-            description: serde_json::from_value(serde_json::to_value(nodule).unwrap()).unwrap(),
-            extra: Default::default(),
-        }));
-    let operator = Authorization::identity(node.authority.root);
-    node.nodules
-        .client
-        .call_with(
-            RequestContext::root(),
-            operator.metadata(),
-            AdmitNodule {
-                cartridge,
-                drawers: None,
-            },
-        )
-        .await
-        .unwrap();
+        },
+    );
+    let mut cartridge = FixtureCartridge::new(Cartridge::new(
+        CARTRIDGE.parse().unwrap(),
+        "1.0.0".parse().unwrap(),
+    ));
+    cartridge.nodule = Some(nodule);
+    cartridge.with_wasm("handler", bytes);
 
-    // The workers pick the config document up, encrypt the referenced bytes into it and
-    // retain both representations for it.
-    let retained_digests = loop {
-        let digests = retained(&sql, &config_doc).await;
-        if !digests.is_empty() {
-            break digests;
+    let operator = Authorization::identity(node.authority.root);
+    super::super::nodule_wasm::admit(&node, cartridge).await;
+
+    // The config document also carries the core cartridge's own handler artifact, which the
+    // workers retain on their own schedule (no ordering against this test), so the test follows
+    // its own artifact: the workers pick the config document up, encrypt the referenced bytes
+    // into it, and retain both representations for it.
+    let slot = artifact_key(&CARTRIDGE.parse().unwrap(), "handler");
+    let representation_key = |tag: &str| DatumKey::new(tag, slot.slot_bytes().to_vec()).unwrap();
+    let (datums, cipher) = loop {
+        let datums = all_datums(&node, &config_doc).await.datums;
+        if let Some(DatumRead::Accepted { value, .. }) =
+            datums.get(&representation_key(CipherBlob::ID))
+        {
+            let cipher: CipherBlob = serde_json::from_value(value.clone()).unwrap();
+            break (datums, cipher);
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let slot = artifact_key(&CARTRIDGE.parse().unwrap(), "handler");
-    let datums = all_datums(&node, &config_doc).await.datums;
     let DatumRead::Accepted { value, .. } = &datums[&slot] else {
         panic!("the artifact reference is accepted: {:?}", datums[&slot]);
     };
@@ -125,26 +110,23 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
             .digest,
         info.blob_id.to_string()
     );
-    let representation = |tag: &str| {
-        let key = DatumKey::new(tag, slot.slot_bytes().to_vec()).unwrap();
-        datums[&key].clone()
-    };
     assert!(matches!(
-        representation(Jwk::ID),
+        &datums[&representation_key(Jwk::ID)],
         DatumRead::Accepted { .. }
     ));
-    let DatumRead::Accepted { value, .. } = representation(CipherBlob::ID) else {
-        panic!("the cipherBlob is accepted");
-    };
-    let cipher: CipherBlob = serde_json::from_value(value).unwrap();
     // The retention table spells ids in the multihash form, the datums in the bare one.
-    assert_eq!(
-        retained_digests
+    let ours = BTreeSet::from([cipher.representation.digest.parse().unwrap(), info.blob_id]);
+    let ours_retained = async || {
+        retained(&sql, &config_doc)
+            .await
             .iter()
             .map(|digest| digest.parse::<BlobId>().unwrap())
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([cipher.representation.digest.parse().unwrap(), info.blob_id])
-    );
+            .filter(|digest| ours.contains(digest))
+            .collect::<BTreeSet<_>>()
+    };
+    while ours_retained().await != ours {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     // Uninstalling removes the reference, and with it the document's retention.
     node.nodules
@@ -152,13 +134,13 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
         .call_with(
             RequestContext::root(),
             operator.metadata(),
-            UninstallNodule {
+            UninstallCartridge {
                 cartridge_id: CARTRIDGE.parse().unwrap(),
             },
         )
         .await
         .unwrap();
-    while !retained(&sql, &config_doc).await.is_empty() {
+    while !ours_retained().await.is_empty() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     shutdown(node, stop).await;

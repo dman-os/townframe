@@ -14,6 +14,7 @@ members = [
   "./src/big_nodule_wasm/",
   "./src/big_ndk/",
   "./src/test_nodule_handlers/",
+  "./src/micros_nodule/",
   "./src/big_ndk_testing/",
   "./src/big_blobs/",
   "./src/big_blobs_core/",
@@ -32,18 +33,9 @@ members = [
   "./src/big_hive_iroh/",
   "./src/big_node/",
   "./src/day_cli",
-  "./src/daybook_cli",
-  "./src/daybook_core",
-  "./src/daybook_ffi",
-  "./src/daybook_pdk",
-  "./src/daybook_types",
   "./src/macros",
-  "./src/mltools/",
   "./src/pauperfuse/",
   "./src/native_utils_rs",
-  "./src/plug_test_manifest",
-  "./src/plug_plabels_manifest",
-  "./src/plug_dayledger_manifest",
   "./src/secrets_rs",
   "./src/method_core/",
   "./src/method_lexicon/",
@@ -62,6 +54,7 @@ members = [
   "./src/wflow_sdk",
   "./src/wflow_tokio/",
   "./src/xtask",
+  "./src/wire_surfaces",
   "./src/clay_surface",
   "./src/clay_host",
   "./src/clay_docs",
@@ -98,11 +91,24 @@ members = [
 exclude = [
   "src/wasm_utils_rs",
   "src/clay_rt_wcmp_web",
-  "src/plug_test_routines",
-  "src/plug_plabels_routines",
-  "src/plug_dayledger_routines",
   "src/test_wflows",
   "src/btress_sysadmin",
+  # Legacy daybook stack, kept in the tree but out of the workspace: it does not
+  # build against the current workspace dependencies and nothing depends on it.
+  "src/daybook_cli",
+  "src/daybook_core",
+  "src/daybook_ffi",
+  "src/daybook_pdk",
+  "src/daybook_sdk",
+  "src/daybook_types",
+  # Only the legacy daybook crates above use it, and its live tests call paid cloud APIs.
+  "src/mltools",
+  "src/plug_dayledger_manifest",
+  "src/plug_dayledger_routines",
+  "src/plug_plabels_manifest",
+  "src/plug_plabels_routines",
+  "src/plug_test_manifest",
+  "src/plug_test_routines",
 ]
 
 [workspace.package]
@@ -114,6 +120,7 @@ license = ""
 repository = ""
 
 [workspace.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "net"] }
 getrandom = { version = "0.4" }
 getrandom03 = { package = "getrandom", version = "0.3" }
 #
@@ -125,7 +132,6 @@ sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
 # btress_api = { path = "./src/btress_api" }
-daybook_core = { path = "./src/daybook_core", default-features = false }
 secrets_rs = { path = "./src/secrets_rs" }
 method_core = { path = "./src/method_core", default-features = false }
 service_core_rs = { path = "./src/service_core_rs", default-features = false }
@@ -133,10 +139,15 @@ service_client_core_rs = { path = "./src/service_client_core_rs", default-featur
 service_client_native_rs = { path = "./src/service_client_native_rs", default-features = false }
 service_client_iroh_rs = { path = "./src/service_client_iroh_rs", default-features = false }
 service_utils_rs = { path = "./src/service_utils_rs", default-features = false }
+big_automata = { path = "./src/big_automata", default-features = false }
+big_automata_rpc = { path = "./src/big_automata_rpc", default-features = false }
+big_automata_rpc_core = { path = "./src/big_automata_rpc_core", default-features = false }
+big_automata_sqlite = { path = "./src/big_automata_sqlite", default-features = false }
+big_hive = { path = "./src/big_hive", default-features = false }
+big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
+keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
+keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
-daybook_types = { path = "./src/daybook_types", default-features = false }
-daybook_pdk = { path = "./src/daybook_pdk", default-features = false }
-mltools = { path = "./src/mltools", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
 wflow_tokio = { path = "./src/wflow_tokio", default-features = false }
@@ -146,6 +157,13 @@ wash_plugin_wflow = { path = "./src/wash_plugin_wflow", default-features = false
 big_sync_core = { path = "./src/big_sync_core/", default-features = false }
 datum_core = { path = "./src/datum_core", default-features = false }
 big_cartridges_core = { path = "./src/big_cartridges_core/", default-features = false }
+big_cabinet = { path = "./src/big_cabinet/" }
+# `default = ["manifest"]` is an empty marker feature; members that want it ask for it explicitly.
+big_cabinet_core = { path = "./src/big_cabinet_core/", default-features = false }
+big_blobs = { path = "./src/big_blobs/" }
+big_blobs_core = { path = "./src/big_blobs_core/" }
+macros = { path = "./src/macros/" }
+method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
 big_dispatch_core = { path = "./src/big_dispatch_core/" }
 big_dispatch = { path = "./src/big_dispatch/" }
@@ -154,6 +172,7 @@ big_nodule = { path = "./src/big_nodule/" }
 big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
+micros_nodule = { path = "./src/micros_nodule/" }
 big_sync = { path = "./src/big_sync/" }
 big_repo = { path = "./src/big_repo/" }
 big_node = { path = "./src/big_node/" }
@@ -184,6 +203,7 @@ micro_sample = { path = "./src/micro_sample" }
 micro_counter = { path = "./src/micro_counter" }
 micro_counter_manifest = { path = "./src/micro_counter_manifest" }
 dayframe_composition = { path = "./src/dayframe_composition" }
+ui = { path = "./src/ui" }
 dayframe_native = { path = "./src/dayframe_native" }
 
 #
@@ -274,7 +294,7 @@ fs4 = "0.13.1"
 # crypto
 chacha20poly1305 = "0.10"
 aes-gcm = "0.10"
-bao-tree = { version = "0.16", default-features = false, features = ["experimental-mixed", "tokio_fsm", "validate", "serde"] }
+bao-tree = { version = "0.17", default-features = false, features = ["experimental-mixed", "tokio_fsm", "validate", "serde"] }
 hkdf = "0.12"
 sha2 = "0.10"
 
@@ -296,14 +316,14 @@ automerge = "0.11.0"
 autosurgeon = "0.13.0"
 # automerge-test = "0.9"
 
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_websocket = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_redb_storage = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
-subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "5f418129c5188750a34847d2624ace583c192c59" }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_websocket = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_redb_storage = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
+subduction_keyhive = { git = "https://github.com/dman-os/subduction", rev = "082f51f4eaac7d0fd166fd419110fea9a5140262" }
 
 keyhive_crypto = { version = "0.2.1", git = "https://github.com/dman-os/keyhive", rev = "a84137d1f2bdd81cc6c883253a534cc3f0380b5e" }
 keyhive_core = { version = "0.6.0", git = "https://github.com/dman-os/keyhive", rev = "a84137d1f2bdd81cc6c883253a534cc3f0380b5e" }
@@ -339,8 +359,10 @@ wasmtime = { git = "https://github.com/dman-os/wasmtime", rev = "a24366c874177c2
 # WASI 0.3 imports a wasm32-wasip3 component brings in.
 wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p3"] }
 # Our fork's `townframe-changes`: upstream 1bcaebae plus the in-process
-# `Ingress::dispatch_request` the nodule Wasm executor (`big_nodule_wasm`) calls.
-wash-runtime = { git = "https://github.com/dman-os/wasmCloud", rev = "e7648c6e939c50ba1be8d9c138ef6da3305a672e", default-features = false }
+# `Ingress::dispatch_request` the nodule Wasm executor (`big_nodule_wasm`) calls, an
+# `EngineBuilder::with_guest_stdio` hook for a workload's stdout/stderr, and a P3 guest trap
+# that reaches the caller with its backtrace.
+wash-runtime = { git = "https://github.com/dman-os/wasmCloud", rev = "f9c740425488ec045061c065636e4d4b8170d6eb", default-features = false }
 wasmtime-wasi-http = { version = "48.0.7", default-features = false }
 # `default-features = false` is load-bearing on wasm32-wasip3: wit-bindgen's `std` feature keeps the
 # async export task state in a libc `thread_local!`, which cannot be swapped per component-model
@@ -369,6 +391,9 @@ web-sys = "0.3.104"
 # cli
 clap = "4.5"
 clap_complete = "4.5"
+clap_mangen = "0.3"
+clap-markdown = "0.1"
+shadow-rs = { version = "2", default-features = false }
 
 # 
 # networks
@@ -377,7 +402,7 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "b3d641036c807b30d9fc62fd22a83801a38386d3" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "8e077111e91f818af22cc549b52b7369110e59bb" }
 
 
 #
@@ -403,7 +428,6 @@ dioxus-html = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7df
 dioxus-native = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
 dioxus-native-dom = { git = "https://github.com/dman-os/dioxus", rev = "a3e1e68334b7dfa68cead38e9e8795ec7a6b534a" }
 blitz-dom = "=0.3.0-beta.4"
-ui = { path = "./src/ui" }
 # xilem = { path = "../xilem/xilem/" }
 #
 
@@ -446,6 +470,36 @@ blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "ffaf2bd0518a2c
 
 # sqlite-vec = { git = "https://github.com/vlasky/sqlite-vec", rev = "9facf1ab84f2a360c0f1e62db3a7f3eca5bc099a" }
 
+
+# The service crates build at opt-level 1 in dev so LLVM reuses a stack slot once its value is
+# dead. At opt-level 0 every awaited temporary and every match arm of an async fn's poll frame
+# gets its own slot, so in-process service hops (dispatch → drawers → docs → authority) piled
+# up frames of hundreds of KB: creating a drawer at boot peaked at 1.18 MB of a 2 MiB thread,
+# and 0.33 MB at opt-level 1.
+[profile.dev.package.service_utils_rs]
+opt-level = 1
+[profile.dev.package.service_client_core_rs]
+opt-level = 1
+[profile.dev.package.service_client_native_rs]
+opt-level = 1
+[profile.dev.package.big_blobs]
+opt-level = 1
+[profile.dev.package.big_cabinet]
+opt-level = 1
+[profile.dev.package.big_cartridges]
+opt-level = 1
+[profile.dev.package.big_dispatch]
+opt-level = 1
+[profile.dev.package.big_node]
+opt-level = 1
+[profile.dev.package.big_nodule]
+opt-level = 1
+[profile.dev.package.big_repo]
+opt-level = 1
+[profile.dev.package.big_sync]
+opt-level = 1
+[profile.dev.package.day_cli]
+opt-level = 1
 
 # Keep the application debuggable while optimizing the native UI hot path in dev.
 # These overrides apply to desktop/native builds only; the app and shared UI remain

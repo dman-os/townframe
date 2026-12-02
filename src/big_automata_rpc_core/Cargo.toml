@@ -16,9 +16,14 @@ automerge = ["dep:autosurgeon"]
 schemars = ["dep:schemars", "method_core/schemars"]
 
 [dependencies]
+#
+# internal
 utils_rs = { workspace = true, features = ["hash"] }
 method_core.workspace = true
 service_core_rs.workspace = true
+
+#
+# misc
 structstruck.workspace = true
 thiserror.workspace = true
 serde.workspace = true

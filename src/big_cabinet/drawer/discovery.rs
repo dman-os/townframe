@@ -14,7 +14,7 @@ pub enum MetadataRootStatus {
 impl MetadataRootStatus {
     fn from_read_error(error: DrawersError) -> Result<Self, DrawersError> {
         Ok(match error {
-            DrawersError::Docs(DocsError::DocNotFound) => Self::Missing,
+            DrawersError::Docs(DocsError::DocNotFound { .. }) => Self::Missing,
             DrawersError::Denied | DrawersError::Docs(DocsError::Denied | DocsError::Access(_)) => {
                 Self::Denied
             }
@@ -94,7 +94,7 @@ impl Core {
         drawer_id: &DrawerId,
     ) -> Result<DrawerMetadataObservation, DrawersError> {
         context.validate()?;
-        let datums = self.read_all_datums(context, drawer_id).await?;
+        let datums = self.read_datums(context, drawer_id, None).await?.datums;
         let descriptor = Self::metadata_descriptor(drawer_id, &datums)?;
         let record = create::record_of(drawer_id, &descriptor);
         let mut observation = DrawerMetadataObservation {
@@ -107,7 +107,6 @@ impl Core {
         match record.layout_kind() {
             Some(LayoutKind::SingleGroup) => {
                 let RosterRows {
-                    docs,
                     children,
                     meta_docs,
                 } = Self::read_roster(drawer_id, datums)?;
@@ -139,18 +138,11 @@ impl Core {
                     .await?;
                 let prior = self.state.meta_docs_of(drawer_id).await?;
                 let projected = observation.projected_meta_docs(prior);
-                self.state
-                    .replace_roster(drawer_id, &docs, &observation.children, &projected)
-                    .await?;
+                self.state.replace_meta_docs(drawer_id, &projected).await?;
             }
             Some(LayoutKind::SelfDoc) => {
                 self.state
-                    .replace_roster(
-                        drawer_id,
-                        &BTreeMap::new(),
-                        &BTreeMap::new(),
-                        &BTreeMap::new(),
-                    )
+                    .replace_meta_docs(drawer_id, &BTreeMap::new())
                     .await?;
             }
             None => {}
@@ -193,12 +185,10 @@ impl Core {
                 .big_repo
                 .local_peer_id()
                 .to_bytes32()
-                .map_err(keyhive_error)?,
+                .expect("a local peer id is a 32-byte Ed25519 key"),
         )
-        .map_err(keyhive_error)?;
-        let document =
-            ed25519_dalek::VerifyingKey::from_bytes(&root.to_bytes32().map_err(keyhive_error)?)
-                .map_err(keyhive_error)?;
+        .expect("a local peer id is a valid Ed25519 point");
+        let document = keyhive_key(root)?;
         if !self
             .big_repo
             .keyhive()
@@ -208,8 +198,8 @@ impl Core {
         {
             return Ok((MetadataRootStatus::Denied, BTreeMap::new()));
         }
-        let datums = match self.read_all_datums(context, root).await {
-            Ok(datums) => datums,
+        let datums = match self.read_datums(context, root, None).await {
+            Ok(read) => read.datums,
             Err(error) => {
                 return Ok((MetadataRootStatus::from_read_error(error)?, BTreeMap::new()));
             }
@@ -246,6 +236,7 @@ mod tests {
     #[test]
     fn metadata_root_unavailable_reads_are_pending_and_unexpected_errors_propagate() {
         let unknown = DrawersError::Docs(DocsError::UnknownHeads {
+            doc_id: DocId::new([1; 32]),
             heads: vec![automerge::ChangeHash([9; 32])],
         });
         for (error, reason) in [
@@ -278,7 +269,9 @@ mod tests {
         }
         for (error, status) in [
             (
-                DrawersError::Docs(DocsError::DocNotFound),
+                DrawersError::Docs(DocsError::DocNotFound {
+                    doc_id: DocId::new([1; 32]),
+                }),
                 MetadataRootStatus::Missing,
             ),
             (DrawersError::Denied, MetadataRootStatus::Denied),

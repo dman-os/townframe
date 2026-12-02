@@ -118,11 +118,9 @@ Both directions are deliberate:
   into Rust. A fetched package that documents SQL in an *untyped* fence makes rustdoc compile that
   SQL as Rust and fails every crate that fetches it. Patch the fetcher (`x/wit-fetch.ts`,
   `tagBareDocFences`), never the gitignored fetched copy.
-- The `rust tests` job builds coverage in three steps: `--no-report nextest` for unit/integration
-  tests, `--no-report --doc` for doctests only, then `cargo llvm-cov report --doctests --lcov`.
-  Omitting `--doctests` from the report silently writes an empty `lcov.info`; the job now fails if
-  the file has no records.
-- That job also enables nextest recording via `.config/nextest-user-ci.toml` and exports
+- The `rust tests` job runs `cargo nextest run` and then `cargo test --doc`, with no coverage:
+  instrumenting every crate roughly doubled the node-booting suites.
+- That job enables nextest recording via `.config/nextest-user-ci.toml` and exports
   `nextest-run.zip` on failure. The artifact carries per-test stdout/stderr (middle-truncated) that
   the CI log would otherwise lose.
 

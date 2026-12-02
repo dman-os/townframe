@@ -41,9 +41,20 @@ impl GcControl {
         }
     }
 
+    /// Drives the collector through one cycle that marks after everything the caller has
+    /// already written.
+    ///
+    /// Since iroh-blobs v0.104 (#240) the protect callback runs after the mark phase, just before
+    /// the sweep, so the cycle the collector is parked in was marked before this call. Blobs
+    /// written since are kept by that cycle (#324) and its sweep leaves any garbage alone. The
+    /// first release therefore only retires the parked cycle, and the second releases the cycle
+    /// that marked after it, which is the one that can sweep garbage and would sweep anything the
+    /// caller failed to protect.
     async fn run_once(&self) {
-        self.request.notify_one();
-        self.complete.notified().await;
+        for _ in 0..2 {
+            self.request.notify_one();
+            self.complete.notified().await;
+        }
     }
 }
 
@@ -97,11 +108,16 @@ impl DocsStub {
         }
         let mut read = match request.at {
             At::Current => state.current.clone(),
-            At::Heads(heads) => state
-                .history
-                .get(&heads)
-                .cloned()
-                .ok_or(DocsError::UnknownHeads { heads })?,
+            At::Heads(heads) => {
+                state
+                    .history
+                    .get(&heads)
+                    .cloned()
+                    .ok_or(DocsError::UnknownHeads {
+                        doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
+                        heads,
+                    })?
+            }
         };
         if let Some(keys) = request.datums {
             read.datums.retain(|key, _| keys.contains(key));
@@ -353,6 +369,92 @@ async fn legacy_hashed_representation_still_resolves() -> Res<()> {
         *Hash::new(&ciphertext).as_bytes()
     );
     assert!(harness.docs.state.lock().unwrap().writes.is_empty());
+    Ok(())
+}
+
+/// A cartridge upgrade re-pins the same `Blob` slot to new bytes while the
+/// slot's JWK and cipherBlob stay behind, so the cipherBlob names a
+/// representation of the previous plaintext. The blob worker used to unwrap
+/// the resulting "virtual ciphertext binding changed" and take the node down.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_blob_slot_replaces_its_stale_cipher_blob() -> Res<()> {
+    let first = b"handler build one";
+    let second = b"handler build two, same slot";
+    let harness = Harness::new(first).await?;
+    let _first_tag = harness.put(first).await?;
+    let report = harness.reconcile().await?;
+    assert!(report.deferred.is_empty(), "{:?}", report.deferred);
+    let (jwk_key, cipher_key) = representation_keys(&blob_key())?;
+    let key = {
+        let current = harness.current();
+        let DatumRead::Accepted { value, .. } = &current.datums[&jwk_key] else {
+            panic!("jwk is not accepted");
+        };
+        master_key(value).unwrap()
+    };
+
+    let _second_tag = harness.put(second).await?;
+    harness.replace(blob_key(), accepted(blob_value(second)));
+    let report = harness.reconcile().await?;
+    assert!(report.deferred.is_empty(), "{:?}", report.deferred);
+    let expected = encrypt_bytes(&key, second);
+    assert_eq!(report.retained.len(), 1);
+    assert_eq!(
+        report.retained[0].ciphertext.to_bytes32(),
+        *Hash::new(&expected).as_bytes()
+    );
+    assert_eq!(
+        harness.cipher(&cipher_key).representation.digest,
+        report.retained[0].ciphertext.digest_str()
+    );
+    let state = harness.docs.state.lock().unwrap();
+    assert_eq!(state.writes.len(), 2);
+    assert_eq!(
+        state.writes[1].set.keys().collect::<Vec<_>>(),
+        vec![&cipher_key],
+        "the slot's JWK is reused, only the cipherBlob is replaced"
+    );
+    Ok(())
+}
+
+/// A cipherBlob that names a digest `(key, plaintext, framing)` does not
+/// produce, in a slot the Blob's plaintext is part of, cannot be a stale slot
+/// to overwrite: it is a bad claim and defers that blob.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_slot_claim_that_does_not_describe_its_plaintext_defers() -> Res<()> {
+    let plain = b"legacy slot plaintext";
+    let harness = Harness::new(plain).await?;
+    let _tag = harness.put(plain).await?;
+    let key = MasterKey::random();
+    let encoding = EncodingParams::DEFAULT;
+    let other = encrypt_with_rs(
+        &key,
+        b"another plaintext",
+        encoding.record_size,
+        encoding.padding,
+    );
+    let plaintext = BlobId::new(*Hash::new(plain).as_bytes());
+    let (jwk_key, cipher_key) =
+        legacy_representation_keys(&harness.docs.doc_id, &blob_key(), &plaintext)?;
+    harness.replace(
+        jwk_key.clone(),
+        accepted(serde_json::to_value(JwkOct::from_master_key(&key))?),
+    );
+    harness.replace(
+        cipher_key,
+        accepted(serde_json::json!({
+            "representation": {"digest": BlobId::new(*Hash::new(&other).as_bytes()).digest_str(), "lengthOctets": other.len()},
+            "contentEncoding": CONTENT_ENCODING_AES128GCM,
+            "encodingParameters": encoding.to_encoding_parameters(),
+            "keyRef": format!("dtxt:datum:self/{jwk_key}"),
+            "keyRefHeads": [ChangeHash([1; 32]).to_string()],
+        })),
+    );
+    let report = harness.reconcile().await?;
+    assert!(report.retained.is_empty());
+    assert_eq!(report.deferred.len(), 1, "{:?}", report.deferred);
+    assert!(harness.docs.state.lock().unwrap().writes.is_empty());
+    assert!(harness.roots.virtual_pairs().await?.is_empty());
     Ok(())
 }
 
@@ -938,8 +1040,18 @@ async fn ciphertext_first_decrypts_in_bounded_windows_and_checks_plaintext_ident
     let mut wrong = blob_value(&plain);
     wrong["digest"] = BlobId::new([11; 32]).digest_str().into();
     harness.replace(blob_key(), accepted(wrong));
-    let error = harness.reconcile().await.unwrap_err();
-    assert!(error.to_string().contains("decrypted plaintext differs"));
+    // The cipherBlob authenticates under its key but decrypts to other
+    // content than the re-pinned Blob names: it is replaced, which waits for
+    // the new bytes instead of failing the worker.
+    let report = harness.reconcile().await?;
+    assert!(report.retained.is_empty());
+    assert!(matches!(
+        report.deferred.as_slice(),
+        [DocumentDeferral {
+            reason: DeferralReason::BytesUnavailable { .. },
+            ..
+        }]
+    ));
     assert!(!harness.store.blobs().has(Hash::from([11; 32])).await?);
     assert_eq!(harness.current().heads, current.heads);
     Ok(())
@@ -1068,14 +1180,16 @@ async fn signed_unaccepted_datums_and_unavailable_documents_never_supply_values(
         DeferralReason::DatumUnavailable { .. }
     ));
     assert!(harness.docs.state.lock().unwrap().writes.is_empty());
-    harness.docs.state.lock().unwrap().read_error = Some(DocsError::DocNotFound);
+    harness.docs.state.lock().unwrap().read_error = Some(DocsError::DocNotFound {
+        doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
+    });
     let report = harness.reconcile().await?;
     assert!(report.retained.is_empty());
     assert!(report.deferred[0].datum_key.is_none());
     assert!(matches!(
         report.deferred[0].reason,
         DeferralReason::Document {
-            error: DocsError::DocNotFound,
+            error: DocsError::DocNotFound { .. },
             ..
         }
     ));
@@ -1264,8 +1378,11 @@ async fn unavailable_claim_documents_preserve_roots_and_defer_absence() -> Res<(
     let previous = BTreeSet::from([retained.ciphertext]);
     for error in [
         DocsError::Denied,
-        DocsError::DocNotFound,
+        DocsError::DocNotFound {
+            doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
+        },
         DocsError::UnknownHeads {
+            doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
             heads: vec![ChangeHash([99; 32])],
         },
         DocsError::Pending {
@@ -1425,8 +1542,11 @@ fn every_owner_document_failure_stops_stale_work_and_defers_release() -> Res<()>
     let absent = BlobId::new([23; 32]);
     for error in [
         DocsError::Denied,
-        DocsError::DocNotFound,
+        DocsError::DocNotFound {
+            doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
+        },
         DocsError::UnknownHeads {
+            doc_id: big_cabinet_core::dmeta::DocId::new([0; 32]),
             heads: vec![ChangeHash([99; 32])],
         },
         DocsError::Conflict {
@@ -1528,5 +1648,71 @@ fn command_identity_is_stable_for_exact_requests_and_changes_with_guard_or_paylo
         .set
         .insert(blob_key(), serde_json::json!({"urls": ["changed"]}));
     assert_ne!(command_id(&request)?, original);
+    Ok(())
+}
+
+/// A node that synced a slot's ciphertext from a peer, but holds neither its
+/// old nor its new plaintext, sees the peer re-pin the Blob to new bytes while
+/// the slot's cipherBlob still names the old ciphertext. The only thing to try
+/// is decrypting that stale ciphertext under the Blob's new length and digest.
+/// Whatever the lengths, the outcome must be a deferral (or, for the empty
+/// plaintext every store holds, a repaired cipherBlob), never an error that
+/// takes the blob worker down.
+async fn stale_cipher_without_plaintexts(old: &[u8], new: &[u8]) -> Res<DocumentReconcile> {
+    let harness = Harness::new(new).await?;
+    let key = MasterKey::random();
+    let encoding = EncodingParams::DEFAULT;
+    let ciphertext = encrypt_bytes(&key, old);
+    let _ciphertext_tag = harness.put(&ciphertext).await?;
+    let (jwk_key, cipher_key) = representation_keys(&blob_key())?;
+    harness.replace(
+        jwk_key.clone(),
+        accepted(serde_json::to_value(JwkOct::from_master_key(&key))?),
+    );
+    harness.replace(
+        cipher_key,
+        accepted(serde_json::json!({
+            "representation": {"digest": BlobId::new(*Hash::new(&ciphertext).as_bytes()).digest_str(), "lengthOctets": ciphertext.len()},
+            "contentEncoding": CONTENT_ENCODING_AES128GCM,
+            "encodingParameters": encoding.to_encoding_parameters(),
+            "keyRef": format!("dtxt:datum:self/{jwk_key}"),
+            "keyRefHeads": [ChangeHash([1; 32]).to_string()],
+        })),
+    );
+    harness.reconcile().await
+}
+
+/// The stale ciphertext is too short to hold the new plaintext length
+/// (`CipherReader::open`'s length bound).
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_cipher_blob_too_short_for_the_new_bytes_defers() -> Res<()> {
+    let report = stale_cipher_without_plaintexts(b"handler build one", &[7u8; 200 * 1024]).await?;
+    assert!(report.retained.is_empty(), "{:?}", report.retained);
+    assert_eq!(report.deferred.len(), 1, "{:?}", report.deferred);
+    Ok(())
+}
+
+/// The stale ciphertext is longer than the new plaintext needs, so the length
+/// contradiction surfaces only at its final record.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_cipher_blob_longer_than_the_new_bytes_defers() -> Res<()> {
+    let report = stale_cipher_without_plaintexts(&[7u8; 200 * 1024], b"handler build two").await?;
+    assert!(report.retained.is_empty(), "{:?}", report.retained);
+    assert_eq!(report.deferred.len(), 1, "{:?}", report.deferred);
+    Ok(())
+}
+
+/// The Blob is re-pinned to the empty plaintext while the stale ciphertext
+/// spans more than one record. Every store holds the empty plaintext, so the
+/// slot's cipherBlob is rebuilt for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_cipher_blob_behind_an_empty_blob_is_rebuilt() -> Res<()> {
+    let report = stale_cipher_without_plaintexts(&vec![7u8; (1 << 20) + 4096], b"").await?;
+    assert!(report.deferred.is_empty(), "{:?}", report.deferred);
+    assert_eq!(report.retained.len(), 1, "{:?}", report.retained);
+    assert_eq!(
+        report.retained[0].plaintext,
+        BlobId::new(*Hash::EMPTY.as_bytes())
+    );
     Ok(())
 }

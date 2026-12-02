@@ -359,7 +359,7 @@ async fn drawer_policy_shutdown_retires_shared_grants_and_downstream_document_ca
         );
     }
     let doc_scope = DocScope {
-        read: [doc.clone()].into(),
+        read: DocScope::read_all([doc.clone()]),
         ..Default::default()
     };
     let mut drawer_caps = Vec::new();
@@ -369,7 +369,11 @@ async fn drawer_policy_shutdown_retires_shared_grants_and_downstream_document_ca
         drawer_caps.push(node.drawer_capability(actor, &[&drawer]).await.unwrap());
         doc_caps.push(node.mint_doc(actor, doc_scope.clone()).await.unwrap());
         let (_, dependencies) = old_core
-            .effective(&RequestContext::root(), actor.actor.actor_id, &drawer)
+            .effective(
+                &RequestContext::root(),
+                Holder::Actor(actor.actor.actor_id),
+                &drawer,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -613,10 +617,11 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
             RequestContext::root(),
             Authorization {
                 authority: source,
-                signer: cartridge.capability,
+                signer: bob.capability,
             }
             .metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope: scope.clone(),
                 rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
                 subject: Some(cartridge.actor.actor_id),
@@ -632,6 +637,7 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
             AttenuateCapability {
                 capability: bound.capability_id,
                 rights: Rights::USE | Rights::DELEGATE,
+                subject: None,
             },
         )
         .await
@@ -639,7 +645,7 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
         .capability_id;
     let caller = node
         .core()
-        .invocation(&RequestContext::root(), delegated)
+        .invocation(&RequestContext::root(), &Default::default(), delegated)
         .await
         .unwrap();
     assert_eq!(caller.signer, cartridge.actor);
@@ -716,6 +722,7 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
                     drawer_id: drawer.clone(),
                     subject_id: cartridge.actor.actor_id,
                     access: Access::Write,
+                    durable: false,
                 }
             )
             .await
@@ -733,6 +740,7 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
                 }
                 .metadata(),
                 MintDrawerCapability {
+                    capability: None,
                     scope: DrawerScope {
                         drawers: [(drawer.clone(), Access::Admin)].into(),
                         create: false
@@ -793,6 +801,123 @@ async fn delegated_drawer_capabilities_bind_signers_without_standing_grants() {
 }
 
 #[tokio::test]
+async fn a_drawer_handle_presented_by_an_actor_it_is_not_bound_to_is_refused() {
+    let node = Node::boot().await;
+    let alice = node.creator("alice").await;
+    let bob = node.actor("bob").await;
+    let drawer = node.collection(&alice, "workspace").await;
+    let doc = node
+        .create_doc(&alice, &drawer, "initial-note")
+        .await
+        .unwrap();
+    node.grant(&alice, &drawer, &bob, Access::Write).await;
+    let scope = DrawerScope {
+        drawers: [(drawer.clone(), Access::Write)].into(),
+        create: false,
+    };
+    let held = node.mint_drawer(&bob, scope.clone()).await.unwrap();
+    let stolen = Authorization {
+        authority: held,
+        signer: alice.capability,
+    }
+    .metadata();
+    // The handle is bound to bob. Alice, who holds more standing than bob, presenting its id
+    // under her own signer is refused for a mint and for the document-to-drawer lookup.
+    assert_eq!(
+        node.drawers()
+            .call_with(
+                RequestContext::root(),
+                stolen.clone(),
+                MintDrawerCapability {
+                    capability: None,
+                    scope,
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(op)
+            .unwrap_err(),
+        DrawersError::Denied
+    );
+    assert_eq!(
+        node.drawers()
+            .call_with(
+                RequestContext::root(),
+                stolen,
+                ListDocDrawers {
+                    doc_id: doc.clone()
+                },
+            )
+            .await
+            .map_err(op)
+            .unwrap_err(),
+        DrawersError::Denied
+    );
+}
+
+/// A drawer handle named in the body is the mint's parent, as dispatch's credential never is
+/// one: its holder narrows it, a wider scope is refused, and another actor naming it is refused.
+#[tokio::test]
+async fn a_drawer_handle_named_in_the_body_narrows_and_never_widens() {
+    let node = Node::boot().await;
+    let alice = node.creator("alice").await;
+    let bob = node.actor("bob").await;
+    let drawer = node.collection(&alice, "workspace").await;
+    node.grant(&alice, &drawer, &bob, Access::Write).await;
+    let held = node
+        .mint_drawer(
+            &bob,
+            DrawerScope {
+                drawers: [(drawer.clone(), Access::Write)].into(),
+                create: false,
+            },
+        )
+        .await
+        .unwrap();
+    let mint_from_body = async |signer: CapId, scope: DrawerScope| {
+        node.drawers()
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(signer).metadata(),
+                MintDrawerCapability {
+                    capability: Some(held),
+                    scope,
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(op)
+    };
+    let narrower = DrawerScope {
+        drawers: [(drawer.clone(), Access::Read)].into(),
+        create: false,
+    };
+    mint_from_body(bob.capability, narrower.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        mint_from_body(
+            bob.capability,
+            DrawerScope {
+                drawers: [(drawer, Access::Write)].into(),
+                create: true,
+            }
+        )
+        .await
+        .unwrap_err(),
+        DrawersError::Denied
+    );
+    assert_eq!(
+        mint_from_body(alice.capability, narrower)
+            .await
+            .unwrap_err(),
+        DrawersError::Denied
+    );
+}
+
+#[tokio::test]
 async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
     use big_cabinet_core::authority::AttenuateCapability;
     use big_cabinet_core::authority::RetractCapability;
@@ -821,6 +946,7 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
             AttenuateCapability {
                 capability: admin,
                 rights: Rights::USE | Rights::NARROW,
+                subject: None,
             },
         )
         .await
@@ -837,6 +963,7 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
                         drawer_id: drawer.clone(),
                         subject_id: bob.actor.actor_id,
                         access: Access::Write,
+                        durable: false,
                     }
                 )
                 .await
@@ -852,6 +979,7 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
                 drawer_id: drawer.clone(),
                 subject_id: bob.actor.actor_id,
                 access: Access::Write,
+                durable: false,
             },
         )
         .await
@@ -868,11 +996,14 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
         .unwrap();
     let scopes = [
         DocScope {
-            read: [doc.clone()].into(),
+            read: DocScope::read_all([doc.clone()]),
             ..Default::default()
         },
         DocScope {
-            write: [doc.clone()].into(),
+            write: std::collections::BTreeMap::from([(
+                doc.clone(),
+                big_cabinet_core::doc::DatumKinds::All,
+            )]),
             ..Default::default()
         },
         DocScope {
@@ -880,7 +1011,11 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
             ..Default::default()
         },
         DocScope {
-            drawers: [(drawer.clone(), Access::Write)].into(),
+            drawers: [(
+                drawer.clone(),
+                big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
+            )]
+            .into(),
             ..Default::default()
         },
     ];
@@ -961,6 +1096,7 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
                 drawer_id: drawer.clone(),
                 subject_id: bob.actor.actor_id,
                 access: Access::Read,
+                durable: false,
             },
         )
         .await
@@ -1024,6 +1160,107 @@ async fn drawer_grant_withdrawal_retracts_issued_drawer_and_document_caps() {
 }
 
 #[tokio::test]
+async fn a_durable_drawer_grant_outlives_its_capability_and_a_restart_until_revoked() {
+    use big_cabinet_core::authority::AttenuateCapability;
+    use big_cabinet_core::authority::RetractCapability;
+
+    let mut node = Node::boot().await;
+    let alice = node.creator("alice").await;
+    let bob = node.actor("bob").await;
+    let drawer = node.collection(&alice, "workspace").await;
+    let scope = DrawerScope {
+        drawers: [(drawer.clone(), Access::Admin)].into(),
+        create: false,
+    };
+    // Durability does not widen who may make the grant: Admin over the drawer and DELEGATE on
+    // the capability are still required.
+    let admin = node.mint_drawer(&alice, scope.clone()).await.unwrap();
+    let no_delegate = node
+        .authority
+        .client
+        .call(
+            RequestContext::root(),
+            AttenuateCapability {
+                capability: admin,
+                rights: Rights::USE | Rights::NARROW,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    for capability in [alice.capability, no_delegate] {
+        assert_eq!(
+            op(node
+                .drawers()
+                .call(
+                    RequestContext::root(),
+                    GrantDrawer {
+                        capability,
+                        drawer_id: drawer.clone(),
+                        subject_id: bob.actor.actor_id,
+                        access: Access::Write,
+                        durable: true,
+                    }
+                )
+                .await
+                .unwrap_err()),
+            DrawersError::Denied
+        );
+    }
+    node.drawers()
+        .call(
+            RequestContext::root(),
+            GrantDrawer {
+                capability: admin,
+                drawer_id: drawer.clone(),
+                subject_id: bob.actor.actor_id,
+                access: Access::Write,
+                durable: true,
+            },
+        )
+        .await
+        .unwrap();
+    node.authority
+        .client
+        .call(
+            RequestContext::root(),
+            RetractCapability {
+                via: admin,
+                capability: admin,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        node.view(&bob, &drawer).await.unwrap().access,
+        Access::Write
+    );
+    node.restart().await.unwrap();
+    assert_eq!(
+        node.view(&bob, &drawer).await.unwrap().access,
+        Access::Write
+    );
+    let admin = node.mint_drawer(&alice, scope).await.unwrap();
+    node.drawers()
+        .call(
+            RequestContext::root(),
+            RevokeDrawer {
+                capability: admin,
+                drawer_id: drawer.clone(),
+                subject_id: bob.actor.actor_id,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        node.view(&bob, &drawer).await.unwrap_err(),
+        DrawersError::Denied
+    );
+    node.stop().await;
+}
+
+#[tokio::test]
 async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support() {
     use big_cabinet_core::authority::InspectCapability;
 
@@ -1061,7 +1298,7 @@ async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support()
     let context = RequestContext::root();
     assert_eq!(
         node.core()
-            .effective(&context, bob.actor.actor_id, &alternative)
+            .effective(&context, Holder::Actor(bob.actor.actor_id), &alternative)
             .await
             .unwrap()
             .unwrap()
@@ -1070,7 +1307,7 @@ async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support()
     );
     let selected_proof = node
         .core()
-        .effective(&context, bob.actor.actor_id, &selected)
+        .effective(&context, Holder::Actor(bob.actor.actor_id), &selected)
         .await
         .unwrap()
         .unwrap();
@@ -1078,14 +1315,14 @@ async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support()
     assert!(!selected_proof.1.is_empty());
     assert_eq!(
         node.core()
-            .effective(&context, bob.actor.actor_id, &drawer)
+            .effective(&context, Holder::Actor(bob.actor.actor_id), &drawer)
             .await
             .unwrap(),
         Some(selected_proof.clone())
     );
     assert_eq!(
         node.core()
-            .reach(&context, bob.actor.actor_id, &doc)
+            .reach(&context, Holder::Actor(bob.actor.actor_id), &doc)
             .await
             .unwrap(),
         Some(selected_proof)
@@ -1095,7 +1332,7 @@ async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support()
         ..Default::default()
     };
     let doc_scope = DocScope {
-        read: [doc.clone()].into(),
+        read: DocScope::read_all([doc.clone()]),
         ..Default::default()
     };
     let drawer_cap = node.mint_drawer(&bob, drawer_scope.clone()).await.unwrap();
@@ -1151,7 +1388,7 @@ async fn alternative_ancestor_grants_only_retract_caps_using_withdrawn_support()
     revoke(&alternative).await.unwrap();
     assert_eq!(
         node.core()
-            .effective(&context, bob.actor.actor_id, &alternative)
+            .effective(&context, Holder::Actor(bob.actor.actor_id), &alternative)
             .await
             .unwrap(),
         None
@@ -1248,6 +1485,7 @@ async fn create_self_doc_signs_the_descriptor_as_the_caller() {
             RequestContext::root(),
             Authorization::identity(own).metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope,
                 rights: Rights::USE,
                 subject: Some(cartridge.actor.actor_id),
@@ -1304,10 +1542,11 @@ async fn delegated_creation_preserves_owner_and_records_the_bound_signer() {
             RequestContext::root(),
             Authorization {
                 authority: source,
-                signer: cartridge.capability,
+                signer: alice.capability,
             }
             .metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope,
                 rights: Rights::USE,
                 subject: Some(cartridge.actor.actor_id),
@@ -1446,10 +1685,11 @@ async fn interrupted_delegated_creation_recovers_owner_and_bound_signer_for_both
             context.child(),
             Authorization {
                 authority: source,
-                signer: cartridge.capability,
+                signer: alice.capability,
             }
             .metadata(),
             MintDrawerCapability {
+                capability: None,
                 scope,
                 rights: Rights::USE,
                 subject: Some(cartridge.actor.actor_id),
@@ -1458,7 +1698,11 @@ async fn interrupted_delegated_creation_recovers_owner_and_bound_signer_for_both
         .await
         .unwrap()
         .capability_id;
-    let caller = node.core().invocation(&context, delegated).await.unwrap();
+    let caller = node
+        .core()
+        .invocation(&context, &Default::default(), delegated)
+        .await
+        .unwrap();
     assert_eq!(caller.signer, cartridge.actor);
     assert_eq!(caller.originating_actor, Some(alice.actor.actor_id));
     drop(
@@ -1551,7 +1795,10 @@ async fn interrupted_delegated_creation_recovers_owner_and_bound_signer_for_both
             &context,
             caller.via,
             DocScope {
-                write: [doc.clone()].into(),
+                write: std::collections::BTreeMap::from([(
+                    doc.clone(),
+                    big_cabinet_core::doc::DatumKinds::All,
+                )]),
                 ..Default::default()
             },
             |authorization| {

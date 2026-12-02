@@ -3,10 +3,10 @@
 //!
 //! Every operation names its caller by the request's `Authorization: Bearer` credential (the
 //! envelope's HTTP metadata, `Authorization::from_metadata`), never by a body field; a request
-//! without one fails with `ContextError::Unauthenticated`. The credential is either the operator's own identity
+//! without one fails with `ContextError::Unauthenticated`. The credential is either the operator's root
 //! capability, or a handle this domain minted through [`MintNoduleCapability`] that carries a
 //! [`NoduleScope`]. Identity is not access by itself: an arbitrary actor presenting its identity
-//! is refused, only the operator's identity and scoped handles narrowed from it administer
+//! is refused, only the operator's root capability and scoped handles narrowed from it administer
 //! nodules. Nothing here serves a handler; a record reports readiness so a caller can see that
 //! execution is unavailable rather than be told a dispatch succeeded.
 
@@ -22,25 +22,36 @@ use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Revision;
 use big_cartridges_core::Version;
+use big_cartridges_core::protocol::AnswerCartridgeGrantRequest;
+use big_cartridges_core::protocol::AwaitCartridgeGrantRequest;
+use big_cartridges_core::protocol::AwaitCartridgeGrants;
+use big_cartridges_core::protocol::CartridgesError;
+use big_cartridges_core::protocol::ClearCartridgeConfig;
+use big_cartridges_core::protocol::InstallCartridge;
+use big_cartridges_core::protocol::ListCartridgeGrantRequests;
+use big_cartridges_core::protocol::ListCartridgeGrants;
+use big_cartridges_core::protocol::ListCartridgeInstalls;
+use big_cartridges_core::protocol::ObserveCartridgeInstalls;
+use big_cartridges_core::protocol::RequestCartridgeGrant;
+use big_cartridges_core::protocol::SetCartridgeEnabled;
+use big_cartridges_core::protocol::SetCartridgeGrant;
+use big_cartridges_core::protocol::UninstallCartridge;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::Readiness;
-use indexmap::IndexMap;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::Value;
 use service_core_rs::declare_service_protocol;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// What a minted management handle may do. `cartridges` names the packages the holder may read, and
-/// whose enablement and settings it may change. `admit` additionally lets it install or upgrade
+/// whose enablement and grants it may change. `admit` additionally lets it install or upgrade
 /// those same packages and no others, so a handle can never introduce a cartridge id it was not minted
-/// for. The operator's identity is unrestricted without a scope.
+/// for. The operator's root capability is unrestricted without a scope.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,50 +76,6 @@ pub struct MintNoduleCapability {
     pub rights: Rights,
 }
 
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdmitNodule {
-    pub cartridge: Cartridge,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drawers: Option<BTreeMap<DrawerId, DrawerAccess>>,
-}
-
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigureNodule {
-    pub cartridge_id: CartridgeId,
-    pub settings: IndexMap<String, Value>,
-}
-
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetNoduleEnabled {
-    pub cartridge_id: CartridgeId,
-    pub enabled: bool,
-}
-
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetNoduleDrawerGrants {
-    pub cartridge_id: CartridgeId,
-    pub drawers: BTreeMap<DrawerId, DrawerAccess>,
-}
-
-/// Replaces the operations the nodule's actor may invoke through dispatch. The service mints one
-/// dispatch capability for the actor from it (see [`NoduleOperationGrantStatus`]); an empty scope
-/// revokes it.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetNoduleOperationGrants {
-    pub cartridge_id: CartridgeId,
-    pub operations: DispatchScope,
-}
-
 /// Confirms that the nodule's request `binding` is to be served by the cartridge that now provides its
 /// contract, replacing the one the operator consented to earlier (ADR 028 §3). Refused unless the
 /// request is held at `ProviderChanged`, so a confirmation cannot be applied to a state the
@@ -121,23 +88,32 @@ pub struct ConfirmNoduleResolution {
     pub binding: String,
 }
 
-/// Sets, or with `by` absent clears, the node-local substitution of slot `cartridge_id`: the cartridge `by`
-/// (installed, and holding the slot's authority or none) is run *as* `cartridge_id` (ADR 028 §3). The
-/// caller must manage both cartridges, since `by`'s code runs with the slot's grants.
+/// Sets, or with `by` absent clears, the dev takeover of slot `cartridge_id`: the cartridge `by`
+/// (installed, and holding the slot's authority or none) is run *as* `cartridge_id`, with its actor,
+/// data and drawer grants, to test a dev build against real data (ADR 045 §5). The node refuses it
+/// unless `node.json` sets `dev.allow_slot_takeover`, and the caller must manage both cartridges,
+/// since `by`'s code runs with the slot's grants.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetNoduleSubstitution {
+pub struct SetNoduleDevTakeover {
     pub cartridge_id: CartridgeId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<CartridgeId>,
 }
 
+/// Sets, or with `provider` absent clears, the node-local route of `pattern`: an exact NSID or an
+/// authority prefix whose calls dispatch sends to the provider with that id, a built-in's or a
+/// cartridge's (ADR 045). The operator's route is also the consent of every dependent: the
+/// resolution locks of the requests it covers move to the routed provider. Served by the nodule
+/// service only until the node has a per-node store of its own.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UninstallNodule {
-    pub cartridge_id: CartridgeId,
+pub struct SetMethodRoute {
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -174,15 +150,15 @@ pub struct NoduleGrantStatus {
     pub error: Option<String>,
 }
 
-/// Desired and effective state of the dispatch capability a nodule's operation grants mint.
-/// `desired` is the configured grants bounded by the manifest: only operations the nodule
+/// Desired and effective state of the dispatch capability a nodule's method grants mint.
+/// `desired` is the configured grants bounded by the manifest: only methods the nodule
 /// requests (see [`crate::Nodule::bind_operations`]).
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NoduleOperationGrantStatus {
+pub struct NoduleMethodGrantStatus {
     pub desired: DispatchScope,
-    /// Configured grant entries that cover no requested operation. They are not applied: the
+    /// Configured grant entries that cover no requested method. They are not applied: the
     /// manifest bounds what configuration can confer.
     #[serde(default, skip_serializing_if = "DispatchScope::is_empty")]
     pub unrequested: DispatchScope,
@@ -197,17 +173,12 @@ pub struct NoduleOperationGrantStatus {
 #[serde(rename_all = "camelCase")]
 pub struct NoduleInitStatus {
     /// Invocations made of the initializer that has not succeeded yet, since the previous one
-    /// succeeded (or since the start began). A wait for a foreign provider is not an attempt.
+    /// succeeded (or since the start began).
     pub attempts: u32,
     /// The last failure of that initializer, kept while it is retried and dropped once it
     /// succeeds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// The foreign operation the current initializer is waiting for a ready provider of: not
-    /// installed, not enabled, or still initializing itself. Present while it waits, even
-    /// before any attempt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_on: Option<String>,
 }
 
 /// The result of [`ListNodules`].
@@ -230,21 +201,19 @@ pub struct NoduleRecord {
     pub revision: Option<Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<NoduleActor>,
-    /// The cartridge whose code runs in this slot under a substitution. `version` and `revision`
+    /// The cartridge whose code runs in this slot under a dev takeover. `version` and `revision`
     /// above are then the filler's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filled_by: Option<FilledBy>,
     pub enabled: bool,
     pub readiness: Readiness,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<IndexMap<String, Value>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub artifacts: BTreeMap<String, ArtifactState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drawers: BTreeMap<DrawerId, NoduleGrantStatus>,
-    /// Absent when the nodule has no operation grants.
+    /// Absent when the nodule has no method grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operations: Option<NoduleOperationGrantStatus>,
+    pub methods: Option<NoduleMethodGrantStatus>,
     /// Where each operation request stands, by binding, and the lockfile entry (provider cartridge
     /// id, version and Lexicon revision) it is pinned to. Node-local and durable; empty while
     /// the nodule is disabled or refused. Data and schema requests are not listed.
@@ -280,52 +249,81 @@ pub enum NodulesError {
     Rejected(String),
     #[error("nodule for cartridge `{0}` is not installed")]
     UnknownCartridge(CartridgeId),
-    #[error("nodule for cartridge `{0}` declares no config schema")]
-    NoConfigSchema(CartridgeId),
+    /// See [`CartridgesError::CoreCartridge`].
+    #[error(
+        "cartridge `{0}` is the node's core cartridge; the node installs, enables and grants it \
+         as its build declares"
+    )]
+    CoreCartridge(CartridgeId),
 }
 
 /// Inventory refusals cross the wire as text: the caller gets the reason, not the
-/// inventory's error tree, except the two it can act on by naming a different cartridge.
+/// inventory's error tree, except the one it can act on by naming a different cartridge.
 impl From<InventoryError> for NodulesError {
     fn from(error: InventoryError) -> Self {
         match error {
             InventoryError::UnknownCartridge(id) => NodulesError::UnknownCartridge(id),
-            InventoryError::NoConfigSchema(id) => NodulesError::NoConfigSchema(id),
             other => NodulesError::Rejected(other.to_string()),
         }
     }
 }
 
+// Every method that changes nodules (dev takeover, routes) is privileged, as are the cartridge-level
+// methods that install, enable and grant (see `big_cartridges_core::protocol`): a nodule's dispatch
+// scope never reaches them, which is what keeps a nodule from widening its own grants. The reads
+// (`getNodule`, `listNodules`) confer nothing, so a scope naming them reaches them, and minting a
+// nodule handle only narrows the presented one (`scope.covers`).
 method_core::methods! {
     error = NodulesError, nsid_prefix = "org.example.daybook.nodules.";
     MintNoduleCapability => Capability, procedure, "mintNoduleCapability";
-    AdmitNodule => NoduleRecord, procedure, "admitNodule";
-    ConfigureNodule => NoduleRecord, procedure, "configureNodule";
-    SetNoduleEnabled => NoduleRecord, procedure, "setNoduleEnabled";
-    SetNoduleDrawerGrants => NoduleRecord, procedure, "setNoduleDrawerGrants";
-    SetNoduleOperationGrants => NoduleRecord, procedure, "setNoduleOperationGrants";
-    ConfirmNoduleResolution => NoduleRecord, procedure, "confirmNoduleResolution";
-    SetNoduleSubstitution => NoduleRecord, procedure, "setNoduleSubstitution";
-    UninstallNodule => (), procedure, "uninstallNodule";
+    ConfirmNoduleResolution => NoduleRecord, procedure, "confirmNoduleResolution", privileged;
+    SetNoduleDevTakeover => NoduleRecord, procedure, "setNoduleDevTakeover", privileged;
+    SetMethodRoute => (), procedure, "setMethodRoute", privileged;
     GetNodule => NoduleRecord, query, "getNodule";
     ListNodules => NoduleList, query, "listNodules";
+}
+
+/// The cartridge-level methods fail with the cartridges service's error, which the nodule service
+/// translates its own into.
+impl From<NodulesError> for CartridgesError {
+    fn from(error: NodulesError) -> Self {
+        match error {
+            NodulesError::Context(error) => Self::Context(error),
+            NodulesError::Denied => Self::Denied,
+            NodulesError::Authority(error) => Self::Authority(error),
+            NodulesError::AuthorityUnavailable(message) => Self::AuthorityUnavailable(message),
+            NodulesError::Storage(message) => Self::Storage(message),
+            NodulesError::Rejected(reason) => Self::Rejected(reason),
+            NodulesError::UnknownCartridge(id) => Self::UnknownCartridge(id),
+            NodulesError::CoreCartridge(id) => Self::CoreCartridge(id),
+        }
+    }
 }
 
 declare_service_protocol! {
     pub enum NodulesProtocol => NodulesMessage {
         unary {
             MintNoduleCapability(MintNoduleCapability),
-            AdmitNodule(AdmitNodule),
-            ConfigureNodule(ConfigureNodule),
-            SetNoduleEnabled(SetNoduleEnabled),
-            SetNoduleDrawerGrants(SetNoduleDrawerGrants),
-            SetNoduleOperationGrants(SetNoduleOperationGrants),
+            InstallCartridge(InstallCartridge),
+            SetCartridgeEnabled(SetCartridgeEnabled),
+            UninstallCartridge(UninstallCartridge),
+            SetCartridgeGrant(SetCartridgeGrant),
+            ClearCartridgeConfig(ClearCartridgeConfig),
+            ListCartridgeInstalls(ListCartridgeInstalls),
+            RequestCartridgeGrant(RequestCartridgeGrant),
+            AwaitCartridgeGrantRequest(AwaitCartridgeGrantRequest),
+            ListCartridgeGrantRequests(ListCartridgeGrantRequests),
+            AnswerCartridgeGrantRequest(AnswerCartridgeGrantRequest),
+            ListCartridgeGrants(ListCartridgeGrants),
+            AwaitCartridgeGrants(AwaitCartridgeGrants),
             ConfirmNoduleResolution(ConfirmNoduleResolution),
-            SetNoduleSubstitution(SetNoduleSubstitution),
-            UninstallNodule(UninstallNodule),
+            SetNoduleDevTakeover(SetNoduleDevTakeover),
+            SetMethodRoute(SetMethodRoute),
             GetNodule(GetNodule),
             ListNodules(ListNodules)
         }
-        stream {}
+        stream {
+            ObserveCartridgeInstalls(ObserveCartridgeInstalls)
+        }
     }
 }

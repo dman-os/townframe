@@ -18,16 +18,19 @@
 //! and the websocket framing that lives in `service_client_native_rs` today, which would move
 //! here to build for the browser.
 
+use futures::StreamExt as _;
 use http::HeaderValue;
 use http::header;
 use http_body_util::BodyExt;
 use hyper::body::Bytes;
+use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Unary;
 use service_client_core_rs::UnaryTransport;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::Xrpc;
+use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
 use service_core_rs::ClientError;
@@ -252,10 +255,21 @@ impl IrohHttp {
             hyper::client::conn::http1::handshake(IrohHttpStream::new(send, recv))
                 .await
                 .map_err(|error| error.to_string())?;
+        // A JSON body is bounded bytes; a byte body is a stream hyper pulls as the peer takes it,
+        // never collected here.
+        let request_body = match request.body {
+            XrpcBody::Json(body) => http_body_util::Full::new(Bytes::from(body))
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+            XrpcBody::Bytes(body) => {
+                http_body_util::StreamBody::new(body.map(|chunk| chunk.map(http_body::Frame::data)))
+                    .boxed_unsync()
+            }
+        };
         let mut http = hyper::Request::builder()
             .method(request.method)
             .uri(format!("/{}", request.path))
-            .body(http_body_util::Full::new(Bytes::from(request.body)))
+            .body(request_body)
             .map_err(|error| error.to_string())?;
         *http.headers_mut() = request.headers;
         // One exchange per stream: the server closes the stream after its response, and so
@@ -263,24 +277,11 @@ impl IrohHttp {
         http.headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
         let max_response_bytes = self.max_response_bytes;
-        let exchange = async move {
-            let response = sender
-                .send_request(http)
-                .await
-                .map_err(|error| error.to_string())?;
-            let (parts, body) = response.into_parts();
-            let body = collect_body(body, max_response_bytes).await?;
-            Ok(XrpcResponse {
-                status: parts.status,
-                headers: parts.headers,
-                body,
-            })
-        };
         // hyper's connection future does the stream I/O of the exchange, so it is polled beside
         // it on this task instead of being spawned. A failure of either ends both, dropping the
         // stream. The driver's own end of an exchange (the peer closing, a cancelled or
         // incomplete message) also fails `exchange`, which reports it.
-        let driver = async move {
+        let mut driver = Box::pin(async move {
             match driver.await {
                 Ok(()) => Ok(()),
                 Err(error)
@@ -293,9 +294,73 @@ impl IrohHttp {
                 }
                 Err(error) => Err(format!("HTTP connection: {error}")),
             }
+        });
+        // Whether the connection has already finished: its future must not be polled again.
+        let mut connection_done = false;
+        let response = {
+            let send = Box::pin(sender.send_request(http));
+            match futures::future::select(send, driver.as_mut()).await {
+                futures::future::Either::Left((response, _)) => {
+                    response.map_err(|error| error.to_string())?
+                }
+                futures::future::Either::Right((driven, send)) => {
+                    driven?;
+                    connection_done = true;
+                    // The connection ended first, which leaves the response, if any, to read.
+                    send.await.map_err(|error| error.to_string())?
+                }
+            }
         };
-        let (response, ()) = futures::future::try_join(exchange, driver).await?;
-        Ok(response)
+        let (parts, body) = response.into_parts();
+        if parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(method_core::is_json_content_type)
+        {
+            let body = if connection_done {
+                collect_body(body, max_response_bytes).await?
+            } else {
+                futures::future::try_join(collect_body(body, max_response_bytes), driver.as_mut())
+                    .await?
+                    .0
+            };
+            return Ok(XrpcResponse {
+                status: parts.status,
+                headers: parts.headers,
+                body: XrpcBody::Json(body),
+            });
+        }
+        // A byte response is read as the caller pulls it, so its connection must keep running
+        // after this call returns: it moves to a task the stream owns, which is aborted when the
+        // stream drops (dropping the stream stops the server's handler, see [`IrohHttpStream`]).
+        let mime = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let connection = (!connection_done)
+            .then(|| n0_future::task::AbortOnDropHandle::new(n0_future::task::spawn(driver)));
+        let stream = futures::stream::unfold(
+            (body.into_data_stream(), connection),
+            |(mut body, connection)| async move {
+                body.next().await.map(|chunk| {
+                    (
+                        chunk.map_err(|error| std::io::Error::other(error.to_string())),
+                        (body, connection),
+                    )
+                })
+            },
+        );
+        let mut body = ByteBody::new(stream);
+        if let Some(mime) = mime {
+            body = body.with_mime(mime);
+        }
+        Ok(XrpcResponse {
+            status: parts.status,
+            headers: parts.headers,
+            body: XrpcBody::Bytes(body),
+        })
     }
 }
 

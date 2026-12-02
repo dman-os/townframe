@@ -16,6 +16,7 @@ use big_cabinet_core::dmeta::ClaimOperation;
 use big_cabinet_core::dmeta::DatumClaim;
 use big_cabinet_core::dmeta::DatumSignature;
 use big_cabinet_core::dmeta::MultibaseKey;
+use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::dmeta::SignatureBytes;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::dmeta::cid_of;
@@ -375,14 +376,26 @@ fn docs_error_wire() {
             "error_repository",
             DocsError::Repository("disk full".into()),
         ),
-        ("error_doc_not_found", DocsError::DocNotFound),
+        (
+            "error_doc_not_found",
+            DocsError::DocNotFound {
+                doc_id: DocId::new([1; 32]),
+            },
+        ),
         (
             "error_unknown_heads",
             DocsError::UnknownHeads {
+                doc_id: DocId::new([1; 32]),
                 heads: vec![hash(9)],
             },
         ),
         ("error_invalid_command", DocsError::InvalidCommand),
+        (
+            "error_invalid_doc_id",
+            DocsError::InvalidDocId {
+                doc_id: DocId::new([2; 5]),
+            },
+        ),
         (
             "error_command_in_flight",
             DocsError::CommandInFlight {
@@ -414,10 +427,26 @@ fn docs_error_wire() {
             },
         ),
         (
+            "error_value_too_large",
+            DocsError::ValueTooLarge {
+                datum_key: key("main"),
+                limit: ResourceLimit::Bytes,
+                observed: 16_777_217,
+                maximum: 16_777_216,
+            },
+        ),
+        (
             "error_invalid_value",
             DocsError::InvalidValue {
                 datum_key: key("main"),
                 reason: "not a string".into(),
+            },
+        ),
+        (
+            "error_invalid_slot",
+            DocsError::InvalidSlot {
+                datum_key: key("main"),
+                reason: "not a dpath".into(),
             },
         ),
         (

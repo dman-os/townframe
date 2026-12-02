@@ -197,7 +197,11 @@ The caller's credential is no longer a body field. It is `Authorization: Bearer 
 
 ### Node-scoped secrets and the socket
 
-Every keyring secret is named by node id (`wrapping.<node-id>`), and `big_node::delete_secrets` lists every entry a node keeps. The socket is `$XDG_RUNTIME_DIR/day/<node-id>.sock`, falling back to a `0700` `/tmp/day-<euid>` directory (`default_socket_dir` in `day_cli/context.rs`). It is not configurable yet. An old unscoped `wrapping` entry is never read, so a node directory booted before this change refuses to boot instead of re-keying; nothing migrates because no release has shipped.
+Every keyring secret is named by node id (`wrapping.<node-id>`), and `big_node::delete_secrets` lists every entry a node keeps.
+
+Every node secret lives in the OS keyring through `secrets_rs`, including the identity seed (the node's private key, from which the Peers service above derives the Iroh key). `node.json` holds only the public node id, which is what names the keyring entries. Decided 2026-11-18 (D56); implementation in progress.
+
+The socket is `$XDG_RUNTIME_DIR/day/<node-id>.sock`, falling back to a `0700` `/tmp/day-<euid>` directory (`default_socket_dir` in `day_cli/context.rs`). It is not configurable yet. An old unscoped `wrapping` entry is never read, so a node directory booted before this change refuses to boot instead of re-keying; nothing migrates because no release has shipped.
 
 ### Built-in `getNodeInfo`
 
@@ -205,7 +209,7 @@ Every keyring secret is named by node id (`wrapping.<node-id>`), and `big_node::
 
 ### The `day` CLI
 
-`day_cli` is the node's first client. It drives a node in-process or over the daemon's socket, through the same router. `day init` is idempotent: on an existing node it prints `node <id> already initialized` and exits 0, and a `node.json` that is not a valid node is an error. `day status` and `day peers ls` read `getNodeInfo`.
+`day_cli` is the node's first client. It drives a node in-process or over the daemon's socket, through the same router. `day node init` is idempotent: on an existing node it prints `node <id> already initialized` and exits 0, and a `node.json` that is not a valid node is an error. `day node status` and `day peers ls` read `getNodeInfo`.
 
 ### Bootstrap peers
 

@@ -345,7 +345,7 @@ impl Net {
                 // declares its part, as `big_hive_iroh`'s two-hive e2e does. Without it the peer
                 // never learns the grants made to it, and its pulls are refused for want of a
                 // delegation.
-                hive.declare(&[Identifier::from(card.id())]).await;
+                hive.index_group_parts(&[Identifier::from(card.id())]).await;
                 hive.group_parts_ready().await;
                 Reply::Value { id, value: None }
             }
@@ -625,7 +625,7 @@ struct Fields<'a>(&'a mut String);
 
 impl tracing::field::Visit for Fields<'_> {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let _ = write!(self.0, " {}={value:?}", field.name());
+        write!(self.0, " {}={value:?}", field.name()).expect("writing to a String does not fail");
     }
 }
 

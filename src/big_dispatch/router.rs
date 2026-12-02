@@ -11,18 +11,24 @@ use async_trait::async_trait;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::dmeta::Uuid7;
+use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::NotReadyReason;
 use big_dispatch_core::Readiness;
+use big_dispatch_core::Route;
+
+use method_core::Encoding;
 use method_lexicon::MethodContract;
 use serde_json::Value;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::RwLock;
+use tokio::sync::watch;
 
 /// What a provider answers when it refuses a call, mapped by dispatch onto
 /// [`DispatchError`]: a malformed input, or the provider's own XRPC error.
@@ -40,18 +46,25 @@ pub struct Caller {
     pub authorization: Authorization,
     /// The actor that signed the call.
     pub actor: Uuid7,
-    /// The scope of the minted handle presented, `None` for the operator's identity.
+    /// The scope of the minted handle presented, `None` for the operator's root capability.
     pub scope: Option<DispatchScope>,
 }
 
-/// A native service registered as the provider of operations. Its input and output are the
-/// JSON dispatch exchanges with its caller: the edge a dynamic by-NSID call pays anyway.
+/// A native service registered as the provider of operations. Its input and output are what
+/// dispatch exchanges with its caller: JSON, the edge a dynamic by-NSID call pays anyway, or a
+/// byte stream for a method that declares a byte encoding.
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Runs `operation`. One provider serves all of a nodule's operations, so the NSID arrives
     /// per call (a Wasm provider builds `/xrpc/<operation>` from it). `request` is the
     /// caller's request context: its remaining budget, request id and trace travel on to
     /// whatever the provider calls.
+    ///
+    /// `input` is the JSON the method's typed request is built from: the query's parameters, a
+    /// JSON procedure's body, or the parameters of a method whose body is bytes. `body` is that
+    /// byte body, present exactly when the method's input encoding is bytes (dispatch has
+    /// checked), and the stream the provider reads. The answer is a [`Body`] of the case the
+    /// method's output encoding declares, which dispatch checks.
     async fn call(
         &self,
         caller: &Caller,
@@ -59,7 +72,8 @@ pub trait Provider: Send + Sync {
         request: &RequestContext,
         context: &InvocationContext,
         input: Value,
-    ) -> Result<Value, ProviderError>;
+        body: Option<Body>,
+    ) -> Result<Body, ProviderError>;
 }
 
 /// How a ready provider is reached. A kind is only constructible once its provider can be
@@ -149,14 +163,48 @@ pub struct LexiconSource {
 pub struct Operation {
     pub kind: Option<OperationKind>,
     pub lexicon: Option<LexiconSource>,
+    /// The method's declaration says it is privileged (`XrpcMethod::privileged`): a scope
+    /// without `DispatchScope::privileged` cannot invoke it. Only a built-in declares one.
+    pub privileged: bool,
+    /// The method's declared body encodings, which dispatch holds every call and answer to.
+    pub input: Encoding,
+    pub output: Encoding,
+    /// The media type a Lexicon-declared byte side names (a nodule's, which is owned data), which
+    /// wins over the static one in `input`/`output`'s `Encoding::Bytes`.
+    pub input_mime: Option<Arc<str>>,
+    pub output_mime: Option<Arc<str>>,
+    /// The method's declaration says it is local-only (`XrpcMethod::local_only`): dispatch
+    /// refuses a call whose origin is not local.
+    pub local_only: bool,
 }
 
 impl Operation {
-    /// An operation of `kind` with no Lexicon to check calls against.
+    /// An operation of `kind` with no Lexicon to check calls against, taking and answering JSON.
     pub fn unchecked(kind: Option<OperationKind>) -> Self {
         Self {
             kind,
             lexicon: None,
+            privileged: false,
+            input: Encoding::Json,
+            output: Encoding::Json,
+            input_mime: None,
+            output_mime: None,
+            local_only: false,
+        }
+    }
+
+    /// An operation of `kind` checked against the Lexicon `lexicon`, whose `input` and `output`
+    /// encodings are the body encodings the operation takes and answers (`*/*` is bytes), so a
+    /// provider with no compiled-in method, such as a nodule, declares byte bodies in its file.
+    pub fn declared(kind: Option<OperationKind>, lexicon: LexiconSource) -> Self {
+        let (input, output) = method_lexicon::body_encodings(&lexicon.file);
+        Self {
+            input: input.encoding,
+            output: output.encoding,
+            input_mime: input.mime.map(Into::into),
+            output_mime: output.mime.map(Into::into),
+            lexicon: Some(lexicon),
+            ..Self::unchecked(kind)
         }
     }
 }
@@ -202,6 +250,12 @@ impl fmt::Debug for Contract {
 pub struct ProviderEntry {
     pub provider_id: String,
     pub operation_kind: Option<OperationKind>,
+    pub privileged: bool,
+    pub input: Encoding,
+    pub output: Encoding,
+    pub input_mime: Option<Arc<str>>,
+    pub output_mime: Option<Arc<str>>,
+    pub local_only: bool,
     pub state: ProviderState,
     pub contract: Option<Arc<Contract>>,
 }
@@ -212,22 +266,92 @@ struct Table {
     routes: BTreeMap<String, Vec<Arc<ProviderEntry>>>,
     /// Reverse index: the NSIDs each provider currently claims.
     providers: BTreeMap<String, Vec<String>>,
+    /// The operator's routes (ADR 045): an exact NSID or an authority prefix, mapped to the id of
+    /// the provider that serves it. Provider ids are opaque here, so a built-in and a nodule are
+    /// routed alike.
+    routes_to: BTreeMap<String, Route>,
 }
 
-#[derive(Default)]
 pub struct Router {
     table: RwLock<Arc<Table>>,
+    /// The claims revision: bumped by every swap that changes what a provider claims, so a
+    /// follower that reads claims (the nodule service resolving its requests against them)
+    /// learns when its answer may be stale. A watch coalesces: a burst of registrations is one
+    /// notification, and a follower busy with the last one sees a single pending change.
+    /// `None` once [`Self::retire_claims`] closed it.
+    claims: Mutex<Option<watch::Sender<u64>>>,
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self {
+            table: RwLock::default(),
+            claims: Mutex::new(Some(watch::channel(0).0)),
+        }
+    }
 }
 
 impl Router {
+    /// Follows the claims revision. Every change of what a provider claims (a registration that
+    /// swaps the table, an unbind that removes claims) moves it; routes do not, they are the
+    /// follower's own to set. A receiver that sees the sender closed has been told the node is
+    /// coming down ([`Self::retire_claims`]) and stops following.
+    ///
+    /// # Panics
+    ///
+    /// When the claims were already retired: nothing starts following a router that is down.
+    pub fn follow_claims(&self) -> watch::Receiver<u64> {
+        self.claims
+            .lock()
+            .expect("claims signal lock")
+            .as_ref()
+            .expect("claims are followed only while the router is live")
+            .subscribe()
+    }
+
+    /// Ends claims notification for good: followers' receivers close. Registrations and unbinds
+    /// still apply but no longer say so. Called when the node begins to stop, before the
+    /// providers it unbinds, so a follower does not re-resolve against claims that are being
+    /// withdrawn while the services behind them are stopping. Idempotent.
+    pub fn retire_claims(&self) {
+        self.claims.lock().expect("claims signal lock").take();
+    }
+
     fn snapshot(&self) -> Arc<Table> {
         Arc::clone(&self.table.read().expect("routing table lock"))
     }
 
     /// The provider serving `nsid`: unknown when nothing claims it, not ready when the claim is
     /// ambiguous or its provider is not serving. Ambiguity is never resolved by order.
+    ///
+    /// The longest route matching `nsid` (an exact NSID, else the longest authority prefix, whole
+    /// segments only) decides first: its provider's claim is returned whatever its state, and a
+    /// target that does not claim `nsid` is `RouteTargetMissing`, never a fall back to another
+    /// claimant. Without a matching route the claims decide.
     pub fn resolve(&self, nsid: &str) -> Result<Arc<ProviderEntry>, DispatchError> {
         let table = self.snapshot();
+        match DispatchScope::route_target(&table.routes_to, nsid) {
+            Some(Route::Invalid(reason)) => {
+                return Err(DispatchError::NotReady {
+                    reason: NotReadyReason::RouteInvalid {
+                        reason: reason.clone(),
+                    },
+                });
+            }
+            Some(Route::Provider(provider)) => {
+                return table
+                    .routes
+                    .get(nsid)
+                    .and_then(|claims| claims.iter().find(|entry| entry.provider_id == *provider))
+                    .map(Arc::clone)
+                    .ok_or_else(|| DispatchError::NotReady {
+                        reason: NotReadyReason::RouteTargetMissing {
+                            provider: provider.clone(),
+                        },
+                    });
+            }
+            None => {}
+        }
         match table.routes.get(nsid).map(Vec::as_slice) {
             None | Some([]) => Err(DispatchError::UnknownOperation),
             Some([entry]) => Ok(Arc::clone(entry)),
@@ -250,6 +374,26 @@ impl Router {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Replaces every route with `routes` (pattern to provider id) in one swap; setting what is
+    /// already set swaps nothing. Routes are independent of claims: one may name a provider
+    /// that has not registered yet, which callers see as `RouteTargetMissing` until it does.
+    pub fn set_routes(&self, routes: BTreeMap<String, Route>) {
+        let mut slot = self.table.write().expect("routing table lock");
+        if slot.routes_to == routes {
+            return;
+        }
+        *slot = Arc::new(Table {
+            routes: slot.routes.clone(),
+            providers: slot.providers.clone(),
+            routes_to: routes,
+        });
+    }
+
+    /// The routes in force, pattern to provider id.
+    pub fn routes(&self) -> BTreeMap<String, Route> {
+        self.snapshot().routes_to.clone()
     }
 
     /// The NSIDs `provider_id` currently claims, in order.
@@ -284,7 +428,17 @@ impl Router {
                 let Some(source) = &operation.lexicon else {
                     continue;
                 };
-                let carried: Vec<&Value> = source.carried.iter().collect();
+                // The node's own type libraries resolve for every operation, a nodule's or a
+                // built-in's, whatever the provider carried: a provider's copy of one is
+                // replaced by the node's (admission refused a differing one), so the library is
+                // carried exactly once.
+                let libraries = big_cabinet_core::reference::node_type_libraries();
+                let carried: Vec<&Value> = source
+                    .carried
+                    .iter()
+                    .filter(|file| !libraries.iter().any(|library| library["id"] == file["id"]))
+                    .chain(libraries)
+                    .collect();
                 let compiled =
                     MethodContract::compile(&source.file, &carried).map_err(|source| {
                         ContractError {
@@ -326,6 +480,12 @@ impl Router {
                     Arc::new(ProviderEntry {
                         provider_id: provider_id.to_owned(),
                         operation_kind: operation.kind,
+                        privileged: operation.privileged,
+                        input: operation.input,
+                        output: operation.output,
+                        input_mime: operation.input_mime.clone(),
+                        output_mime: operation.output_mime.clone(),
+                        local_only: operation.local_only,
                         state: state.clone(),
                         contract: contracts.remove(nsid),
                     }),
@@ -333,7 +493,14 @@ impl Router {
             }
             providers.insert(provider_id.to_owned(), operations.into_keys().collect());
         }
-        *slot = Arc::new(Table { routes, providers });
+        *slot = Arc::new(Table {
+            routes,
+            providers,
+            routes_to: current.routes_to.clone(),
+        });
+        if let Some(claims) = self.claims.lock().expect("claims signal lock").as_ref() {
+            claims.send_modify(|revision| *revision += 1);
+        }
         Ok(())
     }
 
@@ -356,6 +523,12 @@ impl Router {
                             .expect("reverse index names a claimed route");
                         operations.get(nsid).is_some_and(|operation| {
                             operation.kind == held.operation_kind
+                                && operation.privileged == held.privileged
+                                && operation.input == held.input
+                                && operation.output == held.output
+                                && operation.input_mime == held.input_mime
+                                && operation.output_mime == held.output_mime
+                                && operation.local_only == held.local_only
                                 && *state == held.state
                                 // Lexicons only matter to a provider that is called.
                                 && (!matches!(state, ProviderState::Ready(_))
@@ -375,170 +548,4 @@ impl Router {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Echo;
-
-    #[async_trait]
-    impl Provider for Echo {
-        async fn call(
-            &self,
-            _: &Caller,
-            _: &str,
-            _: &RequestContext,
-            _: &InvocationContext,
-            input: Value,
-        ) -> Result<Value, ProviderError> {
-            Ok(input)
-        }
-    }
-
-    fn ready() -> ProviderState {
-        ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(Echo)))
-    }
-
-    fn ops(nsids: &[&str]) -> Vec<(String, Operation)> {
-        nsids
-            .iter()
-            .map(|n| ((*n).to_owned(), Operation::unchecked(None)))
-            .collect()
-    }
-
-    fn provider_of(router: &Router, nsid: &str) -> String {
-        router.resolve(nsid).unwrap().provider_id.clone()
-    }
-
-    #[test]
-    fn registered_operations_resolve_with_their_state_and_kind() {
-        let router = Router::default();
-        assert_eq!(
-            router.resolve("a.b.c").unwrap_err(),
-            DispatchError::UnknownOperation
-        );
-        let state = ready();
-        router
-            .register(
-                "p",
-                [(
-                    "a.b.c".to_owned(),
-                    Operation::unchecked(Some(OperationKind::Query)),
-                )],
-                state.clone(),
-            )
-            .unwrap();
-        let entry = router.resolve("a.b.c").unwrap();
-        assert_eq!(entry.provider_id, "p");
-        assert_eq!(entry.operation_kind, Some(OperationKind::Query));
-        assert_eq!(entry.state, state);
-    }
-
-    #[test]
-    fn register_replaces_the_providers_entries_atomically() {
-        let router = Router::default();
-        router
-            .register("p", ops(&["a.one", "a.two"]), ready())
-            .unwrap();
-        router
-            .register(
-                "p",
-                ops(&["a.two", "a.three"]),
-                ProviderState::NotReady(Readiness::Disabled),
-            )
-            .unwrap();
-        assert_eq!(
-            router.resolve("a.one").unwrap_err(),
-            DispatchError::UnknownOperation
-        );
-        for nsid in ["a.two", "a.three"] {
-            assert_eq!(
-                router.resolve(nsid).unwrap().state,
-                ProviderState::NotReady(Readiness::Disabled)
-            );
-        }
-        assert_eq!(router.operations_of("p"), ["a.three", "a.two"]);
-    }
-
-    #[test]
-    fn unbind_is_idempotent_and_leaves_other_providers_alone() {
-        let router = Router::default();
-        router.unbind("never-registered");
-        router.register("p", ops(&["a.one"]), ready()).unwrap();
-        router.register("q", ops(&["b.one"]), ready()).unwrap();
-        router.unbind("p");
-        router.unbind("p");
-        assert_eq!(
-            router.resolve("a.one").unwrap_err(),
-            DispatchError::UnknownOperation
-        );
-        assert!(router.operations_of("p").is_empty());
-        assert_eq!(provider_of(&router, "b.one"), "q");
-    }
-
-    #[test]
-    fn two_providers_for_one_nsid_is_ambiguous_never_first_wins() {
-        let router = Router::default();
-        router.register("p", ops(&["x.op"]), ready()).unwrap();
-        router
-            .register("q", ops(&["x.op", "q.only"]), ready())
-            .unwrap();
-        assert_eq!(
-            router.resolve("x.op").unwrap_err(),
-            DispatchError::NotReady {
-                reason: NotReadyReason::Ambiguous
-            }
-        );
-        assert_eq!(provider_of(&router, "q.only"), "q");
-        // Removing either claimant resolves the other, whatever order they arrived in.
-        router.unbind("p");
-        assert_eq!(provider_of(&router, "x.op"), "q");
-        router.register("p", ops(&["x.op"]), ready()).unwrap();
-        router.unbind("q");
-        assert_eq!(provider_of(&router, "x.op"), "p");
-    }
-
-    #[test]
-    fn claimants_lists_every_provider_of_an_nsid_ready_or_not() {
-        let router = Router::default();
-        assert!(router.claimants("x.op").is_empty());
-        router.register("q", ops(&["x.op"]), ready()).unwrap();
-        router
-            .register(
-                "p",
-                ops(&["x.op"]),
-                ProviderState::NotReady(Readiness::Disabled),
-            )
-            .unwrap();
-        assert_eq!(router.claimants("x.op"), ["p", "q"]);
-    }
-
-    #[test]
-    fn reverse_index_tracks_exactly_what_each_provider_claims() {
-        let router = Router::default();
-        router
-            .register("p", ops(&["a.two", "a.one"]), ready())
-            .unwrap();
-        router.register("q", ops(&["a.one"]), ready()).unwrap();
-        assert_eq!(router.operations_of("p"), ["a.one", "a.two"]);
-        assert_eq!(router.operations_of("q"), ["a.one"]);
-        router.register("p", ops(&["a.two"]), ready()).unwrap();
-        assert_eq!(router.operations_of("p"), ["a.two"]);
-        assert_eq!(provider_of(&router, "a.one"), "q");
-        router.register("p", [], ready()).unwrap();
-        assert!(router.operations_of("p").is_empty());
-    }
-
-    #[test]
-    fn registering_the_same_claim_again_does_not_swap_the_table() {
-        let router = Router::default();
-        let state = ready();
-        router
-            .register("p", ops(&["a.one"]), state.clone())
-            .unwrap();
-        let before = router.snapshot();
-        router.register("p", ops(&["a.one"]), state).unwrap();
-        assert!(Arc::ptr_eq(&before, &router.snapshot()));
-        router.unbind("absent");
-        assert!(Arc::ptr_eq(&before, &router.snapshot()));
-    }
-}
+mod tests;

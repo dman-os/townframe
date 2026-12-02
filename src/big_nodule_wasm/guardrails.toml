@@ -7,11 +7,13 @@ allowed_dependencies = [
     "big_cabinet_core",
     "big_dispatch",
     "big_dispatch_core",
+    "method_core",
     "big_nodule",
     "big_nodule_core",
     "big_cartridges_core",
     "big_sync_core",
     "service_client_native_rs",
+    "service_core_rs",
     "service_utils_rs",
     "utils_rs",
 ]
