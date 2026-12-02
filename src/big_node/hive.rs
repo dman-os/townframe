@@ -8,9 +8,14 @@
 //!
 //! # Identity
 //!
-//! Today a node has exactly one individual, and its seed is the node identity seed: the node id,
-//! the keyhive individual, the subduction handshake signer and the iroh endpoint's key are the
-//! same 32 bytes (`big_hive_iroh` requires the last today). [`Acting`] is the seam that later
+//! Today a node has exactly one individual, and its seed is the authority's node key
+//! ([`big_cabinet::authority::AuthorityService::node_seed`]): the keyhive individual, the subduction
+//! handshake signer and the key that issues attribution certificates are the same 32 bytes. A
+//! change's Automerge actor names its author (`big_cabinet::doc::actor_base`), and a verifier takes
+//! the expected issuer of the attribution certificates a datum carries from that actor, so an
+//! individual that is not the node key has every datum it writes rejected (`attribution issuer
+//! does not match the expected issuer`). The node id ([`crate::node_id`]) only names the node
+//! locally (secrets, logs); it is not the individual. [`Acting`] is the seam that later
 //! picks the individual per document (the drawer is the realm; ADR 073).
 
 use std::sync::Arc;
@@ -88,10 +93,10 @@ pub(crate) struct NodeHive {
 }
 
 impl NodeHive {
-    /// Opens the hive over `sql`, registers the individual of `identity_seed` and serves it.
+    /// Opens the hive over `sql`, registers the individual whose seed is `node_seed` and serves it.
     pub(crate) async fn boot(
         mut config: big_hive::Config,
-        identity_seed: &[u8; 32],
+        node_seed: &[u8; 32],
         node_id: &str,
         secrets: &SecretStore,
         sql: Database,
@@ -100,7 +105,7 @@ impl NodeHive {
             sql.apply_migrations(table, migrations).await?;
         }
         let individual = IndividualId::try_from(
-            ed25519_dalek::SigningKey::from_bytes(identity_seed).verifying_key(),
+            ed25519_dalek::SigningKey::from_bytes(node_seed).verifying_key(),
         )
         .expect("an ed25519 key is a valid individual");
         let kek: [u8; 32] = secrets
@@ -114,7 +119,7 @@ impl NodeHive {
             Arc::new(NodeEmbedder {
                 db: sql,
                 individual,
-                seed: *identity_seed,
+                seed: *node_seed,
                 kek: Kek::new(1, kek),
             }),
             config,

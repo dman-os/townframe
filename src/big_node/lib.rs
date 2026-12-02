@@ -100,8 +100,9 @@ impl ExecutorDeps {
 /// Two nodes may be handed the same `SqliteRuntime` (it is a pool of workers). `sql` is not
 /// scoped (the hive's tables are in it), so each node needs a database of its own.
 pub struct Config {
-    /// The node identity seed: the node id, its keyhive individual, its subduction signer and (for
-    /// now) its Iroh endpoint key are this one key.
+    /// The node identity seed: [`node_id`] names the node (secrets, logs) by it. The node's keyhive
+    /// individual is not this key but the authority's node key, which a verifier expects as the issuer
+    /// of attribution certificates.
     pub identity_seed: [u8; 32],
     /// The hive's tuning. The node sets `actor_base` itself.
     pub hive: big_hive::Config,
@@ -123,8 +124,8 @@ pub struct Config {
     /// The attachments that serve the node's router. Empty is a complete node.
     pub listeners: Listeners,
     /// The network attachment: the Iroh endpoint and the peers service. `None` is a
-    /// complete node that talks to no other node. The endpoint is keyed by `identity_seed` (see
-    /// [`peers`] for the interim and the target).
+    /// complete node that talks to no other node. The endpoint has a key of its own, kept in the
+    /// node's secrets (see [`peers`]).
     pub peers: Option<peers::PeersConfig>,
     /// The dev takeover hook (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5): whether the
     /// nodule service lets a dev build run as an installed cartridge, with its data and grants.
@@ -140,8 +141,8 @@ pub struct Config {
     pub upload_hold_grace: Option<std::time::Duration>,
 }
 
-/// A node's id: the public half of its identity seed in lowercase hex, which is its keyhive
-/// peer id and its Iroh endpoint id (ADR 033 section 6: one node key). It is derivable before
+/// A node's id: the public half of its identity seed in lowercase hex. It names the node's
+/// keyring entries; it is neither the keyhive individual nor the Iroh endpoint id. It is derivable before
 /// the node boots, which is what lets a host name per-node resources (keyring entries, the
 /// Unix socket) without opening the node.
 pub fn node_id(identity_seed: &[u8; 32]) -> String {
@@ -398,7 +399,7 @@ impl BigNode {
             let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
             let node_hive = hive::NodeHive::boot(
                 config.hive,
-                &config.identity_seed,
+                &authority.service.node_seed(),
                 &node_id,
                 &config.secrets,
                 config.sql.clone(),
