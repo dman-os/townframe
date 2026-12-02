@@ -170,6 +170,26 @@ pub async fn put_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct RealmRow {
+    pub drawer: Vec<u8>,
+    pub group_id: Vec<u8>,
+    pub steward: Vec<u8>,
+    pub device: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for RealmRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(RealmRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")? })
+    }
+}
+
+pub const REALM_SQL: &str = include_str!("queries/realm.sql");
+pub async fn realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Option<RealmRow>> {
+    let set = db.query(REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
+    set.optional()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct RealmOfRow {
     pub drawer: Vec<u8>,
     pub role: String,
@@ -182,9 +202,9 @@ impl crate::sqlite_rs_alias::FromRow for RealmOfRow {
 }
 
 pub const REALM_OF_SQL: &str = include_str!("queries/realm_of.sql");
-pub async fn realm_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Vec<RealmOfRow>> {
+pub async fn realm_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, individual: Vec<u8>) -> SqlResult<Option<RealmOfRow>> {
     let set = db.query(REALM_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await?;
-    set.all()
+    set.optional()
 }
 
 #[derive(Clone, Debug, PartialEq)]

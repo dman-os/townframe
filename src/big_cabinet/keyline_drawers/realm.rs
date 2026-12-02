@@ -92,12 +92,12 @@ fn drawer_of(bytes: &[u8]) -> DrawerId {
     DrawerId::new(GroupKey(bytes.try_into().expect("a stored drawer is 32 bytes")))
 }
 
-fn realm_of(row: sqlite::RealmsRow) -> Realm {
+fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
     Realm {
-        drawer: drawer_of(&row.drawer),
-        group: GroupKey(row.group_id.as_slice().try_into().expect("a stored group is 32 bytes")),
-        steward: individual_of(&row.steward),
-        device: individual_of(&row.device),
+        drawer: drawer_of(drawer),
+        group: GroupKey(group.try_into().expect("a stored group is 32 bytes")),
+        steward: individual_of(steward),
+        device: individual_of(device),
     }
 }
 
@@ -128,11 +128,7 @@ impl Realms {
     /// founding plan will found the group under. Refuses a drawer this node already holds a realm
     /// in: one proxy per directly granted drawer, never reused.
     pub async fn mint(&self, drawer: DrawerId, group: GroupKey) -> Result<Realm, RealmError> {
-        let held = sqlite::realms(&self.db)
-            .await?
-            .iter()
-            .any(|row| row.drawer == drawer.node().0);
-        if held {
+        if self.get(drawer).await?.is_some() {
             return Err(RealmError::Held);
         }
         let mut ids = Vec::with_capacity(2);
@@ -167,7 +163,9 @@ impl Realms {
 
     /// The realm of `drawer`, if this node holds one.
     pub async fn get(&self, drawer: DrawerId) -> Result<Option<Realm>, RealmError> {
-        Ok(self.all().await?.into_iter().find(|realm| realm.drawer == drawer))
+        Ok(sqlite::realm(&self.db, drawer.node().0.to_vec())
+            .await?
+            .map(|row| realm_of(&row.drawer, &row.group_id, &row.steward, &row.device)))
     }
 
     /// Every realm of this node, in drawer order.
@@ -175,7 +173,7 @@ impl Realms {
         Ok(sqlite::realms(&self.db)
             .await?
             .into_iter()
-            .map(realm_of)
+            .map(|row| realm_of(&row.drawer, &row.group_id, &row.steward, &row.device))
             .collect())
     }
 
@@ -195,13 +193,13 @@ impl Realms {
     /// The keyring entry of `who`'s seed (`kind` "seed") or key-encryption key (`kind` "kek"), by
     /// the realm index.
     async fn entry_of(&self, who: IndividualId, kind: &str) -> Result<(&'static str, String), KeyUnavailable> {
-        let rows = sqlite::realm_of(
+        let row = sqlite::realm_of(
             &self.db,
             keyhive_crypto::identifier::Identifier::from(who).to_bytes().to_vec(),
         )
         .await
-        .expect("the realm index reads");
-        let row = rows.into_iter().next().ok_or(KeyUnavailable)?;
+        .expect("the realm index reads")
+        .ok_or(KeyUnavailable)?;
         Ok(self.entry(kind, &row.role, &row.drawer))
     }
 

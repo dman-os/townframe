@@ -1,4 +1,4 @@
--- name: realm_of :many
+-- name: realm_of :optional
 -- param: individual Vec<u8>
 -- returns: drawer Vec<u8>, role String
 SELECT drawer
