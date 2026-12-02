@@ -328,7 +328,7 @@ async fn a_bogus_signature_entry_rejects_only_its_own_datum() {
         let honest = tx.get(&list, 0).unwrap().unwrap().0;
         let mut bogus = DatumSignature::from_packed(
             honest
-                .to_bytes()
+                .as_bytes()
                 .expect("a signature entry is a bytes value"),
         )
         .unwrap();
@@ -577,7 +577,7 @@ async fn signed_outside(
                     .unwrap()
                     .unwrap()
                     .0
-                    .to_str()
+                    .as_str()
                     == Some(document.to_string().as_str())
             })
             .unwrap()
