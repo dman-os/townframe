@@ -540,6 +540,8 @@ pub(crate) enum Stopped {
     Founding(usize),
     /// Keyhive would not encrypt the plan's change of this document.
     Denied(DocId),
+    /// The acting individual's keys were not usable (see [`Fail::Keys`]).
+    Keys,
 }
 
 /// Why a locked operation did not answer, as its caller sees it.
@@ -550,12 +552,17 @@ enum LockedError {
     Membership(usize),
     Founding(usize),
     Denied(DocId),
+    Keys,
     Draining,
 }
 
 /// Why [`Cipher::commit_plan`] did not commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanStop {
+    /// The run was refused for a reason of the acting individual's keys, not of any step or
+    /// document of the plan: its keys could not be had, or its signer refused to sign the prekey
+    /// refill. Nothing changed.
+    KeysUnavailable,
     /// The caller's rows refused ([`crate::executor::Rows`]). Nothing changed.
     RowsAborted,
     /// Keyhive refused the step of the plan's membership batch at this position. Nothing
@@ -923,6 +930,7 @@ impl Handle {
                 LockedError::RowsAborted => unreachable!("a founding with no plan has no rows"),
                 LockedError::Membership(_) => unreachable!("a founding has no membership steps"),
                 LockedError::Founding(_) => unreachable!("a founding has no batch of documents"),
+                LockedError::Keys => MembershipError::Refused,
                 LockedError::Denied(_) => unreachable!("a founding's writes are encrypted already"),
             })?;
         Ok(committed
@@ -1017,9 +1025,16 @@ impl Handle {
             self.locked(by, locked, attached)
                 .await
                 .map_err(|stopped| match stopped {
-                    // the run's refusal, when no step or document of it was named, is its (first)
-                    // founding's: nothing else of a plan's run refuses
-                    LockedError::Refused => PlanStop::Founding(0),
+                    LockedError::Keys => PlanStop::KeysUnavailable,
+                    // The refusals of a batch's run name their step or document (`Membership`,
+                    // `Founding`, `Denied`) and a refused keys is `Keys`; what is left of a
+                    // single founding's run is that founding.
+                    LockedError::Refused => match op {
+                        PlanOp::Found(_) => PlanStop::Founding(0),
+                        PlanOp::Batch(_) => {
+                            unreachable!("a batch run's refusals name their step or document")
+                        }
+                    },
                     LockedError::RowsAborted => PlanStop::RowsAborted,
                     LockedError::Membership(at) => PlanStop::Membership(at),
                     LockedError::Founding(at) => PlanStop::Founding(at),
@@ -1107,6 +1122,7 @@ impl Handle {
                 LockedError::Founding(_) => {
                     unreachable!("a plain operation has no batch of documents")
                 }
+                LockedError::Keys => MembershipError::Refused,
                 LockedError::Denied(_) => unreachable!("a plain operation encrypts nothing"),
             })
     }
@@ -1142,6 +1158,7 @@ impl Handle {
             Ok(Err(Stopped::Membership(at))) => Err(LockedError::Membership(at)),
             Ok(Err(Stopped::Founding(at))) => Err(LockedError::Founding(at)),
             Ok(Err(Stopped::Denied(doc))) => Err(LockedError::Denied(doc)),
+            Ok(Err(Stopped::Keys)) => Err(LockedError::Keys),
             // The loop ended with the call unanswered: the hive is shutting down, or the store
             // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
             // not a condition for the caller.
@@ -1525,6 +1542,7 @@ impl std::fmt::Debug for Done {
                 Err(Fail::Membership(_)) => "Membership",
                 Err(Fail::Founding(_)) => "Founding",
                 Err(Fail::Denied(_)) => "Denied",
+                Err(Fail::Keys) => "Keys",
             }
         }
         let answer = match &self.answer {
@@ -2277,7 +2295,8 @@ where
                         | Fail::RowsAborted
                         | Fail::Membership(_)
                         | Fail::Founding(_)
-                        | Fail::Denied(_),
+                        | Fail::Denied(_)
+                        | Fail::Keys,
                     ) => {}
                     Err(Fail::Store(cause)) => {
                         self.cause.get_or_insert(cause);
@@ -2468,7 +2487,8 @@ where
                 | Fail::RowsAborted
                 | Fail::Membership(_)
                 | Fail::Founding(_)
-                | Fail::Denied(_),
+                | Fail::Denied(_)
+                | Fail::Keys,
             ) => self.reach_wanted = true,
         }
     }
@@ -2567,6 +2587,10 @@ where
             }
             Err(Fail::Denied(doc)) => {
                 self.stopped = Some(Stopped::Denied(doc));
+                Ended::Refused
+            }
+            Err(Fail::Keys) => {
+                self.stopped = Some(Stopped::Keys);
                 Ended::Refused
             }
             Err(Fail::Store(cause)) => {

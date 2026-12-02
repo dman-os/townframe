@@ -154,6 +154,10 @@ pub(crate) enum Fail {
     /// Keyhive would not encrypt the plan's change of this document (the plan's author may not
     /// write it once the batch is applied). Nothing was stored.
     Denied(DocId),
+    /// The acting individual's keys are not usable: the embedder could not give them, or its
+    /// signer refused to sign the run's prekey refill (a keystore that is locked or unreachable).
+    /// Nothing was stored.
+    Keys,
 }
 
 /// A store failure, after checking it is not contention.
@@ -504,8 +508,9 @@ impl Attached {
                 .into_iter()
                 .map(|(doc, genesis, prepared)| genesis.write(doc, prepared)),
         );
-        if writes.is_empty() {
-            assert!(rows.is_none(), "a plan with rows has writes");
+        // a plan that founds empty documents has no writes, and its rows (which may record the
+        // documents) still commit with it
+        if writes.is_empty() && rows.is_none() {
             return Ok(None);
         }
         let founder = founder.expect("a hive with no founder founds no content");
@@ -1022,7 +1027,7 @@ where
     /// opened twice.
     ///
     /// An individual the embedder cannot give a key or key-encryption keys for is
-    /// [`Fail::Refused`]: it is not usable now, which is no fault of the store.
+    /// [`Fail::Keys`]: it is not usable now, which is no fault of the store.
     pub(crate) async fn inst(&self, who: IndividualId) -> Result<Arc<Inst<D, S, R>>, Fail> {
         if let Some(open) = self.open_inst(who) {
             return Ok(open);
@@ -1036,7 +1041,7 @@ where
             Ok(keys) => keys,
             Err(unavailable) => {
                 tracing::warn!(%unavailable, "an individual is not usable");
-                return Err(Fail::Refused);
+                return Err(Fail::Keys);
             }
         };
         assert_eq!(
@@ -1430,7 +1435,7 @@ where
         );
         let mut sealed = Vec::new();
         let mut events = Vec::new();
-        for ((name, founded), genesis) in documents.zip(genesis) {
+        for (at, ((name, founded), genesis)) in documents.zip(genesis).enumerate() {
             let Some(genesis) = genesis else {
                 continue;
             };
@@ -1446,7 +1451,12 @@ where
             }
             let (prepared, held_events) = inst
                 .encrypt_genesis_of(self, doc, &genesis, reported)
-                .await?;
+                .await
+                .map_err(|fail| match fail {
+                    // keyhive would not encrypt the first history of this founding
+                    Fail::Refused => Fail::Founding(at),
+                    other => other,
+                })?;
             sealed.push((*name, genesis, prepared));
             events.extend(held_events);
         }
@@ -1985,7 +1995,13 @@ where
         // A batch plan's documents are encrypted here too, after the batch (see `Attached::seal`).
         genesis_events.extend(attached.seal(self, &inst, &named, &mut reported).await?);
         if refill {
-            keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
+            // The only way keyhive's refill fails is the acting individual's signer refusing to
+            // sign the new prekey (`ActiveInst::expand_prekeys` generates the key locally and
+            // signs it with the embedder's `AsyncSigner`, which can be a keystore that is
+            // locked or unreachable): it happens, it is no fault of the plan, and the whole run
+            // rolls back with it. A plan is told it as `PlanError::KeysUnavailable`, which names no step or
+            // document because none of them is at fault.
+            keyhive.expand_prekeys().await.map_err(|_| Fail::Keys)?;
         }
 
         capture.drain_into(&mut reported).await;
