@@ -309,7 +309,7 @@ impl Sim {
     /// A founding of document `doc`.
     pub fn found(&mut self, doc: u64) -> Ticket {
         self.next_ticket += 1;
-        let spec = self.next_ticket.to_be_bytes().to_vec();
+        let spec = super::Secret::new(self.next_ticket.to_be_bytes().to_vec());
         self.m.locked(
             self.next_ticket,
             LockedOp::Found {
@@ -497,14 +497,14 @@ impl Sim {
                     Some(
                         LockedOp::Membership(bytes)
                         | LockedOp::Ingest { events: bytes, .. }
-                        | LockedOp::ContactCard { card: bytes, .. }
-                        | LockedOp::Found { spec: bytes, .. }
-                        | LockedOp::Batch { spec: bytes, .. },
-                    ) => Some(u64::from_be_bytes(
-                        bytes.clone().try_into().expect("ticket"),
-                    )),
+                        | LockedOp::ContactCard { card: bytes, .. },
+                    ) => Some(&bytes[..]),
+                    Some(LockedOp::Found { spec, .. } | LockedOp::Batch { spec, .. }) => {
+                        Some(&spec[..])
+                    }
                     Some(LockedOp::Retry) | None => None,
-                };
+                }
+                .map(|bytes| u64::from_be_bytes(bytes.try_into().expect("ticket")));
                 let ended = if refuse && !cancelled {
                     Ended::Refused
                 } else {

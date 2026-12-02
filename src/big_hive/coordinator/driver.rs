@@ -267,13 +267,13 @@ async fn run_call<B: Backend, C: Cipher>(
                 ),
                 Err(PlanStop::Stale(doc)) => Outcome::Stale { doc },
                 Err(PlanStop::Draining) => Outcome::Failed,
-                Err(PlanStop::Membership(_) | PlanStop::Founding(_) | PlanStop::Denied(_)) => {
+                Err(PlanStop::Membership(_) | PlanStop::Denied(_)) => {
                     unreachable!("only a batch plan's run refuses a step or encrypts")
                 }
-                Err(PlanStop::Refused) => {
+                Err(PlanStop::Founding(at)) => {
                     return Done::CommitStopped {
                         call,
-                        stop: CommitStop::FoundingRefused,
+                        stop: CommitStop::Founding(at),
                     };
                 }
                 Err(PlanStop::RowsAborted) => {
@@ -317,12 +317,6 @@ async fn run_call<B: Backend, C: Cipher>(
                 ),
                 Err(PlanStop::Stale(_)) => unreachable!("a batch plan validates no epoch"),
                 Err(PlanStop::Draining) => Outcome::Failed,
-                Err(PlanStop::Refused) => {
-                    return Done::CommitStopped {
-                        call,
-                        stop: CommitStop::FoundingRefused,
-                    };
-                }
                 Err(PlanStop::Membership(at)) => {
                     return Done::CommitStopped {
                         call,

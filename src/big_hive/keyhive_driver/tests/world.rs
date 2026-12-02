@@ -489,8 +489,9 @@ impl Mine {
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
     ) -> Result<Founded, crate::keyhive_driver::MembershipError> {
+        let reserved = reserved.map(crate::cipher::ReservedKey::new);
         self.handle
-            .found_document(self.us, doc, reserved, founding, None)
+            .found_document(self.us, doc, reserved.as_ref(), founding, None)
             .await
     }
 

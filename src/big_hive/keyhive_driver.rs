@@ -556,8 +556,6 @@ enum LockedError {
 /// Why [`Cipher::commit_plan`] did not commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanStop {
-    /// Keyhive refused the operation. Nothing changed.
-    Refused,
     /// The caller's rows refused ([`crate::executor::Rows`]). Nothing changed.
     RowsAborted,
     /// Keyhive refused the step of the plan's membership batch at this position. Nothing
@@ -578,14 +576,15 @@ pub enum PlanStop {
 
 fn found_op(
     doc: DocId,
-    reserved: Option<ed25519_dalek::SigningKey>,
+    reserved: Option<&crate::cipher::ReservedKey>,
     founding: &Founding,
 ) -> LockedOp {
     LockedOp::Found {
         doc: Some(doc),
-        spec: founding.encode(codec::FoundKind::Document {
-            reserved: reserved.map(|key| key.to_bytes()),
-        }),
+        // the seed travels in the (wiped, unprinted) payload and nowhere else
+        spec: crate::keyhive_boundary::Secret::new(founding.encode(codec::FoundKind::Document {
+            reserved: reserved.map(|key| *key.seed()),
+        })),
     }
 }
 
@@ -901,7 +900,7 @@ impl Handle {
         &self,
         by: IndividualId,
         doc: DocId,
-        reserved: Option<ed25519_dalek::SigningKey>,
+        reserved: Option<&crate::cipher::ReservedKey>,
         founding: &Founding,
         genesis: Option<Genesis>,
     ) -> Result<Founded, MembershipError> {
@@ -964,7 +963,7 @@ impl Handle {
                 } = &**foundation;
                 (
                     *by,
-                    found_op(*doc, Some(reserved.clone()), founding),
+                    found_op(*doc, Some(&**reserved), founding),
                     Attached {
                         // cloned: a plan that is stale is run again with the same founding
                         genesis: vec![genesis.clone()],
@@ -982,7 +981,7 @@ impl Handle {
                         .map(|foundation| {
                             (
                                 codec::FoundKind::Document {
-                                    reserved: Some(foundation.reserved.to_bytes()),
+                                    reserved: Some(*foundation.reserved.seed()),
                                 },
                                 foundation.founding.clone(),
                             )
@@ -998,7 +997,7 @@ impl Handle {
                             .iter()
                             .map(|foundation| foundation.doc)
                             .collect(),
-                        spec: batch.encode(),
+                        spec: crate::keyhive_boundary::Secret::new(batch.encode()),
                     },
                     Attached {
                         genesis: batched
@@ -1018,7 +1017,9 @@ impl Handle {
             self.locked(by, locked, attached)
                 .await
                 .map_err(|stopped| match stopped {
-                    LockedError::Refused => PlanStop::Refused,
+                    // the run's refusal, when no step or document of it was named, is its (first)
+                    // founding's: nothing else of a plan's run refuses
+                    LockedError::Refused => PlanStop::Founding(0),
                     LockedError::RowsAborted => PlanStop::RowsAborted,
                     LockedError::Membership(at) => PlanStop::Membership(at),
                     LockedError::Founding(at) => PlanStop::Founding(at),
@@ -1033,9 +1034,13 @@ impl Handle {
                 .set(committed.groups)
                 .expect("a batch plan commits once");
         }
-        Ok(committed
-            .executed
-            .expect("a plan's writes are reported by the commit that carried them"))
+        // a plan that founds empty documents and has no entry writes nothing for the executor
+        // to report
+        Ok(committed.executed.unwrap_or(crate::executor::Executed {
+            docs: Vec::new(),
+            tree_rev: None,
+            parts_rev: None,
+        }))
     }
 
     /// Found a group as `by`, with its coparents and initial members, in one transaction.
@@ -1049,7 +1054,9 @@ impl Handle {
                 by,
                 LockedOp::Found {
                     doc: None,
-                    spec: founding.encode(codec::FoundKind::Group),
+                    spec: crate::keyhive_boundary::Secret::new(
+                        founding.encode(codec::FoundKind::Group),
+                    ),
                 },
             )
             .await?

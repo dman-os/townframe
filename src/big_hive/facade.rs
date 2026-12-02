@@ -572,32 +572,30 @@ impl<E: Embedder> Keyring for Keys<E> {
 /// behind it, so dropping it abandons it (nothing was written), and a restart forgets it (its
 /// identity is then never founded).
 ///
-/// **A reservation is spent by the founding that takes it.** It is not `Clone`: the key signs the
-/// document's founding inside the keyhive run and is dropped (and so wiped) once the founding
-/// ends, committed or not, so no copy of the document's signing authority outlives it. A founding
-/// that failed is built again under a fresh reservation (and the content that named the old
-/// identity is built again with it); one whose answer was lost (the future dropped after the
-/// founding committed, or the hive draining) is found out by the next start, which holds the
-/// document or does not. A founding under a key whose document the hive already holds changes
-/// nothing, but only a caller that still holds the key can ask, and nothing keeps it past the
-/// first founding.
+/// **Only a commit spends a reservation.** A founding takes it by reference ([`NewDoc::reservation`]):
+/// the key is never copied out of it. The keyhive run reads the key's seed to sign the founding
+/// under, and the founding that commits (or that finds the document made already) drops the key,
+/// wiping it, so nothing signs for the document afterwards whoever still holds the reservation. A
+/// founding that fails before it commits (a refusal, a plan whose edit failed, the hive
+/// draining before the commit) leaves the key in the reservation, which the caller founds under
+/// again: the same identity, nothing copied. A founding whose answer was lost may have
+/// committed; founding under the reservation again finds out (the document is held, and the
+/// founding changes nothing), as does the next start by the identity. It is not `Clone`.
+/// Two foundings under one reservation at the same time are a programming error.
 pub struct DocReservation {
-    key: ed25519_dalek::SigningKey,
+    id: DocumentId,
+    key: Arc<crate::cipher::ReservedKey>,
 }
 
 impl DocReservation {
     /// The identity a document founded under this reservation has.
     pub fn id(&self) -> DocumentId {
-        DocumentId::from(Identifier::from(&self.key))
+        self.id
     }
 
-    /// A second reservation of the same identity, which production code must never hold (see
-    /// the type's docs): tests found one identity twice to pin the founding's idempotence.
     #[cfg(test)]
-    pub(crate) fn duplicate(&self) -> Self {
-        Self {
-            key: self.key.clone(),
-        }
+    pub(crate) fn is_spent(&self) -> bool {
+        self.key.is_spent()
     }
 }
 
@@ -605,14 +603,14 @@ impl std::fmt::Debug for DocReservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // the key is the document's signing authority: only its identity is shown
         f.debug_struct("DocReservation")
-            .field("id", &self.id())
+            .field("id", &self.id)
             .finish_non_exhaustive()
     }
 }
 
 /// What a document is founded with ([`BigHive::create_doc`]).
 #[derive(Debug, Default)]
-pub struct NewDoc {
+pub struct NewDoc<'a> {
     /// Principals (agents, groups or documents) made admins of the document by root edges signed
     /// in the founding itself, so they hold it without a later grant. A group among them governs
     /// the document: its members reach it.
@@ -639,7 +637,7 @@ pub struct NewDoc {
     /// as it is. The actors inside the changes are kept as they are.
     pub content: Option<automerge::Automerge>,
     /// The identity to found under; `None` draws a fresh one.
-    pub reservation: Option<DocReservation>,
+    pub reservation: Option<&'a DocReservation>,
 }
 
 /// The acting individual has no live connection to the peer, whether it never had one or lost it
@@ -1531,8 +1529,10 @@ impl<D: SqliteDb> BigHive<D> {
     /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
     /// row: the key is drawn from the embedder's randomness and held by the caller.
     pub fn reserve_doc(&self) -> DocReservation {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
         DocReservation {
-            key: ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key()),
+            id: DocumentId::from(Identifier::from(&key)),
+            key: Arc::new(crate::cipher::ReservedKey::new(key)),
         }
     }
 
@@ -1558,7 +1558,7 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn create_doc(
         &self,
         by: IndividualId,
-        new: NewDoc,
+        new: NewDoc<'_>,
     ) -> Result<DocumentId, CreateError> {
         let NewDoc {
             parents,
@@ -1571,8 +1571,15 @@ impl<D: SqliteDb> BigHive<D> {
             roots.refs().next().is_none(),
             "a root names a group founded in the same plan's batch, which only a plan has"
         );
-        let reserved = reservation.unwrap_or_else(|| self.reserve_doc()).key;
-        let id = DocumentId::from(Identifier::from(&reserved));
+        let fresh;
+        let reservation = match reservation {
+            Some(reservation) => reservation,
+            None => {
+                fresh = self.reserve_doc();
+                &fresh
+            }
+        };
+        let (id, reserved) = (reservation.id, Arc::clone(&reservation.key));
         // before anything is reserved, and off the founding's critical section: encoding a
         // large history is the caller's own time, not the exclusive lock's
         let genesis = content
@@ -1583,6 +1590,7 @@ impl<D: SqliteDb> BigHive<D> {
             .transpose()?;
         let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
             // the first founding under this key committed: its document stands
+            reserved.spend();
             return Ok(id);
         };
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
@@ -1594,7 +1602,7 @@ impl<D: SqliteDb> BigHive<D> {
                 .found_document(
                     by,
                     doc,
-                    Some(reserved),
+                    Some(&*reserved),
                     &Founding {
                         roots,
                         members: Vec::new(),
@@ -1605,6 +1613,8 @@ impl<D: SqliteDb> BigHive<D> {
             {
                 Ok(Founded::Document { id: made, created }) => {
                     assert_eq!(made, id, "the document's identity is its reserved key's");
+                    // committed, or made by an earlier founding: the key has nothing left to sign
+                    reserved.spend();
                     if created {
                         directory.settle(doc);
                     } else {
