@@ -157,3 +157,18 @@ Nothing new is needed in big_hive for the model above (questions Q2/Q3 name what
 - **Q10 (what still uses the node id).** To be listed in the PR body: keyring entry names (seed, endpoint, KEK, wrapping key), `NodeInfo.node_id`,
   `delete_secrets`, the authority's sealed node key and its operator actor certificate (removed in stage 6), `NodeTicket`. Anything in that list that signs is removed; nothing else changes.
 - **Q11 (coordination).** The cgka-ladder worktree's authority change overlaps stage 6: rebase onto it if pushed, or is stage 6 mine alone?
+
+## 6. Simplification (operator, after the 12-02 review): no realm identifiers
+
+A realm is a drawer this node holds a DIRECT grant on (founded or granted); its id is the DrawerId. The proxy (G/S/D) is keyed by DrawerId;
+there is no realm id, no realm table beyond `drawer -> (G, S, D)` public ids, and keyring entries are named by DrawerId
+(`steward.<node>.<drawer hex>`, `device.<node>.<drawer hex>`; section 1's `R` is the DrawerId).
+
+Acting resolution replaces section 3's separate doc -> realm index with the existing listing:
+1. doc -> the drawer(s) whose listing holds it (`Listing::drawers_with_doc`);
+2. if we hold a proxy for one of them, act through it;
+3. otherwise walk child -> parent: a parent includes a child by being delegated into the child's Links role, so the parents of a child are
+   `supplies_into(child's Links role)`; repeat until a drawer we hold a proxy for (transitive access uses the granting drawer's proxy);
+4. several qualify: ledger tie-breaks (context first, then highest standing, then oldest standing, then lowest DrawerId); a background admin
+   act found only through a non-context drawer is refused and surfaced.
+A doc rooted in one of our drawers' nodes is the same case (its drawer lists it). No new tables for Acting beyond the existing listing.

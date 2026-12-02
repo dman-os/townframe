@@ -356,3 +356,69 @@ mod tests {
         hive.shutdown().await;
     }
 }
+
+/// Stage 1 probe of the realm proxy design (docs/scratch/realm-proxies-design.md): S is the steward
+/// (root Admin of G), D a device (Edit member of G), Owners' root Admin is G, the Drawer node is an Edit
+/// member of Owners. Which root sets let D, alone, found a doc?
+#[cfg(test)]
+mod realm_probe {
+    use super::*;
+    use crate::keyline_drawers::test_hive::hive;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn which_roots_let_a_device_start_a_docs_history() {
+        let (hive, who) = hive(&[1, 2, 3]).await;
+        let [s, d, d2] = [who[0], who[1], who[2]];
+        let [g, owners, drawer, starters] = std::array::from_fn(|_| hive.reserve_group());
+        let mut batch = MembershipBatch::new();
+        let g_ref = batch.found_group(Roots::Admins(Vec::new()), Some(&g));
+        let owners_ref = batch.found_group(
+            Roots::Explicit(vec![(Principal::Founded(g_ref), Power::Admin)]),
+            Some(&owners),
+        );
+        batch.found_group(
+            Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
+            Some(&drawer),
+        );
+        batch.found_group(Roots::Admins(Vec::new()), Some(&starters));
+        batch.add(d, g_ref, Power::Edit).add(d2, g_ref, Power::Edit);
+        let mut plan = Plan::<_, Infallible>::new(&hive);
+        plan.memberships(s, batch);
+        hive.write_docs(plan).await.expect("S founds the realm and the drawer");
+
+        let access = async |agent: IndividualId, node: Identifier| {
+            hive.agent_access_on(Identifier::from(agent), node).await
+        };
+        let (g_id, owners_id, drawer_id) = (
+            Identifier::from(g.id()),
+            Identifier::from(owners.id()),
+            Identifier::from(drawer.id()),
+        );
+        eprintln!("PROBE standing S: G={:?} Owners={:?} Drawer={:?}", access(s, g_id).await, access(s, owners_id).await, access(s, drawer_id).await);
+        eprintln!("PROBE standing D: G={:?} Owners={:?} Drawer={:?}", access(d, g_id).await, access(d, owners_id).await, access(d, drawer_id).await);
+
+        let drawer_p = Principal::Id(drawer_id);
+        let g_p = Principal::Id(g_id);
+        let owners_p = Principal::Id(owners_id);
+        let cases: Vec<(&str, Vec<(Principal, Power)>)> = vec![
+            ("roots=[Drawer Edit]", vec![(drawer_p, Power::Edit)]),
+            ("roots=[G Edit]", vec![(g_p, Power::Edit)]),
+            ("roots=[Drawer Edit, G Edit]", vec![(drawer_p, Power::Edit), (g_p, Power::Edit)]),
+            ("roots=[Drawer Edit, Owners Edit]", vec![(drawer_p, Power::Edit), (owners_p, Power::Edit)]),
+            ("roots=[Drawer Edit, G Read]", vec![(drawer_p, Power::Edit), (g_p, Power::Read)]),
+            ("roots=[Drawer Edit, D Admin] (rejected design)", vec![(drawer_p, Power::Edit), (Principal::Id(Identifier::from(d)), Power::Admin)]),
+        ];
+        for (name, roots) in cases {
+            let outcome = hive
+                .create_doc(d, NewDoc { parents: Vec::new(), roots: Some(roots), content: None, reservation: None })
+                .await;
+            eprintln!("PROBE D founds with {name}: {outcome:?}");
+        }
+        // and S, for reference
+        let outcome = hive
+            .create_doc(s, NewDoc { parents: Vec::new(), roots: Some(vec![(drawer_p, Power::Edit)]), content: None, reservation: None })
+            .await;
+        eprintln!("PROBE S founds with roots=[Drawer Edit]: {outcome:?}");
+        hive.shutdown().await;
+    }
+}
