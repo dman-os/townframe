@@ -8,7 +8,10 @@
 //! - founding a document, a grant, writes on both sides and their convergence;
 //! - a redial replacing the first connection, the crate closing its transport, and a simultaneous
 //!   dial leaving both sites the same connection;
-//! - an identity that is not its endpoint's, refused on both sides of the binding.
+//! - one endpoint keyed by the node and shared by two individuals, each dialed and synced on its
+//!   own;
+//! - the routing bounds (a first frame too large, too slow, for an identity not hosted, or not
+//!   signed by its issuer) and the part store answering only for a pair whose session stands.
 //!
 //! The part-store service itself (replay and the sync rpc, hosted by `big_automata_rpc`) is
 //! exercised over iroh in [`part_store`], with no hive behind it.
@@ -32,10 +35,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::Endpoint;
 use iroh::EndpointAddr;
-use iroh::RelayMode;
-use iroh::SecretKey;
 use iroh::endpoint::ConnectionError;
-use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -47,9 +47,12 @@ use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
 
 use crate::DialError;
-use crate::IdentityMismatch;
 use crate::IrohConnection;
 use crate::IrohHive;
+use crate::RouteLimits;
+use crate::testing::endpoint;
+use crate::testing::until;
+use crate::UNROUTED_CODE;
 
 static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
@@ -114,30 +117,6 @@ impl Embedder for Storage {
     }
 }
 
-/// An endpoint keyed by `seed` that dials and is dialed on the loopback only.
-async fn endpoint(seed: u8) -> Endpoint {
-    Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback address binds")
-        .relay_mode(RelayMode::Disabled)
-        .secret_key(SecretKey::from_bytes(&[seed; 32]))
-        .bind()
-        .await
-        .expect("the endpoint binds")
-}
-
-/// Wait, in small steps of real time, for `condition` to hold.
-async fn until(what: &str, mut condition: impl AsyncFnMut() -> bool) {
-    let waited = tokio::time::timeout(Duration::from_secs(60), async {
-        while !condition().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(waited.is_ok(), "never held: {what}");
-}
-
 /// One hive serving its identity: the hive and the node, with no network yet.
 struct Core {
     hive: Arc<BigHive<Database>>,
@@ -194,18 +173,24 @@ impl Site {
     }
 
     async fn open_with(seed: u8, accept: big_hive::AcceptLimits) -> Self {
+        Self::open_routed(seed, accept, RouteLimits::default()).await
+    }
+
+    /// A site whose endpoint is keyed by the node (`seed + 100`), not by its individual: the
+    /// endpoint id names nobody a peer dials.
+    async fn open_routed(seed: u8, accept: big_hive::AcceptLimits, limits: RouteLimits) -> Self {
         let core = Core::open_with(seed, accept).await;
-        let endpoint = endpoint(seed).await;
+        let endpoint = endpoint(seed + 100).await;
         let accepted = Arc::<Mutex<Vec<IrohConnection>>>::default();
         let sink = Arc::clone(&accepted);
         let iroh = IrohHive::new(
             endpoint.clone(),
-            Arc::clone(&core.node),
             Some(Arc::new(move |connection| {
                 sink.lock().unwrap().push(connection);
             })),
-        )
-        .expect("the endpoint is the node's identity");
+            limits,
+        );
+        iroh.add(Arc::clone(&core.node));
         let router = iroh.register(Router::builder(endpoint.clone())).spawn();
         Self {
             core,
@@ -218,6 +203,11 @@ impl Site {
 
     fn addr(&self) -> EndpointAddr {
         self.endpoint.addr()
+    }
+
+    /// Dial `other`'s individual at its node, as this site's.
+    async fn dial(&self, other: &Site) -> Result<IrohConnection, DialError> {
+        self.iroh.dial(self.id(), other.addr(), other.id()).await
     }
 
     fn id(&self) -> Identifier {
@@ -315,7 +305,7 @@ async fn two_hives_found_grant_write_on_both_sides_and_converge_over_iroh() {
 
     let dialed = a
         .iroh
-        .dial(b.addr())
+        .dial(a.id(), b.addr(), b.id())
         .await
         .expect("the dial makes a session");
     assert_eq!(dialed.peer(), b.id());
@@ -350,8 +340,16 @@ async fn a_redial_replaces_the_first_connection_and_the_crate_closes_its_transpo
     a.introduce(&b).await;
     b.introduce(&a).await;
 
-    let first = a.iroh.dial(b.addr()).await.expect("the first dial");
-    let second = a.iroh.dial(b.addr()).await.expect("a redial supersedes it");
+    let first = a
+        .iroh
+        .dial(a.id(), b.addr(), b.id())
+        .await
+        .expect("the first dial");
+    let second = a
+        .iroh
+        .dial(a.id(), b.addr(), b.id())
+        .await
+        .expect("a redial supersedes it");
     assert_eq!(first.peer(), second.peer());
     until("b accepts both", async || {
         b.accepted.lock().unwrap().len() == 2
@@ -411,7 +409,10 @@ async fn a_simultaneous_dial_leaves_both_sites_the_same_connection() {
     a.introduce(&b).await;
     b.introduce(&a).await;
 
-    let (a_dialed, b_dialed) = tokio::join!(a.iroh.dial(b.addr()), b.iroh.dial(a.addr()));
+    let (a_dialed, b_dialed) = tokio::join!(
+        a.iroh.dial(a.id(), b.addr(), b.id()),
+        b.iroh.dial(b.id(), a.addr(), a.id())
+    );
     let (a_dialed, b_dialed) = (a_dialed.expect("a dials b"), b_dialed.expect("b dials a"));
     until("each accepts the other's dial", async || {
         a.accepted.lock().unwrap().len() == 1 && b.accepted.lock().unwrap().len() == 1
@@ -456,7 +457,7 @@ async fn a_closed_quic_connection_ends_the_connection_on_both_sides() {
     b.introduce(&a).await;
     let dialed = a
         .iroh
-        .dial(b.addr())
+        .dial(a.id(), b.addr(), b.id())
         .await
         .expect("the dial makes a session");
     until("b accepts a's connection", async || {
@@ -491,7 +492,7 @@ async fn a_session_the_hive_drops_with_the_quic_connection_up_ends_the_connectio
     b.introduce(&a).await;
     let dialed = a
         .iroh
-        .dial(b.addr())
+        .dial(a.id(), b.addr(), b.id())
         .await
         .expect("the dial makes a session");
     until("b accepts a's connection", async || {
@@ -516,56 +517,9 @@ async fn a_session_the_hive_drops_with_the_quic_connection_up_ends_the_connectio
     b.shutdown().await;
 }
 
-#[tokio::test]
-async fn an_endpoint_that_is_not_the_nodes_identity_is_refused() {
-    let core = Core::open(1).await;
-    // an endpoint of another key than the node's: the pair never binds
-    let stranger = endpoint(9).await;
-    assert!(matches!(
-        IrohHive::new(stranger.clone(), Arc::clone(&core.node), None),
-        Err(IdentityMismatch)
-    ));
-    stranger.close().await;
-    core.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_peer_that_signs_as_a_key_other_than_its_endpoints_is_refused() {
-    let b = Site::open(2).await;
-    // a hive of identity 1 dials from an endpoint of key 9, which `IrohHive` would not bind
-    let a = Core::open(1).await;
-    let stranger = endpoint(9).await;
-    a.hive
-        .receive_keyhive_contact_card(a.who, b.core.node.contact_card())
-        .await
-        .expect("a hive takes a card");
-
-    let dialed = crate::open(&stranger, &a.node, b.addr()).await;
-    // b's handler saw the handshake signed as 1 on a connection authenticated as 9, and closed
-    // the session it had just made; a's dial is whatever the closing left it
-    let connection = match dialed {
-        Ok(connection) => connection,
-        Err(DialError::Net(_) | DialError::Closed(_)) => {
-            assert!(b.accepted.lock().unwrap().is_empty());
-            stranger.close().await;
-            a.shutdown().await;
-            b.shutdown().await;
-            return;
-        }
-        Err(other) => panic!("the dial failed unexpectedly: {other}"),
-    };
-    connection.ended().await;
-    assert!(
-        b.accepted.lock().unwrap().is_empty(),
-        "b never made the stranger a session"
-    );
-    stranger.close().await;
-    a.shutdown().await;
-    b.shutdown().await;
-}
-
-/// A node at its total turns the next connection away before reading a byte of it, with the
-/// application code a dialer can tell from a hang-up, and the connection it holds is untouched.
+/// A node at its total turns the next connection for it away once the connection's challenge names
+/// it, before its handshake, with the application code a dialer can tell from a hang-up, and the
+/// connection it holds is untouched.
 #[tokio::test]
 async fn a_node_at_its_total_closes_the_next_connection_with_the_accept_limit_code() {
     let limits = big_hive::AcceptLimits {
@@ -579,18 +533,12 @@ async fn a_node_at_its_total_closes_the_next_connection_with_the_accept_limit_co
     );
     a.introduce(&b).await;
     b.introduce(&a).await;
-    let held = a.iroh.dial(b.addr()).await.expect("b has a place");
+    let held = a.dial(&b).await.expect("b has a place");
 
-    // c opens only the QUIC connection: b refuses it at the admission, no stream is read
-    let quic = c
-        .endpoint
-        .connect(b.addr(), subduction_iroh::ALPN)
-        .await
-        .expect("QUIC connects before the handler refuses");
-    let ConnectionError::ApplicationClosed(closed) = quic.closed().await else {
-        panic!("b closes the connection with an application code");
-    };
-    assert_eq!(closed.error_code, crate::ACCEPT_LIMIT_CODE.into());
+    // c sends a challenge for b: the endpoint routes it to b, whose admission refuses it before
+    // any handshake
+    let closed = raw(&c, &b, |frame| frame.extend(challenge_frame(b.id()))).await;
+    assert_eq!(closed, crate::ACCEPT_LIMIT_CODE);
     assert_eq!(b.accepted.lock().unwrap().len(), 1);
     assert!(
         tokio::time::timeout(Duration::from_millis(200), held.ended())
@@ -617,11 +565,11 @@ async fn a_peer_over_its_limit_is_closed_after_its_handshake_and_its_first_conne
     b.introduce(&a).await;
     let held = a
         .iroh
-        .dial(b.addr())
+        .dial(a.id(), b.addr(), b.id())
         .await
         .expect("the first is within the limit");
 
-    let refused = a.iroh.dial(b.addr()).await;
+    let refused = a.iroh.dial(a.id(), b.addr(), b.id()).await;
     assert!(
         matches!(
             refused,
@@ -641,6 +589,233 @@ async fn a_peer_over_its_limit_is_closed_after_its_handshake_and_its_first_conne
             .is_err(),
         "the first connection stands"
     );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A frame of a challenge for `audience`, sealed by a key of its own, then with a byte of its
+/// signature flipped: enough for an endpoint to route on, which never trusts it, and never enough
+/// for a node's handshake.
+fn challenge_frame(audience: Identifier) -> Vec<u8> {
+    use subduction_core::handshake::HandshakeMessage;
+    use subduction_core::handshake::audience::Audience;
+    use subduction_core::handshake::challenge::Challenge;
+    use subduction_core::peer::id::PeerId;
+    use subduction_core::timestamp::TimestampSeconds;
+    let challenge = Challenge::new(
+        Audience::Known(PeerId::new(audience.to_bytes())),
+        TimestampSeconds::now(),
+        subduction_crypto::nonce::Nonce::from_u128(7),
+    );
+    let signer = subduction_crypto::signer::memory::MemorySigner::new(
+        ed25519_dalek::SigningKey::from_bytes(&[42; 32]),
+    );
+    let signed = futures::executor::block_on(subduction_crypto::signed::Signed::seal::<
+        future_form::Sendable,
+        _,
+    >(&signer, challenge))
+    .into_signed();
+    let mut message = HandshakeMessage::SignedChallenge(signed).encode();
+    // the signature is the last 64 bytes
+    *message.last_mut().expect("a signed message") ^= 1;
+    let length = u32::try_from(message.len()).expect("a challenge is small");
+    [length.to_be_bytes().as_slice(), &message].concat()
+}
+
+/// Open a subduction connection from `from`'s endpoint to `to`'s, write what `write` builds on
+/// its stream (nothing opens no stream at all), and answer the application code it is closed with.
+async fn raw(from: &Site, to: &Site, write: impl FnOnce(&mut Vec<u8>)) -> u32 {
+    let quic = from
+        .endpoint
+        .connect(to.addr(), subduction_iroh::ALPN)
+        .await
+        .expect("QUIC connects before the handler decides");
+    let mut bytes = Vec::new();
+    write(&mut bytes);
+    if !bytes.is_empty() {
+        let (mut send, _recv) = quic.open_bi().await.expect("a stream opens");
+        // the endpoint may close the connection before it reads all of it
+        let _sent = send.write_all(&bytes).await;
+        let ConnectionError::ApplicationClosed(closed) = quic.closed().await else {
+            panic!("the endpoint closes the connection with an application code");
+        };
+        return u32::try_from(closed.error_code.into_inner()).expect("a u32 code");
+    }
+    let ConnectionError::ApplicationClosed(closed) = quic.closed().await else {
+        panic!("the endpoint closes the connection with an application code");
+    };
+    u32::try_from(closed.error_code.into_inner()).expect("a u32 code")
+}
+
+/// One endpoint, keyed by the node, serves two individuals of two hives: a remote dials each by
+/// its identity at the one address, each dial lands on its own node, and the remote syncs a
+/// document with each (whose part pulls ride the endpoint's routed part store).
+#[tokio::test]
+async fn one_endpoint_serves_two_individuals_each_dialed_and_synced_on_its_own() {
+    let (x, y) = (Core::open(1).await, Core::open(2).await);
+    let shared = endpoint(100).await;
+    let iroh = IrohHive::new(shared.clone(), None, RouteLimits::default());
+    iroh.add(Arc::clone(&x.node));
+    iroh.add(Arc::clone(&y.node));
+    let router = iroh.register(Router::builder(shared.clone())).spawn();
+    let r = Site::open(3).await;
+    for core in [&x, &y] {
+        let id: Identifier = core.who.into();
+        r.core
+            .hive
+            .receive_keyhive_contact_card(r.core.who, core.node.contact_card())
+            .await
+            .expect("r takes the card");
+        core.hive
+            .receive_keyhive_contact_card(core.who, r.core.node.contact_card())
+            .await
+            .expect("the core takes r's card");
+        r.core.hive.index_group_parts(&[id]).await;
+        core.hive.index_group_parts(&[r.id()]).await;
+        core.hive.group_parts_ready().await;
+    }
+    r.core.hive.group_parts_ready().await;
+
+    let doc = r.create().await;
+    r.write(doc, "title", "shared").await;
+    for core in [&x, &y] {
+        let id: Identifier = core.who.into();
+        let dialed = r
+            .iroh
+            .dial(r.id(), shared.addr(), id)
+            .await
+            .expect("the one address reaches each individual");
+        assert_eq!(
+            dialed.peer(),
+            id,
+            "the individual dialed is the one that answers"
+        );
+        assert_eq!(core.node.connections(r.id()).await.len(), 1);
+        r.grant(doc, id, Power::Read).await;
+    }
+    for core in [&x, &y] {
+        until("each individual reads the document", async || {
+            core.hive
+                .get_doc(core.who, &doc, big_hive::OpenOptions::default())
+                .await
+                .expect("the hive runs")
+                .read(|doc| {
+                    doc.get(ROOT, "title")
+                        .unwrap()
+                        .map(|(value, _)| value.to_string())
+                })
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .await;
+    }
+
+    router.shutdown().await.expect("the router shuts down");
+    drop(router);
+    iroh.stop().await;
+    r.shutdown().await;
+    x.shutdown().await;
+    y.shutdown().await;
+    shared.close().await;
+}
+
+/// The endpoint turns away, with [`UNROUTED_CODE`] and before any node admits it, a connection
+/// whose first frame is too large, too slow, not a challenge, or a challenge for an identity it
+/// does not host; and a challenge it routes on but its issuer never signed makes no session and
+/// is closed with [`HANDSHAKE_FAILED_CODE`](crate::HANDSHAKE_FAILED_CODE).
+#[tokio::test]
+async fn a_connection_the_endpoint_cannot_route_is_closed_before_any_node_admits_it() {
+    let limits = RouteLimits {
+        first_frame_deadline: Duration::from_millis(300),
+        ..RouteLimits::default()
+    };
+    let b = Site::open_routed(2, big_hive::AcceptLimits::default(), limits).await;
+    let a = Site::open(1).await;
+    let stranger = Identifier::from(&ed25519_dalek::SigningKey::from_bytes(&[77; 32]));
+
+    // a length prefix past a challenge's size: refused from the prefix, the body never read
+    let oversized = raw(&a, &b, |frame| frame.extend((1u32 << 20).to_be_bytes())).await;
+    // no stream at all, and a stream that never completes its frame
+    let silent = raw(&a, &b, |_| {}).await;
+    let partial = raw(&a, &b, |frame| frame.extend(64u32.to_be_bytes())).await;
+    let garbage = raw(&a, &b, |frame| {
+        frame.extend(4u32.to_be_bytes());
+        frame.extend([1, 2, 3, 4]);
+    })
+    .await;
+    let unhosted = raw(&a, &b, |frame| frame.extend(challenge_frame(stranger))).await;
+    for (what, code) in [
+        ("oversized", oversized),
+        ("silent", silent),
+        ("partial", partial),
+        ("garbage", garbage),
+        ("unhosted", unhosted),
+    ] {
+        assert_eq!(code, UNROUTED_CODE, "{what}");
+    }
+    // a challenge for b that its issuer did not sign: routed to b, refused by b's handshake
+    let forged = a
+        .endpoint
+        .connect(b.addr(), subduction_iroh::ALPN)
+        .await
+        .expect("QUIC connects");
+    let (mut send, _recv) = forged.open_bi().await.expect("a stream opens");
+    send.write_all(&challenge_frame(b.id()))
+        .await
+        .expect("the frame is sent");
+    let ConnectionError::ApplicationClosed(closed) = forged.closed().await else {
+        panic!("b closes the forged connection with an application code");
+    };
+    assert_eq!(closed.error_code, crate::HANDSHAKE_FAILED_CODE.into());
+    assert!(b.accepted.lock().unwrap().is_empty(), "b made no session");
+    assert_eq!(b.core.node.connections(a.id()).await.len(), 0);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The part store of a shared endpoint answers a request only for a pair whose session stands
+/// over the endpoint it came from: not before the session, not as an identity the remote node
+/// never handshook as, and not after the session ends.
+#[tokio::test]
+async fn a_part_store_request_is_answered_only_while_its_pair_has_a_session() {
+    use big_automata::sync::rpc::BigSyncRpcClient as _;
+    use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+    let (a, b) = (Site::open(1).await, Site::open(2).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let ask = |as_: Identifier| {
+        let client = big_automata_rpc::PeerRpcClient::over_wire(
+            service_client_iroh_rs::IrohHttp::new(a.endpoint.clone(), b.addr(), 1 << 20)
+                .stamped(crate::route::stamp(as_, b.id())),
+        );
+        async move {
+            client
+                .part_summaries(PartSummariesRequest {
+                    parts: Default::default(),
+                })
+                .await
+                .is_ok()
+        }
+    };
+    let never = Identifier::from(&ed25519_dalek::SigningKey::from_bytes(&[78; 32]));
+
+    assert!(!ask(a.id()).await, "no session yet");
+    let connection = a.dial(&b).await.expect("the dial makes a session");
+    assert!(ask(a.id()).await, "the pair's session stands");
+    assert!(
+        !ask(never).await,
+        "an identity a's node never handshook as is refused while a's session stands"
+    );
+    a.iroh.close(&connection).await;
+    connection.ended().await;
+    until("the session's end reaches b's endpoint", async || {
+        !ask(a.id()).await
+    })
+    .await;
 
     a.shutdown().await;
     b.shutdown().await;

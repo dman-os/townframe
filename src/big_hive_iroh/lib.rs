@@ -2,9 +2,9 @@
 //! to an iroh endpoint **the embedder owns**.
 //!
 //! This crate never creates, configures or closes an [`Endpoint`]. The embedder (a node binary, a
-//! browser host) builds one iroh endpoint per identity it serves, runs its own
+//! browser host) builds one iroh endpoint per node, keyed by the node's own key, runs its own
 //! [`Router`](iroh::protocol::Router), and hands this crate the endpoint and the
-//! [`ServingNode`] to serve. What the crate adds is exactly the iroh side of the contract the hive
+//! [`ServingNode`] of each individual the node serves on it. What the crate adds is exactly the iroh side of the contract the hive
 //! already defines: [`ServingNode::connect`] and [`accept`](ServingNode::accept) take a subduction
 //! [`Transport`](subduction_core::transport::Transport) over an open byte connection plus a
 //! [`PeerRpc`] client for the peer's part store, and answer with a [`big_hive::Connection`].
@@ -14,19 +14,22 @@
 //!
 //! # What it exposes
 //!
-//! [`IrohHive::new`] binds an endpoint and a serving node. It then gives:
+//! [`IrohHive::new`] takes an endpoint, and [`IrohHive::add`] each serving node it serves
+//! ([`IrohHive::remove`] stops serving one). It then gives:
 //!
 //! - [`IrohHive::subduction`], a [`ProtocolHandler`](iroh::protocol::ProtocolHandler) for
-//!   [`subduction_iroh::ALPN`]: an accepted connection's first bi-directional stream is framed as a
-//!   subduction transport (`subduction_iroh`'s listener and sender tasks) and handed to
+//!   [`subduction_iroh::ALPN`]: an accepted connection is routed to the serving node its
+//!   handshake challenge is for (`route.rs`), its first bi-directional stream framed as a subduction
+//!   transport (`subduction_iroh`'s listener and sender tasks) and handed to
 //!   [`ServingNode::accept`] with an RPC client dialing back to the remote endpoint;
-//! - [`IrohHive::part_store`], a protocol handler for [`IROH_XRPC_HTTP_ALPN`]: the part store's
-//!   service protocols (`big_automata`'s replay and sync rpc, ADR 068), hosted by
-//!   `big_automata_rpc` over [`ServingNode::part_store`], answering each request as the identity
-//!   of the iroh endpoint that made it;
+//! - [`IrohHive::part_store`], a protocol handler for [`IROH_XRPC_HTTP_ALPN`]: each served node's
+//!   part-store service protocols (`big_automata`'s replay and sync rpc, ADR 068), hosted by
+//!   `big_automata_rpc` over [`ServingNode::part_store`], a request answered as the identity its
+//!   headers name while a session of that identity stands over the remote endpoint (`route.rs`);
 //! - [`IrohHive::register`], which registers both on the embedder's
 //!   [`RouterBuilder`](iroh::protocol::RouterBuilder) under their ALPNs;
-//! - [`IrohHive::dial`], which takes a peer's [`EndpointAddr`] and returns an [`IrohConnection`].
+//! - [`IrohHive::dial`], which takes the dialing individual, the address of the peer's node and
+//!   the peer's identity, and returns an [`IrohConnection`].
 //!
 //! Ephemeral frames ride the subduction connection and need nothing of their own.
 //!
@@ -35,7 +38,7 @@
 //! | owner | owns |
 //! |---|---|
 //! | the embedder | the [`Endpoint`], its router, the iroh runtime, every shutdown order; the [`BigHive`](big_hive::BigHive), its [`Embedder`](big_hive::Embedder) and the seeds |
-//! | this crate's [`IrohHive`] | clones of the endpoint handle and of the `Arc<ServingNode>`, and the part-store service's host ([`IrohHive::stop`]) |
+//! | this crate's [`IrohHive`] | a clone of the endpoint handle, an `Arc<ServingNode>` of each node it serves, and their part-store service hosts ([`IrohHive::stop`], [`IrohHive::remove`]) |
 //! | `big_hive` | the sessions: [`ServingNode`] makes, ends and closes them on its own loop |
 //!
 //! Shutdown is the reverse of construction: the embedder shuts its router down (which ends the
@@ -44,27 +47,30 @@
 //!
 //! # Identity binding
 //!
-//! One iroh endpoint serves one identity, and the endpoint's secret key **is** that identity's
-//! seed: the endpoint id, the keyhive individual, the Hub's peer id and the key the subduction
-//! handshake signs with are the same 32 bytes. The fork's `subduction_iroh` principal for a node
-//! needs the handshake signer to be the endpoint's key, and a remote that dialed two identities
-//! of one hive through one endpoint would see one QUIC peer behind both and link them. The
-//! embedder derives the endpoint's secret key from the seed it already holds for the hive.
+//! One iroh endpoint per node, keyed by the node's own key (kept in the node's secrets, never an
+//! individual's), shared by every individual the node serves (operator, 2026-12-02). The endpoint
+//! id names the node, not an identity: an identity is established by the subduction handshake,
+//! which the individual signs. Individuals served together are therefore linkable by a remote
+//! (one QUIC peer stands behind all of them). That was accepted; a node that wants an individual
+//! unlinkable serves it on an endpoint of its own, which is another [`IrohHive`] (several per node
+//! are fine).
 //!
-//! The binding is enforced in three places:
+//! How the handshake binds each side (`route.rs` has the mechanics):
 //!
-//! 1. [`IrohHive::new`] refuses an endpoint whose id is not the serving node's individual
-//!    ([`IdentityMismatch`]).
-//! 2. A dial pins the handshake to the address's endpoint id (the handshake audience), so the peer
-//!    that answers must be that identity.
-//! 3. An accepted peer must have signed the handshake as the endpoint id its QUIC connection is
-//!    authenticated as. A peer that signs as another key is closed through
-//!    [`ServingNode::close_connection`] (applied before the handler returns) and refused.
+//! 1. A dial names the peer's identity apart from its node's address, and the handshake's audience
+//!    is that identity, so only it can answer.
+//! 2. An accepted connection is routed on the audience its first frame (the dialer's challenge)
+//!    names, read unverified and bounded by [`RouteLimits`]; the node it is routed to verifies the
+//!    challenge in its own handshake, so the route grants nothing. A connection that cannot be
+//!    routed is closed with [`UNROUTED_CODE`], and one whose handshake fails with
+//!    [`HANDSHAKE_FAILED_CODE`].
+//! 3. A part-store request names who sends it and whom it is for, and is answered only while a
+//!    session between those two identities stands over the remote endpoint it came from.
 //!
 //! # Connection lifecycle and the end signal
 //!
-//! Connections are keyed by (identity, peer, connection): the identity is the [`ServingNode`] (and
-//! so this [`IrohHive`]), the peer is [`big_hive::Connection::peer`], and the connection is the
+//! Connections are keyed by (identity, peer, connection): the identity is the [`ServingNode`] (one
+//! of those an [`IrohHive`] serves, [`IrohConnection::ours`]), the peer is [`big_hive::Connection::peer`], and the connection is the
 //! QUIC connection of the subduction ALPN, which is what an [`IrohConnection`] carries together
 //! with the hive's handle. A peer may have several at once (a redial that lands before the old
 //! one is torn down); the hive speaks over the newest and each one ends on its own.
@@ -107,14 +113,23 @@
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod e2e;
+mod route;
+#[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
+pub mod testing;
 
+pub use route::AS_HEADER;
+pub use route::RouteLimits;
+pub use route::RouteRefused;
+pub use route::TO_HEADER;
+
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
 
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata_rpc::PeerRpcClient;
-use big_automata_rpc::serve::Replay;
 use big_automata_rpc::serve::ReplayBinding;
 use big_automata_rpc::serve::SyncRpcBinding;
 use big_automata_rpc::serve::boot;
@@ -150,6 +165,7 @@ use iroh::protocol::ProtocolHandler;
 use iroh::protocol::RouterBuilder;
 use keyhive_crypto::identifier::Identifier;
 use method_core::ContextError;
+use route::Routes;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
 use service_client_iroh_rs::IrohHttp;
 use service_utils_rs::RequestContext;
@@ -177,12 +193,20 @@ const MAX_RPC_STREAMS: usize = 64;
 /// that ended, so a dialer can tell a node that is full from one that hung up.
 pub const ACCEPT_LIMIT_CODE: u32 = 0xACC;
 
+/// The application code a QUIC connection is closed with when the endpoint did not hand it to any
+/// node ([`RouteRefused`]): too many connections waiting, a first frame too large, too slow or
+/// not a challenge, or a challenge for an identity the endpoint does not host. The reason bytes
+/// say which.
+pub const UNROUTED_CODE: u32 = 0xA0D;
+
+/// The application code a QUIC connection is closed with when the node it was routed to did not
+/// make it a session (its handshake failed, say a challenge its issuer never signed). Without it
+/// the connection would stand, open and idle, until the dialer gave up on it.
+pub const HANDSHAKE_FAILED_CODE: u32 = 0xA5F;
+
 /// Why a dial did not make a connection.
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
-    /// The address's endpoint id is not a valid identity key, so nobody could have answered as it.
-    #[error("the address names no identity: its endpoint id is not a valid key")]
-    NotAnIdentity,
     /// The QUIC connection was not made.
     #[error("the connection to the peer failed: {0}")]
     Connect(#[from] iroh::endpoint::ConnectError),
@@ -194,19 +218,14 @@ pub enum DialError {
     Net(#[from] NetError),
 }
 
-/// The endpoint handed to [`IrohHive::new`] is not the identity of the serving node it was
-/// handed with. That is an embedder bug (it derives the endpoint's key from the node's seed), so
-/// it is reported at construction and never at dial.
-#[derive(Debug, thiserror::Error)]
-#[error("the endpoint's id is not the serving node's individual")]
-pub struct IdentityMismatch;
-
 /// One connection of an [`IrohHive`] to a peer: the hive's [`big_hive::Connection`] and the QUIC
 /// connection of the subduction ALPN underneath it. Either ends it.
 #[derive(Debug, Clone)]
 pub struct IrohConnection {
     hive: big_hive::Connection,
     quic: Connection,
+    /// The individual of ours whose session this is.
+    ours: Identifier,
 }
 
 impl IrohConnection {
@@ -214,14 +233,28 @@ impl IrohConnection {
     /// session over it ends, so the transport and the session end together: a session the hive
     /// drops while the transport is up (`big_hive::Ended::SessionDropped`) leaves no half-dead
     /// link behind.
-    fn new(hive: big_hive::Connection, quic: Connection) -> Self {
+    ///
+    /// `binding` is the pair's place in the endpoint's sessions, which vouches for the peer's
+    /// part-store requests to `ours` while the session stands: it is dropped when the session ends.
+    fn new(
+        hive: big_hive::Connection,
+        quic: Connection,
+        ours: Identifier,
+        binding: route::Binding,
+    ) -> Self {
         let (ended, closing) = (hive.clone(), quic.clone());
         drop(n0_future::task::spawn(async move {
             ended.ended().await;
+            drop(binding);
             // closing a closed connection changes nothing
             closing.close(0u32.into(), b"the hive ended the session");
         }));
-        Self { hive, quic }
+        Self { hive, quic, ours }
+    }
+
+    /// The individual of ours whose session this is.
+    pub fn ours(&self) -> Identifier {
+        self.ours
     }
 
     /// The peer, which is whoever signed the handshake.
@@ -312,65 +345,141 @@ impl Standing {
     }
 }
 
-/// A [`ServingNode`] bound to the embedder's iroh endpoint. See the crate docs.
-pub struct IrohHive<D: SqliteDb> {
-    endpoint: Endpoint,
+/// A serving node an [`IrohHive`] hosts, with what its endpoint keeps of it.
+struct Hosted<D: SqliteDb> {
     serving: Arc<ServingNode<D>>,
-    accepted: Option<Accepted>,
     standing: Arc<Standing>,
-    replay: Replay<big_hive::HivePartStore<D>>,
     /// The part-store service's host, which outlives the router that serves its bindings.
     rpc_stop: StopToken,
 }
 
+/// What an [`IrohHive`] and its handlers share.
+struct Shared<D: SqliteDb> {
+    endpoint: Endpoint,
+    hosted: Mutex<BTreeMap<[u8; 32], Hosted<D>>>,
+    routes: Arc<Routes>,
+    accepted: Option<Accepted>,
+    limits: RouteLimits,
+    /// Connections waiting for their first frame ([`RouteLimits::pending`]).
+    waiting: Arc<AtomicUsize>,
+}
+
+impl<D: SqliteDb> Shared<D> {
+    /// The serving node of `individual` and its standing connections, if this endpoint hosts it.
+    fn node(&self, individual: Identifier) -> Option<(Arc<ServingNode<D>>, Arc<Standing>)> {
+        self.hosted
+            .lock()
+            .expect("never held across a panic")
+            .get(&individual.to_bytes())
+            .map(|hosted| (Arc::clone(&hosted.serving), Arc::clone(&hosted.standing)))
+    }
+}
+
+/// The serving nodes of one iroh endpoint, which they share. See the crate docs.
+pub struct IrohHive<D: SqliteDb> {
+    shared: Arc<Shared<D>>,
+}
+
 impl<D: SqliteDb> IrohHive<D> {
-    /// Bind `serving`, an identity's node, to `endpoint`, which must be that identity's: the
-    /// endpoint's id is the node's individual. `accepted` is told of each peer connection the
-    /// subduction handler makes a session of (a dial's [`IrohConnection`] is its own return).
-    pub fn new(
-        endpoint: Endpoint,
-        serving: Arc<ServingNode<D>>,
-        accepted: Option<Accepted>,
-    ) -> Result<Self, IdentityMismatch> {
-        if Identifier::from(serving.individual()).to_bytes() != *endpoint.id().as_bytes() {
-            return Err(IdentityMismatch);
+    /// Serve on `endpoint`, whose key is the node's own and none of its individuals'. The
+    /// individuals it serves are [`add`](Self::add)ed. `accepted` is told of each peer connection
+    /// the subduction handler makes a session of (a dial's [`IrohConnection`] is its own return).
+    pub fn new(endpoint: Endpoint, accepted: Option<Accepted>, limits: RouteLimits) -> Self {
+        let routes = Arc::new(Routes {
+            routers: Mutex::default(),
+            sessions: Arc::default(),
+            limits,
+        });
+        Self {
+            shared: Arc::new(Shared {
+                endpoint,
+                hosted: Mutex::default(),
+                routes,
+                accepted,
+                limits,
+                waiting: Arc::default(),
+            }),
         }
+    }
+
+    /// Serve `serving`'s individual on this endpoint: dials to it are routed to it, its part store
+    /// answers requests for it, and it can [`dial`](Self::dial). Adding an individual twice is an
+    /// embedder bug and panics.
+    pub fn add(&self, serving: Arc<ServingNode<D>>) {
+        let individual = Identifier::from(serving.individual()).to_bytes();
         let (replay, rpc_stop) = boot(serving.part_store(), requester);
-        Ok(Self {
-            endpoint,
-            serving,
-            accepted,
-            standing: Arc::default(),
-            replay,
-            rpc_stop,
-        })
+        let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
+        <ReplayBinding<_> as ServerBinding<ReplayProtocol>>::mount(
+            &mut xrpc,
+            ReplayBinding::new(Arc::clone(&replay.host)),
+        )
+        .expect("mount the replay protocol");
+        <SyncRpcBinding<_> as ServerBinding<SyncRpcProtocol>>::mount(
+            &mut xrpc,
+            SyncRpcBinding::new(Arc::clone(&replay.host)),
+        )
+        .expect("mount the sync rpc protocol");
+        let mut hosted = self
+            .shared
+            .hosted
+            .lock()
+            .expect("never held across a panic");
+        assert!(
+            !hosted.contains_key(&individual),
+            "an individual is served once on an endpoint"
+        );
+        self.shared
+            .routes
+            .routers
+            .lock()
+            .expect("never held across a panic")
+            .insert(individual, xrpc.into_router());
+        hosted.insert(
+            individual,
+            Hosted {
+                serving,
+                standing: Arc::default(),
+                rpc_stop,
+            },
+        );
+    }
+
+    /// Stop serving `individual` here: no dial is routed to it any more and its part-store host
+    /// stops. Answers its serving node, for the embedder to close its connections and shut it down.
+    /// Removing an individual that is not served is an embedder bug and panics.
+    pub async fn remove(&self, individual: Identifier) -> Arc<ServingNode<D>> {
+        let key = individual.to_bytes();
+        self.shared
+            .routes
+            .routers
+            .lock()
+            .expect("never held across a panic")
+            .remove(&key);
+        let hosted = self
+            .shared
+            .hosted
+            .lock()
+            .expect("never held across a panic")
+            .remove(&key)
+            .expect("only a served individual is removed");
+        hosted.rpc_stop.stop().await;
+        hosted.serving
     }
 
     /// The handler of [`subduction_iroh::ALPN`]: register it on the embedder's router.
     pub fn subduction(&self) -> SubductionHandler<D> {
         SubductionHandler {
-            endpoint: self.endpoint.clone(),
-            serving: Arc::clone(&self.serving),
-            accepted: self.accepted.clone(),
-            standing: Arc::clone(&self.standing),
+            shared: Arc::clone(&self.shared),
         }
     }
 
-    /// The handler of [`IROH_XRPC_HTTP_ALPN`]: the part-store service of this node. Register it
-    /// on the embedder's router.
+    /// The handler of [`IROH_XRPC_HTTP_ALPN`]: the part stores of every individual served here,
+    /// each request routed by its headers (see `route.rs`). Register it on the embedder's router.
     pub fn part_store(&self) -> IrohXrpcProtocolHandler {
-        let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
-        <ReplayBinding<_> as ServerBinding<ReplayProtocol>>::mount(
-            &mut xrpc,
-            ReplayBinding::new(Arc::clone(&self.replay.host)),
-        )
-        .expect("mount the replay protocol");
-        <SyncRpcBinding<_> as ServerBinding<SyncRpcProtocol>>::mount(
-            &mut xrpc,
-            SyncRpcBinding::new(Arc::clone(&self.replay.host)),
-        )
-        .expect("mount the sync rpc protocol");
-        iroh_protocol_handler(xrpc.into_router(), MAX_RPC_CONNECTIONS, MAX_RPC_STREAMS)
+        let router = axum::Router::new()
+            .fallback(route::dispatch)
+            .with_state(Arc::clone(&self.shared.routes));
+        iroh_protocol_handler(router, MAX_RPC_CONNECTIONS, MAX_RPC_STREAMS)
     }
 
     /// Register both handlers on the embedder's router under their ALPNs.
@@ -380,54 +489,84 @@ impl<D: SqliteDb> IrohHive<D> {
             .accept(IROH_XRPC_HTTP_ALPN, self.part_store())
     }
 
-    /// Dial the node at `addr`, whose endpoint id is the identity that must answer: open the
-    /// subduction connection, sign the handshake as this node and make it a session, with the
-    /// peer's part store reachable on its XRPC ALPN. The Hub then runs the keyhive round with the
-    /// peer, which needs its contact card
-    /// ([`BigHive::receive_keyhive_contact_card`](big_hive::BigHive::receive_keyhive_contact_card)).
-    pub async fn dial(&self, addr: EndpointAddr) -> Result<IrohConnection, DialError> {
-        let connection = open(&self.endpoint, &self.serving, addr).await?;
-        self.standing.admit(&self.serving, &connection, true).await;
+    /// Dial `to` at the node `addr` locates, as `by` (an individual served here): open the
+    /// subduction connection, sign the handshake as `by` for the audience `to`, so that only `to`
+    /// can answer it, and make it a session of `by`'s node, with `to`'s part store reachable on
+    /// the address's XRPC ALPN. The Hub then runs the keyhive round with the peer, which needs its
+    /// contact card ([`BigHive::receive_keyhive_contact_card`](big_hive::BigHive::receive_keyhive_contact_card)).
+    /// Dialing as an individual not served here is an embedder bug and panics.
+    pub async fn dial(
+        &self,
+        by: Identifier,
+        addr: EndpointAddr,
+        to: Identifier,
+    ) -> Result<IrohConnection, DialError> {
+        let (serving, standing) = self
+            .shared
+            .node(by)
+            .expect("a dial is made by an individual served on the endpoint");
+        let connection = open(&self.shared, &serving, addr, to).await?;
+        standing.admit(&serving, &connection, true).await;
         Ok(connection)
     }
 
-    /// Close one connection of this node and only it: its end is applied to the node before this
-    /// returns ([`ServingNode::close_connection`]), and [`IrohConnection::ended`] resolves.
+    /// Close one connection and only it: its end is applied to its node before this returns
+    /// ([`ServingNode::close_connection`]), and [`IrohConnection::ended`] resolves.
     pub async fn close(&self, connection: &IrohConnection) {
-        self.serving.close_connection(&connection.hive).await;
+        let (serving, _) = self
+            .shared
+            .node(connection.ours)
+            .expect("a connection's individual is served until it is removed");
+        serving.close_connection(&connection.hive).await;
     }
 
-    /// Stop the part-store service's host. Call it after the embedder's router has shut down.
+    /// Stop every part-store host. Call it after the embedder's router has shut down.
     pub async fn stop(self) {
-        self.rpc_stop.stop().await;
+        let hosted = std::mem::take(
+            &mut *self
+                .shared
+                .hosted
+                .lock()
+                .expect("never held across a panic"),
+        );
+        for (_, hosted) in hosted {
+            hosted.rpc_stop.stop().await;
+        }
     }
 }
 
-/// [`IrohHive::dial`] without the check that `endpoint` is `serving`'s identity, which the tests
-/// of the accept side's own check need to get past.
+/// Open a subduction connection to `to` at `addr` and make it a session of `serving`. The pair is
+/// pending in the endpoint's sessions from before the handshake, so a request `to` makes to
+/// `serving`'s part store as soon as its own side of the handshake is done waits for this side's,
+/// and goes live with the session (see `route.rs`).
 async fn open<D: SqliteDb>(
-    endpoint: &Endpoint,
+    shared: &Shared<D>,
     serving: &ServingNode<D>,
     addr: EndpointAddr,
+    to: Identifier,
 ) -> Result<IrohConnection, DialError> {
-    let peer = Identifier::from_bytes(*addr.id.as_bytes()).map_err(|_| DialError::NotAnIdentity)?;
-    let quic = endpoint
+    let ours = Identifier::from(serving.individual());
+    let mut binding = shared
+        .routes
+        .sessions
+        .pending(*addr.id.as_bytes(), to, ours);
+    let quic = shared
+        .endpoint
         .connect(addr.clone(), subduction_iroh::ALPN)
         .await?;
     let (send, recv) = quic.open_bi().await?;
     let transport = wire_up(quic.clone(), send, recv);
-    let rpc = IrohRpc::to(endpoint, addr);
-    let hive = serving.connect(transport, rpc, peer).await?;
-    Ok(IrohConnection::new(hive, quic))
+    let rpc = IrohRpc::to(&shared.endpoint, addr, ours, to);
+    let hive = serving.connect(transport, rpc, to).await?;
+    binding.live();
+    Ok(IrohConnection::new(hive, quic, ours, binding))
 }
 
-/// The handler of [`subduction_iroh::ALPN`]: a peer's connection, made a session of the node.
+/// The handler of [`subduction_iroh::ALPN`]: a peer's connection, routed to the node it is for and
+/// made a session of it.
 #[derive(Clone)]
 pub struct SubductionHandler<D: SqliteDb> {
-    endpoint: Endpoint,
-    serving: Arc<ServingNode<D>>,
-    accepted: Option<Accepted>,
-    standing: Arc<Standing>,
+    shared: Arc<Shared<D>>,
 }
 
 impl<D: SqliteDb> std::fmt::Debug for SubductionHandler<D> {
@@ -438,38 +577,72 @@ impl<D: SqliteDb> std::fmt::Debug for SubductionHandler<D> {
 
 impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
     async fn accept(&self, quic: Connection) -> Result<(), AcceptError> {
+        let shared = &self.shared;
         let remote = quic.remote_id();
-        // The first point a peer can be refused: nothing of it has been read, no stream accepted
-        // and no handshake run, so a node at its total spends only this check on the connection.
-        let admission = match self.serving.admit() {
+        // Routing reads from a remote no node has admitted, so it is bounded: a place among the
+        // connections waiting for their first frame, then one frame of a challenge's size, in time.
+        let Some(waiting) = route::Waiting::enter(&shared.waiting, shared.limits.pending) else {
+            return Err(unrouted(&quic, RouteRefused::Pending));
+        };
+        let (send, recv, frame) = route::first_frame(&quic, shared.limits)
+            .await
+            .map_err(|refused| unrouted(&quic, refused))?;
+        let challenged =
+            route::Challenged::read(&frame).map_err(|refused| unrouted(&quic, refused))?;
+        let Some((serving, standing)) = shared.node(challenged.audience) else {
+            return Err(unrouted(&quic, RouteRefused::Unhosted));
+        };
+        drop(waiting);
+        // The node's own bound, now that it is known which node the connection is for: nothing of
+        // the session is made yet, so a node at its total spends only this check on it.
+        let admission = match serving.admit() {
             Ok(admission) => admission,
             Err(refused) => return Err(refuse(&quic, refused)),
         };
-        let (send, recv) = quic.accept_bi().await.map_err(AcceptError::from_err)?;
-        let transport = wire_up(quic.clone(), send, recv);
-        let rpc = IrohRpc::to(&self.endpoint, EndpointAddr::new(remote));
-        let hive = self
-            .serving
-            .accept(admission, transport, rpc)
-            .await
-            .map_err(|error| match error {
-                // the peer is named by its handshake and holds its limit already
-                big_hive::NetError::AcceptLimit(_) => refuse(&quic, error),
-                error => AcceptError::from_err(error),
-            })?;
-        if hive.peer.to_bytes() != *remote.as_bytes() {
-            // One identity per endpoint: a peer that signed as a key other than its endpoint's
-            // is not a peer of this node. Closing the connection ends the session at once.
-            self.serving.close_connection(&hive).await;
-            return Err(AcceptError::from_err(PeerIsNotItsEndpoint));
-        }
-        let connection = IrohConnection::new(hive, quic);
-        self.standing.admit(&self.serving, &connection, false).await;
-        if let Some(accepted) = &self.accepted {
+        let ours = challenged.audience;
+        let mut binding =
+            shared
+                .routes
+                .sessions
+                .pending(*remote.as_bytes(), challenged.issuer, ours);
+        let transport = route::Replayed::new(wire_up(quic.clone(), send, recv), frame);
+        let rpc = IrohRpc::to(
+            &shared.endpoint,
+            EndpointAddr::new(remote),
+            ours,
+            challenged.issuer,
+        );
+        let hive =
+            serving
+                .accept(admission, transport, rpc)
+                .await
+                .map_err(|error| match error {
+                    // the peer is named by its handshake and holds its limit already
+                    big_hive::NetError::AcceptLimit(_) => refuse(&quic, error),
+                    error => {
+                        quic.close(HANDSHAKE_FAILED_CODE.into(), error.to_string().as_bytes());
+                        AcceptError::from_err(error)
+                    }
+                })?;
+        // the handshake verified the challenge the route was read from, so its signer is the peer
+        assert_eq!(
+            hive.peer, challenged.issuer,
+            "the node accepted the challenge the connection was routed on"
+        );
+        binding.live();
+        let connection = IrohConnection::new(hive, quic, ours, binding);
+        standing.admit(&serving, &connection, false).await;
+        if let Some(accepted) = &shared.accepted {
             accepted(connection);
         }
         Ok(())
     }
+}
+
+/// Turn a connection away before it reached a node: close it with [`UNROUTED_CODE`] and why.
+fn unrouted(quic: &Connection, refused: RouteRefused) -> AcceptError {
+    quic.close(UNROUTED_CODE.into(), refused.to_string().as_bytes());
+    AcceptError::from_err(refused)
 }
 
 /// Turn the peer away: close its QUIC connection with [`ACCEPT_LIMIT_CODE`] and the reason, which is
@@ -480,13 +653,10 @@ fn refuse(quic: &Connection, refused: big_hive::NetError) -> AcceptError {
     AcceptError::from_err(refused)
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("the peer signed its handshake as a key other than its endpoint's")]
-struct PeerIsNotItsEndpoint;
-
 /// Make `connection`'s stream a subduction transport: the framing tasks run, and the transport is
 /// what the node's handshake runs over (the node signs it, so this makes no session). The peer id
-/// it carries is the remote endpoint's, which is the peer's identity.
+/// it carries is the remote endpoint's, which names the remote node; the peer's identity is the
+/// handshake's.
 fn wire_up(connection: Connection, send: SendStream, recv: RecvStream) -> IrohTransport {
     let peer = PeerId::new(*connection.remote_id().as_bytes());
     let (transport, outbound) = IrohTransport::new(peer, connection);
@@ -508,12 +678,13 @@ fn detach(task: impl Future<Output = Result<(), RunError>> + Send + 'static) {
     }));
 }
 
-/// The principal a part-store request acts as: the key of the iroh endpoint that made it, which is
-/// the identity of the peer (one identity per endpoint). What that principal may read is the
-/// part store's decision, from the keyhive state it was derived from.
+/// The principal a part-store request acts as: the identity its headers named, which the
+/// endpoint's dispatch vouched for (a session of that identity stands over the remote endpoint the
+/// request came from, see `route.rs`). What that principal may read is the part store's decision,
+/// from the keyhive state it was derived from.
 fn requester(_: &RequestContext, transport: &TransportContext) -> Result<PeerKey, ContextError> {
     match transport {
-        TransportContext::Iroh { endpoint } => Ok(PeerKey::new(endpoint.as_bytes())),
+        TransportContext::IrohSession { principal, .. } => Ok(PeerKey::new(principal.as_bytes())),
         _ => Err(ContextError::Unauthenticated),
     }
 }
@@ -524,12 +695,13 @@ fn requester(_: &RequestContext, transport: &TransportContext) -> Result<PeerKey
 struct IrohRpc(PeerRpcClient<IrohHttp, IrohHttp>);
 
 impl IrohRpc {
-    fn to(endpoint: &Endpoint, addr: EndpointAddr) -> Self {
-        Self(PeerRpcClient::over_wire(IrohHttp::new(
-            endpoint.clone(),
-            addr,
-            MAX_RPC_RESPONSE,
-        )))
+    /// The part store of `theirs`, at the node `addr` locates, called as `ours`: each request
+    /// names both (see `route.rs`).
+    fn to(endpoint: &Endpoint, addr: EndpointAddr, ours: Identifier, theirs: Identifier) -> Self {
+        Self(PeerRpcClient::over_wire(
+            IrohHttp::new(endpoint.clone(), addr, MAX_RPC_RESPONSE)
+                .stamped(route::stamp(ours, theirs)),
+        ))
     }
 }
 

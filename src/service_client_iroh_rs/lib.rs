@@ -121,6 +121,8 @@ pub struct IrohHttp {
     // Only the peer's id: a handle is cloned per call, its full address set is not.
     peer: iroh::EndpointId,
     max_response_bytes: usize,
+    /// Headers every request carries ([`stamped`](Self::stamped)).
+    stamp: http::HeaderMap,
     // Unbounded so that sending is synchronous; a call has at most one command outstanding.
     connections: mpsc::UnboundedSender<ConnectionCommand>,
 }
@@ -223,8 +225,16 @@ impl IrohHttp {
         Self {
             peer,
             max_response_bytes,
+            stamp: http::HeaderMap::new(),
             connections,
         }
+    }
+
+    /// Every request through this handle carries `headers` too: what a caller states of itself on
+    /// each call, such as who it acts for over an endpoint several identities share.
+    pub fn stamped(mut self, headers: http::HeaderMap) -> Self {
+        self.stamp = headers;
+        self
     }
 
     /// The retained connection as it is, closed or not; `None` before the first call connects.
@@ -272,6 +282,11 @@ impl IrohHttp {
             .body(request_body)
             .map_err(|error| error.to_string())?;
         *http.headers_mut() = request.headers;
+        http.headers_mut().extend(
+            self.stamp
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
         // One exchange per stream: the server closes the stream after its response, and so
         // does the driver below, which is what lets it finish.
         http.headers_mut()

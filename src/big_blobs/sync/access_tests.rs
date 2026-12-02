@@ -14,6 +14,9 @@ use big_automata_rpc_core::PeerKey;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use big_hive_iroh::IrohConnection;
+use big_hive_iroh::testing::Peer as Link;
+use big_hive_iroh::testing::until;
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -114,10 +117,31 @@ struct Fixture {
     started: Arc<Notify>,
     finish: Arc<Notify>,
     requests: Arc<AtomicUsize>,
+    /// Set when the owner is a hive of its own, linked to the receiver's over iroh.
+    linked: Option<Linked>,
+}
+
+/// The owner's hive and the two ends of its iroh link with the receiver's.
+struct Linked {
+    owner: crate::test_hive::TestHive,
+    owner_end: Link<sqlite_rs::Database>,
+    receiver_end: Link<sqlite_rs::Database>,
+    _connection: IrohConnection,
 }
 
 impl Fixture {
+    /// The owner is the receiver's own hive's second individual, standing in for a peer.
     async fn boot(bytes: &[u8]) -> Res<Self> {
+        Self::boot_as(bytes, false).await
+    }
+
+    /// The owner is a hive of its own, linked to the receiver's over iroh: grants and revocations
+    /// reach the receiver through the keyhive reconciliation of the link.
+    async fn boot_linked(bytes: &[u8]) -> Res<Self> {
+        Self::boot_as(bytes, true).await
+    }
+
+    async fn boot_as(bytes: &[u8], linked: bool) -> Res<Self> {
         let outboard = PreOrderMemOutboard::create(bytes, iroh_blobs::store::IROH_BLOCK_SIZE);
         let mut encoded = (bytes.len() as u64).to_le_bytes().to_vec();
         bao_tree::io::sync::encode_ranges_validated(
@@ -142,7 +166,35 @@ impl Fixture {
         .await?;
         let receiver = Peer::boot(112, None).await?;
         let runtime = SqliteRuntime::new(Default::default());
-        let hive = crate::test_hive::TestHive::open_as(&runtime, &[112, 111]).await;
+        let hive = if linked {
+            crate::test_hive::TestHive::open(&runtime, 112).await
+        } else {
+            crate::test_hive::TestHive::open_as(&runtime, &[112, 111]).await
+        };
+        let linked = if linked {
+            let owner = crate::test_hive::TestHive::open(&runtime, 111).await;
+            let owner_end = Link::serve(
+                Arc::clone(&owner.hive),
+                owner.hive.serve(owner.who).await.expect("the owner serves"),
+                211,
+            )
+            .await;
+            let receiver_end = Link::serve(
+                Arc::clone(&hive.hive),
+                hive.hive.serve(hive.who).await.expect("the receiver serves"),
+                212,
+            )
+            .await;
+            let connection = receiver_end.link(&owner_end).await;
+            Some(Linked {
+                owner,
+                owner_end,
+                receiver_end,
+                _connection: connection,
+            })
+        } else {
+            None
+        };
         let sql = runtime.ephemeral(&[])?;
         let parts = hive.parts(&runtime, sql.clone()).await;
         let (blobs, blob_stop) = crate::boot(crate::Config {
@@ -179,7 +231,12 @@ impl Fixture {
             receiver_lookup.clone(),
         );
         backend.register_peer_addr(
-            PeerKey::new(hive.individuals[1].as_bytes()),
+            PeerKey::new(
+                linked
+                    .as_ref()
+                    .map_or_else(|| hive.individuals[1], |linked| linked.owner.who)
+                    .as_bytes(),
+            ),
             owner.router.endpoint().addr(),
         );
         Ok(Self {
@@ -193,11 +250,66 @@ impl Fixture {
             started,
             finish,
             requests,
+            linked,
         })
     }
 
     fn owner(&self) -> IndividualId {
-        self.hive.individuals[1]
+        self.linked.as_ref().map_or_else(|| self.hive.individuals[1], |linked| linked.owner.who)
+    }
+
+    /// The hive the owner acts in.
+    fn owner_hive(&self) -> &crate::test_hive::TestHive {
+        self.linked.as_ref().map_or(&self.hive, |linked| &linked.owner)
+    }
+
+    /// Found the inventory as the owner.
+    async fn found_inventory(&self) -> DocId {
+        self.owner_hive().create_doc_as(self.owner()).await
+    }
+
+    /// Grant the receiver read on `inventory` as the owner.
+    async fn grant_receiver(&self, inventory: &DocId) -> Res<()> {
+        self.owner_hive()
+            .hive
+            .grant_doc_access(
+                self.owner(),
+                big_cabinet::hive::document_id(inventory)?,
+                Identifier::from(self.hive.who),
+                Power::Read,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Take the receiver's access to `inventory` away as the owner.
+    async fn revoke_receiver(&self, inventory: &DocId) -> Res<()> {
+        self.owner_hive()
+            .hive
+            .revoke_doc_access(
+                self.owner(),
+                big_cabinet::hive::document_id(inventory)?,
+                Identifier::from(self.hive.who),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Wait for the receiver's standing over `inventory` to be `expected`: at once when the owner
+    /// shares the receiver's hive, once the keyhive reconciliation of the link has delivered it
+    /// when the owner is a hive of its own.
+    async fn receiver_standing(&self, inventory: &DocId, expected: Option<Power>) -> Res<()> {
+        if self.linked.is_none() {
+            assert_eq!(self.receiver_access(inventory).await?, expected);
+            return Ok(());
+        }
+        let mut standing = None;
+        until("the receiver's standing over the inventory", async || {
+            standing = self.receiver_access(inventory).await.unwrap();
+            standing == expected
+        })
+        .await;
+        Ok(())
     }
 
     async fn receiver_access(&self, inventory: &DocId) -> Res<Option<Power>> {
@@ -260,6 +372,11 @@ impl Fixture {
 
     async fn shutdown(self) -> Res<()> {
         self.stop.stop().await;
+        if let Some(linked) = self.linked {
+            linked.receiver_end.stop().await;
+            linked.owner_end.stop().await;
+            linked.owner.shutdown().await;
+        }
         self.hive.shutdown().await;
         self.receiver_endpoint.close().await;
         self.owner.shutdown().await
@@ -268,29 +385,30 @@ impl Fixture {
 
 #[tokio::test]
 async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission() -> Res<()> {
+    in_flight_revocation(Fixture::boot).await
+}
+
+/// The same revocation with the owner a hive of its own: what the receiver knows of its standing
+/// is what the keyhive reconciliation over the iroh link carried, which is also what a revoked
+/// peer stops being served inventory parts by.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_flight_keyhive_revocation_reaches_the_receiver_over_a_two_hive_link() -> Res<()> {
+    in_flight_revocation(Fixture::boot_linked).await
+}
+
+async fn in_flight_revocation<Boot: AsyncFnOnce(&[u8]) -> Res<Fixture>>(boot: Boot) -> Res<()> {
     utils_rs::testing::setup_tracing_once();
     let bytes = vec![21; 200_000];
     let digest = BlobId::new(*Hash::new(&bytes).as_bytes());
-    let fixture = Fixture::boot(&bytes).await?;
+    let fixture = boot(&bytes).await?;
     let result = std::panic::AssertUnwindSafe(async {
         assert_ne!(fixture.hive.who, fixture.owner());
-        let inventory = fixture.hive.create_doc_as(fixture.owner()).await;
+        let inventory = fixture.found_inventory().await;
         assert_eq!(fixture.receiver_access(&inventory).await?, None);
-        let receiver = Identifier::from(fixture.hive.who);
+        fixture.grant_receiver(&inventory).await?;
         fixture
-            .hive
-            .hive
-            .grant_doc_access(
-                fixture.owner(),
-                big_cabinet::hive::document_id(&inventory)?,
-                receiver,
-                Power::Read,
-            )
+            .receiver_standing(&inventory, Some(Power::Read))
             .await?;
-        assert_eq!(
-            fixture.receiver_access(&inventory).await?,
-            Some(Power::Read)
-        );
         fixture
             .mirrors
             .select_inventory(inventory.clone(), "revocation-root".into())
@@ -336,16 +454,8 @@ async fn in_flight_keyhive_revocation_rejects_late_completion_and_new_admission(
                 .await?
                 .is_none()
         );
-        fixture
-            .hive
-            .hive
-            .revoke_doc_access(
-                fixture.owner(),
-                big_cabinet::hive::document_id(&inventory)?,
-                receiver,
-            )
-            .await?;
-        assert_eq!(fixture.receiver_access(&inventory).await?, None);
+        fixture.revoke_receiver(&inventory).await?;
+        fixture.receiver_standing(&inventory, None).await?;
         assert!(!fixture.mirrors.projection.readable(&inventory).await?);
         assert!(
             fixture
