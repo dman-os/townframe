@@ -431,21 +431,12 @@ ADR as drawn. Each was pinned by a test on a real hive.
   descriptor, so "on first use" can't work); Curators read Meta; default-drawer tie-break is lowest id until per-signer
   standing times are recorded.
 
-### Correction: there is no node key (operator, 2026-12-02)
+### Identity, settled against ADR 073 §7 (2026-12-02)
 
-- Keys are per realm. Each realm is signed for by its acting individual (later its realm proxy group). Node setup is
-  DID-agnostic and a node hosts N individuals. The only node-level key is the iroh endpoint key (transport only).
-- #476 wrongly made the node id, the hive individual and the authority key one key (`identity_seed`). Fix: the authority
-  issues attribution certificates as the acting individual of the realm (`Acting::for_doc`), never under a node-wide key;
-  `identity_seed` as a node identity goes; node info lists individuals.
-
-### Node identity is the device individual in the device realm (operator, 2026-12-02)
-
-- A node needs an identity: one machine runs it. Its canonical node id is its DEVICE individual's id in the user's device
-  realm: the realm holding the keyring, node config, twin/sister relations and device management (a family of drawers).
-- In the device realm the members are device individuals directly (no realm proxy group); in other realms the proxy
-  group is the member and its members are the devices. This is where proxy-group membership is administered, so it is an
-  ordinary Keyline drawer naming different principals, not a special drawer kind. Other no-proxy cases: a relay
-  operator's fleet, a single-device realm before the keyring.
-- The iroh endpoint id is never a node id, in any form; code mapping one to the other is a bug.
-- Until the keyring exists, node setup creates the device individual and a local single-device device realm.
+- Removed: two manager entries (a "node key" and a "device realm whose members are devices") that contradicted §7.
+- Keys: a realm proxy group (Steward, key in the keyring = secret_utils_rs today) per person per realm; a realm proxy
+  device key per device per realm (Edit member of the group). Grants and owner seats name groups, never devices; devices
+  write and are attributed; admin acts are signed by the group key. The iroh endpoint key is transport only.
+- #476 founded drawers with a device key in Owners; the realm-proxies lane (stack/node-138-realm-proxies) redoes it.
+- Open (operator): a node's canonical identity (the operator floated using the device's key in the user's
+  configuration/device-management realm).
