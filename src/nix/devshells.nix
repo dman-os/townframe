@@ -2,12 +2,12 @@
 # packaged outputs live in ./packages.nix.
 _: {
   perSystem =
-    { pkgs, inputs', ... }:
+    { pkgs, ... }:
     let
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
       wash = import ./wash.nix { inherit pkgs; };
-      mbx = inputs'.mr-boxington.packages.mbx;
+      mbx = import ./mbx.nix { inherit pkgs; };
       inherit (tools) rustRust rustAndroid rustFull;
 
       androidBuildToolsVersion = "37.0.0";
@@ -410,7 +410,14 @@ _: {
             # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
             # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
             # and recompiles there, so the shim goes first rather than relying on `mbx build`.
-            export PATH="${mbx}/libexec/mbx:$PATH"
+            # A machine with a system install (/opt/mbx/current) uses it in every worktree, so
+            # they all run one mbx whatever they pin (the shim and cache agent refuse to talk
+            # across versions); elsewhere the pinned release binary (./mbx.nix).
+            if [ -x /opt/mbx/current/libexec/mbx/cargo ]; then
+              export PATH="/opt/mbx/current/bin:/opt/mbx/current/libexec/mbx:$PATH"
+            else
+              export PATH="${mbx}/libexec/mbx:$PATH"
+            fi
             # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
             # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
             # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
