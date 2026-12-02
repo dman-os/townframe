@@ -1876,6 +1876,8 @@ dependencies = [
  "keyline",
  "keyline_sqlite",
  "rand 0.8.8",
+ "secret_utils_rs",
+ "send_wrapper",
  "serde",
  "serde_json",
  "sqlite_rs",
@@ -1885,6 +1887,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]

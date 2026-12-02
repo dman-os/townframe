@@ -210,3 +210,112 @@ test("two browser hives found, grant, sync both ways and exchange ephemeral mess
   expect(a.failures).toEqual([]);
   expect(b.failures).toEqual([]);
 });
+
+// The node's seed and the keyhive store's key-encryption key are sealed by a non-extractable
+// WebCrypto key (ADR 072): the secrets database holds envelopes, and the origin's OPFS files
+// hold neither secret in the clear. The worker's test-only `audit_secrets` op reveals both so the
+// page can look for them in the raw bytes of every OPFS file.
+test("the identity survives a reload while OPFS holds neither the seed nor the key-encryption key in the clear", async ({
+  page,
+}) => {
+  const failures = watchFailures(page);
+  const hive = page.getByRole("region", { name: /^Hive/ });
+  await page.goto("/");
+  await expect(hive).toContainText("worker: ready", { timeout: 120_000 });
+  const identity = await ask(page, { op: "identity" });
+  const secrets = (await ask(page, { op: "audit_secrets" })) as unknown as {
+    seed: string;
+    kek: string;
+  };
+  expect(secrets.seed).toMatch(/^[0-9a-f]{64}$/);
+  expect(secrets.kek).toMatch(/^[0-9a-f]{64}$/);
+
+  const scan = () =>
+    page.evaluate(async (secrets) => {
+      const bytesOf = (hex: string) =>
+        Uint8Array.from(hex.match(/../g) ?? [], (byte) => parseInt(byte, 16));
+      const contains = (haystack: Uint8Array, needle: Uint8Array) => {
+        outer: for (let at = 0; at + needle.length <= haystack.length; at++) {
+          for (let offset = 0; offset < needle.length; offset++) {
+            if (haystack[at + offset] !== needle[offset]) continue outer;
+          }
+          return true;
+        }
+        return false;
+      };
+      const label = new TextEncoder().encode("CREATE TABLE secret");
+      const seed = bytesOf(secrets.seed);
+      const kek = bytesOf(secrets.kek);
+      const found = { files: 0, bytes: 0, label: 0, seed: 0, kek: 0 };
+      const walk = async (directory: FileSystemDirectoryHandle) => {
+        // `values()` is in the browser's API and not in the TypeScript DOM lib this package uses
+        const entries = (
+          directory as unknown as {
+            values(): AsyncIterable<FileSystemHandle>;
+          }
+        ).values();
+        for await (const entry of entries) {
+          if (entry.kind === "directory") {
+            await walk(entry as FileSystemDirectoryHandle);
+            continue;
+          }
+          const content = new Uint8Array(
+            await (await (entry as FileSystemFileHandle).getFile()).arrayBuffer(),
+          );
+          found.files += 1;
+          found.bytes += content.length;
+          if (contains(content, label)) found.label += 1;
+          if (contains(content, seed)) found.seed += 1;
+          if (contains(content, kek)) found.kek += 1;
+        }
+      };
+      await walk(await navigator.storage.getDirectory());
+      return found;
+    }, secrets);
+
+  // the scan reads the pool's real bytes: it finds the secrets table's own schema text, which is
+  // plain SQLite, so a seed in the clear would be found the same way
+  const found = await scan();
+  expect(found.files).toBeGreaterThan(0);
+  expect(found.label).toBeGreaterThan(0);
+  expect(found.seed).toBe(0);
+  expect(found.kek).toBe(0);
+
+  // the wrapping key is a CryptoKey the browser will not export
+  const exportable = await page.evaluate(async () => {
+    const open = indexedDB.open("big-hive-web-kek");
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const request = database
+      .transaction("kek", "readonly")
+      .objectStore("kek")
+      .getAll();
+    const keys = await new Promise<CryptoKey[]>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    database.close();
+    const exported = await Promise.all(
+      keys.map((key) =>
+        crypto.subtle.exportKey("raw", key).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    );
+    return { keys: keys.length, extractable: keys.map((key) => key.extractable), exported };
+  });
+  expect(exportable).toEqual({ keys: 1, extractable: [false], exported: [false] });
+
+  // a reload opens the same node: the same identity, from the unwrapped seed
+  await page.reload();
+  await expect(hive).toContainText("worker: ready", { timeout: 120_000 });
+  expect(await ask(page, { op: "identity" })).toMatchObject({
+    endpoint: identity.endpoint,
+  });
+  expect(await ask(page, { op: "audit_secrets" })).toMatchObject(secrets);
+  expect(await scan()).toMatchObject({ seed: 0, kek: 0 });
+  expect(failures).toEqual([]);
+});
