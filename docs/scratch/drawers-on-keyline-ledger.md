@@ -383,3 +383,37 @@ tickets, `getNodeInfo` and ADR 056 drawer anchors.
   `supplies_into`, `certificates_after`), the census and the ingest gate; asked again 2026-12-02. Layers 3, 4, 6, 7 do not
   wait on them.
 - Open items 3, 4, 5, 8, 9 stay deferred (identity/keyring/compaction work), not on the critical path.
+
+## Deltas found while building layers 3 to 7 (nodules, 2026-12-02)
+
+Where the built drawer (`big_cabinet::drawer::{found, members, listing, host}`, PRs #471, #472, #474) differs from the
+ADR as drawn. Each was pinned by a test on a real hive.
+
+- **Shared and Delisted are founded with the drawer, not on first use** (ADR section 2 says Shared is made when the
+  drawer first accepts a doc it does not own). Only an owner can write the descriptor that names a new role, and the
+  descriptor is how members find a role; a plain member adding a shared doc is not an owner. Both are empty nodes
+  (Shared rooted in the Drawer at Edit, Delisted at Read), so founding them costs two groups and nothing else. Sensitive
+  and Links stay on-demand and owner-minted.
+- **Default-drawer tie-break is the lowest id for now** (decision of 2026-12-02: highest standing, then oldest standing,
+  then lowest id). Every candidate is a drawer the individual owns, so the first key ties, and the listing records no
+  per-signer certificate position for the second. When it does, "oldest standing" slots in before the id.
+- **Curators read Meta** (founding and rotation), so a curator opens the descriptor without being a member. The ADR
+  drew Meta read by Members and Relays only.
+- **The descriptor discovery edge is a founder-signed membership, not a root.** A node signs only root edges inside its
+  own founding, and a batch founds groups before documents, so the Drawer node cannot name the descriptor as a root
+  audience. The edge (`descriptor` as a Relay member of the Drawer node) is signed by the founder in the same plan, and
+  lapses if the founder leaves Owners. The primary path stays the `DrawerRef` (descriptor id travels with the drawer
+  id).
+- **The descriptor is rooted in Meta and in Owners.** Keyhive lets a document's history be started only by a root
+  audience or an Admin of one; the founder administers Owners, not Meta.
+- **Creation, rotation and the Links role are one plan** under reserved group identities (`BigHive::reserve_group`);
+  the descriptor, or its rewrite, is an entry of the same plan.
+- **Rotation copies no Admin entries**: Members' and Curators' rosters list the old MemberManagers as an Admin entry,
+  and copying it hands the ex-manager the new roles. Rotation also re-grants Curators' Meta read and retires the old
+  Curators from Meta.
+- **The listing**: a doc is listed when a live delegation about it into the Drawer or Shared node is signed by someone
+  who currently stands in Curators; owned docs additionally need their own root edge. Entries lapse (kept, with the last
+  good signer and the certificate position) until dismissed. A curator losing standing over a doc through a group the
+  drawer does not follow produces no hint the walker can map; `resync` repairs it.
+- **`AddDoc` is one request**: no doc creates one rooted in the Drawer node (owned), an existing doc is supplied into
+  Shared (shared). A plain member's add is not listed until a curator attests it.
