@@ -21,6 +21,7 @@ big_nodule.workspace = true
 method_core.workspace = true
 wasm_rt.workspace = true
 service_client_native_rs.workspace = true
+service_core_rs.workspace = true
 service_utils_rs.workspace = true
 
 #
@@ -49,6 +50,5 @@ wasm_rt_wcmp.workspace = true
 wasm_rt_wasmtime.workspace = true
 wcmp-wasm-core-wasmi.workspace = true
 wcmp.workspace = true
-service_core_rs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 big_nodule = { workspace = true, features = ["test-support"] }
