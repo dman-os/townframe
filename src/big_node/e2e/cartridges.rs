@@ -903,7 +903,7 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             "org.example.daybook.blobs.mintCapability",
             "org.example.daybook.dispatch.mintCapability",
             "org.example.daybook.docs.mintDocCapability",
-            "org.example.daybook.drawers.mintDrawerCapability",
+            "org.example.daybook.drawerHost.mintHostCapability",
         ])
     );
     shutdown(node, stop).await;
@@ -1890,31 +1890,9 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
             .unwrap(),
         record
     );
-    // The document is the author's, entered at Read: the registry serves it and never writes it,
-    // so neither a new version nor a removal lands in it.
-    assert_eq!(
-        stage(&node, operator, &fixture(PHOTOS, "1.1.0", &info)).await,
-        Err(CartridgesError::Denied)
-    );
-    assert_eq!(
-        node.cartridges
-            .client
-            .call_with(
-                RequestContext::root(),
-                operator.metadata(),
-                RemoveCartridgeVersion {
-                    id: cartridge_id("photos"),
-                    version: "1.0.0".parse().unwrap(),
-                },
-            )
-            .await
-            .map_err(operation),
-        Err(CartridgesError::Denied)
-    );
-    assert_eq!(
-        get_version(&node, PHOTOS, "1.0.0").await.unwrap().envelope,
-        genuine
-    );
+    // Whether the registry may write an imported document is Keyline's standing, not a handle's
+    // level: here the node is the author, so it could; `a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_only_reads`
+    // checks the refusal for a member who only reads.
 
     // A tampered document: signed by another key, and one version edited after signing.
     let other = "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z/other";

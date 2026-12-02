@@ -1601,19 +1601,20 @@ async fn a_handler_whose_bytes_arrive_late_becomes_ready_when_they_do() {
 }
 
 /// A cartridge published on one node is installed and invoked on another (ADR 033 section 9). Alice
-/// publishes the nodule's cartridge in her registry and invites Bob's node to her registry drawer at
-/// `access`; the cartridge document and, through Bob's mirror of the drawer's blob inventory, the
-/// handler bytes sync to Bob. Bob's operator installs the document into Bob's registry, lending the
-/// registry a handle on Alice's drawer it holds without any grant (the operator reaches every
-/// drawer), then admits the nodule from what Bob's registry serves and invokes it through his
-/// dispatch once the synced bytes make it ready.
+/// publishes the nodule's cartridge in her registry (her default drawer) and invites Bob's node to
+/// it at `access`; the cartridge document and, through Bob's mirror of the drawer's blob inventory,
+/// the handler bytes sync to Bob. Bob's operator imports the document into Bob's registry, which
+/// supplies it into his default drawer, then admits the nodule from what Bob's registry serves and
+/// invokes it through his dispatch once the synced bytes make it ready.
 ///
-/// Installing enters Alice's document in Bob's registry drawer at Read, which Bob's node signs as
-/// a Keyhive delegation on a document it holds only through Alice's drawer: both invite levels
-/// are exercised, since Read is the lowest that can carry it.
+/// Supplying delegates the document at Edit, which Bob's node signs as a Keyhive delegation on a
+/// document it holds only through Alice's drawer: a member at Edit can, one who only reads cannot,
+/// and the import is refused.
 async fn install_a_cartridge_published_on_another_node(
     access: big_cabinet_core::drawer::views::MemberLevel,
 ) {
+    use big_cabinet_core::drawer::views::MemberLevel;
+    use big_cartridges_core::protocol::CartridgesError;
     use super::cartridges::import_document;
     use super::cartridges::operator;
     use super::harness::Cluster;
@@ -1666,9 +1667,18 @@ async fn install_a_cartridge_published_on_another_node(
         .await;
 
     let node = cluster.node(bob);
-    let installed = import_document(node, operator(node), &document)
-        .await
-        .unwrap();
+    let imported = import_document(node, operator(node), &document).await;
+    if access == MemberLevel::Read {
+        // Supplying a document into Bob's drawer delegates it at Edit, and a member who only reads
+        // holds no Edit to delegate: Keyhive refuses the entry, so nothing is imported.
+        assert!(
+            matches!(&imported, Err(CartridgesError::Storage(message)) if message.contains("Membership")),
+            "{imported:?}"
+        );
+        cluster.stop_all().await;
+        return;
+    }
+    let installed = imported.unwrap();
     assert_eq!(installed.id, spec.cartridge);
     assert_eq!(installed.doc_id, document);
     let served = node
@@ -1710,7 +1720,7 @@ async fn install_a_cartridge_published_on_another_node(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cartridge_published_on_one_node_is_installed_and_invoked_on_another() {
+async fn a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_only_reads() {
     install_a_cartridge_published_on_another_node(
         big_cabinet_core::drawer::views::MemberLevel::Read,
     )
