@@ -13,9 +13,15 @@
 //! depend on the blob service's shape.
 
 mod egress;
+mod materialize;
+mod mount;
 mod net;
 pub use egress::DispatchEgress;
 pub use egress::NoduleEgress;
+pub use materialize::WORKING_MOUNT;
+pub use mount::Materialized;
+pub use mount::Mount;
+pub use mount::Mounts;
 
 use async_trait::async_trait;
 use big_blobs_core::BlobId;
@@ -43,8 +49,6 @@ use big_nodule::wire::provider_result;
 use bytes::Bytes;
 use futures::StreamExt;
 use method_core::ByteBody;
-use serde::Deserialize;
-use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
@@ -106,6 +110,9 @@ pub struct RuntimeExecutor {
     /// the ports a cartridge holds a `grant/net` for, reach `127.0.0.1`. A guest's own `127.0.0.1`
     /// and `localhost` never do.
     allow_host_loopback: bool,
+    /// Where workloads' working directories come from: `None` gives them none, and a
+    /// `materialize` request is answered `NotImplemented`.
+    mounts: Option<Arc<dyn Mounts>>,
     /// What `ensure` started, by cartridge. Never locked across an await: `ensure` and `retire`
     /// are only called from the nodule service's state actor, one at a time.
     hosted: Mutex<BTreeMap<CartridgeId, Running>>,
@@ -114,6 +121,22 @@ pub struct RuntimeExecutor {
 struct RunningComponent {
     workload: Arc<dyn HttpWorkload>,
     artifact: BlobId,
+    /// Removed once the workload is retired.
+    mount: Option<Arc<dyn Mount>>,
+}
+
+impl Running {
+    /// Stops the workloads (calls already running finish) and removes their mounts.
+    async fn stop(self) {
+        let mounts: Vec<_> = self
+            .components
+            .into_values()
+            .filter_map(|component| component.mount)
+            .collect();
+        for mount in mounts {
+            mount.remove().await.expect("removing a working mount");
+        }
+    }
 }
 
 struct Running {
@@ -128,12 +151,14 @@ pub fn boot(
     egress: Arc<dyn NoduleEgress>,
     runtime: Arc<dyn Runtime>,
     allow_host_loopback: bool,
+    mounts: Option<Arc<dyn Mounts>>,
 ) -> Arc<RuntimeExecutor> {
     Arc::new(RuntimeExecutor {
         store,
         runtime,
         egress,
         allow_host_loopback,
+        mounts,
         hosted: Mutex::default(),
     })
 }
@@ -144,8 +169,18 @@ impl RuntimeExecutor {
         label: String,
         spec: &HandlerSpec,
         bytes: Vec<u8>,
-    ) -> Result<Arc<dyn HttpWorkload>, wasm_rt::LoadError> {
-        self.runtime
+    ) -> Result<(Arc<dyn HttpWorkload>, Option<Arc<dyn Mount>>), wasm_rt::LoadError> {
+        let mount = match &self.mounts {
+            Some(mounts) => Some(
+                mounts
+                    .create()
+                    .await
+                    .expect("creating a working mount"),
+            ),
+            None => None,
+        };
+        let loaded = self
+            .runtime
             .load_http(HttpSpec {
                 label,
                 bytes,
@@ -156,11 +191,21 @@ impl RuntimeExecutor {
                         missing_authority: spec.missing_authority.clone(),
                     },
                     self.allow_host_loopback,
+                    mount.clone(),
                 )),
                 max_body_octets: MAX_BODY_OCTETS,
-                working_mount: None,
+                working_mount: mount.as_ref().map(|mount| mount.dir().to_owned()),
             })
-            .await
+            .await;
+        match loaded {
+            Ok(workload) => Ok((workload, mount)),
+            Err(error) => {
+                if let Some(mount) = mount {
+                    mount.remove().await.expect("removing a working mount");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The workload each admitted operation is served by: that of the component its routine
@@ -220,8 +265,9 @@ impl NoduleExecutor for RuntimeExecutor {
                 None => None,
             }
         };
-        // Dropping the stale workloads stops them; calls already running finish.
-        drop(stale);
+        if let Some(stale) = stale {
+            stale.stop().await;
+        }
 
         // Register every component before looking for its bytes, so an announcement racing this
         // check wakes the reconcile rather than leaving one routine permanently unavailable.
@@ -243,8 +289,8 @@ impl NoduleExecutor for RuntimeExecutor {
         let mut components = BTreeMap::new();
         for (key, (artifact, component_bytes)) in bytes {
             let label = format!("nodule/{}/{}/{}", spec.cartridge_id, spec.revision, key);
-            let workload = match self.load(label, spec, component_bytes).await {
-                Ok(workload) => workload,
+            let (workload, mount) = match self.load(label, spec, component_bytes).await {
+                Ok(loaded) => loaded,
                 Err(error) => {
                 tracing::warn!(
                     cartridge = %spec.cartridge_id,
@@ -260,6 +306,7 @@ impl NoduleExecutor for RuntimeExecutor {
                 RunningComponent {
                     workload,
                     artifact,
+                    mount,
                 },
             );
         }
@@ -295,8 +342,9 @@ impl NoduleExecutor for RuntimeExecutor {
             .lock()
             .expect("hosted lock")
             .remove(cartridge_id);
-        // Dropping the workloads stops them; calls already running finish.
-        drop(running);
+        if let Some(running) = running {
+            running.stop().await;
+        }
         self.store.forget(cartridge_id);
     }
 }

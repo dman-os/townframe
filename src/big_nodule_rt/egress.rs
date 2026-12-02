@@ -11,11 +11,12 @@ use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use method_core::ByteBody;
-use serde_json::json;
 use service_client_native_rs::Client;
 use std::sync::Arc;
 use wasm_rt::Egress;
 
+use crate::materialize;
+use crate::mount::Mount;
 use crate::net::NetClient;
 use crate::net::NetError;
 
@@ -61,6 +62,8 @@ pub(crate) struct WorkloadEgress {
     caller: WorkloadCaller,
     /// The workload's own `#net` client and connection pool.
     net: Arc<NetClient>,
+    /// The workload's working directory, which `materialize` places blobs in.
+    mount: Option<Arc<dyn Mount>>,
 }
 
 impl WorkloadEgress {
@@ -68,23 +71,15 @@ impl WorkloadEgress {
         egress: Arc<dyn NoduleEgress>,
         caller: WorkloadCaller,
         allow_host_loopback: bool,
+        mount: Option<Arc<dyn Mount>>,
     ) -> Self {
         Self {
             egress,
             caller,
             net: Arc::new(NetClient::new(allow_host_loopback)),
+            mount,
         }
     }
-}
-
-fn json_answer(status: StatusCode, body: serde_json::Value) -> http::Response<Bytes> {
-    http::Response::builder()
-        .status(status)
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .body(Bytes::from(
-            serde_json::to_vec(&body).expect("a JSON value serializes"),
-        ))
-        .expect("a status and a static header are a valid response")
 }
 
 /// A response a refusal or an answer from dispatch is, as the bytes the guest reads.
@@ -182,19 +177,21 @@ impl Egress for WorkloadEgress {
                 }
                 XrpcBody::Bytes(body)
             };
-            // The one method the wasmtime executor serves itself: its destination is the
-            // workload's own working mount, which this executor does not have.
+            // The one method served here and not through dispatch: its destination is the
+            // workload's own working mount.
             if parts.method == Method::POST
-                && parts.uri.path().strip_prefix("/xrpc/")
-                    == Some("org.example.daybook.blobs.materialize")
+                && parts.uri.path().strip_prefix("/xrpc/") == Some(materialize::NSID)
             {
-                return Ok(json_answer(
-                    StatusCode::NOT_IMPLEMENTED,
-                    json!({
-                        "error": "NotImplemented",
-                        "message": "the wcmp executor has no working mount to materialize into"
-                    }),
-                ));
+                return response_of(
+                    materialize::serve(
+                        this.mount.as_deref(),
+                        this.caller.signer,
+                        &parts.headers,
+                        body,
+                    )
+                    .await,
+                )
+                .await;
             }
             egress::strip_node_headers(&mut parts.headers);
             let answer = this

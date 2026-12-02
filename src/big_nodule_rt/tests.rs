@@ -112,6 +112,7 @@ impl Fixture {
             Arc::clone(&egress) as Arc<dyn NoduleEgress>,
             runtime,
             false,
+            None,
         );
         let capability = CapId::new_random();
         Self {

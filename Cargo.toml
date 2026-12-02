@@ -58,6 +58,7 @@ members = [
   "./src/wasm_rt_wcmp",
   "./src/wasm_rt_wasmtime",
   "./src/big_nodule_rt",
+  "./src/big_nodule_blobs",
   "./src/clay_guest_session",
   "./src/micro_settings_manifest",
   "./src/micro_settings",
@@ -153,6 +154,8 @@ big_dispatch = { path = "./src/big_dispatch/" }
 big_nodule_core = { path = "./src/big_nodule_core/", default-features = false }
 big_nodule = { path = "./src/big_nodule/" }
 big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
+big_nodule_rt = { path = "./src/big_nodule_rt/" }
+big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
