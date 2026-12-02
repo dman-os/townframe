@@ -158,12 +158,17 @@ impl WebCryptoKek {
             .map_err(backend("reading the keys"))?;
         let versions = store.get_all_keys().map_err(backend("reading the keys"))?;
         let values = store.get_all().map_err(backend("reading the keys"))?;
-        let versions: Array = settled(&versions)
-            .await
+        // `settled` attaches its handlers at once, so both are in place before the first await and
+        // the second request's event cannot slip past; the result is read from the request
+        let (versions_done, values_done) = (settled(&versions), settled(&values));
+        versions_done.await.map_err(backend("reading the keys"))?;
+        values_done.await.map_err(backend("reading the keys"))?;
+        let versions: Array = versions
+            .result()
             .map_err(backend("reading the keys"))?
             .unchecked_into();
-        let values: Array = settled(&values)
-            .await
+        let values: Array = values
+            .result()
             .map_err(backend("reading the keys"))?
             .unchecked_into();
         let mut loaded = BTreeMap::new();
