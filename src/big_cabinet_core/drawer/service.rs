@@ -110,7 +110,9 @@ pub struct MintHostCapability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDrawer {
-    pub capability: CapId,
+    /// A handle of this service, or `None` for the request's own credential (the operator's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
     /// The kinds of doc it takes; `None` takes every kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts: Option<Vec<DocKind>>,
@@ -121,7 +123,9 @@ pub struct CreateDrawer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultDrawer {
-    pub capability: CapId,
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
 }
 
 /// The drawers the acting individual stands in (or lost standing in, until dismissed).
@@ -129,7 +133,10 @@ pub struct DefaultDrawer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDrawers {
-    pub capability: CapId,
+    /// As for [`CreateDrawer`]: with the operator's credential it lists every drawer the acting
+    /// individual stands in; a scoped handle sees only its scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
