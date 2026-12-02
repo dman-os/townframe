@@ -611,6 +611,38 @@ impl std::fmt::Debug for DocReservation {
     }
 }
 
+/// An identity to found a group under, known before the group exists ([`BigHive::reserve_group`]),
+/// for a plan whose own entries name the group it founds ([`MembershipBatch::found_group`]). It
+/// holds the group's signing key in memory only, under the rules of a [`DocReservation`]: only
+/// a commit spends it, a plan that fails before its commit leaves it for a retry under the same
+/// identity, and a restart forgets it. A retry whose earlier plan did commit re-signs the same
+/// root edges (Ed25519 is deterministic), which store nothing new. It is not `Clone`.
+pub struct GroupReservation {
+    id: GroupId,
+    key: Arc<crate::cipher::ReservedKey>,
+}
+
+impl GroupReservation {
+    /// The identity a group founded under this reservation has.
+    pub fn id(&self) -> GroupId {
+        self.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_spent(&self) -> bool {
+        self.key.is_spent()
+    }
+}
+
+impl std::fmt::Debug for GroupReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the key is the group's signing authority: only its identity is shown
+        f.debug_struct("GroupReservation")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a document is founded with ([`BigHive::create_doc`]).
 #[derive(Debug, Default)]
 pub struct NewDoc<'a> {
@@ -1543,11 +1575,31 @@ impl<D: SqliteDb> BigHive<D> {
     /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
     /// row: the key is drawn from the embedder's randomness and held by the caller.
     pub fn reserve_doc(&self) -> DocReservation {
-        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        let (id, key) = self.reserved_key();
         DocReservation {
-            id: DocumentId::from(Identifier::from(&key)),
-            key: Arc::new(crate::cipher::ReservedKey::new(key)),
+            id: DocumentId::from(id),
+            key,
         }
+    }
+
+    /// An identity to found a group under, known now: see [`GroupReservation`]. No IO and no
+    /// row, as [`reserve_doc`](Self::reserve_doc).
+    pub fn reserve_group(&self) -> GroupReservation {
+        let (id, key) = self.reserved_key();
+        GroupReservation {
+            id: GroupId::from(id),
+            key,
+        }
+    }
+
+    /// A fresh signing key from the embedder's randomness, in the cell a reservation holds it in,
+    /// and the identity it signs for.
+    fn reserved_key(&self) -> (Identifier, Arc<crate::cipher::ReservedKey>) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        (
+            Identifier::from(&key),
+            Arc::new(crate::cipher::ReservedKey::new(key)),
+        )
     }
 
     /// Found a document as `by`: a fresh keyhive document with `by` as its admin (and `new`'s

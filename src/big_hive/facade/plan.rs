@@ -320,10 +320,11 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     /// of the plan, so a plan with many documents holds it longer than the same plan without a
     /// batch would.
     pub fn memberships(&mut self, by: IndividualId, batch: MembershipBatch) {
-        let MembershipBatch { steps } = batch;
+        let MembershipBatch { steps, reserved } = batch;
         self.memberships = Some(Memberships {
             by,
             steps,
+            reserved,
             groups: Arc::new(OnceLock::new()),
         });
     }
@@ -446,6 +447,7 @@ struct Carried {
 struct Memberships {
     by: IndividualId,
     steps: Vec<BatchStep>,
+    reserved: Vec<(usize, Arc<ReservedKey>)>,
     groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
 }
 
@@ -459,6 +461,8 @@ struct Memberships {
 #[derive(Debug, Clone, Default)]
 pub struct MembershipBatch {
     steps: Vec<BatchStep>,
+    /// The reservation each group founding step founds under, by the step's position.
+    reserved: Vec<(usize, Arc<ReservedKey>)>,
 }
 
 impl MembershipBatch {
@@ -470,13 +474,34 @@ impl MembershipBatch {
     /// founder and its principals at `Admin`). A root may name a group founded EARLIER in this
     /// batch ([`GroupRef`]), mixed with ids; naming a later one panics. Answers the group, for later steps to name and
     /// for [`PlanOutputs::group`] to resolve once the plan committed.
-    pub fn found_group(&mut self, roots: Roots) -> GroupRef {
+    ///
+    /// Under a `reservation` ([`BigHive::reserve_group`]) the group's id is the reservation's,
+    /// known before the plan runs, so the plan's own entries can name it (a drawer's role map
+    /// naming the roles it founds). The reservation is spent as a document's is (see
+    /// [`DocReservation`](crate::DocReservation)): by the plan that commits. One reservation founds
+    /// one group: naming it twice in a batch panics.
+    pub fn found_group(
+        &mut self,
+        roots: Roots,
+        reservation: Option<&crate::GroupReservation>,
+    ) -> GroupRef {
         // groups are founded in step order, so a root may name only one founded before this
         for group in roots.refs() {
             assert!(
                 matches!(self.steps.get(group.0), Some(BatchStep::FoundGroup(_))),
                 "a root names a group an earlier step of the batch founds"
             );
+        }
+        if let Some(reservation) = reservation {
+            assert!(
+                !self
+                    .reserved
+                    .iter()
+                    .any(|(_, key)| Arc::ptr_eq(key, &reservation.key)),
+                "one reservation founds one group"
+            );
+            self.reserved
+                .push((self.steps.len(), Arc::clone(&reservation.key)));
         }
         self.steps.push(BatchStep::FoundGroup(roots));
         GroupRef(self.steps.len() - 1)
@@ -564,7 +589,11 @@ impl<D: SqliteDb> BigHive<D> {
             );
         }
         let mut names = Vec::with_capacity(foundings.len());
-        let mut keys = Vec::with_capacity(foundings.len());
+        // the groups' reservations first: a plan that stands already spends them with the rest
+        let mut keys: Vec<Arc<ReservedKey>> = memberships
+            .iter()
+            .flat_map(|batch| batch.reserved.iter().map(|(_, key)| Arc::clone(key)))
+            .collect();
         let mut foundations = Vec::with_capacity(foundings.len());
         for Founding {
             by,
@@ -602,17 +631,25 @@ impl<D: SqliteDb> BigHive<D> {
             (1, None) => Some(PlanOp::Found(Box::new(
                 foundations.pop().expect("one founding"),
             ))),
-            (_, Some(Memberships { by, steps, groups })) => {
-                Some(PlanOp::Batch(Box::new(Batched {
+            (
+                _,
+                Some(Memberships {
                     by,
                     steps,
-                    documents: foundations,
+                    reserved,
                     groups,
-                })))
-            }
+                }),
+            ) => Some(PlanOp::Batch(Box::new(Batched {
+                by,
+                steps,
+                reserved,
+                documents: foundations,
+                groups,
+            }))),
             (_, None) => Some(PlanOp::Batch(Box::new(Batched {
                 by: foundations[0].by,
                 steps: Vec::new(),
+                reserved: Vec::new(),
                 documents: foundations,
                 groups: Arc::new(OnceLock::new()),
             }))),

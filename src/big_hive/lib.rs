@@ -74,6 +74,7 @@ pub use facade::DocReservation;
 pub use facade::Edited;
 pub use facade::Embedder;
 pub use facade::Ended;
+pub use facade::GroupReservation;
 pub use facade::Interest;
 pub use facade::Known;
 pub use facade::MembershipBatch;

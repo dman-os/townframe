@@ -26,6 +26,7 @@ use super::founding::settled;
 use crate::BigHive;
 use crate::DocReservation;
 use crate::GroupRef;
+use crate::GroupReservation;
 use crate::MembershipBatch;
 use crate::NewDoc;
 use crate::OpenOptions;
@@ -62,12 +63,12 @@ fn new_drawer<D: SqliteDb>(
     reservations: &[DocReservation; 3],
 ) -> (Plan<D>, Drawer) {
     let mut batch = MembershipBatch::new();
-    let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
-    let drawer = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
-    let meta = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
-    let sensitive = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
-    let members = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
-    let relays = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
+    let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]), None);
+    let drawer = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]), None);
+    let meta = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]), None);
+    let sensitive = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]), None);
+    let members = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]), None);
+    let relays = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]), None);
     batch.add(members, drawer, Power::Edit);
     batch.add(members, meta, Power::Read);
     batch.add(members, sensitive, Power::Read);
@@ -261,7 +262,7 @@ async fn a_refused_multi_found_plan_leaves_its_reservations_to_found_again() {
         )
         .expect("storable");
         let mut batch = MembershipBatch::new();
-        batch.found_group(Roots::Admins(vec![]));
+        batch.found_group(Roots::Admins(vec![]), None);
         plan.memberships(creator, batch);
         plan
     };
@@ -430,5 +431,92 @@ async fn a_plan_of_empty_foundings_commits_or_aborts_with_its_rows() {
     hive.write_docs(plan).await.expect("the plan commits");
     assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(born.iter().all(|doc| hive.doc_ids().contains(doc)));
+    hive.shutdown().await;
+}
+
+/// A role a document names, founded in the same plan as the document: under a group reservation
+/// its id is known before the plan runs, so the descriptor's content carries it and the
+/// descriptor is rooted in it. A plan refused before its commit leaves the reservation's key for
+/// the corrected plan, which founds the role under the same identity, resolves the batch's
+/// reference to it, and spends the key.
+#[tokio::test]
+async fn a_group_founded_under_a_reservation_is_named_by_a_document_of_the_same_plan() {
+    let (hive, who) = hive_of(&[1, 2]).await;
+    let [creator, other] = [who[0], who[1]];
+    introduce(&hive, creator, other).await;
+    let role: GroupReservation = hive.reserve_group();
+    let descriptor = hive.reserve_doc();
+    let build = |refused: bool| {
+        let mut batch = MembershipBatch::new();
+        let members = batch.found_group(
+            Roots::Explicit(vec![(creator.into(), Power::Admin)]),
+            Some(&role),
+        );
+        let mut content = Automerge::new();
+        content
+            .transact::<_, _, automerge::AutomergeError>(|tx| {
+                tx.put(
+                    ROOT,
+                    "members",
+                    automerge::ScalarValue::Bytes(Identifier::from(role.id()).to_bytes().to_vec()),
+                )?;
+                Ok(())
+            })
+            .expect("the descriptor's content builds");
+        // refused: the founder is not among the roots and holds nothing over `other`
+        let roots = if refused {
+            vec![(other.into(), Power::Edit)]
+        } else {
+            vec![(members.into(), Power::Edit), (creator.into(), Power::Edit)]
+        };
+        let mut plan = Plan::<Db>::new(&hive);
+        plan.found(
+            creator,
+            NewDoc {
+                roots: Some(roots),
+                content: Some(content),
+                reservation: Some(&descriptor),
+                ..NewDoc::default()
+            },
+        )
+        .expect("storable");
+        plan.memberships(creator, batch);
+        (plan, members)
+    };
+
+    let (refused, _) = build(true);
+    assert_eq!(
+        hive.write_docs(refused).await.err(),
+        Some(PlanError::Founding { at: 0 })
+    );
+    assert!(!role.is_spent(), "a plan that did not commit spent nothing");
+
+    let (plan, members) = build(false);
+    let outputs = hive
+        .write_docs(plan)
+        .await
+        .expect("the corrected plan commits");
+    assert_eq!(
+        outputs.group(members),
+        role.id(),
+        "the role has the reserved identity"
+    );
+    assert!(
+        role.is_spent() && descriptor.is_spent(),
+        "the commit dropped the keys"
+    );
+    let role_id = Identifier::from(role.id());
+    assert_eq!(
+        id_at(&hive, creator, descriptor.id(), "members")
+            .await
+            .map(Identifier::from),
+        Some(role_id),
+        "the descriptor names the role it was founded with"
+    );
+    assert_eq!(
+        hive.standing(descriptor.id().into(), &[role_id]).await,
+        [Some(Power::Edit)],
+        "the role governs the descriptor"
+    );
     hive.shutdown().await;
 }

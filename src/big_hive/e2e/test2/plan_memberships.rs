@@ -85,7 +85,7 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
     let hc = open(&hive, c, doc).await;
 
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![]));
+    let role = batch.found_group(Roots::Admins(vec![]), None);
     batch.add(role, doc, Power::Edit);
     batch.add(b, role, Power::Edit);
     batch.add(d, role, Power::Edit);
@@ -148,7 +148,7 @@ async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
     ha.edit(put("k", "before")).await.unwrap();
 
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![])); // step 0
+    let role = batch.found_group(Roots::Admins(vec![]), None); // step 0
     batch.add(role, doc, Power::Edit); // 1
     batch.add(b, role, Power::Edit); // 2
     // c holds nothing over the document: there is nothing to revoke
@@ -168,7 +168,7 @@ async fn a_refused_step_in_the_middle_rolls_the_whole_plan_back() {
 
     // the hive is as it was: the same plan without the bad step commits
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![]));
+    let role = batch.found_group(Roots::Admins(vec![]), None);
     batch.add(role, doc, Power::Edit);
     batch.add(b, role, Power::Edit);
     let mut plan = Plan::new(&hive);
@@ -198,7 +198,7 @@ async fn a_batch_plan_founds_a_document_beside_the_role_that_holds_it() {
     plan.edit(&ha, put("k", "v"));
     let born = plan.found(a, NewDoc::default()).unwrap();
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![]));
+    let role = batch.found_group(Roots::Admins(vec![]), None);
     batch.add(role, born, Power::Edit);
     batch.add(b, role, Power::Edit);
     plan.memberships(a, batch);
@@ -327,7 +327,7 @@ async fn changes_signed_on_standing_from_a_group_the_same_batch_founds_are_accep
     let ha = open(&hive, a, drawer).await;
 
     let mut batch = MembershipBatch::new();
-    let members2 = batch.found_group(Roots::Explicit(vec![(a.into(), Power::Admin)]));
+    let members2 = batch.found_group(Roots::Explicit(vec![(a.into(), Power::Admin)]), None);
     batch.add(members2, drawer, Power::Edit);
     batch.add(members2, meta, Power::Read);
     // a signs these as an admin of Members2, which it is only because this batch founded it
@@ -372,15 +372,18 @@ async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlie
     let hanchor = open(&hive, creator, anchor).await;
 
     let mut batch = MembershipBatch::new();
-    let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
-    let drawer = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
-    let meta = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
-    let members = batch.found_group(Roots::Explicit(vec![(manager.into(), Power::Admin)]));
+    let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]), None);
+    let drawer = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]), None);
+    let meta = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]), None);
+    let members = batch.found_group(Roots::Explicit(vec![(manager.into(), Power::Admin)]), None);
     // mixed: an id and a group founded earlier
-    let relays = batch.found_group(Roots::Explicit(vec![
-        (manager.into(), Power::Admin),
-        (owners.into(), Power::Read),
-    ]));
+    let relays = batch.found_group(
+        Roots::Explicit(vec![
+            (manager.into(), Power::Admin),
+            (owners.into(), Power::Read),
+        ]),
+        None,
+    );
     batch.add(members, drawer, Power::Edit);
     batch.add(members, meta, Power::Read);
     batch.add(relays, drawer, Power::Relay);
@@ -477,8 +480,8 @@ async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlie
 #[should_panic(expected = "earlier step")]
 fn a_root_naming_a_group_founded_later_is_refused_when_built() {
     let mut batch = MembershipBatch::new();
-    batch.found_group(Roots::Explicit(vec![(
-        crate::GroupRef(1).into(),
-        Power::Edit,
-    )]));
+    batch.found_group(
+        Roots::Explicit(vec![(crate::GroupRef(1).into(), Power::Edit)]),
+        None,
+    );
 }

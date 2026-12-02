@@ -117,7 +117,7 @@ async fn census(members: u8, docs: usize) -> (Census, Census) {
 
     let started = Counters::now();
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![]));
+    let role = batch.found_group(Roots::Admins(vec![]), None);
     for doc in &documents {
         batch.add(role, *doc, Power::Edit);
     }
@@ -205,7 +205,7 @@ async fn the_lock_a_batch_plan_holds_grows_with_its_documents() {
             plan.edit(handle, put("k", "v"));
         }
         let mut batch = MembershipBatch::new();
-        let role = batch.found_group(Roots::Admins(vec![]));
+        let role = batch.found_group(Roots::Admins(vec![]), None);
         batch.add(b, role, Power::Edit);
         plan.memberships(a, batch);
         crate::keyhive_driver::LOCK_HOLDS.lock().unwrap().clear();
