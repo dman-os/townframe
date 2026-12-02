@@ -92,7 +92,7 @@ pub(crate) const VERSION: usize = 15; // INSTR
 pub(crate) const VERIFIES: usize = 16; // INSTR
 pub(crate) static INSTR_NS: [std::sync::atomic::AtomicU64; 17] = [const { std::sync::atomic::AtomicU64::new(0) }; 17]; // INSTR
 pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T { // INSTR
-    let started = std::time::Instant::now(); // INSTR
+    let started = n0_future::time::Instant::now(); // INSTR
     let out = body(); // INSTR
     INSTR_NS[slot].fetch_add(u64::try_from(started.elapsed().as_nanos()).unwrap(), std::sync::atomic::Ordering::Relaxed); // INSTR
     out // INSTR

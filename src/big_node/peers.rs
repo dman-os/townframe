@@ -56,6 +56,7 @@ use big_sync_core::PeerKey;
 use big_sync_core::SyncStatEvent;
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
+use n0_future::time::Instant;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -65,7 +66,6 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
-use tokio::time::Instant;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
@@ -594,13 +594,13 @@ impl Actor {
         mut access: mpsc::UnboundedReceiver<KeyhiveAccessDelta>,
     ) -> Res<()> {
         let cancel = self.tasks.clone();
-        let mut sweep_tick = tokio::time::interval(self.sweep_interval);
-        sweep_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut sweep_tick = n0_future::time::interval(self.sweep_interval);
+        sweep_tick.set_missed_tick_behavior(n0_future::time::MissedTickBehavior::Skip);
         let mut next_due = self.sweep().await;
         loop {
             let due = async {
                 match next_due {
-                    Some(due) => tokio::time::sleep_until(due).await,
+                    Some(due) => n0_future::time::sleep_until(due).await,
                     None => std::future::pending().await,
                 }
             };

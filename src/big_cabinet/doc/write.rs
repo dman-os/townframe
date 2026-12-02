@@ -14,7 +14,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: WriteDatums,
     ) -> Result<WriteReceipt, DocsError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = n0_future::time::Instant::now(); // INSTR
         let caller = self
             .invocation(context, metadata, params.capability)
             .await?;
@@ -106,12 +106,12 @@ impl DocsService {
         plan: &mut Plan<'_>,
         command: Option<&CommandId>,
     ) -> Result<Vec<ChangeHash>, Failure> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = n0_future::time::Instant::now(); // INSTR
         let document = self.handle(plan.document).await?;
         let instr_handle = instr_start.elapsed(); // INSTR
         let staged = document
             .with_document(|doc| -> Result<_, DocsError> {
-                let instr_inner = std::time::Instant::now(); // INSTR
+                let instr_inner = n0_future::time::Instant::now(); // INSTR
                 let base = Self::condition(plan.document, doc, mode)?;
                 let gate = Gate::new(doc, &base);
                 for key in plan.keys() {

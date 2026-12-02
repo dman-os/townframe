@@ -31,6 +31,7 @@ irpc.workspace = true
 #
 # errors and state
 futures.workspace = true
+n0-future.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

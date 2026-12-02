@@ -47,6 +47,7 @@ utils_rs.workspace = true
 #
 # misc
 futures.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "macros"] }
 async-trait.workspace = true
 iroh.workspace = true

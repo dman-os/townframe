@@ -110,7 +110,7 @@ impl Core {
         doc: &DocId,
         access: Access,
     ) -> Result<Vec<WriteReceipt>, DrawersError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = n0_future::time::Instant::now(); // INSTR
         let mut narrowed = BTreeMap::new();
         let mut to_publish = Vec::with_capacity(drawers.len());
         let mut widen = Vec::new();
