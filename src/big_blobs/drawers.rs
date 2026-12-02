@@ -19,9 +19,10 @@ use crate::admission::InventoryMirrors;
 use crate::work_queue::WorkQueue;
 use crate::workers::MintCapability;
 use big_cabinet::hive::Acting;
+use big_cabinet::hive::DocHandle;
 use big_cabinet::hive::Hive;
+use big_cabinet::keyline_drawers::descriptor_doc;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
-use big_cabinet::keyline_drawers::members::DrawerError;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DocScope;
@@ -41,6 +42,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 mod sqlite;
 
@@ -175,6 +177,10 @@ fn drawer_doc(view: &DrawerView) -> DocId {
 struct Followed {
     /// Wakes the follower when the drawer's descriptor doc moves (an inventory was added).
     interest: Interest<Database>,
+    /// The descriptor doc, held for the drawer's time in the follower: opening it for each read would
+    /// churn the hive's leases, and every lease change wakes every interest, so each pass would wake the
+    /// next.
+    descriptor: DocHandle,
     /// The descriptor has not been read since it last moved.
     stale: bool,
 }
@@ -308,43 +314,47 @@ impl Follower {
         }
         for (drawer, (view, _)) in held {
             if !self.followed.contains_key(&drawer) {
+                let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
                 let interest = self
                     .hive
-                    .interest(
-                        by,
-                        Subject::Document(big_cabinet::hive::document_id(&view.drawer.descriptor)?),
-                    )
+                    .interest(by, Subject::Document(document))
+                    .await?;
+                let descriptor = self
+                    .hive
+                    .get_doc(by, &document, big_hive::OpenOptions::default())
                     .await?;
                 self.followed.insert(
                     drawer.clone(),
                     Followed {
                         interest,
+                        descriptor,
                         stale: true,
                     },
                 );
             }
             let followed = self.followed.get_mut(&drawer).expect("inserted above");
             let named = if followed.stale {
-                match self.drawers.get(by, view.drawer.clone()).await {
-                    Ok(open) => {
-                        followed.stale = false;
-                        Some(
-                            open.descriptor()
-                                .inventories
-                                .iter()
-                                .map(|entry| (entry.name.clone(), entry.doc.clone()))
-                                .collect::<BTreeMap<_, _>>(),
-                        )
-                    }
-                    // The descriptor has not reached this node yet; its interest wakes the follower
-                    // when it does.
-                    Err(
-                        big_cabinet::keyline_drawers::host::HostError::Drawer(
-                            DrawerError::Absent | DrawerError::NotADescriptor,
-                        ),
-                    ) => None,
-                    Err(error) => return Err(error.into()),
-                }
+                // A descriptor that has not reached this node yet is read again when its interest wakes
+                // the follower.
+                let read = if followed.descriptor.is_held().await {
+                    followed
+                        .descriptor
+                        .read(descriptor_doc::read)
+                        .await
+                        .map_err(|rejected| eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}"))?
+                        .map_err(|error| eyre::eyre!("a drawer descriptor is unreadable: {error}"))?
+                        .filter(|descriptor| descriptor.drawer_id() == view.drawer.drawer)
+                } else {
+                    None
+                };
+                read.map(|descriptor| {
+                    followed.stale = false;
+                    descriptor
+                        .inventories
+                        .iter()
+                        .map(|entry| (entry.name.clone(), entry.doc.clone()))
+                        .collect::<BTreeMap<_, _>>()
+                })
             } else {
                 None
             };
