@@ -28,6 +28,10 @@ mod add_child;
 mod add_doc;
 mod create;
 mod discovery;
+// Founding is called by the drawer service once the protocol moves onto the descriptor (ADR 073
+// layer 6); until then only its test uses it.
+#[allow(dead_code)]
+mod found;
 mod get;
 mod grant;
 mod keys;
