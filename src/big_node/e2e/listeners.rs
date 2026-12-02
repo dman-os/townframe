@@ -21,7 +21,6 @@ use big_dispatch_core::Origin;
 use method_core::Method;
 use service_client_native_rs::Client;
 use service_client_native_rs::DescriptorClient;
-use service_client_native_rs::Transport;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
 use service_utils_rs::HttpMetadata;
@@ -144,6 +143,7 @@ pub(super) fn tcp_client(node: &BigNode) -> XrpcClient {
     XrpcClient::new(format!("http://{address}/").parse().unwrap(), MAX_RESPONSE).unwrap()
 }
 
+#[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) async fn create_note(
     node: &BigNode,
     docs: &Client<DocsProtocol>,

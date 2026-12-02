@@ -15,14 +15,9 @@ pub(crate) fn peers() -> Option<PeersConfig> {
     })
 }
 
-/// A connection `dialer` opened to `listener`. Both nodes hold the other's contact card and have
-/// registered the connection when [`link`] returns.
-pub(crate) struct Link {
-    pub dialer: Identifier,
-    pub listener: Identifier,
-}
-
-pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) -> Link {
+/// Joins `dialer` to `listener`: both hold the other's contact card and have registered the
+/// connection when it returns.
+pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
     let dialer_peers = dialer
         .peers
         .as_ref()
@@ -59,9 +54,5 @@ pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) -> Link {
                 break;
             }
         }
-    }
-    Link {
-        dialer: dialer_key,
-        listener: listener_key,
     }
 }

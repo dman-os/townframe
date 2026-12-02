@@ -12,13 +12,12 @@
 //! (`add_blob`, `blob_arrives`) return to the arena with it.
 
 use super::*;
-use crate::peers::PeersConfig;
 use big_cabinet_core::doc::BranchDoc;
 use big_cabinet_core::doc::MergeDoc;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -42,6 +41,7 @@ pub(super) enum Topology {
     Pair,
     /// Node 0 dials node 1, which dials node 2: the ends reach each other only through the
     /// middle node.
+    #[expect(dead_code, reason = "used by the parked relay suite")]
     Line,
     /// Every pair, the lower index dialing.
     Mesh,
@@ -127,6 +127,7 @@ impl Note {
     }
 
     /// The accepted values of the datums tagged `tag`, by key.
+    #[expect(dead_code, reason = "used by the parked blob stories")]
     pub(super) fn accepted(&self, tag: &str) -> BTreeMap<DatumKey, serde_json::Value> {
         self.0
             .datums
@@ -331,15 +332,18 @@ impl Cluster {
         }
     }
 
-    /// A handle on node `index`'s drawer host narrowed to `drawers` (and to creating drawers when
-    /// `create`), minted and presented as the operator.
-    async fn drawer_capability(&self, index: usize, drawers: BTreeSet<DrawerId>, create: bool) -> CapId {
+    /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
+    /// presented as the operator.
+    async fn drawer_capability(&self, index: usize, drawer: DrawerId, access: DrawerAccess) -> CapId {
         let node = self.node(index);
         node.drawers
             .mint_capability(
                 &RequestContext::root(),
                 operator(node),
-                HostScope { drawers, create },
+                HostScope {
+                    drawers: BTreeMap::from([(drawer, access)]),
+                    create: false,
+                },
                 Rights::USE,
             )
             .await
@@ -352,7 +356,6 @@ impl Cluster {
     /// it, which [`Cluster::try_create_note`] waits for.
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
-        let capability = self.drawer_capability(owner, BTreeSet::new(), true).await;
         let reference = node
             .drawers
             .client
@@ -360,7 +363,7 @@ impl Cluster {
                 RequestContext::root(),
                 operator(node).metadata(),
                 CreateDrawer {
-                    capability,
+                    capability: None,
                     accepts: None,
                 },
             )
@@ -387,7 +390,7 @@ impl Cluster {
         let card = self.node(member).contact_card().await;
         node.receive_contact_card(&card).await.unwrap();
         let capability = self
-            .drawer_capability(owner, BTreeSet::from([drawer.id()]), false)
+            .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
             .await;
         node.drawers
             .client

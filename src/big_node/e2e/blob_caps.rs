@@ -11,6 +11,7 @@ use method_core::ByteBody;
 
 /// Puts `bytes` through the node's blobs service with a fresh put handle: the node's answer is the
 /// authoritative [`BlobInfo`].
+#[expect(dead_code, reason = "used by the parked blobs suites")]
 pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
     node.blobs
         .put(

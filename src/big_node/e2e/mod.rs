@@ -283,7 +283,6 @@ async fn memory_boot_owns_and_joins_every_component() {
 async fn disk_config(
     secrets: &Arc<SecretStore>,
     sql: &Database,
-    runtime: &Arc<SqliteRuntime>,
     directory: &Path,
 ) -> Config {
     let mut config = config(
@@ -303,7 +302,7 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let secrets = secrets().await;
     let sql = runtime.database(&sql_path, &[], "_sqlite_rs_migrations");
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     let identity = (
@@ -352,7 +351,7 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         records
     );
     drop(persisted);
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     assert_eq!(
