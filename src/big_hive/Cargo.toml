@@ -45,10 +45,10 @@ blake3.workspace = true
 # `big_repo`. The workspace root's `[patch.crates-io]` points keyhive's registry names at the same
 # keyhive rev, so `keyline_sqlite` and subduction's own registry-named keyhive dependencies resolve
 # to the very crates declared here.
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
-keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
+keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", default-features = false, features = ["std"] }
 sedimentree_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
@@ -105,10 +105,10 @@ backtrace = "0.3.77"
 # The upstream `MinimizedTreeStore` conformance checks, and the fork's signer for sealing fixtures.
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", features = ["conformance", "test_utils"] }
 # The executor suite signs fixtures (certificates, CGKA operations) and builds the stores rows.
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", features = ["test_utils"] }
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", features = ["arbitrary"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", features = ["test_utils"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21", features = ["arbitrary"] }
 beekem = { version = "0.9.0", features = ["arbitrary", "std"] }
 arbitrary = "1.4.1"
 # The Keyhive boundary driver's tests: a peer keyhive in memory, and a runtime for the debounce.
-keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605" }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
 rand_chacha = "0.3"
