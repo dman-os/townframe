@@ -199,6 +199,9 @@ pub enum MemberChange {
     AddMemberManager { who: PrincipalKey },
     /// Remove a member manager and rotate the classes below it, as one plan. Needs an owner.
     RemoveMemberManager { who: PrincipalKey },
+    /// Admit to Relays: served the drawer, unable to read its content. Needs Admin over Relays.
+    AddRelay { who: PrincipalKey },
+    RemoveRelay { who: PrincipalKey },
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

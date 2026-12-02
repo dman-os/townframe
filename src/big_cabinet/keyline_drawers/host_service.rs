@@ -390,6 +390,8 @@ impl DrawerHostService {
                 open.add_member_manager(individual_key(who)?).await
             }
             MemberChange::RemoveMemberManager { who } => open.rotate(individual_key(who)?).await,
+            MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
+            MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
         };
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }

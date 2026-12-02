@@ -41,7 +41,6 @@ pub(super) enum Topology {
     Pair,
     /// Node 0 dials node 1, which dials node 2: the ends reach each other only through the
     /// middle node.
-    #[expect(dead_code, reason = "used by the parked relay suite")]
     Line,
     /// Every pair, the lower index dialing.
     Mesh,
@@ -386,6 +385,24 @@ impl Cluster {
         drawer: &SharedDrawer,
         level: MemberLevel,
     ) {
+        self.change_members(owner, member, drawer, |who| MemberChange::AddMember { who, level })
+            .await;
+    }
+
+    /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
+    /// read it.
+    pub(super) async fn admit_relay(&self, owner: usize, relay: usize, drawer: &SharedDrawer) {
+        self.change_members(owner, relay, drawer, |who| MemberChange::AddRelay { who })
+            .await;
+    }
+
+    async fn change_members(
+        &self,
+        owner: usize,
+        member: usize,
+        drawer: &SharedDrawer,
+        change: impl FnOnce(GroupKey) -> MemberChange,
+    ) {
         let node = self.node(owner);
         let card = self.node(member).contact_card().await;
         node.receive_contact_card(&card).await.unwrap();
@@ -400,10 +417,7 @@ impl Cluster {
                 ChangeMembers {
                     capability,
                     drawer: drawer.reference.clone(),
-                    change: MemberChange::AddMember {
-                        who: GroupKey(card.id().to_bytes()),
-                        level,
-                    },
+                    change: change(GroupKey(card.id().to_bytes())),
                 },
             )
             .await

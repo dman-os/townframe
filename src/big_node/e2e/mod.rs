@@ -36,6 +36,7 @@ mod listeners;
 mod many_nodes;
 mod network;
 mod peers;
+mod relay;
 mod stress;
 
 // Suites that are not in the module list while their dependencies move:
@@ -44,8 +45,6 @@ mod stress;
 //   the other suites mint.
 // - `cartridges`, `nodule_wasm`, `micros`, `dispatch_nodules`, `listeners_nodules`: the nodule
 //   migration (the node does not boot a nodule service until then).
-// - `relay`: a relay's access has no drawer host operation yet (the Relays role is not reachable
-//   through `ChangeMembers`).
 
 const NOTE: &str = "org.example.note";
 
