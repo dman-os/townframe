@@ -1,6 +1,6 @@
 //! The nodule half of the listeners suite: the echo nodule reached over the socket and TCP, and a
-//! guest's egress to a local-only method. Parked until the nodule migration makes the guest
-//! cartridge bootable: not in the module list.
+//! guest's egress to a local-only method. The guest
+//! cartridge is built as in `nodule_wasm`.
 
 use super::listeners::*;
 use super::dispatch::narrowed;
@@ -15,11 +15,23 @@ use super::nodule_wasm::relay;
 use super::nodule_wasm::set_enabled;
 use super::nodule_wasm::set_operations;
 use super::*;
+use big_dispatch_core::InvocationContext;
+use big_dispatch_core::Origin;
+use big_cabinet_core::doc::DocsProtocol;
+use method_core::Method;
+use service_client_native_rs::Client;
+use service_client_native_rs::Transport;
+use service_client_native_rs::XrpcClient;
+use service_utils_rs::HttpMetadata;
+use std::os::unix::fs::PermissionsExt;
 
 /// A node with the echo nodule enabled, listening as `listeners` says.
 async fn boot_listening(
     secrets: &Arc<SecretStore>,
     listeners: Listeners,
+) -> (BigNode, StopToken, Spec) {
+    boot_listening_requesting(secrets, listeners, &[]).await
+}
 
 /// [`boot_listening`] with the nodule requesting (optionally) each of `calls`, which its grant can
 /// then cover.

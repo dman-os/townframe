@@ -143,7 +143,6 @@ pub(super) fn tcp_client(node: &BigNode) -> XrpcClient {
     XrpcClient::new(format!("http://{address}/").parse().unwrap(), MAX_RESPONSE).unwrap()
 }
 
-#[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) async fn create_note(
     node: &BigNode,
     docs: &Client<DocsProtocol>,

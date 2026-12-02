@@ -398,6 +398,15 @@ impl Cluster {
         drawer
     }
 
+    /// `owner`'s default drawer, which holds the registry's documents and the node's own, as a drawer
+    /// to admit members to.
+    pub(super) async fn default_drawer(&self, owner: usize) -> SharedDrawer {
+        SharedDrawer {
+            reference: self.node(owner).drawers.node_default_drawer().await.unwrap(),
+            owner,
+        }
+    }
+
     /// `owner` admits `member` to `drawer` at `level`. The owner takes the member's contact card
     /// first, which the connection would otherwise carry, so a drawer can be shared before the
     /// nodes meet.

@@ -124,7 +124,7 @@ async fn grant_drawer(node: &BigNode, access: Option<DrawerAccess>) {
             operator(node).metadata(),
             SetCartridgeGrant {
                 cartridge_id: GALLERY.parse().unwrap(),
-                grant: GrantKey::Drawer(node.drawers.local().present_id.clone()),
+                grant: GrantKey::Drawer(default_drawer(&node).await),
                 value: access.map(|access| GrantBody::access(access.into())),
             },
         )
@@ -247,7 +247,7 @@ async fn the_micros_nodule_mints_a_micro_its_handles_and_reminted_ones_when_a_gr
     assert!(format!("{refused:?}").contains("Denied"), "{refused:?}");
 
     // A handle presented under another actor is refused, which is what binds it to the micro.
-    let doc_id = DocId::from(node.drawers.local().present_id.clone());
+    let doc_id = default_drawer(&node).await;
     let read = |capability| ReadDatums {
         capability,
         doc_id: doc_id.clone(),

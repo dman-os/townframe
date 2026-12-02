@@ -63,7 +63,7 @@ async fn built_in_and_nodule_operations_share_one_router_and_one_admission() {
 
     // The operator is admitted everywhere. The docs call is the docs service's own: the
     // capability inside the request is minted by the docs service and checked by it.
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = format!("drawer {}", default_drawer(&node).await);
     let creating = operator_capability(
         &node,
         DocScope {

@@ -336,7 +336,7 @@ pub(super) async fn put(node: &BigNode, bytes: &[u8]) {
     node.blobs
         .put(
             RequestContext::root(),
-            blobs::put_cap(node).await,
+            blob_caps::put_cap(node).await,
             ByteBody::from_bytes(bytes.to_vec()),
         )
         .await
@@ -368,7 +368,7 @@ pub(super) async fn install_version(
         .await
         .unwrap()
         .doc_id;
-    let heads = blobs::all_datums(node, &doc_id).await.heads;
+    let heads = blob_caps::all_datums(node, &doc_id).await.heads;
     install(node, version_pin(doc_id, version, heads), id).await
 }
 
@@ -396,7 +396,7 @@ pub(super) async fn admit_before_its_bytes(
     fixture: FixtureCartridge,
 ) -> NoduleRecord {
     let operator = Authorization::identity(node.authority.root);
-    let present = node.drawers.local().present_id;
+    let present = default_drawer(&node).await;
     // Authored in the local drawer and imported, which is the registry's own way of taking a
     // document it did not stage: once the import returns, the registry serves the version.
     let (doc, _) = super::cartridges::write_registry_doc(
@@ -408,10 +408,10 @@ pub(super) async fn admit_before_its_bytes(
         |_, envelope| big_cartridges_core::test_support::sign_as_example(envelope),
     )
     .await;
-    super::cartridges::import_document(node, operator, &present, &doc)
+    super::cartridges::import_document(node, operator, &doc)
         .await
         .unwrap();
-    let heads = blobs::all_datums(node, &doc).await.heads;
+    let heads = blob_caps::all_datums(node, &doc).await.heads;
     install(node, version_pin(doc, &fixture.version, heads), &fixture.id).await
 }
 
@@ -942,7 +942,7 @@ async fn a_wasm_guest_streams_blob_put_and_read_bodies() {
     let info: big_blobs_core::BlobInfo =
         serde_json::from_value(put_output.body.into_json()).unwrap();
 
-    let read_capability = blobs::read_cap_for(&node, &info.blob_id, Some(actor)).await;
+    let read_capability = blob_caps::read_cap_for(&node, &info.blob_id, Some(actor)).await;
     let read_capability_text = serde_json::to_value(read_capability)
         .unwrap()
         .as_str()
@@ -1612,7 +1612,7 @@ async fn a_handler_whose_bytes_arrive_late_becomes_ready_when_they_do() {
 /// a Keyhive delegation on a document it holds only through Alice's drawer: both invite levels
 /// are exercised, since Read is the lowest that can carry it.
 async fn install_a_cartridge_published_on_another_node(
-    access: big_cabinet_core::drawer::DrawerAccess,
+    access: big_cabinet_core::drawer::views::MemberLevel,
 ) {
     use super::cartridges::import_document;
     use super::cartridges::operator;
@@ -1659,15 +1659,14 @@ async fn install_a_cartridge_published_on_another_node(
         .await
         .unwrap()
         .doc_id;
-    let registry = publisher.registry_drawer.clone();
+    let registry = cluster.default_drawer(alice).await;
     cluster.admit(alice, bob, &registry, access).await;
-    cluster.mirror_blobs(bob, &registry).await;
     cluster
         .until(async |cluster| cluster.read_note(bob, &document).await.is_some())
         .await;
 
     let node = cluster.node(bob);
-    let installed = import_document(node, operator(node), &registry, &document)
+    let installed = import_document(node, operator(node), &document)
         .await
         .unwrap();
     assert_eq!(installed.id, spec.cartridge);
@@ -1712,13 +1711,17 @@ async fn install_a_cartridge_published_on_another_node(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cartridge_published_on_one_node_is_installed_and_invoked_on_another() {
-    install_a_cartridge_published_on_another_node(big_cabinet_core::drawer::DrawerAccess::Read)
+    install_a_cartridge_published_on_another_node(
+        big_cabinet_core::drawer::views::MemberLevel::Read,
+    )
         .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cartridge_published_on_one_node_is_installed_by_an_admin_member_of_its_drawer() {
-    install_a_cartridge_published_on_another_node(big_cabinet_core::drawer::DrawerAccess::Admin)
+async fn a_cartridge_published_on_one_node_is_installed_by_an_edit_member_of_its_drawer() {
+    install_a_cartridge_published_on_another_node(
+        big_cabinet_core::drawer::views::MemberLevel::Edit,
+    )
         .await;
 }
 
@@ -1732,7 +1735,7 @@ async fn a_nodule_requiring_built_in_methods_is_ready_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let boot = async || {
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-        let bindings = Bindings::in_directory(&runtime, directory.path(), None)
+        let bindings = Bindings::in_directory(&runtime, directory.path())
             .await
             .unwrap();
         let mut cfg = config(Arc::clone(&secrets), bindings.sql);
@@ -1742,8 +1745,8 @@ async fn a_nodule_requiring_built_in_methods_is_ready_after_a_restart() {
     };
     let spec = caller();
     let required = [
-        CreateDoc::XRPC.nsid,
-        big_cabinet_core::drawer::protocol::CreateDrawer::XRPC.nsid,
+        <CreateDoc as Method>::XRPC.nsid,
+        <big_cabinet_core::drawer::service::CreateDrawer as Method>::XRPC.nsid,
     ];
 
     let (node, stop) = boot().await;
@@ -1858,7 +1861,7 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
             node.blobs
                 .put(
                     RequestContext::root(),
-                    blobs::put_cap(&node).await,
+                    blob_caps::put_cap(&node).await,
                     ByteBody::from_bytes(blob.clone()),
                 )
                 .await
@@ -1868,8 +1871,8 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
     let [large_info, small_info, outside_info] = infos.as_slice() else {
         unreachable!("three blobs were put")
     };
-    let large_handle = blobs::read_cap_for(&node, &large_info.blob_id, Some(actor)).await;
-    let small_handle = blobs::read_cap_for(&node, &small_info.blob_id, Some(actor)).await;
+    let large_handle = blob_caps::read_cap_for(&node, &large_info.blob_id, Some(actor)).await;
+    let small_handle = blob_caps::read_cap_for(&node, &small_info.blob_id, Some(actor)).await;
 
     let file_name = |blob_id: &big_blobs_core::BlobId| {
         blob_id
@@ -1948,7 +1951,7 @@ async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
         json!({ "found": false, "kind": "NotFound" })
     );
     // A handle bound to another actor is not the guest's to present.
-    let strangers = blobs::read_cap_for(&node, &outside_info.blob_id, None).await;
+    let strangers = blob_caps::read_cap_for(&node, &outside_info.blob_id, None).await;
     let (status, denied) = materialize(strangers, &outside_info.blob_id).await;
     assert_eq!(status, 403, "{denied}");
 
