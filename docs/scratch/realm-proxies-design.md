@@ -182,3 +182,31 @@ A doc rooted in one of our drawers' nodes is the same case (its drawer lists it)
   grantor's own scope and at no higher level (stage 4: checked at grant time against the grantor's `HostScope`/standing).
 - **(c) Supply into Shared at the supplier's power.** `OpenDrawer::supply` delegates at the supplier's own power over the doc capped at Edit (a Read member's
   import is refused today because supply is always Edit). Stage 3 (members.rs), test: a Read member supplies a doc at Read; an Edit holder at Edit.
+
+## 8. Stage 1 probe results (gate for Q3), `keyline_drawers::found::realm_probe`
+
+Setup: S founds G (S root Admin), Owners (root Admin G), Drawer node (Owners Edit), D and D2 Edit members of G. Standing: S over G/Owners = Admin, over Drawer = Edit;
+D over G/Owners/Drawer = Edit. D then founds a doc (`create_doc(by = D)`):
+
+| roots | D founds |
+|---|---|
+| [Drawer Edit] | Refused |
+| [G Edit], [Drawer Edit, G Edit], [Drawer Edit, Owners Edit], [Drawer Edit, G Read] | Refused |
+| [Drawer Edit, Starters Relay] / [Drawer Edit, Starters Read] (Starters: a role, D and D2 Admin members, S root Admin) | **Ok** |
+| [Drawer Edit, D Admin] (rejected) | Ok (D gets Admin over the doc) |
+| S founds with [Drawer Edit] | Refused (S is Admin of G/Owners but only Edit over the Drawer) |
+
+Cause (keyhive fork, `generate_doc_with_roots` and `cgka_op_is_authorized_over`): the signer of a doc's first CGKA operation must be itself a root audience, or hold
+exactly `Admin` over a root audience. Membership in a root audience's admin chain does not count when the power is attenuated (D reaches Owners at Edit, never Admin).
+So no root set made only of {Drawer, G, Owners} lets D start a history, and neither can S (it reaches Drawer at Edit).
+
+A way through with the current facade, no device root and no S per doc: a per-realm role **Starters**, founded with the drawer (S root Admin), whose Admin members are the realm's devices
+(S adds a device once, a durable device addition), named as a root audience of every doc at **Relay** (or Read). Result of the probe: D, D2 and S all hold Edit over the doc (via Drawer),
+Starters holds Relay; D holds no Admin. A device founds docs offline; a doc names no device. Costs and risks to decide:
+- A device is an Admin member of Starters, so a lost device keeps Admin reach over Starters forever (ADR 073 section 4 "admin reach only grows"; Q13's shape). Its power over docs through
+  Starters is Relay (ciphertext, which relays hold anyway), but it can add anyone to Starters (they get Relay on every doc rooted in it) and revoke other devices' Admin membership there.
+  The device's lost power over docs and G is nil (Edit through G is revoked by S; nothing rotates), but Starters is permanently contaminated: after a lost device, new docs should name a fresh Starters'
+  (docs are rooted per doc, so this is a cheap rotation; old docs keep leaking ciphertext access to Starters members only).
+- Starters is one more role per drawer (founded in the same plan), named in every doc's roots; D2 (provisional, offline) cannot start docs until S makes it a Starters Admin.
+- Alternative that needs a fork change instead: let the first-op authorization accept any member of a root audience at Edit+ (the same rule that already gates `Read`), or accept "reaches a root audience
+  at Edit" for audiences marked as starters. Not asked; reported as the option if Starters is rejected.

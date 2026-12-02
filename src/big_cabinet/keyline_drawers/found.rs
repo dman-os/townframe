@@ -380,8 +380,9 @@ mod realm_probe {
             Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
             Some(&drawer),
         );
-        batch.found_group(Roots::Admins(Vec::new()), Some(&starters));
+        let starters_ref = batch.found_group(Roots::Admins(Vec::new()), Some(&starters));
         batch.add(d, g_ref, Power::Edit).add(d2, g_ref, Power::Edit);
+        batch.add(d, starters_ref, Power::Admin).add(d2, starters_ref, Power::Admin);
         let mut plan = Plan::<_, Infallible>::new(&hive);
         plan.memberships(s, batch);
         hive.write_docs(plan).await.expect("S founds the realm and the drawer");
@@ -400,12 +401,17 @@ mod realm_probe {
         let drawer_p = Principal::Id(drawer_id);
         let g_p = Principal::Id(g_id);
         let owners_p = Principal::Id(owners_id);
+        let starters_id = Identifier::from(starters.id());
+        let starters_p = Principal::Id(starters_id);
+        eprintln!("PROBE standing D over Starters={:?}, S over Starters={:?}", access(d, starters_id).await, access(s, starters_id).await);
         let cases: Vec<(&str, Vec<(Principal, Power)>)> = vec![
             ("roots=[Drawer Edit]", vec![(drawer_p, Power::Edit)]),
             ("roots=[G Edit]", vec![(g_p, Power::Edit)]),
             ("roots=[Drawer Edit, G Edit]", vec![(drawer_p, Power::Edit), (g_p, Power::Edit)]),
             ("roots=[Drawer Edit, Owners Edit]", vec![(drawer_p, Power::Edit), (owners_p, Power::Edit)]),
             ("roots=[Drawer Edit, G Read]", vec![(drawer_p, Power::Edit), (g_p, Power::Read)]),
+            ("roots=[Drawer Edit, Starters Relay]", vec![(drawer_p, Power::Edit), (starters_p, Power::Relay)]),
+            ("roots=[Drawer Edit, Starters Read]", vec![(drawer_p, Power::Edit), (starters_p, Power::Read)]),
             ("roots=[Drawer Edit, D Admin] (rejected design)", vec![(drawer_p, Power::Edit), (Principal::Id(Identifier::from(d)), Power::Admin)]),
         ];
         for (name, roots) in cases {
@@ -413,6 +419,10 @@ mod realm_probe {
                 .create_doc(d, NewDoc { parents: Vec::new(), roots: Some(roots), content: None, reservation: None })
                 .await;
             eprintln!("PROBE D founds with {name}: {outcome:?}");
+            if let Ok(doc) = outcome {
+                let doc = Identifier::from(doc);
+                eprintln!("PROBE   standing over the doc: D={:?} D2={:?} S={:?} G={:?} Starters={:?}", access(d, doc).await, access(d2, doc).await, access(s, doc).await, hive.agent_access_on(g_id, doc).await, hive.agent_access_on(starters_id, doc).await);
+            }
         }
         // and S, for reference
         let outcome = hive
