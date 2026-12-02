@@ -15,5 +15,6 @@ pub mod host_service;
 pub mod listing;
 pub mod members;
 pub mod placement;
+pub mod realm;
 #[cfg(test)]
 mod test_hive;
