@@ -255,6 +255,38 @@ revoke the old key's certificates); confirm there is nothing more upstream.
   handoff; shared docs pull the roster into the doc's closure (big_hive's sync filter needs a fix for non-member
   holders); `keyline_sqlite` has no browser build yet.
 
+### Operator notes, 2026-12-02 (deferred items unless noted)
+
+- **Reach table vs traversal; a graph database.** `keyline_sqlite` materializes reach (a precomputed closure: standing
+  is a lookup, at O(M × D) permanent rows). On-demand traversal trades storage for per-query cost. Evaluate an embedded
+  graph database (operator recalls "LadybugDB", a Kùzu successor; to verify) including whether it has a
+  replication/streaming story and runs in a browser. Later.
+- **`retain_others` becomes richer semantics, not a flag.** What a revocation keeps (adopt the removed member's
+  memberships under the revoker, adopt nothing, adopt per class) should be named policies matching the rotation rows.
+- **"After removal, never worry about them again."** A removed member can always revoke what they *issued* (issuer
+  revocation is total and permanent). The fix is Keyline's: on removal, everything they issued that should survive is
+  re-issued under someone else's signature (adoption / re-roster), so their later revocations hit nothing live. What
+  they keep is legitimately theirs: supplies of docs they own, and re-shares that rode their own standing anyway.
+- **Recovery for adversarial hosts (direction).** The relay holds no special power. The recovery secret is a private key
+  plus a pointer to the keyring drawer: the user signs a delegation with it, the relay serves that drawer's ciphertext,
+  the user decrypts locally. A password path for normal users can use OPAQUE-style login (the host never learns or can
+  brute-force the password). The relay is a paid service relationship, not default SaaS; everything stays local-first
+  and works without it. Belongs in the keyring design doc.
+- **Vocabulary: "front-door invite"** = the ticket with a front key (identity-level, ADR 067 §3). **"Member grant"** = a
+  Keyline membership signed by a member. Plain (Edit) members *can* grant at or below their level, riding their own
+  standing (the scenario suite pins it).
+- **Decided default: only member managers (and owners) add people.** Grants by plain members are **provisional**.
+- **Later (next week): identities and promotion.** The UI needs "who is in this drawer" as identities (DIDs), not
+  devices. Proposal: one identity document per person, written only by that person, naming their realm proxy groups
+  and linking a DID; member managers watch new grants, and when an identity document names a newly granted realm proxy
+  group, they **promote** the transitive grant to a proper membership, recording who invited whom and who promoted
+  (lobste.rs-style invite tree in metadata, not in the authority graph). Write access can be restricted; read access
+  cannot be cryptographically prevented once granted (data can be copied), and writers can always delegate write.
+- **Devices inviting offline** (provisional, riding the device) get a **healing step** once the keyring is reachable
+  (the realm proxy group re-signs, flattening the chain).
+- **Front-door invites must work fully offline** for the inviter and invitee (ticket local, front key self-add), with
+  admission by a manager when online or provisionally by a device. The current design allows it.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |
