@@ -11,6 +11,7 @@ use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use sqlite_rs::Database;
+use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb;
 
 use super::world::Author;
@@ -47,11 +48,14 @@ async fn history(peer: &super::world::Peer) -> Vec<StaticEvent<Ref>> {
 /// What the world's database stores of keyhive's public state: `(CGKA operations, Keyline
 /// delegations, pending events)`.
 async fn stored(db: &Database) -> (i64, i64, i64) {
-    let count = async |sql: &str| -> i64 { db.query(sql, ()).await.unwrap().one().unwrap() };
+    let count = async |sql: Sql| -> i64 { sql.query(db).await.unwrap().one().unwrap() };
     (
-        count("SELECT count(*) FROM kh_cgka_op").await,
-        count("SELECT count(*) FROM keyline_certificates WHERE subject IS NOT NULL").await,
-        count("SELECT count(*) FROM kh_pending_event").await,
+        count(Sql::new("SELECT count(*) FROM kh_cgka_op")).await,
+        count(Sql::new(
+            "SELECT count(*) FROM keyline_certificates WHERE subject IS NOT NULL",
+        ))
+        .await,
+        count(Sql::new("SELECT count(*) FROM kh_pending_event")).await,
     )
 }
 
@@ -221,32 +225,27 @@ async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
             .map(|id| Identifier::from_bytes(id.try_into().expect("32 bytes")).expect("an id"))
             .collect()
     };
-    let subjects = ids(db
-        .query(
-            "SELECT DISTINCT subject FROM keyline_certificates WHERE subject IS NOT NULL",
-            (),
-        )
+    let subjects = ids(Sql::new(
+        "SELECT DISTINCT subject FROM keyline_certificates WHERE subject IS NOT NULL",
+    )
+    .query(&db)
+    .await
+    .unwrap()
+    .all::<Vec<u8>>()
+    .unwrap());
+    let docs = ids(Sql::new("SELECT DISTINCT doc_id FROM kh_cgka_op")
+        .query(&db)
         .await
         .unwrap()
         .all::<Vec<u8>>()
         .unwrap());
-    let docs = ids(db
-        .query("SELECT DISTINCT doc_id FROM kh_cgka_op", ())
+    let parties = ids(Sql::new("SELECT audience FROM keyline_certificates WHERE audience IS NOT NULL UNION SELECT issuer FROM keyline_certificates").query(&db)
         .await
         .unwrap()
         .all::<Vec<u8>>()
         .unwrap());
-    let parties = ids(db
-        .query(
-            "SELECT audience FROM keyline_certificates WHERE audience IS NOT NULL UNION SELECT issuer FROM keyline_certificates",
-            (),
-        )
-        .await
-        .unwrap()
-        .all::<Vec<u8>>()
-        .unwrap());
-    let prekeys = ids(db
-        .query("SELECT DISTINCT individual_id FROM kh_prekey_op", ())
+    let prekeys = ids(Sql::new("SELECT DISTINCT individual_id FROM kh_prekey_op")
+        .query(&db)
         .await
         .unwrap()
         .all::<Vec<u8>>()
@@ -326,9 +325,8 @@ async fn pending_events_outside_the_closure_are_dropped_at_open() {
     // certificates, which `inside` makes pending only, so the grant itself is what keeps them
     Database::commit(tx).await.unwrap();
     let pending = async || {
-        let n: i64 = world
-            .db
-            .query("SELECT count(*) FROM kh_pending_event", ())
+        let n: i64 = Sql::new("SELECT count(*) FROM kh_pending_event")
+            .query(&world.db)
             .await
             .unwrap()
             .one()
@@ -482,18 +480,15 @@ async fn a_members_other_groups_are_not_our_member_chain() {
         handle.ingest(SOURCE, &from_member).await.unwrap();
     })
     .await;
-    let subjects: BTreeSet<Vec<u8>> = world
-        .db
-        .query(
-            "SELECT DISTINCT subject FROM keyline_certificates WHERE subject IS NOT NULL",
-            (),
-        )
-        .await
-        .unwrap()
-        .all::<Vec<u8>>()
-        .unwrap()
-        .into_iter()
-        .collect();
+    let subjects: BTreeSet<Vec<u8>> =
+        Sql::new("SELECT DISTINCT subject FROM keyline_certificates WHERE subject IS NOT NULL")
+            .query(&world.db)
+            .await
+            .unwrap()
+            .all::<Vec<u8>>()
+            .unwrap()
+            .into_iter()
+            .collect();
     for stranger in [Identifier::from(other_group), Identifier::from(other_doc)] {
         assert!(
             !subjects.contains(stranger.as_bytes().as_slice()),
