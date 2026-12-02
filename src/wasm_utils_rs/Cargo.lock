@@ -194,11 +194,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "big_automata_rpc_core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "bs58",
+ "irpc",
+ "json-canon",
+ "method_core",
+ "serde",
+ "service_core_rs",
+ "siphasher",
+ "structstruck",
+ "thiserror 2.0.20",
+ "tracing",
+ "utils_rs",
+]
+
+[[package]]
 name = "big_blobs_core"
 version = "0.1.0"
 dependencies = [
+ "big_automata_rpc_core",
  "big_cabinet_core",
- "big_sync_core",
  "bs58",
  "irpc",
  "macros",
