@@ -444,6 +444,8 @@ pub(crate) use hive::INSTANCES_CLOSED;
 #[cfg(test)]
 pub(crate) use hive::INSTANCES_OPENED;
 #[cfg(test)]
+pub(crate) use hive::LOCK_HOLDS;
+#[cfg(test)]
 pub(crate) use hive::PREPARE_RESTARTS;
 use hive::Ran;
 use siblings::Siblings;

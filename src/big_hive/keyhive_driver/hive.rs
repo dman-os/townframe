@@ -646,6 +646,13 @@ struct Preparation {
     contents: Vec<PreparedContent<Ref>>,
 }
 
+/// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
+/// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
+#[cfg(test)]
+static LOCK_TAKEN: Mutex<Option<std::time::Instant>> = Mutex::new(None); // INSTR
+#[cfg(test)]
+pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::new()); // INSTR
+
 /// What a locked run reports to the loop.
 /// A founded document is named to the hive in the operation that makes it, so what the run reports
 /// of it (that it is loaded, that its epoch and readers moved) is not missed; the name is kept once
@@ -1823,6 +1830,11 @@ where
             !self.exclusive.swap(true, Ordering::SeqCst),
             "the exclusive lock is held once"
         );
+        #[cfg(test)]
+        {
+            *LOCK_TAKEN.lock().expect("never held across a panic") =
+                Some(std::time::Instant::now()); // INSTR
+        }
     }
 
     pub(crate) fn release_lock(&self) {
@@ -1830,6 +1842,13 @@ where
             self.exclusive.swap(false, Ordering::SeqCst),
             "the exclusive lock was held"
         );
+        #[cfg(test)]
+        if let Some(taken) = LOCK_TAKEN.lock().expect("never held across a panic").take() {
+            LOCK_HOLDS
+                .lock()
+                .expect("never held across a panic")
+                .push(taken.elapsed()); // INSTR
+        }
     }
 
     /// Open the write transaction and route the keyhive instances' stores into it. `who`'s
