@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::error::Error;
@@ -205,6 +206,64 @@ async fn report_closed<D, S, R>(
         listed_but_absent = ?listed.keys().map(|content_ref| hex_prefix(content_ref)).collect::<Vec<_>>(),
         "INSTR decrypt left items closed"
     );
+}
+
+/// What `register` needs from Keyline to name a run's membership events: the subject of the
+/// delegation each revocation among `reported` and `handed` revokes (by the revocation's digest,
+/// none if the set does not hold the delegation), and what the subject of each delegation or
+/// revocation reaches (whose readers its event moves). It runs before the run closes its
+/// `SharedTx`: the routed handle reads through the run's transaction only while the slot holds it,
+/// and once the slot is closed a read opens a snapshot of its own under the writer this task holds,
+/// which a backend with one connection (the browser) never grants. Read here it also sees a
+/// delegation this very run wrote.
+async fn membership_touched<D: SqliteDb>(
+    keyline: &SqliteKeyline<ContentHeads<Ref>, D>,
+    reported: &[Event<Ref>],
+    handed: &[Event<Ref>],
+) -> Result<Touched, Fail> {
+    let mut touched = Touched::default();
+    for event in reported.iter().chain(handed) {
+        let subject = match event {
+            Event::Delegated(signed) => {
+                let (_, delegation): (Identifier, Delegation) =
+                    decode_stored::<_, std::convert::Infallible>(signed)
+                        .expect("keyhive reported a delegation it could decode");
+                delegation.subject
+            }
+            Event::Revoked(signed) => {
+                let (_, revocation): (
+                    Identifier,
+                    keyline::revocation::Revocation<ContentHeads<Ref>>,
+                ) = decode_stored::<_, std::convert::Infallible>(signed)
+                    .expect("keyhive reported a revocation it could decode");
+                let delegation =
+                    Keyline::<Sendable>::get(keyline, CertificateId::Delegation(revocation.revoke))
+                        .await
+                        .map_err(fault)?
+                        .value;
+                let Some(Certificate::Delegation(delegation)) = delegation else {
+                    continue;
+                };
+                let (_, delegation): (Identifier, Delegation) =
+                    decode_stored::<_, std::convert::Infallible>(&delegation)
+                        .expect("the set holds delegations it can decode");
+                touched.revoked.insert(event.digest(), delegation.subject);
+                delegation.subject
+            }
+            _ => continue,
+        };
+        if let std::collections::btree_map::Entry::Vacant(slot) = touched.reach.entry(subject) {
+            slot.insert(keyline.positive_reach_of(subject).await.map_err(fault)?);
+        }
+    }
+    Ok(touched)
+}
+
+/// What [`membership_touched`] read before the run closed its transaction.
+#[derive(Default)]
+struct Touched {
+    revoked: HashMap<Digest<Event<Ref>>, Identifier>,
+    reach: BTreeMap<Identifier, BTreeSet<Identifier>>,
 }
 
 /// Open the closed of `plains` (items not yet opened) with the keys `key_of` has for them, adding
@@ -408,6 +467,12 @@ impl Capture {
 
     async fn clear(&self) {
         self.events.clear().await;
+    }
+
+    async fn drain_into(&self, reported: &mut Vec<Event<Ref>>) {
+        while let Some(event) = self.pop_earliest().await {
+            reported.push(event);
+        }
     }
 
     fn take_secrets(&self) -> Vec<(ShareKey, ShareSecretKey)> {
@@ -1742,9 +1807,7 @@ where
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
 
-        while let Some(event) = capture.pop_earliest().await {
-            reported.push(event);
-        }
+        capture.drain_into(&mut reported).await;
         let pending_now: HashSet<Digest<StaticEvent<Ref>>> =
             keyhive.pending_event_hashes().await.into_iter().collect();
         let pending_events = keyhive.pending_events().await;
@@ -1753,6 +1816,8 @@ where
             .await?;
         let reach = sibling::rebuilt(self, version_before, index).await?;
         let hydrated = inst.loaded(&named, mine, found_doc).await;
+
+        let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
 
         // Close the shared transaction: from here the part store owns it, and everything below
         // writes through it.
@@ -1802,7 +1867,7 @@ where
         }
 
         let landed = sibling::landed(reach, &pending_now, &durable);
-        let mut events = self.register(&durable).await?;
+        let mut events = self.register(&durable, &touched);
         events.extend(genesis_events.into_iter().map(|event| (event, None)));
         let prekeys = keyhive.individual().prekeys().await.len();
         let mut state = self.state.lock().expect("never held across a panic");
@@ -2142,10 +2207,11 @@ where
 
     /// Give each durable event the name the machine knows it by. Prekey events have none: they
     /// travel by the hub's keyhive round, not by notification.
-    async fn register(
+    fn register(
         &self,
         durable: &[(Event<Ref>, Option<SessionId>)],
-    ) -> Result<Vec<(EventId, Option<SessionId>)>, Fail> {
+        touched: &Touched,
+    ) -> Vec<(EventId, Option<SessionId>)> {
         let mut seen = HashSet::new();
         let mut named = Vec::new();
         for (event, from) in durable {
@@ -2160,41 +2226,14 @@ where
                             .expect("keyhive reported a delegation it could decode");
                     Some(delegation.subject)
                 }
-                Event::Revoked(signed) => {
-                    let (_, revocation): (
-                        Identifier,
-                        keyline::revocation::Revocation<ContentHeads<Ref>>,
-                    ) = decode_stored::<_, std::convert::Infallible>(signed)
-                        .expect("keyhive reported a revocation it could decode");
-                    match Keyline::<Sendable>::get(
-                        &self.routed_keyline,
-                        CertificateId::Delegation(revocation.revoke),
-                    )
-                    .await
-                    .map_err(fault)?
-                    .value
-                    {
-                        Some(Certificate::Delegation(delegation)) => {
-                            let (_, delegation): (Identifier, Delegation) =
-                                decode_stored::<_, std::convert::Infallible>(&delegation)
-                                    .expect("the set holds delegations it can decode");
-                            Some(delegation.subject)
-                        }
-                        _ => None,
-                    }
-                }
+                Event::Revoked(_) => touched.revoked.get(&event.digest()).copied(),
                 Event::PrekeysExpanded(_) | Event::PrekeyRotated(_) => None,
             };
             if let Some(subject) = subject {
                 // a membership event touches what its subject reaches too: who reads those moved
                 let mut touch = BTreeSet::from([subject]);
                 if matches!(event, Event::Delegated(_) | Event::Revoked(_)) {
-                    touch.extend(
-                        self.routed_keyline
-                            .positive_reach_of(subject)
-                            .await
-                            .map_err(fault)?,
-                    );
+                    touch.extend(touched.reach[&subject].iter().copied());
                 }
                 let id = self
                     .state
@@ -2205,7 +2244,7 @@ where
                 named.push((id, *from));
             }
         }
-        Ok(named)
+        named
     }
 
     /// The transaction lands.

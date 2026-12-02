@@ -46,7 +46,6 @@ use crate::BigHive;
 use crate::Config;
 use crate::Connection;
 use crate::CreateError;
-use crate::Embedder as _;
 use crate::NewDoc;
 use crate::PeerRpc;
 use crate::ServingNode;
