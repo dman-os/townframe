@@ -46,6 +46,7 @@ members = [
   "./src/service_client_native_rs/",
   "./src/service_client_iroh_rs/",
   "./src/service_port_host_rs",
+  "./src/service_port_rs",
   "./src/service_utils_rs/",
   "./src/sim_rs/",
   "./src/sqlite_rs/",
@@ -100,7 +101,6 @@ members = [
 exclude = [
   "src/wasm_utils_rs",
   "src/clay_rt_wcmp_web",
-  "src/service_port_rs",
   "src/test_wflows",
   "src/btress_sysadmin",
   # Legacy daybook stack, kept in the tree but out of the workspace: it does not

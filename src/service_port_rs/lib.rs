@@ -16,6 +16,7 @@
 
 use bytes::Bytes;
 use futures::FutureExt;
+use futures::future::BoxFuture;
 use futures::Sink;
 use futures::SinkExt;
 use futures::Stream;
@@ -27,6 +28,7 @@ use http::HeaderName;
 use http::HeaderValue;
 use http::StatusCode;
 use method_core::ByteBody;
+use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
@@ -230,6 +232,17 @@ where
     (transport, driver)
 }
 
+/// The transport as a [`service_client_core_rs::transport::Transport::Remote`], so a `Client<Proto>`
+/// runs over the port: `Transport::remote(port)`. The transport holds only channel ends, which are
+/// `Send`; the JS handles live in the driver future ([`client`], [`web`]), which the page polls
+/// itself, so nothing here needs a `SendWrapper`. The wire has no streamed text frames, so a
+/// subscription is refused (the trait default).
+impl RemoteXrpc for MessagePortTransport {
+    fn send(&self, request: XrpcRequest) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
+        Box::pin(HttpTransport::send(self, request))
+    }
+}
+
 impl HttpTransport for MessagePortTransport {
     async fn send(&self, request: XrpcRequest) -> Result<XrpcResponse, HttpTransportError> {
         let fail = |message: String| HttpTransportError { message };
@@ -268,6 +281,12 @@ impl HttpTransport for MessagePortTransport {
         let mut unacked = false;
         while let Some(piece) = pieces.next().await {
             let data = piece.map_err(|error| fail(format!("the request body failed: {error}")))?;
+            // The node acks a chunk when the handler takes it, and takes no empty one: an
+            // empty piece (the body of a query) would wait for an ack that never comes while
+            // the handler waits for the end of the body.
+            if data.is_empty() {
+                continue;
+            }
             if unacked {
                 acks_rx.next().await.ok_or_else(closed)?;
             }

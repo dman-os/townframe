@@ -151,3 +151,35 @@ async fn dropping_a_call_cancels_its_handler_on_the_node() {
         tokio::task::yield_now().await;
     }
 }
+
+/// A typed `Client<Proto>` over `Transport::remote(port)` calls a real mounted service method:
+/// the page's client goes through the same seam as a native `XrpcClient`.
+#[tokio::test]
+async fn a_typed_client_over_the_port_calls_a_mounted_service() {
+    use service_client_core_rs::transport::Client;
+    use service_client_core_rs::transport::Transport;
+    use service_core_rs::RequestContext;
+    use service_utils_rs::Route as _;
+    use service_utils_rs::sample::GetValue;
+    use service_utils_rs::sample::PutValue;
+    use service_utils_rs::sample::SampleProtocol;
+    let (sample, _stop) = service_utils_rs::sample::boot("initial");
+    let mut xrpc = XrpcRouter::new(1024 * 1024);
+    SampleProtocol::mount(&mut xrpc, Arc::clone(&sample.host)).expect("mount sample protocol");
+    let client = Client::new(Transport::<SampleProtocol>::remote(connect(xrpc.into_router())));
+    let put = client
+        .call(
+            RequestContext::root(),
+            PutValue {
+                value: "over-the-port".into(),
+            },
+        )
+        .await
+        .expect("put value");
+    assert_eq!(put.snapshot.value, "over-the-port");
+    let got = client
+        .call(RequestContext::root(), GetValue {})
+        .await
+        .expect("get value");
+    assert_eq!(got.snapshot.value, "over-the-port");
+}
