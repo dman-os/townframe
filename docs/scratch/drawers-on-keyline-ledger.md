@@ -430,3 +430,13 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - ADR deltas accepted from the drawer lane: Shared and Delisted are founded with the drawer (a plain member can't write the
   descriptor, so "on first use" can't work); Curators read Meta; default-drawer tie-break is lowest id until per-signer
   standing times are recorded.
+
+### Interim: one key per node (2026-12-02, #476)
+
+- The node id, the hive individual and the authority's node key are one key (`identity_seed`), because attribution
+  certificates are issued by the node key and verifiers expect the change's author as issuer. Valid only while a node
+  hosts exactly one individual.
+- It conflicts with two standing decisions: node setup is DID-agnostic with N individuals later, and anchors never name a
+  per-node key (drawers founded today name that individual in Owners). The fix is the realm proxy group: drawer roots
+  name the proxy group, the node's individual becomes a device member, the node key stays node-local. Comes with the
+  identity/keyring work, after the webnode.
