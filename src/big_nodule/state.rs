@@ -48,12 +48,9 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::doc::StoreSnapshot;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::node::DrawerId as HostDrawerId;
 use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
 use big_cabinet_core::drawer::service::DrawerHostError;
 use big_cabinet_core::drawer::service::DrawerHostProtocol;
-use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet::keyline_drawers::placement::Placement;
 use big_cartridges_core::CartridgeId;
@@ -724,13 +721,7 @@ async fn mint_missing_handles(
                     Authorization::identity(delegators.signer).metadata(),
                     MintHostCapability {
                         capability: None,
-                        scope: match host_scope(scope) {
-                            Ok(scope) => scope,
-                            Err(reason) => {
-                                error = Some(reason);
-                                continue;
-                            }
-                        },
+                        scope: scope.clone(),
                         rights: handle_rights(),
                         subject: Some(actor.actor.actor_id),
                     },
@@ -3006,22 +2997,6 @@ fn dispatch_error(error: ClientError<DispatchError>) -> NodulesError {
         ClientError::Method(other) => NodulesError::Rejected(other.to_string()),
         ClientError::Transport { message, .. } => NodulesError::Storage(message),
     }
-}
-
-/// A routine's drawers scope as the drawer host's: the same drawers at the same levels, named by their
-/// keys. A grant that names something that is not a drawer id is refused with that as the reason.
-fn host_scope(scope: &DrawerScope) -> Result<HostScope, String> {
-    let mut drawers = BTreeMap::new();
-    for (drawer, access) in &scope.drawers {
-        let key = drawer
-            .to_bytes32()
-            .map_err(|_| format!("`{drawer}` is not a drawer id"))?;
-        drawers.insert(HostDrawerId::new(big_cabinet_core::drawer::GroupKey(key)), *access);
-    }
-    Ok(HostScope {
-        drawers,
-        create: scope.create,
-    })
 }
 
 fn drawers_error(error: ClientError<DrawerHostError>) -> NodulesError {

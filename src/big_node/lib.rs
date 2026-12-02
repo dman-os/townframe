@@ -26,7 +26,13 @@ use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
 use big_cabinet::SchemaRepo;
 use big_cabinet::keyline_drawers::host_service::DrawerHost;
+use big_cabinet::hive::Acting;
 use big_cabinet::index::Indexes;
+use big_cabinet::keyline_drawers::placement::Placement;
+use big_cartridges::CartridgesConfig;
+use big_cartridges_core::protocol::CartridgesScope;
+use big_cartridges_core::protocol::MintCartridgesCapability;
+use big_nodule::NodulesConfig;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
@@ -74,8 +80,7 @@ pub struct ExecutorDeps {
 }
 
 impl ExecutorDeps {
-    #[expect(dead_code, reason = "called by boot_consumers once it exists")]
-    fn of(
+        fn of(
         blobs: &Arc<BlobService>,
         dispatch: &service_client_native_rs::Client<DispatchProtocol>,
         core_cartridge: CartridgeId,
@@ -458,6 +463,7 @@ impl BigNode {
                 &authority,
                 &docs,
                 &drawers,
+                acting,
                 &blobs,
                 &dispatch,
                 dispatch_authorities,
@@ -558,7 +564,6 @@ impl BigNode {
 /// registrations are unbound on stop (the returned stage) after the nodule service stops and
 /// before the services behind them stop, to break that cycle and to stop routing to services about
 /// to go away.
-#[expect(dead_code, reason = "called by boot_consumers once it exists")]
 fn register_built_ins(
     dispatch: &Dispatch,
     authority: &Authority,
@@ -618,38 +623,193 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
     Ok(authority)
 }
 
-/// The wiring point of the cartridge registry and the nodule service, the two consumers of the old
-/// drawer layer (`big_cartridges::ensure_registry_drawer`, `big_nodule::ensure_shared_config_drawer`,
-/// node-local config drawers, `DrawersProtocol` handles). The old drawer layer is not booted any
-/// more, so this stays a `todo!()` until both crates move onto [`DrawerHost`]: the registry and the
-/// nodule config become docs of their own kinds (`cartridge.registry`, `nodule.config`) in the
-/// acting individual's default drawer, placed with `KeylineDrawers::add_doc`.
+/// Boots the cartridge registry and the nodule service, the two consumers of the acting
+/// individual's default drawer (ADR 073): the registry's documents, the node's config document and
+/// each cartridge's config document are owned docs in it, and a drawer grant to a cartridge is a
+/// recorded policy plus handle scopes, so no actor is made a member of anything.
 ///
-/// The order it must keep (the old body is in this file's history): the built-in providers
-/// ([`register_built_ins`]) are in dispatch's router before the nodule service boots, then the
-/// executor (`host`), then the nodule service; the registry boots before both and after the blob
-/// workers.
+/// The order is the reverse of what stops: the registry boots first (after the blob workers); then
+/// the built-in providers ([`register_built_ins`]) are in dispatch's router before the nodule
+/// service boots, because its Boot reconcile resolves every nodule's requests against what the
+/// router claims (pushed before the executor and nodule stages, so shutdown unbinds them only after
+/// the nodule service, their consumer, has stopped); then the executor (`host`), which the nodule
+/// service calls and so stops after it; then the nodule service.
 #[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
 async fn boot_consumers<Host, Hosting>(
-    _authority: &Authority,
-    _docs: &DocsRepo,
-    _drawers: &DrawerHost,
-    _blobs: &big_blobs::Blobs,
-    _dispatch: &Dispatch,
-    _dispatch_authorities: (CapId, OpenedActor, CapId),
-    _host: Host,
-    _actors: (&OpenedActor, &OpenedActor),
-    _namespaces: (Namespace, Namespace),
-    _schemas: Arc<SchemaRepo>,
-    _allow_slot_takeover: bool,
-    _sql: Database,
-    _stop: &mut StopToken,
+    authority: &Authority,
+    docs: &DocsRepo,
+    drawers: &DrawerHost,
+    acting: Acting,
+    blobs: &big_blobs::Blobs,
+    dispatch: &Dispatch,
+    (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),
+    host: Host,
+    (nodules_actor, cartridges_actor): (&OpenedActor, &OpenedActor),
+    (nodules_namespace, cartridges_namespace): (Namespace, Namespace),
+    schemas: Arc<SchemaRepo>,
+    allow_slot_takeover: bool,
+    sql: Database,
+    stop: &mut StopToken,
 ) -> Res<(Cartridges, Arc<dyn NoduleExecutor>, Nodules)>
 where
     Host: FnOnce(ExecutorDeps) -> Hosting + Send,
     Hosting: Future<Output = Res<HostedExecutor>> + Send,
 {
-    todo!("cartridge registry and nodule service on the keyline drawer host")
+    let placement = Placement::new(
+        Arc::clone(&drawers.drawers),
+        acting,
+        drawers.node_default_drawer().await?,
+    );
+    let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {
+        authority: authority.client.clone(),
+        docs: docs.client.clone(),
+        placement: placement.clone(),
+        actor: cartridges_actor.clone(),
+        namespace: cartridges_namespace,
+        blobs: Arc::clone(&blobs.service),
+        node_key: big_cartridges::NodeKey {
+            public_key: authority.service.node_public_key(),
+            sign: Arc::new({
+                let service = Arc::clone(&authority.service);
+                // The registry hands over its whole signing message; the authority re-binds the
+                // cartridge domain itself, so this closure cannot sign anything outside that domain.
+                move |message: &[u8]| {
+                    let payload = message
+                        .strip_prefix(big_cartridges_core::signature::SIGNING_DOMAIN)
+                        .expect("the registry only signs cartridge signing messages");
+                    service.sign_as_node(big_cartridges_core::signature::SIGNING_DOMAIN, payload)
+                }
+            }),
+        },
+        sql: sql.clone(),
+    })
+    .await?;
+    stop.stages.push(Stage::Service(cartridges_stop));
+    stop.stages.push(register_built_ins(
+        dispatch, authority, docs, drawers, blobs, &cartridges,
+    ));
+    let (executor, executor_stop) = host(ExecutorDeps::of(
+        &blobs.service,
+        &dispatch.client,
+        core_cartridge::id(&cartridges.publisher),
+    ))
+    .await?;
+    stop.stages.push(Stage::Service(executor_stop));
+    // The nodule service resolves the versions its installs pin through the cartridges service,
+    // presenting a read-only handle the operator introduces to it, bound to its own actor.
+    let cartridges_handle = cartridges
+        .client
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(authority.root).metadata(),
+            MintCartridgesCapability {
+                scope: CartridgesScope::default(),
+                rights: Rights::USE,
+                subject: Some(nodules_actor.actor.actor_id),
+            },
+        )
+        .await?
+        .capability_id;
+    // The nodule service mints each routine's blobs handle for the blobs operations its permbinds
+    // name (ADR 049 §6.2), so it holds, as their delegator, a handle for every operation-level
+    // blobs flag. Only the operator's root capability mints a blobs handle unscoped by another, so the
+    // operator introduces this one to the service's actor.
+    let blobs_delegator =
+        mint_blobs_delegator(blobs, authority, nodules_actor.actor.actor_id).await?;
+    // The core cartridge's nodule acts as `micros`, a sibling of `nodules`, and an introduction
+    // may only name a descendant of the delegator's subject. So its routine handles are minted
+    // from delegators the operator introduces to `micros`, as it introduces the nodule service's
+    // to `nodules` ([`boot_dispatch`] for dispatch, above for blobs): the blobs one for the
+    // operation-level flags, and a docs one that reaches the documents of the default drawer, the
+    // most a routine's docs handle can name. (A drawers handle is minted by the `micros` actor's
+    // identity capability, as the nodule service's are by its own.)
+    let micros_blobs_delegator =
+        mint_blobs_delegator(blobs, authority, micros_actor.actor.actor_id).await?;
+    let micros_docs_delegator = docs
+        .client
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(authority.root).metadata(),
+            big_cabinet_core::doc::MintDocCapability {
+                capability: None,
+                scope: big_cabinet_core::doc::DocScope {
+                    drawers: std::collections::BTreeMap::from([(
+                        placement.drawer_doc(),
+                        big_cabinet_core::doc::DrawerReach::all_kinds(
+                            big_cabinet_core::drawer::DrawerAccess::Write,
+                        ),
+                    )]),
+                    ..Default::default()
+                },
+                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
+                subject: Some(micros_actor.actor.actor_id),
+            },
+        )
+        .await?
+        .capability_id;
+    let (nodules, nodules_stop) = big_nodule::boot(NodulesConfig {
+        authority: authority.client.clone(),
+        docs: docs.client.clone(),
+        drawers: drawers.client.clone(),
+        placement,
+        actor: nodules_actor.clone(),
+        actor_path: "nodules".into(),
+        namespace: nodules_namespace,
+        dispatch: Arc::clone(&dispatch.router),
+        dispatch_client: dispatch.client.clone(),
+        dispatch_authority,
+        cartridges: cartridges.client.clone(),
+        cartridges_authorization: Authorization {
+            authority: cartridges_handle,
+            signer: nodules_actor.capability,
+        },
+        blobs: blobs.client.clone(),
+        blobs_capability: blobs_delegator,
+        executor: Some(Arc::clone(&executor)),
+        schemas,
+        allow_slot_takeover,
+        core_cartridge: core_cartridge::pin(
+            &cartridges.publisher,
+            micros_actor,
+            big_nodule::CoreDelegators {
+                dispatch: micros_dispatch_authority,
+                docs: micros_docs_delegator,
+                blobs: micros_blobs_delegator,
+            },
+        ),
+        sql,
+        granted: cartridges.granted.clone(),
+    })
+    .await?;
+    stop.stages.push(Stage::Service(nodules_stop));
+    Ok((cartridges, executor, nodules))
+}
+
+/// The handle for every operation-level blobs flag (`put`) that the operator introduces to a
+/// subsystem actor, so it can mint each routine's blobs handle from it (ADR 049 section 6.2).
+/// Only the operator's root capability mints a blobs handle unscoped by another.
+async fn mint_blobs_delegator(
+    blobs: &big_blobs::Blobs,
+    authority: &Authority,
+    subject: Uuid7,
+) -> Res<CapId> {
+    Ok(blobs
+        .client
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(authority.root).metadata(),
+            big_blobs_core::MintBlobsCapability {
+                capability: None,
+                scope: big_blobs_core::protocol::BlobsScope {
+                    put: true,
+                    ..Default::default()
+                },
+                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
+                subject: Some(subject),
+            },
+        )
+        .await?
+        .capability_id)
 }
 
 /// The schema groups the node's own services declare, each with the crate that owns it: blobs,

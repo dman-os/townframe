@@ -34,7 +34,7 @@ use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::reference::Location;
 use big_cabinet_core::reference::defs_lexicon;
 use big_cartridges_core::Cartridge;
@@ -121,7 +121,7 @@ fn methods() -> [(XrpcMethod, Necessity, bool); 12] {
         (ResolveAuthority::XRPC, Necessity::Required, false),
         (MintDispatchCapability::XRPC, Necessity::Required, false),
         (MintDocCapability::XRPC, Necessity::Required, false),
-        (MintDrawerCapability::XRPC, Necessity::Required, false),
+        (MintHostCapability::XRPC, Necessity::Required, false),
         (MintBlobsCapability::XRPC, Necessity::Required, false),
     ]
 }
@@ -131,7 +131,7 @@ fn methods() -> [(XrpcMethod, Necessity, bool); 12] {
 /// declares a permbind on, `privileged` for the reads, which the service holds for the boot and
 /// never writes to the cartridge's config document (a person could not have granted them, and
 /// `setCartridgeGrant` refuses the core cartridge).
-#[expect(dead_code, reason = "called by the nodule service boot, which is a todo until the drawer migration")]
+
 pub(crate) fn pin(
     publisher: &str,
     micros: OpenedActor,
