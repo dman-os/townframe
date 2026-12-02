@@ -34,6 +34,33 @@ impl<I: Into<Identifier>> From<I> for Principal {
     }
 }
 
+impl Principal {
+    pub(super) fn encode_into(self, out: &mut Vec<u8>) {
+        match self {
+            Principal::Id(id) => {
+                out.push(PRINCIPAL_ID);
+                out.extend_from_slice(&id.to_bytes());
+            }
+            Principal::Founded(GroupRef(at)) => {
+                out.push(PRINCIPAL_FOUNDED);
+                out.extend_from_slice(
+                    &u32::try_from(at)
+                        .expect("a batch has fewer than 2^32 steps")
+                        .to_le_bytes(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn decode_from(reader: &mut Reader<'_>) -> Self {
+        match reader.byte() {
+            PRINCIPAL_ID => Principal::Id(reader.identifier()),
+            PRINCIPAL_FOUNDED => Principal::Founded(GroupRef(reader.count())),
+            other => panic!("a payload has a principal tag, not {other}"),
+        }
+    }
+}
+
 impl From<GroupRef> for Principal {
     fn from(group: GroupRef) -> Self {
         Principal::Founded(group)
@@ -119,16 +146,7 @@ impl Batch {
         }
         index(&mut out, self.steps.len());
         for step in &self.steps {
-            let principal = |out: &mut Vec<u8>, who: Principal| match who {
-                Principal::Id(id) => {
-                    out.push(PRINCIPAL_ID);
-                    out.extend_from_slice(&id.to_bytes());
-                }
-                Principal::Founded(GroupRef(at)) => {
-                    out.push(PRINCIPAL_FOUNDED);
-                    index(out, at);
-                }
-            };
+            let principal = |out: &mut Vec<u8>, who: Principal| who.encode_into(out);
             let resource = |out: &mut Vec<u8>, resource: Resource| match resource {
                 Resource::Doc(doc) => {
                     out.push(DOCUMENT);
@@ -182,11 +200,7 @@ impl Batch {
         };
         let steps = (0..reader.count())
             .map(|_| {
-                let principal = |reader: &mut Reader<'_>| match reader.byte() {
-                    PRINCIPAL_ID => Principal::Id(reader.identifier()),
-                    PRINCIPAL_FOUNDED => Principal::Founded(GroupRef(reader.count())),
-                    other => panic!("a batch payload has a principal tag, not {other}"),
-                };
+                let principal = |reader: &mut Reader<'_>| Principal::decode_from(reader);
                 let resource = |reader: &mut Reader<'_>| match reader.byte() {
                     DOCUMENT => Resource::Doc(DocumentId::from(reader.identifier())),
                     GROUP => Resource::Group(GroupId::from(reader.identifier())),
@@ -235,12 +249,15 @@ mod tests {
                     reserved: Some([4; 32]),
                 },
                 Founding {
-                    roots: Roots::Explicit(vec![(id(1), Power::Edit)]),
+                    roots: Roots::Explicit(vec![
+                        (id(1).into(), Power::Edit),
+                        (GroupRef(0).into(), Power::Read),
+                    ]),
                     members: vec![(id(2), Power::Read)],
                 },
             )),
             steps: vec![
-                BatchStep::FoundGroup(Roots::Admins(vec![id(3)])),
+                BatchStep::FoundGroup(Roots::Admins(vec![id(3).into()])),
                 BatchStep::Add {
                     who: Principal::Founded(GroupRef(0)),
                     resource: Resource::Doc(DocumentId::from(id(5))),

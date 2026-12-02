@@ -41,7 +41,6 @@ use super::codec::Founded;
 use super::codec::Founding;
 use super::codec::Principal;
 use super::codec::Resource;
-use super::codec::Roots;
 use super::fault;
 use super::hydrate_fault;
 use super::read_fault;
@@ -482,7 +481,7 @@ where
             applied.source = Some(from);
         }
         Operation::Found { kind, founding, .. } => {
-            applied.founded = Some(found(keyhive, kind, founding).await?);
+            applied.founded = Some(found(keyhive, kind, founding, &BTreeMap::new()).await?);
         }
         Operation::Batch { batch: steps, .. } => {
             let Batched { document, groups } = batch(keyhive, steps).await?;
@@ -493,7 +492,7 @@ where
     Ok(applied)
 }
 
-/// Found a document or a group: generate it with its roots (see [`Roots`]), then add the
+/// Found a document or a group: generate it with its roots (see [`super::codec::Roots`]), then add the
 /// initial members. A document with a reserved identity that keyhive already holds is the one an
 /// earlier attempt committed (the whole operation is one transaction, so it is all there), and
 /// nothing more is done for it.
@@ -501,6 +500,7 @@ async fn found<D, S, R>(
     keyhive: &Kh<D, S, R>,
     kind: FoundKind,
     founding: Founding,
+    groups: &BTreeMap<usize, GroupId>,
 ) -> Result<Founded, Fail>
 where
     D: SqliteDb,
@@ -517,10 +517,9 @@ where
         .chain(founding.members.iter().map(|(who, _)| *who))
         .map(IndividualId::from)
         .collect();
-    let roots = match founding.roots {
-        Roots::Admins(coparents) => keyhive.admin_roots(coparents),
-        Roots::Explicit(roots) => roots,
-    };
+    let roots = founding
+        .roots
+        .resolve(Identifier::from(keyhive.id()), groups);
     keyhive
         .hydrate_individuals(&known)
         .await
@@ -828,7 +827,7 @@ where
             roots: roots.clone(),
             members: Vec::new(),
         };
-        match found(keyhive, FoundKind::Group, founding).await {
+        match found(keyhive, FoundKind::Group, founding, &groups).await {
             Ok(Founded::Group { id }) => groups.insert(at, id),
             Ok(Founded::Document { .. }) => unreachable!("a group founding makes a group"),
             Err(Fail::Refused) => return Err(Fail::Membership(at)),
@@ -836,7 +835,7 @@ where
         };
     }
     let document = match document {
-        Some((kind, founding)) => Some(found(keyhive, kind, founding).await?),
+        Some((kind, founding)) => Some(found(keyhive, kind, founding, &groups).await?),
         None => None,
     };
     let principal = |who: Principal| match who {

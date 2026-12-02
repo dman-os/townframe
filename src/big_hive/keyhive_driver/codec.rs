@@ -67,14 +67,14 @@ pub enum Membership {
 pub enum Roots {
     /// The founder and each of the principals, all at `Admin`: the shape every founding had before
     /// roots were explicit (keyhive's `admin_roots`).
-    Admins(Vec<Identifier>),
+    Admins(Vec<Principal>),
     /// Exactly these `(audience, power)` roots. The founder is a root only if it is listed, so a
     /// subject may be founded with nobody at `Admin`, which makes its root edges irrevocable. A
     /// document founder must still be able to start the document's history (it reads the document
     /// and is a root audience, or an `Admin` of one): keyhive refuses the founding otherwise, which
     /// is a refusal of the founding ([`MembershipError::Refused`](super::MembershipError)), since
     /// peers would deny the first CGKA operation the founder signs.
-    Explicit(Vec<(Identifier, Power)>),
+    Explicit(Vec<(Principal, Power)>),
 }
 
 impl Default for Roots {
@@ -86,7 +86,7 @@ impl Default for Roots {
 impl Roots {
     /// The roots a caller names: the explicit ones if it gave any, else the founder and `parents`
     /// as admins. Naming both is a programming error.
-    pub fn of(parents: Vec<Identifier>, explicit: Option<Vec<(Identifier, Power)>>) -> Self {
+    pub fn of(parents: Vec<Identifier>, explicit: Option<Vec<(Principal, Power)>>) -> Self {
         match explicit {
             Some(roots) => {
                 assert!(
@@ -95,13 +95,19 @@ impl Roots {
                 );
                 Roots::Explicit(roots)
             }
-            None => Roots::Admins(parents),
+            None => Roots::Admins(parents.into_iter().map(Principal::Id).collect()),
         }
     }
 
-    /// The principals the roots name, whom a keyhive opened from the store must be told to load
-    /// before they can be rooted.
-    pub(crate) fn audiences(&self) -> impl Iterator<Item = Identifier> + '_ {
+    /// The groups the roots name, which the same batch founds before this subject.
+    pub(crate) fn refs(&self) -> impl Iterator<Item = GroupRef> + '_ {
+        self.principals().filter_map(|who| match who {
+            Principal::Founded(group) => Some(*group),
+            Principal::Id(_) => None,
+        })
+    }
+
+    fn principals(&self) -> impl Iterator<Item = &Principal> + '_ {
         let (admins, explicit) = match self {
             Roots::Admins(admins) => (Some(admins), None),
             Roots::Explicit(roots) => (None, Some(roots)),
@@ -109,8 +115,44 @@ impl Roots {
         admins
             .into_iter()
             .flatten()
-            .copied()
-            .chain(explicit.into_iter().flatten().map(|(who, _)| *who))
+            .chain(explicit.into_iter().flatten().map(|(who, _)| who))
+    }
+
+    /// The roots as keyhive takes them (`founder` is the one `Admins` adds), with each group a root names resolved to the one the
+    /// batch founded at that step (`groups`, by step). A root naming a group that is not founded
+    /// yet is a programming error: the batch's builder refuses it.
+    pub(crate) fn resolve(
+        self,
+        founder: Identifier,
+        groups: &std::collections::BTreeMap<usize, GroupId>,
+    ) -> Vec<(Identifier, Power)> {
+        let resolve = |who: Principal| match who {
+            Principal::Id(id) => id,
+            Principal::Founded(group) => Identifier::from(
+                *groups
+                    .get(&group.0)
+                    .expect("a root names a group an earlier step of its batch founded"),
+            ),
+        };
+        match self {
+            Roots::Admins(admins) => std::iter::once(founder)
+                .chain(admins.into_iter().map(resolve))
+                .map(|who| (who, Power::Admin))
+                .collect(),
+            Roots::Explicit(roots) => roots
+                .into_iter()
+                .map(|(who, can)| (resolve(who), can))
+                .collect(),
+        }
+    }
+
+    /// The principals the roots name, whom a keyhive opened from the store must be told to load
+    /// before they can be rooted.
+    pub(crate) fn audiences(&self) -> impl Iterator<Item = Identifier> + '_ {
+        self.principals().filter_map(|who| match who {
+            Principal::Id(id) => Some(*id),
+            Principal::Founded(_) => None,
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -124,14 +166,14 @@ impl Roots {
                 out.push(0);
                 out.extend_from_slice(&count(admins.len()));
                 for who in admins {
-                    out.extend_from_slice(&who.to_bytes());
+                    who.encode_into(out);
                 }
             }
             Roots::Explicit(roots) => {
                 out.push(1);
                 out.extend_from_slice(&count(roots.len()));
                 for (who, can) in roots {
-                    out.extend_from_slice(&who.to_bytes());
+                    who.encode_into(out);
                     out.push(*can as u8);
                 }
             }
@@ -142,10 +184,10 @@ impl Roots {
         let tag = reader.byte();
         let count = reader.count();
         match tag {
-            0 => Roots::Admins((0..count).map(|_| reader.identifier()).collect()),
+            0 => Roots::Admins((0..count).map(|_| Principal::decode_from(reader)).collect()),
             1 => Roots::Explicit(
                 (0..count)
-                    .map(|_| (reader.identifier(), reader.power()))
+                    .map(|_| (Principal::decode_from(reader), reader.power()))
                     .collect(),
             ),
             other => panic!("a founding payload has a roots tag, not {other}"),
@@ -667,7 +709,7 @@ mod tests {
     #[test]
     fn a_founding_survives_the_byte_form() {
         let founding = Founding {
-            roots: Roots::Explicit(vec![(id(1), Power::Admin), (id(2), Power::Edit)]),
+            roots: Roots::Explicit(vec![(id(1).into(), Power::Admin), (id(2).into(), Power::Edit)]),
             members: vec![(id(3), Power::Read), (id(4), Power::Edit)],
         };
         for kind in [

@@ -243,7 +243,7 @@ async fn a_document_founded_with_explicit_edit_roots_is_written_by_the_founder_a
             NewDoc {
                 roots: Some(vec![
                     (a.into(), Power::Edit),
-                    (Identifier::from(role), Power::Edit),
+                    (Identifier::from(role).into(), Power::Edit),
                 ]),
                 ..NewDoc::default()
             },
@@ -282,7 +282,7 @@ async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
     hive.add_member_to_group(b, a.into(), role, Power::Edit)
         .await
         .unwrap();
-    let roots = || Some(vec![(Identifier::from(role), Power::Edit)]);
+    let roots = || Some(vec![(Identifier::from(role).into(), Power::Edit)]);
 
     let created = hive
         .create_doc(
@@ -320,4 +320,175 @@ async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
     );
     drop(ha);
     hive.shutdown().await;
+}
+
+/// The rotation's owner holds no standing in the new role except the one its founding in this very
+/// batch gives it, and every change signed on that standing is accepted: the groups are founded
+/// (and inserted) before the changes are checked and signed, so the changes see the foundings.
+#[tokio::test]
+async fn changes_signed_on_standing_from_a_group_the_same_batch_founds_are_accepted() {
+    // a is the owner proxy; b and c are the old roster, b and d the survivors and newcomer
+    let (hive, who, drawer, old) = scene(&[2, 3, 4], &[1, 2]).await;
+    let [a, b, c, d] = [who[0], who[1], who[2], who[3]];
+    let meta = hive.create_doc(a, NewDoc::default()).await.unwrap();
+    hive.grant_doc_access(a, meta, old.into(), Power::Read)
+        .await
+        .unwrap();
+    let ha = open(&hive, a, drawer).await;
+
+    let mut batch = MembershipBatch::new();
+    let members2 = batch.found_group(Roots::Explicit(vec![(a.into(), Power::Admin)]));
+    batch.add(members2, drawer, Power::Edit);
+    batch.add(members2, meta, Power::Read);
+    // a signs these as an admin of Members2, which it is only because this batch founded it
+    batch.add(b, members2, Power::Edit);
+    batch.add(d, members2, Power::Read);
+    batch.revoke(old, drawer, true);
+    batch.revoke(old, meta, true);
+    let mut plan = Plan::new(&hive);
+    plan.edit(&ha, put("k", "rotated"));
+    plan.memberships(a, batch);
+    hive.write_docs(plan)
+        .await
+        .expect("the survivors' adds are signed on the group the batch founded");
+
+    let power = |agent: IndividualId, doc: DocumentId| {
+        let hive = Arc::clone(&hive);
+        async move { hive.agent_access_on(agent.into(), doc.into()).await }
+    };
+    assert!(power(b, drawer).await.is_some_and(|p| p >= Power::Edit));
+    assert!(power(d, meta).await.is_some_and(|p| p >= Power::Read));
+    assert_eq!(power(c, drawer).await, None);
+    assert_eq!(power(c, meta).await, None);
+    until("a survivor reads the plan's edit", async || {
+        read(&hive, b, drawer, "k").await.as_deref() == Some("rotated")
+    })
+    .await;
+    drop(ha);
+    hive.shutdown().await;
+}
+
+/// A drawer is created in one plan and one transaction: groups whose roots name groups founded
+/// earlier in the same batch (mixed with ids), grants between them, and the descriptor document
+/// rooted on one of them and on the founding device at `Edit`. The roots are exactly the ones
+/// listed: the running device is not added to the descriptor, and being listed at `Edit` is enough
+/// to start its history.
+#[tokio::test]
+async fn a_drawer_is_created_in_one_plan_with_roots_naming_groups_founded_earlier() {
+    let (hive, who) = hive_of(&[1, 2]).await;
+    let [creator, manager] = [who[0], who[1]];
+    introduce(&hive, creator, manager).await;
+    let anchor = hive.create_doc(creator, NewDoc::default()).await.unwrap();
+    let hanchor = open(&hive, creator, anchor).await;
+
+    let mut batch = MembershipBatch::new();
+    let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
+    let drawer = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
+    let meta = batch.found_group(Roots::Explicit(vec![(owners.into(), Power::Edit)]));
+    let members = batch.found_group(Roots::Explicit(vec![(manager.into(), Power::Admin)]));
+    // mixed: an id and a group founded earlier
+    let relays = batch.found_group(Roots::Explicit(vec![
+        (manager.into(), Power::Admin),
+        (owners.into(), Power::Read),
+    ]));
+    batch.add(members, drawer, Power::Edit);
+    batch.add(members, meta, Power::Read);
+    batch.add(relays, drawer, Power::Relay);
+    batch.add(relays, meta, Power::Relay);
+
+    let mut plan = Plan::new(&hive);
+    plan.edit(&hanchor, put("k", "v"));
+    let descriptor = plan
+        .found(
+            creator,
+            NewDoc {
+                roots: Some(vec![
+                    (meta.into(), Power::Edit),
+                    (creator.into(), Power::Edit),
+                ]),
+                ..NewDoc::default()
+            },
+        )
+        .expect("the descriptor is storable");
+    plan.memberships(creator, batch);
+    let out = hive.write_docs(plan).await.expect("the drawer commits");
+    let [owners, drawer, meta, members] = [owners, drawer, meta, members].map(|g| out.group(g));
+
+    let direct = |group: GroupId| {
+        let hive = Arc::clone(&hive);
+        async move {
+            hive.members_of(&[Identifier::from(group)], crate::Reach::Direct)
+                .await
+                .remove(&Identifier::from(group))
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        direct(drawer).await.get(&Identifier::from(owners)),
+        Some(&Power::Edit),
+        "a root names the group founded earlier"
+    );
+    assert_eq!(
+        direct(meta).await.get(&Identifier::from(owners)),
+        Some(&Power::Edit)
+    );
+    assert!(
+        direct(drawer)
+            .await
+            .contains_key(&Identifier::from(members))
+    );
+
+    // the descriptor's roots are exactly the two listed: the founding device is in because it is
+    // listed, and nothing else is added
+    let roots = hive
+        .members_of(&[Identifier::from(descriptor)], crate::Reach::Direct)
+        .await
+        .remove(&Identifier::from(descriptor))
+        .unwrap();
+    assert_eq!(
+        roots,
+        [
+            (Identifier::from(meta), Power::Edit),
+            (Identifier::from(creator), Power::Edit)
+        ]
+        .into_iter()
+        .collect(),
+        "the roots are exactly the listed ones, with nobody at Admin"
+    );
+    let hd = open(&hive, creator, descriptor).await;
+    hd.edit(put("title", "the drawer")).await.unwrap();
+    until(
+        "the manager reads it through Members and Meta",
+        async || read(&hive, manager, descriptor, "title").await.as_deref() == Some("the drawer"),
+    )
+    .await;
+
+    // the blob inventory, rooted the same way, in a plan of its own, on the Meta that now exists
+    let inventory = hive
+        .create_doc(
+            creator,
+            NewDoc {
+                roots: Some(vec![
+                    (meta.into(), Power::Edit),
+                    (creator.into(), Power::Edit),
+                ]),
+                ..NewDoc::default()
+            },
+        )
+        .await
+        .expect("the founding device at Edit starts the inventory's history");
+    assert!(hive.doc_ids().contains(&inventory));
+    drop((hanchor, hd));
+    hive.shutdown().await;
+}
+
+/// A root naming a group a LATER step founds is a programming error, refused when it is built.
+#[test]
+#[should_panic(expected = "earlier step")]
+fn a_root_naming_a_group_founded_later_is_refused_when_built() {
+    let mut batch = MembershipBatch::new();
+    batch.found_group(Roots::Explicit(vec![(
+        crate::GroupRef(1).into(),
+        Power::Edit,
+    )]));
 }

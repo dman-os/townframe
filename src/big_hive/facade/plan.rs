@@ -370,6 +370,30 @@ struct Founding {
     genesis: Option<Genesis>,
 }
 
+impl Founding {
+    /// The rules a founding keeps beside its plan's batch: they run as one individual, and a root
+    /// names only a group the batch founds (the document is founded after every group of it).
+    fn check(by: IndividualId, roots: &Roots, batch: Option<&Memberships>) {
+        let Some(batch) = batch else {
+            assert!(
+                roots.refs().next().is_none(),
+                "a root names a group founded in a batch, and the plan has none"
+            );
+            return;
+        };
+        assert_eq!(
+            by, batch.by,
+            "a plan's founding and its membership batch run as one individual"
+        );
+        for group in roots.refs() {
+            assert!(
+                matches!(batch.steps.get(group.0), Some(BatchStep::FoundGroup(_))),
+                "a root names a group the plan's batch founds"
+            );
+        }
+    }
+}
+
 /// The membership batch a plan carries, and where its run leaves the groups it founded.
 struct Memberships {
     by: IndividualId,
@@ -395,9 +419,17 @@ impl MembershipBatch {
     }
 
     /// Found a group with `roots` (as [`NewDoc::roots`] and `parents`: [`Roots::Admins`] is the
-    /// founder and its principals at `Admin`). Answers the group, for later steps to name and
+    /// founder and its principals at `Admin`). A root may name a group founded EARLIER in this
+    /// batch ([`GroupRef`]), mixed with ids; naming a later one panics. Answers the group, for later steps to name and
     /// for [`PlanOutputs::group`] to resolve once the plan committed.
     pub fn found_group(&mut self, roots: Roots) -> GroupRef {
+        // groups are founded in step order, so a root may name only one founded before this
+        for group in roots.refs() {
+            assert!(
+                matches!(self.steps.get(group.0), Some(BatchStep::FoundGroup(_))),
+                "a root names a group an earlier step of the batch founds"
+            );
+        }
         self.steps.push(BatchStep::FoundGroup(roots));
         GroupRef(self.steps.len() - 1)
     }
@@ -515,12 +547,7 @@ impl<D: SqliteDb> BigHive<D> {
                         roots,
                         genesis,
                     }) => {
-                        if let Some(batch) = &memberships {
-                            assert_eq!(
-                                by, batch.by,
-                                "a plan's founding and its membership batch run as one individual"
-                            );
-                        }
+                        Founding::check(by, &roots, memberships.as_ref());
                         let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by))
                         else {
                             return Err(PlanError::AlreadyFounded);
