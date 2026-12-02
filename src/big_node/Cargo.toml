@@ -63,6 +63,8 @@ keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e2
 #
 # internal
 big_cartridges_core = { workspace = true, features = ["test-support"] }
+# The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
+big_sync_core.workspace = true
 tracing-subscriber.workspace = true
 
 #
