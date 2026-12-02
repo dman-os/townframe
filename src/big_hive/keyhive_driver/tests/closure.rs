@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use keyhive_codec::traits::Encode;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
@@ -12,14 +13,23 @@ use keyline::power::Power;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 
+use super::world::Author;
+use super::world::DOC;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
 use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
+use super::world::sync;
+use crate::cipher::Cipher as _;
+use crate::cipher::Kind;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
+use crate::cipher::Sealed;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_boundary::ServeRequest;
+use crate::keyhive_boundary::Served;
 use crate::keyhive_driver::Ref;
 
 const SOURCE: u64 = 7;
@@ -166,9 +176,10 @@ async fn what_no_grant_to_us_reaches_is_not_kept() {
     assert_eq!(stored(&world.db).await, before);
 }
 
-/// After any ingest, no stored delegation, CGKA operation or prekey operation lies outside the
-/// ingesting individual's reach, or (for a prekey operation) is of an individual no kept event
-/// names: shared and unshared documents, a stranger, a group chain and a card, in one run.
+/// After any ingest, no stored delegation lies outside the ingesting individual's reach and the
+/// member groups under it, no CGKA operation is of a document outside the reach, and no prekey
+/// operation is of an individual no kept event names: shared and unshared documents, a stranger, a
+/// group chain, a document held through a group of members, and a card, in one run.
 #[tokio::test]
 async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
     let world = World::on(fresh_db().await).await;
@@ -176,6 +187,7 @@ async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
     let stranger = world.unshared().await;
     let third = peer().await;
     let stranger_events = history(&stranger.founder).await;
+    let chain = member_chain(&world).await;
     // a batch from the stranger's session that also carries the prekey operations of a third
     // party no kept event names
     let smuggled: Vec<_> = stranger_events
@@ -184,7 +196,13 @@ async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
         .cloned()
         .chain(introduction(&third).await)
         .collect();
-    let mixed: Vec<Vec<StaticEvent<Ref>>> = vec![stranger_events, shared.events.clone(), smuggled];
+    let mixed: Vec<Vec<StaticEvent<Ref>>> = vec![
+        stranger_events,
+        shared.events.clone(),
+        smuggled,
+        chain.from_owner.clone(),
+        chain.from_member.clone(),
+    ];
     driven(&world, quick(), async |handle, _| {
         for batch in &mixed {
             handle.ingest(SOURCE, batch).await.unwrap();
@@ -233,10 +251,22 @@ async fn after_any_ingest_nothing_stored_lies_outside_the_reach() {
         .unwrap()
         .all::<Vec<u8>>()
         .unwrap());
+    // the closure is the reach and the member groups under it: a group with standing over a
+    // subject of the reach, whose own delegations are the member chains that prove what its
+    // members do there
+    let mut closure = reach.clone();
+    for subject in &subjects {
+        let theirs = keyline_sqlite::positive_reach_in(&reader, *subject)
+            .await
+            .unwrap();
+        if !theirs.is_disjoint(&reach) {
+            closure.insert(*subject);
+        }
+    }
     Database::end_read(reader).await.unwrap();
     assert!(
-        subjects.is_subset(&reach),
-        "a stored delegation is about a subject outside the reach"
+        subjects.is_subset(&closure),
+        "a stored delegation is about a subject outside the reach and its member groups"
     );
     assert!(
         docs.is_subset(&reach),
@@ -316,4 +346,160 @@ async fn pending_events_outside_the_closure_are_dropped_at_open() {
         inside.len() as i64,
         "the stranger's pending events were dropped, ours were kept"
     );
+}
+
+/// A document we hold by a direct grant, one of whose members is a group, and a member of that
+/// group who wrote to the document: what the owner says to us, what the member holds, and the
+/// member's write sealed as a commit of the document.
+struct MemberChain {
+    scene: Scene,
+    member: super::world::Peer,
+    from_owner: Vec<StaticEvent<Ref>>,
+    from_member: Vec<StaticEvent<Ref>>,
+    change: Plain,
+    sealed: Sealed,
+}
+
+/// The owner founds a group with a member and a document with the group as a member, and grants
+/// us the document directly (we are in no group). The member learns the document through the
+/// group and writes to it.
+async fn member_chain(world: &World<Database>) -> MemberChain {
+    let scene = world.unshared().await;
+    let (owner, doc) = (&scene.founder, scene.doc);
+    let member = peer().await;
+    owner
+        .ingest_unsorted_static_events(introduction(&member).await)
+        .await;
+    let group = owner.generate_group(vec![]).await.unwrap();
+    owner
+        .add_member(
+            Identifier::from(member.id()),
+            MemberedId::GroupId(group),
+            Power::Edit,
+        )
+        .await
+        .unwrap();
+    owner
+        .add_member(Identifier::from(group), doc, Power::Edit)
+        .await
+        .unwrap();
+    world.grant(&scene, Power::Read).await;
+    sync(owner, &member).await;
+    let change = Author::new().change("the member wrote this");
+    let encrypted = member
+        .try_encrypt_content(doc, change.head.as_bytes(), &[], &change.bytes)
+        .await
+        .expect("the member encrypts");
+    let sealed = Sealed {
+        kind: Kind::Commit,
+        head: change.head,
+        parents: change.parents.clone(),
+        blob: encrypted.encrypted_content().encode().into_bytes(),
+    };
+    MemberChain {
+        from_owner: world.events_for_us(&scene).await,
+        from_member: history(&member).await,
+        scene,
+        member,
+        change,
+        sealed,
+    }
+}
+
+/// The document's member chain (document -> group -> member) is the proof of the member's
+/// operations on the document, and the delegation that makes the member part of the group is about
+/// the group, a subject we have no standing over. We hold the document, so the member's write on it
+/// is ours to read, and so is the chain that proves it.
+#[tokio::test]
+async fn the_member_chain_of_a_document_we_hold_is_kept() {
+    let world = World::on(fresh_db().await).await;
+    let MemberChain {
+        scene,
+        from_owner,
+        from_member,
+        change,
+        sealed,
+        ..
+    } = member_chain(&world).await;
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &from_owner).await.unwrap();
+        handle.ingest(SOURCE, &from_member).await.unwrap();
+        let Served::PendingEventHashes(pending) = handle
+            .serve(ServeRequest::PendingEventHashes)
+            .await
+            .unwrap()
+        else {
+            panic!("PendingEventHashes answers PendingEventHashes");
+        };
+        assert!(
+            pending.is_empty(),
+            "the member's operations wait on a chain we did not keep: {pending:?}"
+        );
+        handle.name_doc(DOC, scene.doc).await;
+        let opened = handle.decrypt(DOC, vec![sealed]).await;
+        assert!(
+            matches!(opened.as_deref(), Ok([Opened::Plain(bytes)]) if *bytes == change.bytes),
+            "we cannot read the member's write: {opened:?}"
+        );
+    })
+    .await;
+}
+
+/// The member chain is the groups under what we reach, and no more: a group the same member
+/// belongs to for a document of someone else's is connected to nothing we reach, and is not kept
+/// though the member holds it and hands it to us.
+#[tokio::test]
+async fn a_members_other_groups_are_not_our_member_chain() {
+    let world = World::on(fresh_db().await).await;
+    let MemberChain {
+        from_owner, member, ..
+    } = member_chain(&world).await;
+    let other = peer().await;
+    other
+        .ingest_unsorted_static_events(introduction(&member).await)
+        .await;
+    let other_group = other.generate_group(vec![]).await.unwrap();
+    other
+        .add_member(
+            Identifier::from(member.id()),
+            MemberedId::GroupId(other_group),
+            Power::Edit,
+        )
+        .await
+        .unwrap();
+    let other_doc = other
+        .generate_doc(vec![], nonempty::nonempty![[0; 32]])
+        .await
+        .unwrap();
+    other
+        .add_member(Identifier::from(other_group), other_doc, Power::Edit)
+        .await
+        .unwrap();
+    sync(&other, &member).await;
+    let from_member = history(&member).await;
+    driven(&world, quick(), async |handle, _| {
+        handle.ingest(SOURCE, &from_owner).await.unwrap();
+        handle.ingest(SOURCE, &from_member).await.unwrap();
+    })
+    .await;
+    let subjects: BTreeSet<Vec<u8>> = world
+        .db
+        .query(
+            "SELECT DISTINCT subject FROM keyline_certificates WHERE subject IS NOT NULL",
+            (),
+        )
+        .await
+        .unwrap()
+        .all::<Vec<u8>>()
+        .unwrap()
+        .into_iter()
+        .collect();
+    for stranger in [Identifier::from(other_group), Identifier::from(other_doc)] {
+        assert!(
+            !subjects.contains(stranger.as_bytes().as_slice()),
+            "{stranger:?}, a group and a document of someone else's, was kept"
+        );
+    }
+    let (_, _, pending) = stored(&world.db).await;
+    assert_eq!(pending, 0, "what was dropped is not pending either");
 }
