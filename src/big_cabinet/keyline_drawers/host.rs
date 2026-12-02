@@ -19,12 +19,12 @@
 //! `big_cabinet_default_drawers`: a cache, rebuilt from the known drawers whenever the cached one is
 //! no longer one `by` owns. The listing, not the table, is the truth.
 //!
-//! # Drawers an individual knows
+//! # KeylineDrawers an individual knows
 //!
 //! `big_cabinet_drawer_known` holds the drawers an individual created or was admitted to. A drawer's
 //! standing is read from the graph every time the drawers are listed; a drawer the individual stood
 //! in and no longer does is marked lapsed at that certificate position and stays visible until
-//! [`Drawers::dismiss`]. These are per individual, never spanning realms: the node-local drawers
+//! [`KeylineDrawers::dismiss`]. These are per individual, never spanning realms: the node-local drawers
 //! that did (present, originated, known, config) are what this replaces.
 
 use std::sync::Arc;
@@ -59,7 +59,7 @@ use super::members::OpenDrawer;
 use crate::hive::Hive;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum HostError {
+pub enum HostError {
     #[error(transparent)]
     Storage(#[from] sqlite_rs::SqlError),
     #[error(transparent)]
@@ -74,7 +74,7 @@ pub(crate) enum HostError {
     NotADoc(DocId),
 }
 
-pub(crate) struct Drawers {
+pub struct KeylineDrawers {
     hive: Arc<Hive>,
     db: Database,
     listing: Listing,
@@ -93,9 +93,9 @@ fn drawer_bytes(drawer: DrawerId) -> Vec<u8> {
     drawer.node().0.to_vec()
 }
 
-impl Drawers {
+impl KeylineDrawers {
     /// The drawer service over the node's one database (the hive's own), applying its migrations.
-    pub(crate) async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, HostError> {
+    pub async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, HostError> {
         let listing = Listing::open(hive, db.clone()).await?;
         Ok(Self {
             hive: Arc::clone(hive),
@@ -106,7 +106,7 @@ impl Drawers {
 
     /// Found a drawer as `by` and remember it. The descriptor's first history is staged unsigned
     /// ([`descriptor_doc::stage`]).
-    pub(crate) async fn create(
+    pub async fn create(
         &self,
         by: IndividualId,
         accepts: Vec<DocKind>,
@@ -128,7 +128,7 @@ impl Drawers {
 
     /// Remember a drawer `by` stands in (one it created, or was admitted to) and follow it in the
     /// listing.
-    pub(crate) async fn know(
+    pub async fn know(
         &self,
         by: IndividualId,
         reference: DrawerRef,
@@ -152,7 +152,7 @@ impl Drawers {
     }
 
     /// Open a drawer as `by`.
-    pub(crate) async fn get(
+    pub async fn get(
         &self,
         by: IndividualId,
         reference: DrawerRef,
@@ -161,7 +161,7 @@ impl Drawers {
     }
 
     /// The default drawer of `by`'s realm, created on first use ([module docs](self)).
-    pub(crate) async fn default_drawer(&self, by: IndividualId) -> Result<DrawerRef, HostError> {
+    pub async fn default_drawer(&self, by: IndividualId) -> Result<DrawerRef, HostError> {
         self.listing.catch_up().await?;
         let mut owned = Vec::new();
         for row in sqlite::known_drawers(&self.db, bytes(by)).await? {
@@ -207,7 +207,7 @@ impl Drawers {
 
     /// The drawers `by` knows: where `by` stands now, or lapsed (standing lost, kept until
     /// [`Self::dismiss`]), with what each lists. Delisted entries are left out.
-    pub(crate) async fn list_drawers(&self, by: IndividualId) -> Result<Vec<DrawerView>, HostError> {
+    pub async fn list_drawers(&self, by: IndividualId) -> Result<Vec<DrawerView>, HostError> {
         self.listing.catch_up().await?;
         let mut views = Vec::new();
         for row in sqlite::known_drawers(&self.db, bytes(by)).await? {
@@ -269,13 +269,13 @@ impl Drawers {
     }
 
     /// Stop showing a drawer `by` lost standing in. Any other drawer is left alone.
-    pub(crate) async fn dismiss(&self, by: IndividualId, drawer: DrawerId) -> Result<(), HostError> {
+    pub async fn dismiss(&self, by: IndividualId, drawer: DrawerId) -> Result<(), HostError> {
         sqlite::forget_lapsed(&self.db, bytes(by), drawer_bytes(drawer)).await?;
         Ok(())
     }
 
     /// Stop showing a lapsed entry of a drawer's listing ([`Listing::dismiss`]).
-    pub(crate) async fn dismiss_entry(
+    pub async fn dismiss_entry(
         &self,
         drawer: DrawerId,
         doc: &DocId,
@@ -287,7 +287,7 @@ impl Drawers {
     /// node (owned); an existing doc is supplied into its Shared role, founded on first use
     /// (shared). A curator's signature lists it at once; a plain member's does not, until a curator
     /// attests it.
-    pub(crate) async fn add_doc(
+    pub async fn add_doc(
         &self,
         by: IndividualId,
         request: AddDoc,
@@ -356,7 +356,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_default_drawer_is_created_once_per_individual_and_cached() {
         let (hive, db, who) = hive_with_db(&[1, 2]).await;
-        let drawers = Drawers::open(&hive, db.clone()).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db.clone()).await.unwrap();
         let first = drawers.default_drawer(who[0]).await.unwrap();
         assert_eq!(drawers.default_drawer(who[0]).await.unwrap(), first, "stable");
         let cached = sqlite::default_drawer(&db, bytes(who[0])).await.unwrap().unwrap();
@@ -369,10 +369,9 @@ mod tests {
         assert!(views[0].realm_default);
         assert_eq!(views[0].standing, Standing::Owner);
         // a plain drawer is not the default
-        let plain = drawers.create(who[0], DocKind::everything(), false).await.unwrap();
+        drawers.create(who[0], DocKind::everything(), false).await.unwrap();
         assert_eq!(drawers.default_drawer(who[0]).await.unwrap(), first);
         assert_eq!(drawers.list_drawers(who[0]).await.unwrap().len(), 2);
-        let _ = plain;
         drop(drawers);
         hive.shutdown().await;
     }
@@ -381,7 +380,7 @@ mod tests {
     async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dismissed() {
         let (hive, db, who) = hive_with_db(&[1, 2]).await;
         let [owner, bob] = [who[0], who[1]];
-        let drawers = Drawers::open(&hive, db).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db).await.unwrap();
         let reference = drawers.create(owner, DocKind::everything(), false).await.unwrap();
         let open = drawers.get(owner, reference.clone()).await.unwrap();
         open.add_member(Identifier::from(bob), MemberLevel::Read).await.unwrap();
@@ -407,7 +406,7 @@ mod tests {
     async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exists_elsewhere() {
         let (hive, db, who) = hive_with_db(&[1, 2, 3, 4]).await;
         let [owner, alice, bob, dana] = [who[0], who[1], who[2], who[3]];
-        let drawers = Drawers::open(&hive, db).await.unwrap();
+        let drawers = KeylineDrawers::open(&hive, db).await.unwrap();
         let reference = drawers.create(owner, DocKind::everything(), false).await.unwrap();
         let open = drawers.get(owner, reference.clone()).await.unwrap();
         open.add_curator(Identifier::from(alice)).await.unwrap();

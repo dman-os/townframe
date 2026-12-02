@@ -1,5 +1,5 @@
 //! The drawer service on Keyline as a hosted service ([`DrawerHostProtocol`]): the handlers over
-//! [`Drawers`], and the capability wiring that decides who may call them.
+//! [`KeylineDrawers`], and the capability wiring that decides who may call them.
 //!
 //! No method names an acting individual. A call presents a capability; [`DomainCapabilities`]
 //! resolves it to who presents it, and [`Acting::for_invocation`](crate::hive::Acting) maps the
@@ -54,7 +54,7 @@ use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
 
-use super::host::Drawers;
+use super::host::KeylineDrawers;
 use super::host::HostError;
 use super::listing::ListingError;
 use super::members::DrawerError;
@@ -77,7 +77,7 @@ pub struct DrawerHostConfig {
 
 #[derive(Clone)]
 pub struct DrawerHostService {
-    drawers: Arc<Drawers>,
+    drawers: Arc<KeylineDrawers>,
     capabilities: DomainCapabilities,
     acting: Acting,
 }
@@ -88,6 +88,54 @@ pub type DrawerHostHandler = Arc<DrawerHostService>;
 pub struct DrawerHost {
     pub host: Arc<Host<DrawerHostHandler>>,
     pub client: Client<DrawerHostProtocol>,
+    /// The drawers in process, for an embedder that is the node itself (it needs no capability to
+    /// call its own service). Calls through [`Self::client`] go through capabilities.
+    pub drawers: Arc<KeylineDrawers>,
+    acting: Acting,
+}
+
+impl DrawerHost {
+    /// The individual that acts for calls the node makes on its own behalf.
+    pub fn node_individual(&self) -> IndividualId {
+        self.acting.for_node()
+    }
+
+    /// The default drawer of the node's own realm, created on first use: what node info reports.
+    pub async fn node_default_drawer(&self) -> Result<DrawerRef, DrawerHostError> {
+        self.drawers
+            .default_drawer(self.acting.for_node())
+            .await
+            .map_err(|error| host_error(error, None))
+    }
+
+    /// Mint a handle narrowed to `scope` from the operator's (or a holder's) `authorization`, as the
+    /// old service's `mint_drawer_capability` does.
+    pub async fn mint_capability(
+        &self,
+        context: &RequestContext,
+        authorization: big_cabinet_core::authority::Authorization,
+        scope: HostScope,
+        rights: Rights,
+    ) -> Result<Capability, DrawerHostError> {
+        self.client
+            .call_with(
+                context.child(),
+                authorization.metadata(),
+                MintHostCapability {
+                    capability: None,
+                    scope,
+                    rights,
+                    subject: None,
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                ClientError::Method(error) => error,
+                ClientError::Transport { message, .. } => {
+                    DrawerHostError::AuthorityUnavailable(message)
+                }
+            })
+    }
 }
 
 fn authority_error(error: ClientError<AuthorityServiceError>) -> DrawerHostError {
@@ -447,7 +495,7 @@ service_utils_rs::bind_service_protocol! {
     }
 }
 
-/// Boot the service beside the old drawer service: open [`Drawers`] on the node's database and host
+/// Boot the service beside the old drawer service: open [`KeylineDrawers`] on the node's database and host
 /// the handlers. The stop token stops the host first, then retires the service's capability
 /// namespace.
 pub async fn boot_host(
@@ -459,12 +507,13 @@ pub async fn boot_host(
         "DrawerHostService/scope/v1/",
     );
     let namespace_stop = capabilities.stop_token();
+    let drawers = Arc::new(
+        KeylineDrawers::open(&config.hive, config.db)
+            .await
+            .map_err(|error| host_error(error, None))?,
+    );
     let service = Arc::new(DrawerHostService {
-        drawers: Arc::new(
-            Drawers::open(&config.hive, config.db)
-                .await
-                .map_err(|error| host_error(error, None))?,
-        ),
+        drawers: Arc::clone(&drawers),
         capabilities,
         acting: config.acting,
     });
@@ -473,7 +522,15 @@ pub async fn boot_host(
         DrawerHostBinding::new(Arc::clone(&host)),
         service_utils_rs::CallOrigin::LocalNode,
     ));
-    Ok((DrawerHost { host, client }, host_stop.then(namespace_stop)))
+    Ok((
+        DrawerHost {
+            host,
+            client,
+            drawers,
+            acting: config.acting,
+        },
+        host_stop.then(namespace_stop),
+    ))
 }
 
 #[cfg(test)]

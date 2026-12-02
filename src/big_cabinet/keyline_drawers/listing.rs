@@ -68,8 +68,7 @@ use sqlite_rs::Database;
 use super::members::OpenDrawer;
 use crate::hive::Hive;
 
-#[expect(dead_code, reason = "generated SQL declares every query; the worker uses what it needs")]
-pub(crate) mod sqlite {
+pub mod sqlite {
     include!("listing/sqlite/gen.rs");
 }
 
@@ -84,7 +83,7 @@ const MANAGERS: &str = "managers";
 const OWNERS: &str = "owners";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub struct Entry {
     pub doc: DocId,
     pub kind: EntryKind,
     pub state: EntryState,
@@ -93,7 +92,7 @@ pub(crate) struct Entry {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ListingError {
+pub enum ListingError {
     #[error("the listing's storage failed: {0}")]
     Storage(#[from] sqlite_rs::SqlError),
 }
@@ -107,7 +106,7 @@ struct Verdict {
     hidden: bool,
 }
 
-pub(crate) struct Listing {
+pub struct Listing {
     hive: Arc<Hive>,
     db: Database,
 }
@@ -131,7 +130,7 @@ fn doc_id(doc: Identifier) -> DocId {
 
 impl Listing {
     /// A listing over `db`, the node's one database (the hive's own), applying its migrations.
-    pub(crate) async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, ListingError> {
+    pub async fn open(hive: &Arc<Hive>, db: Database) -> Result<Self, ListingError> {
         db.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await?;
         Ok(Self {
@@ -143,7 +142,7 @@ impl Listing {
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
     /// its rows, then rejudge the whole drawer ([`Self::resync`]). Calling it again after a
     /// descriptor rewrite replaces the nodes followed.
-    pub(crate) async fn track(&self, open: &OpenDrawer) -> Result<(), ListingError> {
+    pub async fn track(&self, open: &OpenDrawer) -> Result<(), ListingError> {
         let reference = open.reference();
         let drawer = bytes(node(reference.drawer.node()));
         let descriptor = open.descriptor();
@@ -168,7 +167,7 @@ impl Listing {
     }
 
     /// Rejudge every doc a drawer may list or has listed, as the graph stands now.
-    pub(crate) async fn resync(&self, drawer: DrawerId) -> Result<(), ListingError> {
+    pub async fn resync(&self, drawer: DrawerId) -> Result<(), ListingError> {
         let key = bytes(node(drawer.node()));
         let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
             .expect("a stored cursor is not negative");
@@ -179,7 +178,7 @@ impl Listing {
     }
 
     /// Walk one page of certificates. `true` if more remain past the cursor it committed.
-    pub(crate) async fn step(&self) -> Result<bool, ListingError> {
+    pub async fn step(&self) -> Result<bool, ListingError> {
         let cursor = u64::try_from(
             sqlite::position(&self.db)
                 .await?
@@ -229,13 +228,13 @@ impl Listing {
     }
 
     /// Walk until the cursor reaches the head of the certificate sequence.
-    pub(crate) async fn catch_up(&self) -> Result<(), ListingError> {
+    pub async fn catch_up(&self) -> Result<(), ListingError> {
         while self.step().await? {}
         Ok(())
     }
 
     /// What `drawer` lists, with its hidden and lapsed entries, by doc.
-    pub(crate) async fn entries(&self, drawer: DrawerId) -> Result<Vec<Entry>, ListingError> {
+    pub async fn entries(&self, drawer: DrawerId) -> Result<Vec<Entry>, ListingError> {
         Ok(sqlite::entries(&self.db, bytes(node(drawer.node())))
             .await?
             .into_iter()
@@ -260,7 +259,7 @@ impl Listing {
     }
 
     /// Where the certificate sequence stands, as the listing reads it now.
-    pub(crate) async fn head(&self) -> Result<u64, ListingError> {
+    pub async fn head(&self) -> Result<u64, ListingError> {
         let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
             .expect("a stored cursor is not negative");
         Ok(self.hive.certificates_after(cursor, 1).await.head)
@@ -268,7 +267,7 @@ impl Listing {
 
     /// How `who` stands in a followed drawer now: an owner if they hold Admin over its Owners
     /// role, else a member at the level they hold over the Drawer node, else `None`.
-    pub(crate) async fn standing(
+    pub async fn standing(
         &self,
         who: Identifier,
         drawer: DrawerId,
@@ -296,7 +295,7 @@ impl Listing {
     }
 
     /// Drop a lapsed entry the user has seen. Another state is left alone.
-    pub(crate) async fn dismiss(&self, drawer: DrawerId, doc: &DocId) -> Result<(), ListingError> {
+    pub async fn dismiss(&self, drawer: DrawerId, doc: &DocId) -> Result<(), ListingError> {
         let doc = Identifier::from_bytes(doc.to_bytes32().expect("a doc id is 32 bytes"))
             .expect("a doc id is a valid key");
         sqlite::dismiss_lapsed(&self.db, bytes(node(drawer.node())), bytes(doc)).await?;

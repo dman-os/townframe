@@ -78,7 +78,7 @@ use crate::hive::Hive;
 
 /// What a new drawer is founded as.
 #[derive(Debug, Clone)]
-pub(crate) struct NewDrawer {
+pub struct NewDrawer {
     /// The realm's default drawer, the one loose docs go to.
     pub realm_default: bool,
     /// The kinds of doc it takes ([`DocKind::everything`] unless the drawer is narrower).
@@ -87,15 +87,14 @@ pub(crate) struct NewDrawer {
 
 /// A drawer that was founded.
 #[derive(Debug, Clone)]
-pub(crate) struct FoundedDrawer {
+pub struct FoundedDrawer {
     pub reference: DrawerRef,
     /// Every role node the drawer was founded with, in [`RoleKind::FOUNDING`] order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the founder's caller reads the descriptor back"))]
     pub roles: Vec<(RoleKind, GroupKey)>,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FoundError<E: std::fmt::Debug> {
+pub enum FoundError<E: std::fmt::Debug> {
     /// The plan did not commit; nothing of the drawer was stored.
     #[error("the hive did not commit the plan founding the drawer: {0:?}")]
     Plan(PlanError<Infallible, Infallible>),
@@ -106,14 +105,14 @@ pub(crate) enum FoundError<E: std::fmt::Debug> {
     Unstorable,
 }
 
-pub(super) fn key(group: GroupId) -> GroupKey {
+pub fn key(group: GroupId) -> GroupKey {
     GroupKey(Identifier::from(group).to_bytes())
 }
 
 /// Found a drawer as `by`. `content` builds the descriptor doc's first history from the descriptor
 /// it must state: staging a signed datum is the caller's (the service layer holds the capability
 /// that signs), and this layer only decides what the descriptor says and where it is rooted.
-pub(crate) async fn found_drawer<E: std::fmt::Debug>(
+pub async fn found_drawer<E: std::fmt::Debug>(
     hive: &Arc<Hive>,
     by: IndividualId,
     new: NewDrawer,
@@ -226,7 +225,6 @@ pub(crate) async fn found_drawer<E: std::fmt::Debug>(
     })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the fallback for a node holding no DrawerRef; the service uses refs"))]
 /// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself
 /// delegates to at Relay (the reverse edge written at founding). The only doc among the Drawer
 /// node's direct members; every other member is a role.
@@ -234,7 +232,7 @@ pub(crate) async fn found_drawer<E: std::fmt::Debug>(
 /// `None` if the hive knows no such edge: the drawer was not founded on this layout, or its
 /// certificates have not reached this node yet. A node that holds the drawer's [`DrawerRef`]
 /// never asks.
-pub(crate) async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> {
+pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> {
     let node = Identifier::from_bytes(drawer.node().0).ok()?;
     let direct = hive.members_of(&[node], Reach::Direct).await;
     for (member, power) in direct.get(&node)? {

@@ -64,7 +64,7 @@ fn power_of(level: Level) -> Power {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DrawerError {
+pub enum DrawerError {
     #[error("the hive does not hold the descriptor doc")]
     Absent,
     #[error("the descriptor is missing or does not name this drawer")]
@@ -90,7 +90,7 @@ impl From<PlanError<Infallible, Infallible>> for DrawerError {
 
 /// A drawer, opened by an individual of the hive: its descriptor, read and checked, and the
 /// operations that change who is in it.
-pub(crate) struct OpenDrawer {
+pub struct OpenDrawer {
     hive: Arc<Hive>,
     by: IndividualId,
     reference: DrawerRef,
@@ -110,7 +110,7 @@ impl OpenDrawer {
     /// Open the drawer `reference` names as `by`: read its descriptor doc and accept it only if it
     /// names the drawer it was found for. A reference whose descriptor names another drawer is
     /// somebody else's.
-    pub(crate) async fn open(
+    pub async fn open(
         hive: &Arc<Hive>,
         by: IndividualId,
         reference: DrawerRef,
@@ -139,11 +139,11 @@ impl OpenDrawer {
         })
     }
 
-    pub(crate) fn descriptor(&self) -> &DrawerDescriptor {
+    pub fn descriptor(&self) -> &DrawerDescriptor {
         &self.descriptor
     }
 
-    pub(crate) fn reference(&self) -> &DrawerRef {
+    pub fn reference(&self) -> &DrawerRef {
         &self.reference
     }
 
@@ -204,7 +204,7 @@ impl OpenDrawer {
     }
 
     /// Add `who` to Members at `level`. Needs Admin over Members: a member manager or an owner.
-    pub(crate) async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
+    pub async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(members), power_of(level));
@@ -212,7 +212,7 @@ impl OpenDrawer {
     }
 
     /// Add `who` to Curators (an Edit membership of a transit role).
-    pub(crate) async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError> {
         let curators = self.administered(RoleKind::Curators).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(curators), Power::Edit);
@@ -220,7 +220,7 @@ impl OpenDrawer {
     }
 
     /// Add `who` to MemberManagers as an Admin member. Needs Admin over MemberManagers.
-    pub(crate) async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError> {
         let managers = self.administered(RoleKind::MemberManagers).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(managers), Power::Admin);
@@ -229,7 +229,7 @@ impl OpenDrawer {
 
     /// Remove `who` from Members. One certificate. `retain_others` keeps what `who` themselves
     /// admitted alive under the remover's signature (survivors are not collateral).
-    pub(crate) async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(members), true);
@@ -237,7 +237,7 @@ impl OpenDrawer {
     }
 
     /// Remove `who` from Curators: they stop signing the listing, and what they signed lapses.
-    pub(crate) async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+    pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
         let curators = self.administered(RoleKind::Curators).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(curators), true);
@@ -246,7 +246,7 @@ impl OpenDrawer {
 
     /// Change `who`'s level in Members: the old membership is revoked (keeping what they admitted)
     /// and the new one granted, in one batch.
-    pub(crate) async fn set_level(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
+    pub async fn set_level(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch
@@ -257,7 +257,7 @@ impl OpenDrawer {
 
     /// A plain member invites `who` at or below their own level, riding their own standing: Keyline
     /// accepts it, and it dies with the inviter. A level above the inviter's own is refused.
-    pub(crate) async fn invite_provisionally(
+    pub async fn invite_provisionally(
         &self,
         who: Identifier,
         level: Level,
@@ -281,7 +281,7 @@ impl OpenDrawer {
     /// drawer (no admission step: Keyline refuses a level `by` does not hold). Parent members
     /// reach this drawer's docs at the lower of their level and `level`. With `through_links` the
     /// inclusion is a member of the Links role instead, which the drawer's managers can cut.
-    pub(crate) async fn include(
+    pub async fn include(
         &self,
         parent: DrawerId,
         level: Level,
@@ -298,7 +298,7 @@ impl OpenDrawer {
     }
 
     /// Cut an inclusion `by` made, or, for one made through Links, any manager's.
-    pub(crate) async fn cut(&self, parent: DrawerId, through_links: bool) -> Result<(), DrawerError> {
+    pub async fn cut(&self, parent: DrawerId, through_links: bool) -> Result<(), DrawerError> {
         let target = if through_links {
             self.role(RoleKind::Links)?
         } else {
@@ -313,7 +313,7 @@ impl OpenDrawer {
     /// managers never rotates this drawer) administered by MemberManagers, who admit parents into
     /// it and cut them alone. Needs Admin over MemberManagers and over the Drawer node's owners.
     /// One plan: the role, its membership and the descriptor's rewrite.
-    pub(crate) async fn add_links_role(&mut self) -> Result<(), DrawerError> {
+    pub async fn add_links_role(&mut self) -> Result<(), DrawerError> {
         let managers = self.administered(RoleKind::MemberManagers).await?;
         let reserved = self.hive.reserve_group();
         let mut batch = MembershipBatch::new();
@@ -334,7 +334,7 @@ impl OpenDrawer {
     /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
     /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
     /// counts while `by` stands in Curators.
-    pub(crate) async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
+    pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let mut batch = MembershipBatch::new();
         batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
         self.commit(batch).await.map(drop)
@@ -343,7 +343,7 @@ impl OpenDrawer {
     /// Supply `doc` into the Shared role, signed by `by` riding their own standing over the doc.
     /// The doc stays rooted where it is and its owner can pull the supply. The role must exist
     /// (founded with the drawer).
-    pub(crate) async fn supply(&self, doc: DocumentId) -> Result<(), DrawerError> {
+    pub async fn supply(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let shared = self.role(RoleKind::Shared)?;
         let mut batch = MembershipBatch::new();
         batch.add(identifier(shared), doc, Power::Edit);
@@ -351,7 +351,7 @@ impl OpenDrawer {
     }
 
     /// Whether `by` currently stands in Curators, the signature the listing counts.
-    pub(crate) async fn is_curator(&self) -> Result<bool, DrawerError> {
+    pub async fn is_curator(&self) -> Result<bool, DrawerError> {
         let curators = self.role(RoleKind::Curators)?;
         Ok(self
             .hive
@@ -362,7 +362,7 @@ impl OpenDrawer {
 
     /// A curator hides a doc from the listing: a delegation of it to the Delisted node. It does not
     /// remove anyone's access.
-    pub(crate) async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
+    pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let delisted = self.role(RoleKind::Delisted)?;
         let mut batch = MembershipBatch::new();
         batch.add(identifier(delisted), doc, Power::Read);
@@ -389,7 +389,7 @@ impl OpenDrawer {
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
     /// generation is retired from the Drawer node and Meta in the same batch. The new nodes are
     /// founded under reserved identities, so the descriptor's rewrite is an entry of the same plan.
-    pub(crate) async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
+    pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
         let owners = self.administered(RoleKind::Owners).await?;
         let (old_managers, old_members, old_curators, meta) = (
             self.role(RoleKind::MemberManagers)?,
