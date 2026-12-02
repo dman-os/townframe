@@ -68,7 +68,9 @@ impl Marks {
     async fn take(db: &Database) -> Self {
         crate::keyhive_driver::LOCK_HOLDS.lock().unwrap().clear();
         let count = async |table: &str| -> i64 {
-            db.query(&format!("SELECT count(*) FROM {table}"), ())
+            let mut sql = sqlite_rs::Sql::new("SELECT count(*) FROM ");
+            sql.ident(table);
+            sql.query(db)
                 .await
                 .expect("the table counts")
                 .one::<(i64,)>()
