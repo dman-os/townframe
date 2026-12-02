@@ -45,11 +45,17 @@
 //!
 //! # The reverse edge
 //!
-//! The Drawer node's founding also names the descriptor as a Relay root audience
-//! (`Drawer → Descriptor`, ADR 073 section 5). It conveys only ciphertext and puts the descriptor in
-//! the Drawer's closure, so [`descriptor_by_edge`] finds it from the drawer id alone when a node
-//! holds no [`DrawerRef`]. It is the fallback, not the way to look: reading it costs every
-//! membership certificate of the Drawer node.
+//! ADR 073 section 5 draws the edge as issued by the Drawer node (`Drawer → Descriptor`, Relay). A
+//! node signs only root edges, inside its own founding, and keyhive refuses a root audience it
+//! does not know: the descriptor does not exist when the Drawer is founded (it needs the Drawer's
+//! key), so the edge cannot be a root. The second plan adds it as a membership of the Drawer node
+//! signed by the founder, an Admin of Owners, in the same plan that founds the descriptor. It
+//! conveys only ciphertext and puts the descriptor in the Drawer's closure, so
+//! [`descriptor_by_edge`] finds it from the drawer id alone when a node holds no [`DrawerRef`]. The
+//! difference from the ADR: it rides the founder's standing and lapses if the founder leaves
+//! Owners, where a root edge would not. That is acceptable for a fallback; the primary path is the
+//! [`DrawerRef`], which costs nothing. Reading the edge costs every membership certificate of the
+//! Drawer node.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -130,8 +136,7 @@ pub(crate) async fn found_drawer<E>(
     new: NewDrawer,
     content: impl FnOnce(&DrawerDescriptor) -> Result<Automerge, E>,
 ) -> Result<FoundedDrawer, FoundError<E>> {
-    // The descriptor's identity is known before it exists, so the Drawer node's founding can name
-    // it as the reverse edge's audience.
+    // The descriptor's identity is known before it exists, which the second plan founds it under.
     let reservation = hive.reserve_doc();
     let descriptor_id = reservation.id();
 
@@ -147,10 +152,10 @@ pub(crate) async fn found_drawer<E>(
     let members = batch.found_group(admins(member_managers));
     let curators = batch.found_group(admins(member_managers));
     let relays = batch.found_group(admins(owners));
-    let drawer = batch.found_group(Roots::Explicit(vec![
-        (Principal::Founded(owners), Power::Edit),
-        (Principal::Id(Identifier::from(descriptor_id)), Power::Relay),
-    ]));
+    let drawer = batch.found_group(Roots::Explicit(vec![(
+        Principal::Founded(owners),
+        Power::Edit,
+    )]));
     batch
         .add(curators, drawer, Power::Edit)
         .add(members, drawer, Power::Edit)
@@ -186,6 +191,7 @@ pub(crate) async fn found_drawer<E>(
     );
     let drawer_id = DrawerId::new(key(nodes.group(drawer)));
     let meta_node = nodes.group(meta);
+    let owners_node = nodes.group(owners);
 
     let descriptor = DrawerDescriptor {
         drawer: drawer_id.node(),
@@ -202,12 +208,22 @@ pub(crate) async fn found_drawer<E>(
         extra: Default::default(),
     };
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
+    let mut reverse = MembershipBatch::new();
+    reverse.add(descriptor_id, nodes.group(drawer), Power::Relay);
     let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.memberships(by, reverse);
     plan.found(
         by,
         NewDoc {
             parents: Vec::new(),
-            roots: Some(vec![(Principal::Id(Identifier::from(meta_node)), Power::Edit)]),
+            // Meta is the root audience, so every role that reads metadata reads the descriptor.
+            // Owners is a root audience too, because keyhive lets a document's history be started
+            // only by an Admin of a root audience (the founder administers Owners, not Meta). It
+            // adds no one: Owners already holds Edit over Meta, and never rotates.
+            roots: Some(vec![
+                (Principal::Id(Identifier::from(meta_node)), Power::Edit),
+                (Principal::Id(Identifier::from(owners_node)), Power::Edit),
+            ]),
             content: Some(first_history),
             reservation: Some(&reservation),
         },
@@ -354,9 +370,11 @@ mod tests {
             |descriptor| {
                 *stated.lock().unwrap() = Some(descriptor.clone());
                 let mut history = Automerge::new();
-                history.transact(|tx| {
-                    tx.put(ROOT, "descriptor", serde_json::to_string(descriptor).unwrap())
-                })?;
+                history
+                    .transact(|tx| {
+                        tx.put(ROOT, "descriptor", serde_json::to_string(descriptor).unwrap())
+                    })
+                    .map_err(|failure| failure.error)?;
                 Ok::<_, automerge::AutomergeError>(history)
             },
         )
