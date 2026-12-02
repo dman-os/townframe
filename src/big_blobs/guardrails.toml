@@ -5,6 +5,7 @@ allowed_dependencies = [
     "big_blobs_core",
     "big_cabinet",
     "big_cabinet_core",
+    "big_hive_iroh",
     "big_repo",
     "big_sync",
     "big_sync_core",

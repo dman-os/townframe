@@ -6,6 +6,7 @@ allowed_dependencies = [
     "big_automata",
     "big_automata_rpc_core",
     "big_hive",
+    "big_hive_iroh",
     "big_repo",
     "keyhive_core",
     "keyhive_sqlite",
