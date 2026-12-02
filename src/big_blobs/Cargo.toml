@@ -15,7 +15,13 @@ path = "lib.rs"
 big_blobs_core.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core = { workspace = true, features = ["manifest", "schemars"] }
-big_repo.workspace = true
+big_automata.workspace = true
+big_automata_rpc_core.workspace = true
+big_automata_sqlite.workspace = true
+big_hive.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
 big_sync.workspace = true
 big_sync_core.workspace = true
 method_core.workspace = true

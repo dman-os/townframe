@@ -13,6 +13,8 @@ pub mod documents;
 pub mod encrypt;
 mod interlude;
 mod ownership;
+pub mod parts;
+mod tail;
 pub mod pair_roots;
 mod permissions;
 pub mod projection;

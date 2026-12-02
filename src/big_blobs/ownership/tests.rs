@@ -165,7 +165,7 @@ async fn cancelled_virtual_publication_serializes_inspection_claim_membership_an
     h.ownership.stage(upload.clone(), tag).await?;
     h.ownership.resolve_pair(&id).await?;
     let parts = Arc::new(big_sync::MemoryPartStore::new());
-    let part = big_sync_core::PartKey::new([107; 32]);
+    let part = big_automata_rpc_core::PartKey::new(&[107; 32]);
     let target = part.clone();
     let membership = Arc::clone(&parts);
     let (inspected, inspection) = oneshot::channel();

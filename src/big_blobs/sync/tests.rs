@@ -250,7 +250,7 @@ async fn observations_are_durable_candidates_not_hash_only_admission() -> Res<()
 async fn unknown_parts_and_non_digest_objects_are_rejected_without_side_effects() -> Res<()> {
     let harness = Harness::new().await?;
     let digest = BlobId::new([104; 32]);
-    let part = big_sync_core::PartKey::new([105; 32]);
+    let part = big_automata_rpc_core::PartKey::new(&[105; 32]);
     for object in [ObjKey::from(digest), ObjKey::new(b"/not/a/blob/digest")] {
         assert!(
             harness

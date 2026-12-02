@@ -21,7 +21,8 @@ use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::DrawerMetaDoc;
 use big_cabinet_core::drawer::MetaRoot;
-use big_repo::SharedPartStore;
+use crate::parts::Parts;
+use big_automata_rpc_core::ObjKey;
 use futures::future::BoxFuture;
 use service_client_native_rs::Client;
 use service_utils_rs::ClientError;
@@ -46,7 +47,7 @@ pub(crate) struct Retention {
     docs: Client<DocsProtocol>,
     metadata: MetadataCapabilities,
     writable: InventoryWriteAccess,
-    parts: SharedPartStore,
+    parts: Parts,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +74,7 @@ impl Retention {
         docs: Client<DocsProtocol>,
         metadata: MetadataCapabilities,
         writable: InventoryWriteAccess,
-        parts: SharedPartStore,
+        parts: Parts,
     ) -> Res<Self> {
         Self::migrate(&sql).await?;
         let retention = Self {
@@ -657,15 +658,17 @@ impl Retention {
                 continue;
             }
             let part = crate::workers::inventory_part(&inventory_id);
-            self.parts.ensure_part(part.clone()).await?;
             match length {
                 Some(length) => {
                     self.parts
-                        .set_obj_payload(id.into(), serde_json::json!({"lengthOctets": length}))
+                        .publish(
+                            ObjKey::from(id),
+                            serde_json::json!({"lengthOctets": length}),
+                            part,
+                        )
                         .await?;
-                    self.parts.add_obj_to_parts(id.into(), vec![part]).await?;
                 }
-                None => self.parts.remove_obj_from_part(id.into(), part).await?,
+                None => self.parts.withdraw(ObjKey::from(id), part).await?,
             }
             let service = Arc::clone(&self.service);
             self.service

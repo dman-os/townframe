@@ -22,16 +22,20 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
-use big_repo::AutomergeFrontierEvent;
-use big_repo::AutomergeFrontierRevisionStore;
-use big_repo::AutomergeFrontierSelector;
-use big_repo::AutomergeFrontierTarget;
-use big_repo::SharedPartStore;
-use big_sync_core::PartKey;
+use crate::parts::Parts;
+use crate::tail::Tail;
+use big_automata::part_store::LogRoutes;
+use big_automata::part_store::LogSelector;
+use big_automata::rev::Cursor;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
-use big_sync_core::revisioned_store::RevisionedStore;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use futures::future::BoxFuture;
 use service_client_native_rs::Client;
 use service_utils_rs::ClientError;
@@ -134,18 +138,19 @@ pub struct WorkerConfig {
     /// own `PollDatums` cursor; inventories are discovered per drawer at flush time.
     pub drawers: Vec<DocId>,
     pub datum_set: Arc<DatumSetStore>,
-    pub parts: SharedPartStore,
-    pub repo: big_repo::SharedBigRepo,
-    /// The repo's `scope_key`: the permissions ingress keeps its cursor in the repo's database,
-    /// which repos with distinct scope keys may share.
-    pub scope_key: Arc<str>,
+    /// The blob part store (`Parts::open`), which the embedder serves to peers.
+    pub parts: Parts,
+    /// The node's hive, which says who stands over an inventory and holds the heads and access
+    /// feeds the workers wake on.
+    pub hive: Arc<Hive>,
+    pub acting: Acting,
     pub policy: watch::Receiver<u64>,
     pub metadata_observer: big_cabinet::drawer::DrawerService,
 }
 
 pub struct BlobWorkers {
     pub projection: Arc<BlobProjection>,
-    pub parts: SharedPartStore,
+    pub parts: Parts,
     pub mirrors: crate::admission::InventoryMirrors,
 }
 
@@ -157,7 +162,7 @@ pub fn inventory_part(document: &DocId) -> PartKey {
         "townframe.big_blobs.inventory.v1",
         document.to_string().as_bytes(),
     );
-    PartKey::new(digest)
+    PartKey::new(&digest)
 }
 
 pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
@@ -180,25 +185,24 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         Arc::clone(&config.metadata_capability),
         config.policy.clone(),
     );
-    let repo = Arc::clone(&config.repo);
+    let writable_hive = Arc::clone(&config.hive);
+    let writable_as = config.acting.for_node();
     let retention = Retention::new(
         config.sql.clone(),
         Arc::clone(&config.service),
         config.docs.clone(),
         metadata.clone(),
         Arc::new(move |inventory: DocId| {
-            let repo = Arc::clone(&repo);
+            let hive = Arc::clone(&writable_hive);
             Box::pin(async move {
-                let local =
-                    ed25519_dalek::VerifyingKey::from_bytes(&repo.local_peer_id().to_bytes32()?)?;
-                let inventory = ed25519_dalek::VerifyingKey::from_bytes(&inventory.to_bytes32()?)?;
-                Ok(repo
-                    .keyhive()
-                    .can_write(&local.into(), inventory.into())
-                    .await)
+                let inventory = Identifier::from_bytes(inventory.to_bytes32()?)?;
+                Ok(hive
+                    .agent_access_on(Identifier::from(writable_as), inventory)
+                    .await
+                    .is_some_and(|power| power >= Power::Edit))
             })
         }),
-        Arc::clone(&config.parts),
+        config.parts.clone(),
     )
     .await?;
     let adapter = DocumentBlobs::new(
@@ -211,14 +215,15 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     let (mirrors, mirror_stop) = crate::admission::InventoryMirrors::boot(
         config.sql.clone(),
         Arc::clone(&config.service),
-        Arc::clone(&config.parts),
-        Arc::clone(&config.repo),
+        config.parts.clone(),
+        Arc::clone(&config.hive),
+        config.acting,
         queue.clone(),
     )
     .await?;
     let workers = BlobWorkers {
         projection: Arc::clone(&projection),
-        parts: Arc::clone(&config.parts),
+        parts: config.parts.clone(),
         mirrors: mirrors.clone(),
     };
     let (stop, tasks) = StopToken::new();
@@ -230,18 +235,14 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         config.policy.clone(),
     );
     let cancel = tasks.clone();
-    let permissions_repo = Arc::clone(&config.repo);
+    let permissions_hive = Arc::clone(&config.hive);
     let permissions_queue = queue.clone();
-    let permissions_parts = Arc::clone(&config.parts);
     let permissions_sql = config.sql.clone();
     let permissions_mirrors = mirrors.clone();
-    let permissions_scope = Arc::clone(&config.scope_key);
     tasks
         .spawn(async move {
             crate::permissions::run(
-                permissions_repo,
-                &permissions_scope,
-                permissions_parts,
+                permissions_hive,
                 permissions_sql,
                 permissions_queue,
                 permissions_mirrors,
@@ -284,7 +285,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         })
         .expect("projection starts before shutdown");
     let worker = WorkerParts {
-        repo: Arc::clone(&config.repo),
+        hive: Arc::clone(&config.hive),
         sql: config.sql.clone(),
         service: Arc::clone(&config.service),
         docs: config.docs.clone(),
@@ -306,6 +307,20 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     };
     spawn_worker(&tasks, worker, queue, retention, adapter, projection);
     Ok((workers, stop.then(mirror_stop)))
+}
+
+/// The prefix of a document's row in the heads part (`big_hive::heads::key`). The facade names the
+/// key of a document and not the document of a key, so the reading of a page repeats the prefix.
+const HEADS_KEY_PREFIX: &[u8] = b"frontier/";
+
+fn heads_document(obj: &ObjKey) -> DocId {
+    let bytes: [u8; 32] = obj
+        .as_bytes()
+        .strip_prefix(HEADS_KEY_PREFIX)
+        .expect("the heads part lists only heads objects")
+        .try_into()
+        .expect("a document id is 32 bytes");
+    DocId::new(bytes)
 }
 
 fn spawn_worker(
@@ -332,13 +347,14 @@ fn spawn_worker(
             // Automerge frontier (the same AFW-backed stream the facet-set index parks on)
             // re-dirties the parked rows whose documents changed. The durable cursor keeps
             // content that arrived while the node was down from being missed.
-            let frontier = AutomergeFrontierRevisionStore::new(config.repo.frontier_part_store());
-            let mut materialized = frontier
-                .open(
-                    AutomergeFrontierSelector { targets: vec![AutomergeFrontierTarget::All] },
-                    queue.progress(MATERIALIZATION_SOURCE).await?,
-                )
-                .await?;
+            let mut materialized = Tail::new(
+                config.hive.automerge_heads_part_store(),
+                LogSelector::Routes(LogRoutes {
+                    parts: [(big_hive::heads::all_part(), Cursor::whole(0))].into_iter().collect(),
+                    objects: Default::default(),
+                }),
+                queue.progress(MATERIALIZATION_SOURCE).await?,
+            );
             poll_writer_documents(&inventory_tasks, config, &queue, &mut polled, None).await?;
             loop {
                 if cancel.is_cancelled() { return Ok::<_, utils_rs::prelude::eyre::Report>(()); }
@@ -430,18 +446,12 @@ fn spawn_worker(
 
                         }
                     }
-                    read = materialized.next(RevisionReadLimits::default()) => {
-                        if let RevisionRead::Entries { revision, entries } = read? {
-                            let documents = entries
-                                .into_iter()
-                                .filter_map(|event| match event {
-                                    AutomergeFrontierEvent::Changed { doc_id, .. } => Some(big_repo::automerge_doc_obj_id(doc_id)),
-                                    // A removal is not content arriving.
-                                    AutomergeFrontierEvent::Removed { .. } => None,
-                                })
-                                .collect::<BTreeSet<_>>();
-                            queue.wake_materialized(MATERIALIZATION_SOURCE, revision, documents).await?;
-                        }
+                    page = materialized.next() => {
+                        // Every row of the heads part is a hint that a document moved (a removed row
+                        // included: waking a parked document it does not matter to is only a recheck).
+                        let (revision, objects) = page?;
+                        let documents = objects.iter().map(heads_document).collect::<BTreeSet<_>>();
+                        queue.wake_materialized(MATERIALIZATION_SOURCE, revision, documents).await?;
                     }
                     changed = policy.changed() => {
                         changed.expect("drawer policy outlives blob workers");
@@ -460,7 +470,7 @@ fn spawn_worker(
 }
 
 struct WorkerParts {
-    repo: big_repo::SharedBigRepo,
+    hive: Arc<Hive>,
     sql: Database,
     service: Arc<BlobService>,
     docs: Client<DocsProtocol>,

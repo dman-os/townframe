@@ -17,7 +17,7 @@ schemars = ["method_core/schemars"]
 # internal
 method_core.workspace = true
 big_cabinet_core = { workspace = true, features = ["schemars"] }
-big_sync_core = { workspace = true, default-features = false }
+big_automata_rpc_core = { workspace = true }
 service_core_rs.workspace = true
 macros.workspace = true
 
