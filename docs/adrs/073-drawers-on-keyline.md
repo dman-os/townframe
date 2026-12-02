@@ -337,7 +337,11 @@ Recorded so the design does not paint itself into a corner; not built now.
 - big_hive needs: the keyhive membership batch as one locked operation; facade reads (`standing`,
   `delegations_about`, `certificates_after`, `supplies_into`); the ingest gate; a fix for non-member holders of shared docs
   under its sync filter (shared docs pull the drawer's roster into the doc's closure).
-- Browser nodes need `keyline_sqlite` on a browser SQLite backend, and the scale target above.
+- Browser nodes run the same stores: `sqlite_rs::WebDb` (ADR 039 §5) is SQLite compiled into the page's wasm, in
+  memory or on OPFS, one writer XOR many snapshots; `keyline_sqlite` is generic over it, and `big_hive_web` runs a
+  whole hive in a worker with OPFS databases (Playwright suite green, not yet in CI). The drawer layer must fit OPFS
+  (the scale target above) and the single-connection rule; the browser's `secrets` database waits on non-extractable
+  WebCrypto keys (this lane's secrets work, C52).
 - The descriptor gains a role map and a document-kind policy. The XRPC listing surface replaces roster reads.
 
 ## Open items
