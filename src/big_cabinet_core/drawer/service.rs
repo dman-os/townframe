@@ -6,7 +6,7 @@
 //! capability and origin. What a capability may touch is a [`HostScope`], a narrowing only: who may
 //! do what inside a drawer is the authority graph's to decide, and the service asks Keyline.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use method_core::ContextError;
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde::Serialize;
 use service_core_rs::declare_service_protocol;
 
 use super::GroupKey;
+use super::DrawerAccess;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
@@ -38,8 +39,11 @@ pub type PrincipalKey = GroupKey;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostScope {
-    /// The drawers the handle may name in a request and see in a listing.
-    pub drawers: BTreeSet<DrawerId>,
+    /// The drawers the handle may name in a request, each at the level it may act at: `Read` lists
+    /// and opens it, `Write` also puts docs in it and knows or dismisses it, `Admin` also changes its
+    /// members, links and listing. The level only narrows; Keyline still decides what the acting
+    /// individual may do in the drawer.
+    pub drawers: BTreeMap<DrawerId, DrawerAccess>,
     /// Whether it may create drawers and resolve the default drawer (which creates on first use).
     pub create: bool,
 }
@@ -47,7 +51,10 @@ pub struct HostScope {
 impl HostScope {
     /// Whether every drawer and the creation right of `self` is within `wider`.
     pub fn is_within(&self, wider: &HostScope) -> bool {
-        self.drawers.is_subset(&wider.drawers) && (!self.create || wider.create)
+        self.drawers
+            .iter()
+            .all(|(drawer, level)| wider.drawers.get(drawer).is_some_and(|held| level <= held))
+            && (!self.create || wider.create)
     }
 }
 
