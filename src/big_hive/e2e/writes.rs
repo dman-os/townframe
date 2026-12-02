@@ -553,9 +553,16 @@ fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let chain = author_chain(&["a", "b", "c"]);
-        doc.ingest(chain.clone())
+        let ingested = doc
+            .ingest(chain.clone())
             .await
             .expect("the author's changes commit");
+        // the receipt's heads are the burst's own tip, answered with the commit
+        assert_eq!(
+            ingested.heads,
+            vec![chain.last().expect("a chain of three").hash()],
+            "ingest answers the heads the burst left"
+        );
 
         // the tree is the change DAG, less what a fragment of a boundary change covers
         world.assert_tree_is_the_minimized_dag(0, &chain).await;

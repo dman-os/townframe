@@ -2126,10 +2126,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the document's tree, a sedimentree commit per change), and answered once that is durable.
     /// A burst is all or nothing: after an error none of it landed. Changes the document already
     /// holds are a no-op, so sending a burst again is safe.
+    ///
+    /// Answers the document's heads right after the burst was applied, which the commit made
+    /// durable: a receipt reads them here, not from the live document afterwards, where a
+    /// concurrent remote change could already have moved them.
     pub async fn ingest(
         &self,
         changes: Vec<automerge::Change>,
-    ) -> Result<(), PlanError<Output, Infallible>> {
+    ) -> Result<Edited<()>, PlanError<Output, Infallible>> {
         let bound = self.wait_bound().await;
         let answered = self
             .hive
@@ -2141,11 +2145,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
             "handle.ingest",
             &(self.individual, self.document_id, answered.is_ok()),
         );
-        let answer = answered.map_err(|error| {
+        let mut answer = answered.map_err(|error| {
             error.map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
         assert_eq!(answer.len(), 1, "a plan answers each of its documents");
-        Ok(())
+        let (doc, Written { heads, .. }) =
+            answer.pop().expect("a plan answers each of its documents");
+        assert_eq!(doc, bound.doc, "the plan was of this document");
+        Ok(Edited { value: (), heads })
     }
 
     /// Be told when the live document's heads move. Waits for the document if the handle is
