@@ -92,6 +92,7 @@ fn config(secrets: Arc<SecretStore>, sql: Database, storage: big_repo::Storage) 
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
         blob_storage: big_blobs::Storage::memory().unwrap(),
+        #[cfg(feature = "listeners")]
         listeners: Default::default(),
         peers: None,
         allow_slot_takeover: false,

@@ -5,6 +5,7 @@ pub mod core_cartridge;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 mod info;
+#[cfg(feature = "listeners")]
 mod listeners;
 pub mod peers;
 
@@ -16,9 +17,13 @@ pub use info::NodeDrawers;
 pub use info::NodeInfo;
 pub use info::NodeInfoError;
 #[cfg(unix)]
+#[cfg(feature = "listeners")]
 pub use listeners::FdClients;
+#[cfg(feature = "listeners")]
 use listeners::Listener;
+#[cfg(feature = "listeners")]
 pub use listeners::Listeners;
+#[cfg(feature = "listeners")]
 pub use listeners::UnixClients;
 
 use big_blobs::BlobService;
@@ -126,6 +131,7 @@ pub struct Config {
     /// The blob store, opened by the composition root.
     pub blob_storage: big_blobs::Storage,
     /// The attachments that serve the node's router. Empty is a complete node.
+    #[cfg(feature = "listeners")]
     pub listeners: Listeners,
     /// The network attachment: the Iroh endpoint, the peers service and the peer policy. `None`
     /// is a complete node that talks to no other node. The endpoint is keyed by
@@ -283,13 +289,15 @@ pub struct BigNode {
     pub cartridges: Cartridges,
     pub registry_drawer: DrawerId,
     /// What the node listens on, as bound (a TCP port of `0` in the config is resolved here).
+    #[cfg(feature = "listeners")]
     pub listeners: Listeners,
     /// The Unix socket listener's connections, when it runs. A process that opened the node only
     /// to serve its own command drains them before it stops the node, so it never closes a
     /// client that is still connected.
+    #[cfg(feature = "listeners")]
     pub unix_clients: Option<UnixClients>,
     /// The descriptor socket's connections, when the node serves the native import transport.
-    #[cfg(unix)]
+    #[cfg(all(feature = "listeners", unix))]
     pub fd_clients: Option<FdClients>,
     /// The network attachment, when the config asked for one.
     pub peers: Option<peers::Peers>,
@@ -297,6 +305,7 @@ pub struct BigNode {
 
 /// What the config attaches to a booted node, taken before the config is consumed.
 struct Attachments {
+    #[cfg(feature = "listeners")]
     listeners: Listeners,
     peers: Option<peers::PeersConfig>,
     /// The key the peers service's endpoint is built from: the node's keyhive identity.
@@ -308,6 +317,7 @@ struct Attachments {
 impl Attachments {
     fn of(config: &Config) -> Self {
         Self {
+            #[cfg(feature = "listeners")]
             listeners: config.listeners.clone(),
             peers: config.peers.clone(),
             identity: config.repo.node_identity_seed,
@@ -363,8 +373,11 @@ impl BigNode {
             );
         }
         stop.stages.push(self.register_late_built_ins());
-        (self.listeners, self.unix_clients, self.fd_clients) =
-            attach_listeners(self, attachments.listeners, stop).await?;
+        #[cfg(feature = "listeners")]
+        {
+            (self.listeners, self.unix_clients, self.fd_clients) =
+                attach_listeners(self, attachments.listeners, stop).await?;
+        }
         Ok(())
     }
 
@@ -392,7 +405,6 @@ impl BigNode {
         let mut stop = StopToken::default();
         let attachments = Attachments::of(&config);
         // Boxed: booting every service inline makes this future large enough (in debug builds); a caller awaiting it, such as a test that reboots a node, overflows its stack.
-
         let boot: Res<Self> = Box::pin(async {
             let schemas = Arc::new(
                 config
@@ -452,7 +464,6 @@ impl BigNode {
             stop.stages.push(Stage::Service(docs_stop));
             let drawers = start_drawers(provider, &docs, &mut stop).await?;
             // The blob workers are configured with the drawers they maintain blobs for, so the registry is created (or found) before they start; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
-
             let (blob_workers, registry_drawer) = blob_boot::boot(
                 config.sql.clone(),
                 &blobs,
@@ -529,9 +540,11 @@ impl BigNode {
                 nodules,
                 cartridges,
                 registry_drawer,
+                #[cfg(feature = "listeners")]
                 listeners: Listeners::default(),
+                #[cfg(feature = "listeners")]
                 unix_clients: None,
-                #[cfg(unix)]
+                #[cfg(all(feature = "listeners", unix))]
                 fd_clients: None,
                 peers: None,
             };
@@ -777,6 +790,7 @@ async fn start_drawers(
 /// Starts the listeners the config asks for and returns what they bound. They come last in boot,
 /// so they stop first: nothing is served from a node that is coming down. Each is pushed as soon
 /// as it runs, so a later one failing to bind still stops the earlier ones.
+#[cfg(feature = "listeners")]
 async fn attach_listeners(
     node: &BigNode,
     requested: Listeners,
@@ -1217,6 +1231,7 @@ enum Stage {
         stop: service_utils_rs::StopToken,
     },
     /// A listener serving the router; stopping closes it and removes its socket file.
+    #[cfg(feature = "listeners")]
     Listener(Listener),
     /// The network attachment; stopping closes its connections, workers, router and endpoint.
     Peers(peers::PeersStop),
@@ -1237,6 +1252,7 @@ impl Stage {
                 stop.stop().await;
                 drop(worker);
             }
+            #[cfg(feature = "listeners")]
             Self::Listener(listener) => return listener.stop().await,
             Self::Peers(peers) => return peers.stop().await,
             Self::BuiltIns {
