@@ -417,3 +417,16 @@ ADR as drawn. Each was pinned by a test on a real hive.
   drawer does not follow produces no hint the walker can map; `resync` repairs it.
 - **`AddDoc` is one request**: no doc creates one rooted in the Drawer node (owned), an existing doc is supplied into
   Shared (shared). A plain member's add is not listed until a curator attests it.
+
+### 2c decisions (manager, 2026-12-02, operator away)
+
+- No node-local drawers. Per-realm data that lived in them (cartridge registry, nodule config) become docs of their own
+  kinds (`cartridge.registry`, `nodule.config`) in the acting individual's default drawer. Node-wide, realm-independent
+  settings (listeners, endpoint key, limits) live in the node's SQLite/config, never in drawers. `NodeDrawers` goes; node
+  info reports the default `DrawerRef`.
+- One shared `BigHive` per node; the acting individual is chosen per realm (`Acting::for_doc`). No hybrid with BigRepo.
+- Interim endpoint: one iroh endpoint keyed as the node's single individual (what big_hive_iroh supports today), until
+  big_hive_iroh's shared endpoint ("C35 target": own key, identity from the subduction handshake) exists; asked automata.
+- ADR deltas accepted from the drawer lane: Shared and Delisted are founded with the drawer (a plain member can't write the
+  descriptor, so "on first use" can't work); Curators read Meta; default-drawer tie-break is lowest id until per-signer
+  standing times are recorded.
