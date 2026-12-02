@@ -16,7 +16,6 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::MetaRoot;
 use crate::parts::Parts;
 use big_automata_rpc_core::ObjKey;
 use futures::future::BoxFuture;
@@ -49,7 +48,6 @@ pub(crate) struct Retention {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WriterTarget {
     drawer: DocId,
-    root: MetaRoot,
     name: String,
     inventory: DocId,
 }
@@ -120,7 +118,6 @@ impl Retention {
                     (
                         row.doc_id,
                         row.drawer_id,
-                        row.root,
                         row.name,
                         row.inventory_id,
                     )
@@ -194,7 +191,6 @@ impl Retention {
             .map(|row| {
                 Ok(WriterTarget {
                     drawer: row.drawer_id.parse()?,
-                    root: row.root.parse()?,
                     name: row.name,
                     inventory: row.doc_id.parse()?,
                 })
@@ -251,7 +247,6 @@ impl Retention {
                     let params = (
                         doc.to_string(),
                         target.drawer.to_string(),
-                        target.root.as_str(),
                         target.name.as_str(),
                     );
                     let previous = sqlite::queries::writer_target_inventory(
@@ -259,7 +254,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     let claims = sqlite::queries::target_claims(
@@ -267,18 +261,13 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?
                     .into_iter()
                     .map(|row| (row.digest, row.length_octets as u64))
                     .collect::<Vec<_>>();
                     let desired = if inventory.is_some() {
-                        sqlite::queries::target_retention(
-                            tx,
-                            doc.to_string(),
-                            target.root.as_str().to_owned(),
-                        )
+                        sqlite::queries::target_retention(tx, doc.to_string())
                         .await?
                         .into_iter()
                         .map(|row| (row.digest, row.length_octets as u64))
@@ -296,7 +285,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::writer_effects_from_claims(
@@ -304,7 +292,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::delete_claims(
@@ -312,7 +299,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::delete_targets(
@@ -320,7 +306,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
 
@@ -330,7 +315,6 @@ impl Retention {
                             params.0.clone(),
                             params.1.clone(),
                             params.2.to_owned(),
-                            params.3.to_owned(),
                             inventory.to_string(),
                         )
                         .await?;
@@ -339,7 +323,6 @@ impl Retention {
                             params.0.clone(),
                             params.1.clone(),
                             params.2.to_owned(),
-                            params.3.to_owned(),
                             inventory.to_string(),
                         )
                         .await?;
@@ -349,7 +332,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::writer_effects_from_claims(
@@ -357,7 +339,6 @@ impl Retention {
                         params.0,
                         params.1,
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
 
@@ -392,18 +373,14 @@ impl Retention {
                     "a retained representation has no plaintext bytes"
                 ));
             };
+            // The ciphertext is what an inventory claims (its row links the plaintext); the plaintext
+            // digest is retained beside it without a link, like a pin, and claimed by no inventory.
             representations.push((
                 pair.ciphertext,
                 Some(pair.plaintext.to_string()),
                 pair.length_octets,
-                MetaRoot::Public,
             ));
-            representations.push((
-                pair.plaintext,
-                None,
-                plain.length_octets,
-                MetaRoot::Sensitive,
-            ));
+            representations.push((pair.plaintext, None, plain.length_octets));
         }
         let doc_id = doc.to_string();
         let service = Arc::clone(&self.service);
@@ -421,26 +398,24 @@ impl Retention {
                     if !preserve {
                         sqlite::queries::delete_retention_doc(tx, doc_id.clone()).await?;
                     }
-                    for (digest, plaintext, length, root) in representations {
-                        match root {
-                            MetaRoot::Public => {
+                    for (digest, plaintext, length) in representations {
+                        match plaintext {
+                            Some(plaintext) => {
                                 sqlite::queries::insert_retention_plain(
                                     tx,
                                     doc_id.clone(),
                                     digest.to_string(),
-                                    plaintext.expect("public retention has plaintext"),
+                                    plaintext,
                                     i64::try_from(length)?,
-                                    root.as_str().to_owned(),
                                 )
                                 .await?;
                             }
-                            MetaRoot::Sensitive => {
-                                sqlite::queries::insert_retention_cipher(
+                            None => {
+                                sqlite::queries::insert_retention_plaintext(
                                     tx,
                                     doc_id.clone(),
                                     digest.to_string(),
                                     i64::try_from(length)?,
-                                    root.as_str().to_owned(),
                                 )
                                 .await?;
                             }

@@ -2058,23 +2058,15 @@ dependencies = [
 name = "big_sync_core"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "async-trait",
  "autosurgeon",
- "blake3",
  "bs58",
  "datum_core",
- "future_form",
  "futures",
- "parking_lot",
- "postcard",
  "rand 0.9.5",
  "schemars",
  "serde",
- "siphasher",
- "structstruck",
  "thiserror 2.0.21",
- "tracing",
  "uniffi",
  "utils_rs",
 ]

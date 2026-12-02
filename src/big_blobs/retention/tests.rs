@@ -442,13 +442,10 @@ async fn names_sharing_an_inventory_keep_its_pin_until_the_last_is_gone() -> Res
         .await?;
     assert_eq!(
         h.sql
-            .query(
-                "SELECT root, count(*) FROM big_blobs_writer_claims GROUP BY root ORDER BY root",
-                (),
-            )
+            .query("SELECT count(*) FROM big_blobs_writer_claims", ())
             .await?
-            .all::<(String, u64)>()?,
-        vec![("public".into(), 2)]
+            .one::<u64>()?,
+        2
     );
     for name in ["public", "backup"] {
         h.sql
