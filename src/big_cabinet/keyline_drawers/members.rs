@@ -462,9 +462,9 @@ impl OpenDrawer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawer::found::NewDrawer;
-    use crate::drawer::found::found_drawer;
-    use crate::drawer::test_hive::hive;
+    use crate::keyline_drawers::found::NewDrawer;
+    use crate::keyline_drawers::found::found_drawer;
+    use crate::keyline_drawers::test_hive::hive;
     use big_cabinet_core::drawer::node::DocKind;
 
     async fn drawer(

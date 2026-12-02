@@ -90,6 +90,7 @@ pub(crate) struct NewDrawer {
 pub(crate) struct FoundedDrawer {
     pub reference: DrawerRef,
     /// Every role node the drawer was founded with, in [`RoleKind::FOUNDING`] order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the founder's caller reads the descriptor back"))]
     pub roles: Vec<(RoleKind, GroupKey)>,
 }
 
@@ -225,6 +226,7 @@ pub(crate) async fn found_drawer<E: std::fmt::Debug>(
     })
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "the fallback for a node holding no DrawerRef; the service uses refs"))]
 /// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself
 /// delegates to at Relay (the reverse edge written at founding). The only doc among the Drawer
 /// node's direct members; every other member is a role.
@@ -246,8 +248,8 @@ pub(crate) async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawer::descriptor_doc;
-    use crate::drawer::test_hive::hive;
+    use crate::keyline_drawers::descriptor_doc;
+    use crate::keyline_drawers::test_hive::hive;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 

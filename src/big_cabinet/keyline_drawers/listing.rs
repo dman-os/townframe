@@ -68,7 +68,7 @@ use sqlite_rs::Database;
 use super::members::OpenDrawer;
 use crate::hive::Hive;
 
-#[allow(dead_code, reason = "generated SQL declares every query; the worker uses what it needs")]
+#[expect(dead_code, reason = "generated SQL declares every query; the worker uses what it needs")]
 pub(crate) mod sqlite {
     include!("listing/sqlite/gen.rs");
 }
@@ -456,11 +456,11 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawer::descriptor_doc;
-    use crate::drawer::found::NewDrawer;
-    use crate::drawer::found::found_drawer;
+    use crate::keyline_drawers::descriptor_doc;
+    use crate::keyline_drawers::found::NewDrawer;
+    use crate::keyline_drawers::found::found_drawer;
     use big_cabinet_core::drawer::views::MemberLevel as Level;
-    use crate::drawer::test_hive::hive_with_db;
+    use crate::keyline_drawers::test_hive::hive_with_db;
     use big_cabinet_core::drawer::node::DocKind;
     use big_hive::MembershipBatch;
     use big_hive::NewDoc;

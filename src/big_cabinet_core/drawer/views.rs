@@ -11,6 +11,7 @@ use crate::dmeta::DocId;
 
 /// What a member may do in a drawer's content: a membership carries one of these, never more (a
 /// drawer has one participant role, with the level per membership).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MemberLevel {
@@ -19,6 +20,7 @@ pub enum MemberLevel {
 }
 
 /// How an individual stands in a drawer now.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "standing", rename_all = "camelCase")]
 pub enum Standing {
@@ -32,6 +34,7 @@ pub enum Standing {
 }
 
 /// How a listed doc belongs to the drawer.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
@@ -42,6 +45,7 @@ pub enum EntryKind {
     Shared,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum EntryState {
@@ -53,6 +57,7 @@ pub enum EntryState {
 }
 
 /// One doc of a drawer's listing.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedDoc {
@@ -62,6 +67,7 @@ pub struct ListedDoc {
 }
 
 /// One drawer the individual knows.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerView {
@@ -78,6 +84,7 @@ pub struct DrawerView {
 /// no doc creates a new one in the drawer (owned: rooted in the drawer's node), a doc that exists
 /// elsewhere is supplied into the drawer's Shared role (shared: it stays rooted where it is and its
 /// owner can pull it).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDoc {
@@ -87,6 +94,7 @@ pub struct AddDoc {
 }
 
 /// What [`AddDoc`] did.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddedDoc {

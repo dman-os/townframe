@@ -17,6 +17,7 @@ pub mod drawer;
 pub mod grants;
 pub mod hive;
 pub mod index;
+pub mod keyline_drawers;
 #[cfg(test)]
 mod peer_net;
 pub mod schema;

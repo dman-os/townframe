@@ -104,10 +104,6 @@ impl Drawers {
         })
     }
 
-    pub(crate) fn listing(&self) -> &Listing {
-        &self.listing
-    }
-
     /// Found a drawer as `by` and remember it. The descriptor's first history is staged unsigned
     /// ([`descriptor_doc::stage`]).
     pub(crate) async fn create(
@@ -278,6 +274,15 @@ impl Drawers {
         Ok(())
     }
 
+    /// Stop showing a lapsed entry of a drawer's listing ([`Listing::dismiss`]).
+    pub(crate) async fn dismiss_entry(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<(), HostError> {
+        Ok(self.listing.dismiss(drawer, doc).await?)
+    }
+
     /// Put a doc into a drawer as `by` ([`AddDoc`]): no doc founds a new one rooted in the drawer's
     /// node (owned); an existing doc is supplied into its Shared role, founded on first use
     /// (shared). A curator's signature lists it at once; a plain member's does not, until a curator
@@ -345,7 +350,7 @@ impl Drawers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drawer::test_hive::hive_with_db;
+    use crate::keyline_drawers::test_hive::hive_with_db;
     use big_cabinet_core::drawer::views::MemberLevel;
 
     #[tokio::test(flavor = "multi_thread")]
