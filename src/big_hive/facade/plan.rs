@@ -45,7 +45,7 @@
 //! below; with no batch the run is an empty one), each with its first history encrypted in the
 //! run. That run encrypts the plan's entries too, so a plan of several foundings is, like a batch
 //! plan, one individual's: its entries are views of the founding individual. A document whose
-//! content names another's identity is founded under reservations ([`DocReservation`]) taken
+//! content names another's identity is founded under reservations ([`crate::DocReservation`]) taken
 //! up front: the caller reserves each identity, builds the content with them, and founds all in
 //! one plan, so that no crash leaves a document that names one that does not exist. A founding
 //! keyhive refuses undoes the whole plan ([`PlanError::Founding`], naming its position).
@@ -106,12 +106,12 @@ use super::BigDocHandle;
 use super::BigHive;
 use super::CreateError;
 use super::DocEdit;
-use super::DocReservation;
 use super::NewDoc;
 use super::Output;
 use crate::cipher::Batched;
 use crate::cipher::Foundation;
 use crate::cipher::PlanOp;
+use crate::cipher::ReservedKey;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::document::Work;
@@ -259,9 +259,11 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     /// Answers the identity the document will have, which the caller may put into the content of
     /// a later founding or into the plan's closures (`new`'s reservation, or a fresh one). A
     /// plan that founds several documents of which one's content names another's identity
-    /// reserves them first ([`BigHive::reserve_doc`]) and founds each under its reservation:
-    /// the reservation is spent here, and the key it holds signs the founding inside the run and
-    /// is dropped when the run ends, so no key outlives the plan.
+    /// reserves them first ([`BigHive::reserve_doc`]) and founds each under its reservation,
+    /// taken by reference: the key is never copied out of it. It signs the founding inside the
+    /// run, and the plan that commits drops it ([`DocReservation`]). A plan that fails before
+    /// its commit leaves every reservation holding its key, so the caller builds the plan again
+    /// under the same identities.
     ///
     /// It commits as part of a locked keyhive operation: the exclusive keyhive lock is taken
     /// first, then the plan's documents are already held. A plan that founds one document and
@@ -269,14 +271,21 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
     /// key epoch); any other plan encrypts them in the run (see [`Plan::memberships`]), and then
     /// every founding and entry is `by`'s. A reservation whose document this hive already holds
     /// is [`PlanError::AlreadyFounded`]: the plan that founded it committed.
-    pub fn found(&mut self, by: IndividualId, new: NewDoc) -> Result<DocumentId, CreateError> {
+    pub fn found(&mut self, by: IndividualId, new: NewDoc<'_>) -> Result<DocumentId, CreateError> {
         let NewDoc {
             parents,
             roots,
             content,
             reservation,
         } = new;
-        let reservation = reservation.unwrap_or_else(|| self.hive.reserve_doc());
+        let fresh;
+        let reservation = match reservation {
+            Some(reservation) => reservation,
+            None => {
+                fresh = self.hive.reserve_doc();
+                &fresh
+            }
+        };
         let genesis = content
             .map(|history| {
                 Genesis::of(&history, |id| CountLeadingZeroBytes.to_depth(id))
@@ -286,7 +295,8 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         let id = reservation.id();
         self.foundings.push(Founding {
             by,
-            reservation,
+            id,
+            key: Arc::clone(&reservation.key),
             roots: Roots::of(parents, roots),
             genesis,
         });
@@ -382,7 +392,9 @@ impl PlanOutputs {
 /// The founding a plan carries, ready to commit.
 struct Founding {
     by: IndividualId,
-    reservation: DocReservation,
+    id: DocumentId,
+    /// The reservation's key, shared with it: spent when the plan commits.
+    key: Arc<ReservedKey>,
     roots: Roots,
     genesis: Option<Genesis>,
 }
@@ -409,6 +421,14 @@ impl Founding {
             );
         }
     }
+}
+
+/// The keyhive operation a plan carries, the directory names it reserved for the documents it
+/// founds, and the reservations' keys, which the plan spends when it commits.
+struct Carried {
+    op: Option<PlanOp>,
+    names: Vec<DocId>,
+    keys: Vec<Arc<ReservedKey>>,
 }
 
 /// The membership batch a plan carries, and where its run leaves the groups it founded.
@@ -521,7 +541,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         foundings: Vec<Founding>,
         memberships: Option<Memberships>,
-    ) -> Option<(Option<PlanOp>, Vec<DocId>)> {
+    ) -> Option<Carried> {
         // the rules first, so that nothing is reserved by a plan that panics
         for founding in &foundings {
             Founding::check(founding.by, &founding.roots, memberships.as_ref());
@@ -533,25 +553,32 @@ impl<D: SqliteDb> BigHive<D> {
             );
         }
         let mut names = Vec::with_capacity(foundings.len());
+        let mut keys = Vec::with_capacity(foundings.len());
         let mut foundations = Vec::with_capacity(foundings.len());
         for Founding {
             by,
-            reservation,
+            id,
+            key,
             roots,
             genesis,
         } in foundings
         {
-            let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by)) else {
+            let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+                // a document of the plan stands already: the plan that founded it committed, and
+                // no reservation of this one has anything left to sign
                 for doc in names {
                     self.directory.release(doc);
                 }
+                key.spend();
+                keys.iter().for_each(|key: &Arc<ReservedKey>| key.spend());
                 return None;
             };
             names.push(doc);
+            keys.push(Arc::clone(&key));
             foundations.push(Foundation {
                 by,
                 doc,
-                reserved: reservation.key,
+                reserved: key,
                 founding: crate::keyhive_driver::Founding {
                     roots,
                     members: Vec::new(),
@@ -579,7 +606,7 @@ impl<D: SqliteDb> BigHive<D> {
                 groups: Arc::new(OnceLock::new()),
             }))),
         };
-        Some((op, names))
+        Some(Carried { op, names, keys })
     }
 
     /// Commit every entry of `plan`, or none: see the [module docs](self). Answered once the
@@ -639,7 +666,12 @@ impl<D: SqliteDb> BigHive<D> {
         // The keyhive operation the plan carries, if any: a founding, a membership batch, or
         // several foundings (with or without a batch).
         let groups = memberships.as_ref().map(|batch| Arc::clone(&batch.groups));
-        let Some((op, founded)) = self.operation(foundings, memberships) else {
+        let Some(Carried {
+            op,
+            names: founded,
+            keys,
+        }) = self.operation(foundings, memberships)
+        else {
             return Err(PlanError::AlreadyFounded);
         };
         let answered = match op {
@@ -664,6 +696,11 @@ impl<D: SqliteDb> BigHive<D> {
                             Ok(_) => directory.settle(doc),
                             Err(_) => directory.release(doc),
                         }
+                    }
+                    // the plan committed: its reservations have nothing left to sign. One that
+                    // failed keeps them whole, for the caller's next plan.
+                    if answered.is_ok() {
+                        keys.iter().for_each(|key| key.spend());
                     }
                     // the caller may have given up, which the plan does not wait for
                     answer.send(answered).ok();

@@ -552,7 +552,7 @@ where
                 // leave the founder unable to start the document's history (it is neither a root
                 // audience nor an `Admin` of one) would store a document its peers deny the
                 // first CGKA operation of, so keyhive refuses it, and that is the founding's
-                // refusal (`CreateError::Refused`, `PlanError::FoundingRefused`), not a fault.
+                // refusal (`CreateError::Refused`, `PlanError::Founding`), not a fault.
                 Err(error) => {
                     tracing::warn!(?error, "keyhive refused a founding");
                     return Err(Fail::Refused);

@@ -203,7 +203,7 @@ impl Acting {
             .await
     }
 
-    pub(super) async fn create_doc_from(&self, new: NewDoc) -> Result<DocumentId, CreateError> {
+    pub(super) async fn create_doc_from(&self, new: NewDoc<'_>) -> Result<DocumentId, CreateError> {
         self.hive.create_doc(self.me, new).await
     }
 

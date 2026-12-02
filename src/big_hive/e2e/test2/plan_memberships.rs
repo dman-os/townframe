@@ -300,7 +300,7 @@ async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
         .unwrap();
     assert_eq!(
         hive.write_docs(plan).await.err(),
-        Some(PlanError::FoundingRefused)
+        Some(PlanError::Founding { at: 0 })
     );
     assert!(!hive.doc_ids().contains(&born));
     assert_eq!(

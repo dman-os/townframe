@@ -469,12 +469,17 @@ impl Attached {
                 || !self.unsealed.is_empty(),
             "only a document founding or a batch carries writes"
         );
-        if founded
-            .iter()
-            .any(|founded| matches!(founded, Founded::Document { created: false, .. }))
-            && !(self.writes.is_empty() && self.unsealed.is_empty())
-        {
-            return Err(Fail::Refused);
+        if !(self.writes.is_empty() && self.unsealed.is_empty()) {
+            // the position of the first document among the plan's foundings
+            let documents = founded
+                .iter()
+                .filter(|founded| matches!(founded, Founded::Document { .. }));
+            if let Some(at) = documents
+                .into_iter()
+                .position(|founded| matches!(founded, Founded::Document { created: false, .. }))
+            {
+                return Err(Fail::Founding(at));
+            }
         }
         Ok(())
     }

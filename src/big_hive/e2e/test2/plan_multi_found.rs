@@ -17,12 +17,14 @@ use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::Statement;
 
+use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
 use super::super::nodes::until;
 use super::founding::Shaky;
 use super::founding::settled;
 use crate::BigHive;
+use crate::DocReservation;
 use crate::GroupRef;
 use crate::MembershipBatch;
 use crate::NewDoc;
@@ -30,6 +32,7 @@ use crate::OpenOptions;
 use crate::Plan;
 use crate::Roots;
 use crate::coordinator::PlanError;
+use crate::keyhive_driver::Principal;
 
 /// What a new drawer's plan founds: its groups and its three documents.
 struct Drawer {
@@ -47,13 +50,16 @@ struct Drawer {
 /// and three documents founded under reservations: a descriptor and a ciphertext inventory
 /// rooted in Meta and a plaintext inventory rooted in Sensitive, each also naming the founding
 /// device at `Edit`. The descriptor's content holds the inventories' ids, which is why the
-/// identities are reserved before the descriptor is built. The relays read Meta and nothing of
-/// Sensitive.
+/// identities are reserved before the descriptor is built (`reservations`, which the caller keeps:
+/// a plan that fails is built again under the same ones). The relays read Meta and nothing of
+/// Sensitive: ADR 073's ciphertext inventory is read by relays to know what to host, so they hold
+/// Meta at `Read` (`Power::Relay` only carries opaque bytes and would not let them read it).
 fn new_drawer<D: SqliteDb>(
     hive: &Arc<BigHive<D>>,
     creator: IndividualId,
     member: Option<IndividualId>,
     relay: Option<IndividualId>,
+    reservations: &[DocReservation; 3],
 ) -> (Plan<D>, Drawer) {
     let mut batch = MembershipBatch::new();
     let owners = batch.found_group(Roots::Explicit(vec![(creator.into(), Power::Admin)]));
@@ -73,8 +79,8 @@ fn new_drawer<D: SqliteDb>(
         batch.add(relay, relays, Power::Edit);
     }
 
-    let [descriptor, ciphertexts, plaintexts] = [(); 3].map(|()| hive.reserve_doc());
-    let ids = [descriptor.id(), ciphertexts.id(), plaintexts.id()];
+    let [descriptor, ciphertexts, plaintexts] = reservations;
+    let ids = reservations.each_ref().map(DocReservation::id);
     let named = {
         let mut history = Automerge::new();
         history
@@ -162,7 +168,8 @@ async fn a_new_drawer_founds_its_groups_and_three_documents_in_one_plan() {
     introduce(&hive, creator, member).await;
     introduce(&hive, creator, relay).await;
 
-    let (plan, drawer) = new_drawer(&hive, creator, Some(member), Some(relay));
+    let reservations = [(); 3].map(|()| hive.reserve_doc());
+    let (plan, drawer) = new_drawer(&hive, creator, Some(member), Some(relay), &reservations);
     let before = hive.doc_ids().len();
     let out = hive.write_docs(plan).await.expect("the drawer commits");
     for group in [drawer.owners, drawer.meta, drawer.sensitive] {
@@ -223,35 +230,68 @@ async fn a_new_drawer_founds_its_groups_and_three_documents_in_one_plan() {
 }
 
 /// A founding keyhive refuses undoes the whole plan and names its position: here the second
-/// document, whose roots leave the founder unable to start its history.
+/// document, whose roots leave the founder unable to start its history. The reservations the
+/// plan was given still hold their keys (nothing committed), so the same plan, corrected, founds
+/// both documents under the same identities; and the commit spends them.
 #[tokio::test]
-async fn a_refused_founding_names_its_position_and_leaves_nothing() {
+async fn a_refused_multi_found_plan_leaves_its_reservations_to_found_again() {
     let (hive, who) = hive_of(&[1, 2]).await;
     let [creator, other] = [who[0], who[1]];
     introduce(&hive, creator, other).await;
     let before = hive.doc_ids();
-    let mut plan = Plan::<_, std::convert::Infallible>::new(&hive);
-    let fine = plan.found(creator, NewDoc::default()).expect("storable");
-    let refused = plan
-        .found(
+    let reservations = [(); 2].map(|()| hive.reserve_doc());
+    let ids = reservations.each_ref().map(DocReservation::id);
+    let build = |second_roots: Option<Vec<(Principal, Power)>>| {
+        let mut plan = Plan::<Db>::new(&hive);
+        plan.found(
             creator,
             NewDoc {
-                // the founder is not among the roots and holds nothing over `other`
-                roots: Some(vec![(other.into(), Power::Edit)]),
+                reservation: Some(&reservations[0]),
                 ..NewDoc::default()
             },
         )
         .expect("storable");
-    let mut batch = MembershipBatch::new();
-    batch.found_group(Roots::Admins(vec![]));
-    plan.memberships(creator, batch);
+        plan.found(
+            creator,
+            NewDoc {
+                roots: second_roots,
+                reservation: Some(&reservations[1]),
+                ..NewDoc::default()
+            },
+        )
+        .expect("storable");
+        let mut batch = MembershipBatch::new();
+        batch.found_group(Roots::Admins(vec![]));
+        plan.memberships(creator, batch);
+        plan
+    };
+
+    // the founder is not among the roots and holds nothing over `other`
+    let refused = build(Some(vec![(other.into(), Power::Edit)]));
     assert_eq!(
-        hive.write_docs(plan).await.err(),
+        hive.write_docs(refused).await.err(),
         Some(PlanError::Founding { at: 1 })
     );
     assert_eq!(hive.doc_ids(), before, "no document stands");
-    assert!(!hive.doc_ids().contains(&fine));
-    assert!(!hive.doc_ids().contains(&refused));
+    assert!(
+        reservations
+            .iter()
+            .all(|reservation| !reservation.is_spent()),
+        "a plan that did not commit spent nothing"
+    );
+
+    hive.write_docs(build(None))
+        .await
+        .expect("the corrected plan commits under the same reservations");
+    let held = hive.doc_ids();
+    assert!(
+        ids.iter().all(|id| held.contains(id)),
+        "both under the same identities"
+    );
+    assert!(
+        reservations.iter().all(DocReservation::is_spent),
+        "the commit dropped the keys"
+    );
     hive.shutdown().await;
 }
 
@@ -272,7 +312,8 @@ async fn a_new_drawer_that_fails_at_a_write_leaves_nothing() {
         let hive = settled(&embedder).await;
         let before = events(&hive).await;
         control.disarm();
-        let (plan, drawer) = new_drawer(&hive, me, None, None);
+        let reservations = [(); 3].map(|()| hive.reserve_doc());
+        let (plan, drawer) = new_drawer(&hive, me, None, None, &reservations);
         hive.write_docs(plan).await.expect("the drawer commits");
         let after = events(&hive).await;
         assert!(hive.doc_ids().contains(&drawer.descriptor));
@@ -292,7 +333,8 @@ async fn a_new_drawer_that_fails_at_a_write_leaves_nothing() {
         let control = embedder.db.clone();
         let hive = settled(&embedder).await;
         let before = (events(&hive).await, hive.doc_ids());
-        let (plan, drawer) = new_drawer(&hive, me, None, None);
+        let reservations = [(); 3].map(|()| hive.reserve_doc());
+        let (plan, drawer) = new_drawer(&hive, me, None, None, &reservations);
         control.arm_statement(at, Statement::Fail);
         let answered = hive.write_docs(plan).await;
         control.disarm();
@@ -335,7 +377,8 @@ async fn the_lock_a_new_drawer_holds() {
     introduce(&hive, creator, member).await;
     introduce(&hive, creator, relay).await;
     for round in 0..3 {
-        let (plan, _) = new_drawer(&hive, creator, Some(member), Some(relay));
+        let reservations = [(); 3].map(|()| hive.reserve_doc());
+        let (plan, _) = new_drawer(&hive, creator, Some(member), Some(relay), &reservations);
         crate::keyhive_driver::LOCK_HOLDS.lock().unwrap().clear();
         let started = std::time::Instant::now();
         hive.write_docs(plan).await.expect("the drawer commits");

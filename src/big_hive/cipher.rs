@@ -392,6 +392,43 @@ pub struct Batched {
     pub groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
 }
 
+/// The signing key a document's identity is reserved under ([`crate::DocReservation`]), shared by
+/// the reservation and the foundings that take it: they hold the one cell, never a copy of the key.
+/// The key is read (as its seed, to be signed under inside the keyhive run) while a founding runs,
+/// and **spent** by the founding that commits, which drops it (and so wipes it). A founding that
+/// does not commit leaves it in the cell, for the caller's retry under the same identity.
+pub struct ReservedKey(std::sync::Mutex<Option<ed25519_dalek::SigningKey>>);
+
+impl ReservedKey {
+    pub fn new(key: ed25519_dalek::SigningKey) -> Self {
+        Self(std::sync::Mutex::new(Some(key)))
+    }
+
+    /// The seed of the key, wiped when dropped. Founding under a spent reservation is a
+    /// programming error: a committed founding makes the document, and a second founding finds it
+    /// by its identity before it reads the key.
+    pub fn seed(&self) -> zeroize::Zeroizing<[u8; 32]> {
+        zeroize::Zeroizing::new(
+            self.0
+                .lock()
+                .expect("never held across a panic")
+                .as_ref()
+                .expect("a reservation that is not spent by a founding")
+                .to_bytes(),
+        )
+    }
+
+    /// Drop the key: the founding that holds it committed, or its document is held already.
+    pub fn spend(&self) {
+        self.0.lock().expect("never held across a panic").take();
+    }
+
+    #[cfg(test)]
+    pub fn is_spent(&self) -> bool {
+        self.0.lock().expect("never held across a panic").is_none()
+    }
+}
+
 /// A document founded as `by` under `reserved`, with its coparents and members and its first
 /// history ([`Cipher::commit_plan`]; see [`crate::keyhive_driver::Handle::found_document`] for
 /// what each is).
@@ -400,7 +437,7 @@ pub struct Foundation {
     pub by: IndividualId,
     /// The hive's name for the view being founded, reserved before the call.
     pub doc: DocId,
-    pub reserved: ed25519_dalek::SigningKey,
+    pub reserved: Arc<ReservedKey>,
     pub founding: Founding,
     pub genesis: Option<Genesis>,
 }

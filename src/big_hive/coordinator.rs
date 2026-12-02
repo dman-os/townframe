@@ -203,15 +203,13 @@ pub enum PlanError<O, R = ()> {
     /// plan took any lock, with nothing stored; the plan does not wait for the arrival, since
     /// it would wait holding the documents it names.
     Absent(DocumentId),
-    /// Keyhive refused the plan's founding (a parent it does not know, say): the shared leaf
-    /// `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
+    /// Keyhive refused the plan's founding at position `at` among the documents the plan founds
+    /// ([`Plan::found`](crate::Plan::found), in the order it was called; 0 for a plan that founds
+    /// one): a root it does not know, a founder that cannot start the document's history ... The
+    /// shared leaf `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
     /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
-    /// stored.
-    FoundingRefused,
-    /// Keyhive refused the founding at position `at` among the documents the plan founds ([`Plan::found`](crate::Plan::found),
-    /// in the order it was called): a root it does not know, a founder that cannot start the
-    /// document's history ... Nothing was stored: the groups and documents founded before it were
-    /// undone with the rest.
+    /// stored: the groups and documents founded before it were undone with the rest, and the
+    /// reservations the plan was given still hold their keys, to found again.
     Founding { at: usize },
     /// Keyhive refused the step of the plan's membership batch at position `at` among the steps the
     /// caller wrote (a group it could not found, a grant its author may not make, a revocation of
@@ -237,7 +235,6 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
-            PlanError::FoundingRefused => PlanError::FoundingRefused,
             PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(rows),
@@ -253,7 +250,6 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
-            PlanError::FoundingRefused => PlanError::FoundingRefused,
             PlanError::Founding { at } => PlanError::Founding { at },
             PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
@@ -265,8 +261,6 @@ impl<O, R> PlanError<O, R> {
 /// not a stale epoch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStop {
-    /// Keyhive refused the plan's founding.
-    FoundingRefused,
     /// Keyhive refused the founding at this position among the plan's foundings.
     Founding(usize),
     /// Keyhive refused the step of the plan's membership batch at this position.
@@ -594,7 +588,6 @@ impl<O> Coordinator<O> {
             return;
         };
         let error = match stop {
-            CommitStop::FoundingRefused => PlanError::FoundingRefused,
             CommitStop::Founding(at) => PlanError::Founding { at },
             CommitStop::Membership(at) => PlanError::Membership { at },
             CommitStop::Denied(doc) => PlanError::Denied { doc },

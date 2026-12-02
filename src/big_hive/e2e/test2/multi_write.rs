@@ -312,13 +312,17 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.duplicate()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
     .unwrap();
     assert!(hive.write_docs(plan).await.is_err());
     assert!(!hive.doc_ids().contains(&born), "nothing was founded");
+    assert!(
+        !reservation.is_spent(),
+        "a plan that failed leaves the key whole"
+    );
 
     // the same reservation founds it with a plan that commits
     let mut plan = Plan::new(&hive);
@@ -326,13 +330,14 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.duplicate()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
     .unwrap();
     hive.write_docs(plan).await.expect("the plan commits");
     assert!(hive.doc_ids().contains(&born));
+    assert!(reservation.is_spent(), "the commit dropped the key");
 
     // and once founded, the reservation is spent
     let mut plan = Plan::new(&hive);
@@ -340,7 +345,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
@@ -421,7 +426,7 @@ async fn a_plan_whose_founding_is_refused_answers_refused_and_stores_nothing() {
         .unwrap();
     assert!(matches!(
         hive.write_docs(plan).await.err(),
-        Some(PlanError::FoundingRefused)
+        Some(PlanError::Founding { at: 0 })
     ));
     assert!(!hive.doc_ids().contains(&born), "nothing was founded");
     assert_eq!(

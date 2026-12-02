@@ -587,7 +587,7 @@ impl Rig {
                     1,
                     LockedOp::Found {
                         doc: Some(doc),
-                        spec: vec![],
+                        spec: super::Secret::default(),
                     },
                 );
             }
