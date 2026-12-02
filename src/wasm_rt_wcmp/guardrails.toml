@@ -1,0 +1,13 @@
+version = 1
+role = "runtime"
+dependency_reason = "The wcmp backend of the wasm runtime layer: it runs nodule handler components on the component-model polyfill (wasmi natively, the page's WebAssembly in a browser) through the shared WASI host."
+allowed_dependencies = ["wasm_rt", "wcmp_wasi"]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+# Native only for now: `wasm_rt`'s traits are `async_trait` (`Send` futures).
+[builds.native]

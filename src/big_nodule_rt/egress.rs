@@ -14,8 +14,7 @@ use method_core::ByteBody;
 use serde_json::json;
 use service_client_native_rs::Client;
 use std::sync::Arc;
-use wcmp_wasi::http::Egress;
-use wcmp_wasi::http::EgressFuture;
+use wasm_rt::Egress;
 
 /// The authority a guest addresses dispatch at. It resolves nowhere: the executor answers it.
 const DISPATCH_AUTHORITY: &str = "dispatch.local";
@@ -109,10 +108,11 @@ async fn response_of(
         .map_err(|error| format!("a malformed response: {error}"))
 }
 
+#[async_trait]
 impl Egress for WorkloadEgress {
-    fn send(&self, request: http::Request<Bytes>) -> EgressFuture {
+    async fn send(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, String> {
         let this = self.clone();
-        Box::pin(async move {
+        {
             let (mut parts, body) = request.into_parts();
             if parts.uri.authority().map(|authority| authority.as_str()) != Some(DISPATCH_AUTHORITY)
             {
@@ -182,6 +182,6 @@ impl Egress for WorkloadEgress {
                 )
                 .await;
             response_of(answer).await
-        })
+        }
     }
 }

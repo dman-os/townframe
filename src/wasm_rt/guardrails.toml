@@ -1,0 +1,12 @@
+version = 1
+role = "interface"
+dependency_reason = "The engine-neutral workload contract that nodule executors consume and the wasmtime and wcmp backends implement."
+allowed_dependencies = []
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]

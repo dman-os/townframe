@@ -1,7 +1,9 @@
 version = 1
 role = "runtime"
-dependency_reason = "The wcmp executor hosts nodule handler components on the wasm-component-model polyfill, which is what runs in a browser where wasmtime does not exist: it takes handler bytes from a store, verifies them against the artifact digest in the nodule envelope, and answers the nodule service's executor seam and dispatch's provider contract."
+dependency_reason = "The runtime-generic nodule executor hosts handler components through the shared wasm runtime layer (wasmtime natively, the component-model polyfill in a browser): it takes handler bytes from a store, verifies them against the artifact digest in the nodule envelope, and answers the nodule service's executor seam and dispatch's provider contract."
 allowed_dependencies = [
+    "wasm_rt_wcmp",
+    "wasm_rt_wasmtime",
     "big_blobs_core",
     "big_cabinet_core",
     "big_cartridges_core",
@@ -13,7 +15,7 @@ allowed_dependencies = [
     "service_client_native_rs",
     "service_core_rs",
     "service_utils_rs",
-    "wcmp_wasi",
+    "wasm_rt",
 ]
 allow_external_api_types = false
 

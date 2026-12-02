@@ -1,39 +1,18 @@
-//! The wcmp executor for nodule handlers: a [`NoduleExecutor`] that runs each declared nodule
-//! component on the wasm-component-model polyfill (`wcmp`) instead of wasmtime, so a node
-//! without wasmtime (a browser) can host nodules. The engine is the embedder's: Wasmi natively,
-//! the page's own `WebAssembly` in a browser.
+//! The nodule executor: a [`NoduleExecutor`] that hosts each declared nodule component through
+//! the node's one [`wasm_rt::Runtime`], so the same executor runs on wasmtime natively and on the
+//! component-model polyfill (`wasm_rt_wcmp`) where there is no wasmtime. It never looks at which
+//! engine it has.
 //!
-//! The wasmtime executor (`big_nodule_wasm`) is the reference. A call enters the component as a
-//! `wasi:http/handler@0.3.0#handle` request, built by the shared `big_nodule::wire`, and the
-//! guest's outgoing requests go to `dispatch.local`, served by the shared `big_nodule::egress`.
-//! What differs is how the component runs: [`wcmp_wasi::http::HttpComponent`] compiles it once
-//! and serves every call in an instance of its own.
-//!
-//! # Gaps against the wasmtime executor
-//!
-//! | Capability | wasmtime (`big_nodule_wasm`) | here |
-//! |---|---|---|
-//! | Compile and instantiate | wash `Host`, pooled instances | `wcmp` `Component` once, fresh `Store` per call (no pooling) |
-//! | `wasi:http/handler` export | yes | yes |
-//! | `wasi:http/client` import to `dispatch.local` | yes | yes, signed with the workload's actor |
-//! | `wasi:http/client` to `http(s)` URLs (`#net`) | performed with a pooled hyper client | authorized by `egress::authorize_net`, then refused: this crate has no HTTP client (a browser's is `fetch`) |
-//! | Streaming bodies | request and response bodies are streams end to end | whole bodies held in memory, capped at [`MAX_BODY_OCTETS`] |
-//! | Working mount (`/work`, `materialize`) | host directory preopen, blobs materialized into it | none: `wasi:filesystem` preopens nothing, and `materialize` answers `501` (needs a `wasi:filesystem` host in `wcmp_wasi`) |
-//! | stdio capture for faults | last 16 KiB of stdout/stderr on a [`GuestFault`] | stdout and stderr go to the process's own, no tails |
-//! | Trap frames | `WasmBacktrace` frames in the fault | message only (the polyfill reports no frames) |
-//! | Fuel and memory limits | wasmtime store limits | none: wcmp has no instruction fuel and no memory limiter, so a looping guest stalls its driver |
-//! | Threads | engine is `Send` | the store is driven by one future ([`Driver`]) the embedder spawns, where the engine lives |
-//! | `wasi:clocks/monotonic-clock#wait-for` | host timer | in a browser worker `wcmp_wasi` returns at once (`window()` is absent) |
-//! | wasm32-unknown-unknown | n/a | `wcmp_wasi` builds there; this crate does not, because `big_nodule`, `big_dispatch` and the native dispatch client are native-only |
+//! A call enters the component as a `wasi:http/handler@0.3.0#handle` request, built by the
+//! shared `big_nodule::wire`, and the guest's outgoing requests go to `dispatch.local`, served by
+//! the shared `big_nodule::egress`. What a backend does not provide (see the `wasm_rt_wcmp` and
+//! wasmtime backend docs: `#net` egress, a working mount, streaming bodies, fuel) shows up as a
+//! refusal from the backend or as the egress's own answer, not as a branch here.
 //!
 //! Handler bytes come from a [`HandlerStore`], not the blob service, so the executor does not
-//! depend on the blob service's shape (a node on `big_hive` and a native node store them
-//! differently).
+//! depend on the blob service's shape.
 
-mod driver;
 mod egress;
-
-pub use driver::Driver;
 pub use egress::DispatchEgress;
 pub use egress::NoduleEgress;
 
@@ -71,9 +50,10 @@ use service_utils_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use tokio::sync::mpsc;
-use tokio::sync::oneshot;
-use wcmp_wasi::http::CallError;
+use wasm_rt::Fault;
+use wasm_rt::HttpSpec;
+use wasm_rt::HttpWorkload;
+use wasm_rt::Runtime;
 
 /// The provider type tag dispatch records for nodules this executor hosts. Dispatch grants
 /// are written against it, so it is the same as the wasmtime executor's: a nodule does not
@@ -109,23 +89,6 @@ pub trait HandlerStore: Send + Sync + 'static {
     fn forget(&self, cartridge_id: &CartridgeId);
 }
 
-/// Why a guest failed a call, as data: the shape of the wasmtime executor's `GuestFault`
-/// minus the fields only wasmtime can fill (frames and stdio tails), so a caller decodes either
-/// executor's `502` body the same way.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GuestFault {
-    pub kind: FaultKind,
-    pub message: String,
-    pub component_hash: BlobId,
-    pub frames: Vec<()>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FaultKind {
-    Trap,
-    Host,
-}
-
 fn component_digest(component: &ManifestComponent) -> Digest {
     let ManifestComponent::Wasm(component) = component else {
         panic!("a nodule component is not wasm")
@@ -133,10 +96,10 @@ fn component_digest(component: &ManifestComponent) -> Digest {
     component.digest
 }
 
-/// Hosts nodule handlers as wcmp components. Built by [`boot`].
-pub struct WcmpExecutor {
+/// Hosts nodule handlers on a [`Runtime`].
+pub struct RuntimeExecutor {
     store: Arc<dyn HandlerStore>,
-    commands: mpsc::UnboundedSender<driver::Command>,
+    runtime: Arc<dyn Runtime>,
     egress: Arc<dyn NoduleEgress>,
     /// What `ensure` started, by cartridge. Never locked across an await: `ensure` and `retire`
     /// are only called from the nodule service's state actor, one at a time.
@@ -144,68 +107,52 @@ pub struct WcmpExecutor {
 }
 
 struct RunningComponent {
-    workload_id: String,
+    workload: Arc<dyn HttpWorkload>,
     artifact: BlobId,
 }
 
 struct Running {
     revision: Revision,
     components: BTreeMap<String, RunningComponent>,
-    provider: Arc<WcmpProvider>,
+    provider: Arc<RuntimeProvider>,
 }
 
-/// An executor and the [`Driver`] that runs its guests. The driver is a future the embedder
-/// spawns on the thread the engine belongs on (`tokio::spawn` natively, `spawn_local` in a
-/// browser); it ends when the executor is dropped, and a call or `ensure` made after it ended
-/// is a lifecycle error and panics.
-///
-/// `engine` is the backend the guests run on, e.g. `wcmp_wasm_core_wasmi::Wasmi` natively or
-/// `wcmp_wasm_core_web::Web` in a browser.
+/// The executor over `runtime`.
 pub fn boot(
     store: Arc<dyn HandlerStore>,
     egress: Arc<dyn NoduleEgress>,
-    engine: wcmp::Engine,
-) -> (Arc<WcmpExecutor>, Driver) {
-    let (commands, receiver) = mpsc::unbounded_channel();
-    (
-        Arc::new(WcmpExecutor {
-            store,
-            commands,
-            egress,
-            hosted: Mutex::default(),
-        }),
-        Driver::new(engine, receiver),
-    )
+    runtime: Arc<dyn Runtime>,
+) -> Arc<RuntimeExecutor> {
+    Arc::new(RuntimeExecutor {
+        store,
+        runtime,
+        egress,
+        hosted: Mutex::default(),
+    })
 }
 
-impl WcmpExecutor {
-    fn send(&self, command: driver::Command) {
-        self.commands
-            .send(command)
-            .expect("the driver outlives the executor's calls");
-    }
-
-    async fn load(&self, workload_id: &str, spec: &HandlerSpec, bytes: Vec<u8>) -> Result<(), String> {
-        let (reply, loaded) = oneshot::channel();
-        self.send(driver::Command::Load {
-            workload_id: workload_id.to_owned(),
-            bytes,
-            egress: egress::WorkloadEgress::new(
-                Arc::clone(&self.egress),
-                WorkloadCaller {
-                    signer: spec.actor.capability,
-                    missing_authority: spec.missing_authority.clone(),
-                },
-            ),
-            reply,
-        });
-        loaded.await.expect("the driver answers every load")
-    }
-
-    fn unload(&self, running: &RunningComponent) {
-        self.send(driver::Command::Unload {
-            workload_id: running.workload_id.clone(),
-        });
+impl RuntimeExecutor {
+    async fn load(
+        &self,
+        label: String,
+        spec: &HandlerSpec,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<dyn HttpWorkload>, wasm_rt::LoadError> {
+        self.runtime
+            .load_http(HttpSpec {
+                label,
+                bytes,
+                egress: Arc::new(egress::WorkloadEgress::new(
+                    Arc::clone(&self.egress),
+                    WorkloadCaller {
+                        signer: spec.actor.capability,
+                        missing_authority: spec.missing_authority.clone(),
+                    },
+                )),
+                max_body_octets: MAX_BODY_OCTETS,
+                working_mount: None,
+            })
+            .await
     }
 
     /// The workload each admitted operation is served by: that of the component its routine
@@ -224,7 +171,7 @@ impl WcmpExecutor {
                     operation.clone(),
                     RoutineTarget {
                         routine_key: routine.routine_key.clone(),
-                        workload_id: component.workload_id.clone(),
+                        workload: Arc::clone(&component.workload),
                         artifact: component.artifact,
                         export: routine.export.clone(),
                     },
@@ -235,7 +182,7 @@ impl WcmpExecutor {
 }
 
 #[async_trait]
-impl NoduleExecutor for WcmpExecutor {
+impl NoduleExecutor for RuntimeExecutor {
     fn kind(&self) -> &'static str {
         KIND
     }
@@ -265,11 +212,8 @@ impl NoduleExecutor for WcmpExecutor {
                 None => None,
             }
         };
-        if let Some(stale) = stale {
-            for component in stale.components.values() {
-                self.unload(component);
-            }
-        }
+        // Dropping the stale workloads stops them; calls already running finish.
+        drop(stale);
 
         // Register every component before looking for its bytes, so an announcement racing this
         // check wakes the reconcile rather than leaving one routine permanently unavailable.
@@ -290,11 +234,10 @@ impl NoduleExecutor for WcmpExecutor {
 
         let mut components = BTreeMap::new();
         for (key, (artifact, component_bytes)) in bytes {
-            let workload_id = format!("nodule/{}/{}/{}", spec.cartridge_id, spec.revision, key);
-            if let Err(error) = self.load(&workload_id, spec, component_bytes).await {
-                for component in components.values() {
-                    self.unload(component);
-                }
+            let label = format!("nodule/{}/{}/{}", spec.cartridge_id, spec.revision, key);
+            let workload = match self.load(label, spec, component_bytes).await {
+                Ok(workload) => workload,
+                Err(error) => {
                 tracing::warn!(
                     cartridge = %spec.cartridge_id,
                     revision = %spec.revision,
@@ -302,20 +245,20 @@ impl NoduleExecutor for WcmpExecutor {
                     "nodule component failed to load: {error}"
                 );
                 return Hosted::NotReady(Readiness::ExecutorUnavailable);
-            }
+                }
+            };
             components.insert(
                 key,
                 RunningComponent {
-                    workload_id,
+                    workload,
                     artifact,
                 },
             );
         }
         self.store.forget(&spec.cartridge_id);
 
-        let provider = Arc::new(WcmpProvider {
+        let provider = Arc::new(RuntimeProvider {
             cartridge: spec.cartridge_id.clone(),
-            commands: self.commands.clone(),
             routines: Self::route_table(spec, &components),
             routine_capabilities: Mutex::new(spec.routine_capabilities.clone()),
             config: Mutex::new(spec.config_doc.clone()),
@@ -344,11 +287,8 @@ impl NoduleExecutor for WcmpExecutor {
             .lock()
             .expect("hosted lock")
             .remove(cartridge_id);
-        if let Some(running) = running {
-            for component in running.components.values() {
-                self.unload(component);
-            }
-        }
+        // Dropping the workloads stops them; calls already running finish.
+        drop(running);
         self.store.forget(cartridge_id);
     }
 }
@@ -360,7 +300,7 @@ fn blake3_check(bytes: &[u8]) -> [u8; 32] {
 
 /// Routes an operation to the workload for its routine's component.
 struct RoutineTarget {
-    workload_id: String,
+    workload: Arc<dyn HttpWorkload>,
     /// The component the workload runs, which a fault names.
     artifact: BlobId,
     routine_key: String,
@@ -368,15 +308,14 @@ struct RoutineTarget {
 }
 
 /// Calls one running routine component over in-process `wasi:http`.
-struct WcmpProvider {
+struct RuntimeProvider {
     cartridge: CartridgeId,
-    commands: mpsc::UnboundedSender<driver::Command>,
     routines: BTreeMap<String, RoutineTarget>,
     routine_capabilities: Mutex<BTreeMap<String, RoutineCapabilities>>,
     config: Mutex<big_cabinet_core::dmeta::DocId>,
 }
 
-impl WcmpProvider {
+impl RuntimeProvider {
     fn set_capabilities(&self, capabilities: BTreeMap<String, RoutineCapabilities>) {
         *self
             .routine_capabilities
@@ -390,25 +329,25 @@ impl WcmpProvider {
 
     /// The answer to a call the guest failed, as the wasmtime executor gives it: `502` whose
     /// body is `{ "error": "GuestFault", "message", "fault" }`, logged at `error`.
-    fn fault(&self, routine: &RoutineTarget, error: &CallError) -> ProviderError {
-        let fault = GuestFault {
-            kind: FaultKind::Trap,
-            message: error.to_string(),
-            component_hash: routine.artifact,
-            frames: Vec::new(),
-        };
+    fn fault(&self, routine: &RoutineTarget, fault: &Fault) -> ProviderError {
         tracing::error!(
             cartridge = %self.cartridge,
-            component_hash = %fault.component_hash,
+            component_hash = %routine.artifact,
+            kind = ?fault.kind,
+            frames = ?fault.frames,
+            stdout_tail = fault.stdout_tail,
+            stderr_tail = fault.stderr_tail,
             "{}",
             fault.message
         );
+        let mut body = serde_json::to_value(fault).expect("a fault serializes");
+        body["component_hash"] = json!(routine.artifact);
         ProviderError::Failed {
             status: 502,
             body: json!({
                 "error": "GuestFault",
                 "message": fault.message,
-                "fault": fault,
+                "fault": body,
             }),
         }
     }
@@ -437,7 +376,7 @@ async fn body_bytes(body: XrpcBody) -> Result<(Bytes, Option<String>), ProviderE
 }
 
 #[async_trait]
-impl Provider for WcmpProvider {
+impl Provider for RuntimeProvider {
     async fn call(
         &self,
         caller: &Caller,
@@ -497,18 +436,11 @@ impl Provider for WcmpProvider {
         // The operation is an NSID the router resolved, so the URI and headers are valid.
         let http_request = http_request.body(body).expect("a well-formed request");
 
-        let (reply, answered) = oneshot::channel();
-        self.commands
-            .send(driver::Command::Call {
-                workload_id: routine.workload_id.clone(),
-                request: http_request,
-                reply,
-            })
-            .expect("the driver outlives the executor's calls");
-        let response = answered
+        let response = routine
+            .workload
+            .call(http_request)
             .await
-            .expect("the driver answers every call")
-            .map_err(|error| self.fault(routine, &error))?;
+            .map_err(|fault| self.fault(routine, &fault))?;
         let (parts, body) = response.into_parts();
         let mime = parts
             .headers
