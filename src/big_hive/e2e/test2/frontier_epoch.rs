@@ -251,11 +251,11 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
     // name (a denial of a route that holds nothing proves nothing)
     until("the owner publishes the document's frontier", async || {
         let state = owner.doc_head_state(&doc).await.unwrap();
-        state.frontier_rev == state.tree_rev
+        state.automerge_heads_rev == state.tree_rev
     })
     .await;
     let object = frontier_key(doc);
-    let local = owner.frontier_part_store();
+    let local = owner.automerge_heads_part_store();
     assert!(
         local
             .obj_states(std::slice::from_ref(&object))
@@ -294,8 +294,8 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
 
         // every frontier route is refused and reads nothing
         let frontier_parts = [
-            BigHive::<Database>::frontier_part(&own),
-            BigHive::<Database>::frontier_all_part(),
+            BigHive::<Database>::automerge_heads_part(&own),
+            BigHive::<Database>::automerge_heads_all_part(),
         ];
         let page = read(LogRoutes {
             parts: frontier_parts

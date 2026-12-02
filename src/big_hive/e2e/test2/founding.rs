@@ -400,7 +400,7 @@ const FOUNDED_TABLES: [&str; 9] = [
 /// Every row of [`FOUNDED_TABLES`], sorted, straight on the database (a read that is not one of
 /// the writes the test counts).
 async fn founded_rows(embedder: &std::sync::Arc<Shaky>) -> Vec<(String, Vec<String>)> {
-    let rows: Vec<_> = crate::executor::suite::dump(&embedder.db.inner)
+    let rows: Vec<_> = crate::executor::suite::dump(embedder.db.inner())
         .await
         .into_iter()
         .filter(|(table, _)| FOUNDED_TABLES.contains(&table.as_str()))
