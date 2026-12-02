@@ -3694,6 +3694,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "service_port_rs"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "js-sys",
+ "method_core",
+ "service_client_core_rs",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
