@@ -26,19 +26,13 @@ use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
-use big_cabinet_core::authority::AuthorityProtocol;
-use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::authority::RetractCapability;
-use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
 
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::ChangeHash;
-use big_cabinet_core::doc::CommandId;
-use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumsRead;
@@ -48,12 +42,11 @@ use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::AddDoc;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersProtocol;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet::hive::Acting;
+use big_cabinet::keyline_drawers::host::KeylineDrawers;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::views::AddDoc;
+use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use big_cabinet_core::reference::DatumPin;
@@ -572,14 +565,13 @@ enum Command {
     },
 }
 
-/// What importing an existing document needs: the drawers service, and the registry actor whose
-/// identity enters the document in the registry drawer. The actor is Admin on the registry drawer
-/// and holds nothing anywhere else: the document itself is reached only through the handles the
-/// caller lends for the import, which is what bounds it.
-pub(crate) struct DocImport {
-    pub(crate) authority: Client<AuthorityProtocol>,
-    pub(crate) drawers: Client<DrawersProtocol>,
-    pub(crate) actor: CapId,
+/// Where the registry's documents live: the drawer, and the drawer service that puts documents in
+/// it as the node's acting individual. The registry is that individual's: its documents are rooted
+/// in the drawer (owned), and a document imported from elsewhere is supplied into it (shared).
+pub(crate) struct Placement {
+    pub(crate) drawers: Arc<KeylineDrawers>,
+    pub(crate) acting: Acting,
+    pub(crate) reference: DrawerRef,
 }
 
 /// The registry: a handle to the task that owns the derived [`State`], plus the means to write
@@ -587,11 +579,13 @@ pub(crate) struct DocImport {
 /// has no document yet.
 pub(crate) struct Registry {
     commands: mpsc::Sender<Command>,
-    import: DocImport,
+    placement: Placement,
+    /// Rung after the registry puts a document in its drawer or changes one, so the follower folds
+    /// at once instead of at the end of its poll hold.
+    nudge: tokio::sync::Notify,
     gate: Semaphore,
     docs: Client<DocsProtocol>,
     capability: CapId,
-    drawer: DrawerId,
     blobs: Arc<BlobService>,
 }
 
@@ -603,8 +597,7 @@ impl Registry {
         tasks: &Spawner,
         docs: Client<DocsProtocol>,
         capability: CapId,
-        drawer: DrawerId,
-        import: DocImport,
+        placement: Placement,
         blobs: Arc<BlobService>,
         sql: Database,
     ) -> Result<Self, CartridgesError> {
@@ -663,11 +656,11 @@ impl Registry {
             .expect("a fresh stop token accepts tasks");
         Ok(Self {
             commands,
-            import,
+            placement,
+            nudge: tokio::sync::Notify::new(),
             gate: Semaphore::new(1),
             docs,
             capability,
-            drawer,
             blobs,
         })
     }
@@ -1331,31 +1324,17 @@ impl Registry {
         })
     }
 
-    /// Retracts a handle this registry minted for one call; a handle is its own `via`.
-    async fn retract(&self, capability: CapId) -> Result<(), CartridgesError> {
-        self.import
-            .authority
-            .call(
-                RequestContext::root(),
-                RetractCapability {
-                    via: capability,
-                    capability,
-                },
-            )
-            .await
-            .map_err(|error| CartridgesError::AuthorityUnavailable(error.to_string()))
-    }
-
-    /// Enters an existing document in the registry drawer at Read, after checking through the
-    /// caller's `read` handle that it is a cartridge document and that `permitted` accepts its cartridge id.
+    /// Enters an existing document in the registry drawer, after checking through the caller's
+    /// `read` handle that it is a cartridge document and that `permitted` accepts its cartridge id.
     /// The version contents are not looked at: the follower folds the document like any other that
-    /// arrives in the drawer, which is where each version's signature is verified. Returns once the
-    /// registry serves the document.
+    /// arrives in the drawer, which is where each version's signature is verified. The document is
+    /// supplied into the drawer's Shared role: it stays the author's, the registry serves it, and
+    /// who may read it is the authority graph's to say. Returns once the registry serves the
+    /// document.
     pub(crate) async fn import_document(
         &self,
         doc: &DocId,
         read: CapId,
-        reach: CapId,
         permitted: impl Fn(&CartridgeId) -> Result<(), CartridgesError>,
     ) -> Result<CartridgeRecord, CartridgesError> {
         let _gate = self
@@ -1377,60 +1356,18 @@ impl Registry {
             })?
             .id;
         permitted(&id)?;
-        // The registry's own handle covers only its own drawer, where it is Admin. What the entry
-        // gives away on the document is covered by the caller's `reach`, so the registry never
-        // needs standing access to the drawer the document came from. It lives for this one call.
-        let entry = self
-            .import
+        self.placement
             .drawers
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(self.import.actor).metadata(),
-                MintDrawerCapability {
-                    capability: None,
-                    scope: DrawerScope {
-                        drawers: BTreeMap::from([(self.drawer.clone(), DrawerAccess::Write)]),
-                        create: false,
-                    },
-                    rights: Rights::USE,
-                    subject: None,
-                },
-            )
-            .await
-            .map_err(|error| CartridgesError::Storage(error.to_string()))?
-            .capability_id;
-        let entered = self
-            .import
-            .drawers
-            .call(
-                RequestContext::root(),
+            .add_doc(
+                self.placement.acting.for_node(),
                 AddDoc {
-                    capability: entry,
-                    reach,
-                    // Entering a document is idempotent, so a fresh command per call costs
-                    // nothing and never replays a stale ledger answer.
-                    command: CommandId::try_from(format!(
-                        "cartridge registry import {}",
-                        Uuid7::new()
-                    ))
-                    .expect("an import command is within bounds"),
-                    drawer_id: self.drawer.clone(),
-                    doc_id: doc.clone(),
-                    // Read is all the registry needs to serve the document, and the author's
-                    // document is not the registry's to write: see `ImportCartridgeDocument`.
-                    access: DrawerAccess::Read,
+                    drawer: self.placement.reference.clone(),
+                    doc: Some(doc.clone()),
                 },
             )
             .await
-            .map_err(|error| match error {
-                service_utils_rs::ClientError::Method(
-                    big_cabinet_core::drawer::protocol::DrawersError::Denied,
-                ) => CartridgesError::Denied,
-                other => CartridgesError::Storage(other.to_string()),
-            });
-        // Retracted whether or not the entry succeeded.
-        self.retract(entry).await?;
-        entered?;
+            .map_err(|error| CartridgesError::Storage(error.to_string()))?;
+        self.nudge.notify_one();
         let waited = (id.clone(), doc.clone());
         self.settled(move |state| {
             state
@@ -1569,46 +1506,65 @@ impl Registry {
             .map_err(docs_error)
     }
 
-    /// A new document in the registry drawer carrying `datums`: its placement enters it in the
-    /// drawer, so it is part of the registry from its first write.
+    /// A new document in the registry drawer carrying `datums`: it is rooted in the drawer (owned,
+    /// listed at once because the registry is its curator) and then written, so it is part of the
+    /// registry from its first write. A crash between the two leaves an empty listed document,
+    /// which the follower ignores until it carries a cartridge identity.
     async fn create(
         &self,
         datums: BTreeMap<DatumKey, Json>,
     ) -> Result<big_cabinet_core::doc::WriteReceipt, CartridgesError> {
-        self.docs
-            .call(
-                RequestContext::root(),
-                CreateDoc {
-                    capability: self.capability,
-                    command: CommandId::try_from(format!("cartridges/create/{}", Uuid7::new()))
-                        .expect("a generated command id is within bounds"),
-                    placement: format!("drawer {}", self.drawer),
-                    datums,
+        let added = self
+            .placement
+            .drawers
+            .add_doc(
+                self.placement.acting.for_node(),
+                AddDoc {
+                    drawer: self.placement.reference.clone(),
+                    doc: None,
                 },
             )
             .await
-            .map_err(docs_error)
+            .map_err(|error| CartridgesError::Storage(error.to_string()))?;
+        let receipt = self.write(&added.doc, datums, BTreeSet::new()).await?;
+        self.nudge.notify_one();
+        Ok(receipt)
     }
 
-    /// Follows the registry drawer: scans it from cursor 0, signals `ready` once the scan has
-    /// caught up, then folds every change as it lands. Runs until `cancelled`.
+    /// The documents the registry drawer lists now. The listing is the drawer's membership
+    /// (ADR 073): which documents are in it is a fact of the authority graph, not of any datum, so
+    /// the follower reads it from the listing and takes datum changes from the index.
+    async fn listed(&self) -> Result<BTreeSet<DocId>, CartridgesError> {
+        let storage = |error: &dyn std::fmt::Display| CartridgesError::Storage(error.to_string());
+        let listing = self.placement.drawers.listing();
+        listing.catch_up().await.map_err(|error| storage(&error))?;
+        Ok(listing
+            .entries(self.placement.reference.drawer)
+            .await
+            .map_err(|error| storage(&error))?
+            .into_iter()
+            .filter(|entry| entry.state != EntryState::Delisted)
+            .map(|entry| entry.doc)
+            .collect())
+    }
+
+    /// Follows the registry drawer: folds every document it lists that carries a cartridge
+    /// identity, signals `ready` once the first scan has caught up, then folds every change as it
+    /// lands. Datum changes come from the index's poll of the identity tag (one indexed question
+    /// across the node, whose answer is intersected with the drawer's listing); membership changes
+    /// come from the listing, which is read after every wake-up. The registry's own writes ring
+    /// `nudge`. Runs until `cancelled`.
+    ///
+    /// A document another node lists in the drawer later is seen at the next wake-up (a datum
+    /// event or the end of the hold), because the listing worker publishes no change signal yet.
     pub(crate) async fn follow(
         &self,
         ready: oneshot::Sender<()>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), CartridgesError> {
         let identity_tag = DatumTag::new(CartridgeIdentity::ID).expect("the identity tag is valid");
-        let predicate = Predicate::And {
-            clauses: vec![
-                Predicate::InDrawer {
-                    drawer_id: self.drawer.clone(),
-                    transitive: false,
-                    at_least: DrawerAccess::Read,
-                },
-                Predicate::HasTag {
-                    tag: identity_tag.clone(),
-                },
-            ],
+        let predicate = Predicate::HasTag {
+            tag: identity_tag.clone(),
         };
         let datums = DatumSelection::Of {
             tags: BTreeSet::from([
@@ -1619,10 +1575,12 @@ impl Registry {
         };
         tokio::pin!(cancelled);
         let (mut after, mut caught_up, mut ready) = (0, false, Some(ready));
+        let mut members = BTreeSet::new();
         loop {
             let page = tokio::select! {
                 biased;
                 _ = &mut cancelled => return Ok(()),
+                () = self.nudge.notified() => None,
                 page = self.docs.call(RequestContext::root(), PollDatums {
                     capability: self.capability,
                     predicate: predicate.clone(),
@@ -1630,26 +1588,40 @@ impl Registry {
                     after,
                     limit: 0,
                     hold_ms: if caught_up { POLL_HOLD_MS } else { 0 },
-                }) => page.map_err(docs_error)?,
+                }) => Some(page.map_err(docs_error)?),
             };
-            after = page.through;
             // Events are facts about documents; the fold re-reads each document, so only the
             // last word per document matters. A `leave` for a document never held is
             // idempotent, and the index can deliver one before the document's first row.
             let mut touched = BTreeSet::new();
             let mut left = BTreeSet::new();
-            for event in &page.events {
-                match event {
-                    DatumEvent::Datum { doc_id, .. } => {
-                        left.remove(doc_id);
-                        touched.insert(doc_id.clone());
-                    }
-                    DatumEvent::Leave { doc_id, .. } => {
-                        touched.remove(doc_id);
-                        left.insert(doc_id.clone());
+            if let Some(page) = &page {
+                after = page.through;
+                for event in &page.events {
+                    match event {
+                        DatumEvent::Datum { doc_id, .. } => {
+                            left.remove(doc_id);
+                            touched.insert(doc_id.clone());
+                        }
+                        DatumEvent::Leave { doc_id, .. } => {
+                            touched.remove(doc_id);
+                            left.insert(doc_id.clone());
+                        }
                     }
                 }
             }
+            // The registry's documents are the identity-tagged ones the drawer lists.
+            let listed = self.listed().await?;
+            touched.retain(|doc| listed.contains(doc));
+            for doc in listed.difference(&members) {
+                left.remove(doc);
+                touched.insert(doc.clone());
+            }
+            for doc in members.difference(&listed) {
+                touched.remove(doc);
+                left.insert(doc.clone());
+            }
+            members = listed;
             if !touched.is_empty() || !left.is_empty() {
                 let (reply, folded) = oneshot::channel();
                 let sent = self
@@ -1669,7 +1641,7 @@ impl Registry {
                     Err(_) => return Ok(()),
                 }
             }
-            if page.caught_up {
+            if page.is_some_and(|page| page.caught_up) {
                 caught_up = true;
                 if let Some(ready) = ready.take() {
                     ready

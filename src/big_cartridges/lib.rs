@@ -23,8 +23,8 @@ mod registry;
 mod store;
 
 use big_blobs::BlobService;
-use big_cabinet::DrawerAccess;
-use big_cabinet::Drawers;
+use big_cabinet::hive::Acting;
+use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::authority::DomainAuthority;
@@ -40,21 +40,13 @@ use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::Universe;
-use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::MetaRoot;
-use big_cabinet_core::drawer::protocol::CREATE_DRAWER_OBJECT;
-use big_cabinet_core::drawer::protocol::CreateDrawer;
-use big_cabinet_core::drawer::protocol::CreateLayout;
-use big_cabinet_core::drawer::protocol::CreateMetaDoc;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersProtocol;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::ResolvedCartridge;
 use big_cartridges_core::protocol::CartridgeChanges;
@@ -194,122 +186,6 @@ pub(crate) fn docs_error(error: ClientError<DocsError>) -> CartridgesError {
     }
 }
 
-/// What [`ensure_registry_drawer`] needs: the drawers service, the actor that creates the drawer
-/// (it holds Admin on it afterwards, and is the identity the blob workers sign as), the drawer
-/// access policy it is granted creation through, and the node's database.
-pub struct RegistryDrawerConfig<'a> {
-    pub drawers: &'a Drawers,
-    pub actor: &'a OpenedActor,
-    pub access: &'a DrawerAccess,
-    pub sql: Database,
-}
-
-/// The registry drawer's id, created on the first boot and read back from SQLite on every later
-/// one. It is a grouped drawer rather than a self-doc drawer because it syncs, and a grouped
-/// drawer is what has the blob inventories (ADR 026) that carry artifact bytes to peers; the
-/// conventional public `ciphertext` and sensitive `plaintext` inventories are created with it.
-///
-/// A crash between the drawer's creation and the stored id replays the creation under its fixed
-/// command, which the drawer ledger answers with the same drawer while its row is retained; past
-/// that, the first drawer is leaked as an unreferenced empty drawer and a second one made.
-pub async fn ensure_registry_drawer(config: RegistryDrawerConfig<'_>) -> Res<DrawerId> {
-    store::migrate(&config.sql).await?;
-    if let Some(drawer) = store::registry_drawer(&config.sql).await? {
-        return Ok(drawer);
-    }
-    let storage = |error: &dyn std::fmt::Display| CartridgesError::Storage(error.to_string());
-    let command = |text: &str| {
-        CommandId::try_from(text.to_owned()).expect("a registry drawer command is within bounds")
-    };
-    let context = RequestContext::root();
-    let identity = Authorization::identity(config.actor.capability);
-    config
-        .access
-        .grants()
-        .grant(
-            &context,
-            config.actor.actor.actor_id,
-            CREATE_DRAWER_OBJECT.into(),
-            Rights::USE,
-            None,
-        )
-        .await
-        .map_err(|error| storage(&error))?;
-    let create = config
-        .drawers
-        .client
-        .call_with(
-            context.child(),
-            identity.metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::new(),
-                    create: true,
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .map_err(|error| storage(&error))?;
-    let drawer = config
-        .drawers
-        .client
-        .call(
-            context.child(),
-            CreateDrawer {
-                capability: create.capability_id,
-                command: command("cartridge registry drawer"),
-                layout: CreateLayout::SingleGroup,
-            },
-        )
-        .await
-        .map_err(|error| storage(&error))?
-        .drawer_id;
-    let admin = config
-        .drawers
-        .mint_drawer_capability(&context, identity, &drawer, Access::Admin, Rights::USE)
-        .await
-        .map_err(|error| storage(&error))?;
-    for (root, name) in [
-        (MetaRoot::Public, "ciphertext"),
-        (MetaRoot::Sensitive, "plaintext"),
-    ] {
-        config
-            .drawers
-            .client
-            .call(
-                context.child(),
-                CreateMetaDoc {
-                    capability: admin.capability_id,
-                    command: command(&format!("cartridge registry inventory {root} {name}")),
-                    drawer_id: drawer.clone(),
-                    kind: big_blobs::workers::INVENTORY_KIND.into(),
-                    name: name.into(),
-                    root,
-                },
-            )
-            .await
-            .map_err(|error| storage(&error))?;
-    }
-    store::set_registry_drawer(&config.sql, &drawer).await?;
-    // Creating the one registry drawer is the only use of this right, so it is revoked once the
-    // drawer is recorded rather than left standing (least privilege). Admin on the drawer comes
-    // from being its creator and is unaffected.
-    config
-        .access
-        .grants()
-        .revoke(
-            &context,
-            config.actor.actor.actor_id,
-            &[CREATE_DRAWER_OBJECT.into()],
-        )
-        .await
-        .map_err(|error| storage(&error))?;
-    Ok(drawer)
-}
-
 /// The node's publisher identity: its Ed25519 public key and a function that signs a message with
 /// the matching secret. The secret never leaves its owner; the registry only ever asks for
 /// signatures over envelopes (domain-separated, see [`big_cartridges_core::signature`]).
@@ -328,11 +204,15 @@ pub type NodeSigner = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
 pub struct CartridgesConfig {
     pub authority: Client<AuthorityProtocol>,
     pub docs: Client<DocsProtocol>,
-    pub registry_drawer: DrawerId,
+    /// The drawer the registry's documents live in: the acting individual's default drawer.
+    pub registry: DrawerRef,
+    /// The drawer service the registry puts its documents in the drawer through.
+    pub drawers: Arc<KeylineDrawers>,
+    /// Which individual of the hive the registry acts as.
+    pub acting: Acting,
     pub actor: OpenedActor,
     pub namespace: Namespace,
     pub blobs: Arc<BlobService>,
-    pub drawers: Client<DrawersProtocol>,
     pub node_key: NodeKey,
     pub sql: Database,
 }
@@ -499,7 +379,7 @@ impl CartridgeService {
         // The document's namespace is known only after it is read, so the scope is checked
         // against it by the registry once it has.
         self.registry
-            .import_document(&params.doc_id, params.read, params.reach, |id| {
+            .import_document(&params.doc_id, params.read, |id| {
                 self.require_publish(&caller, &id.namespace)
             })
             .await
@@ -686,7 +566,7 @@ pub struct Cartridges {
     /// The node's publisher DID, the namespace unsigned envelopes are signed for.
     pub publisher: String,
     /// The drawer the registry's documents live in, which installs pin versions in.
-    pub registry_drawer: DrawerId,
+    pub registry_drawer: DocId,
     /// Bound by the nodule service when it boots, so the registry can tell which cartridges hold
     /// a privileged grant for the one read a nodule makes of it
     /// ([`CartridgeService::resolve_pin`]).
@@ -698,6 +578,7 @@ pub struct Cartridges {
 /// The returned token stops the host, then the drawer follower, then retires the namespace.
 pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
     store::migrate(&config.sql).await?;
+    let registry_drawer = DocId::new(config.registry.drawer.node().0);
     let capability = config
         .docs
         .call_with(
@@ -707,7 +588,7 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
                 capability: None,
                 scope: DocScope {
                     drawers: BTreeMap::from([(
-                        config.registry_drawer.clone(),
+                        registry_drawer.clone(),
                         big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
                     )]),
                     ..DocScope::default()
@@ -728,11 +609,10 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
             &tasks,
             config.docs,
             capability,
-            config.registry_drawer.clone(),
-            registry::DocImport {
-                authority: config.authority.clone(),
+            registry::Placement {
                 drawers: config.drawers,
-                actor: config.actor.capability,
+                acting: config.acting,
+                reference: config.registry,
             },
             config.blobs,
             config.sql,
@@ -775,7 +655,7 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
             host,
             client,
             publisher,
-            registry_drawer: config.registry_drawer,
+            registry_drawer,
             granted,
         },
         host_stop.then(follow_stop).then(domain_stop),

@@ -124,8 +124,6 @@ pub struct GetPublisher {}
 /// it two handles for this one call.
 /// - `read` is a docs-domain handle that reads `doc_id`. The registry reads the cartridge identity
 ///   through it before anything is entered.
-/// - `reach` is a drawers-domain handle that reaches `doc_id` at Read or above. Entering the
-///   document gives the registry drawer's members Read on it, which the caller must itself hold.
 ///
 /// The document is entered at Read: the registry serves an author's document and never writes
 /// it, so publishing to or removing versions of a cartridge whose document was installed this way is
@@ -140,7 +138,6 @@ pub struct GetPublisher {}
 pub struct ImportCartridgeDocument {
     pub doc_id: DocId,
     pub read: CapId,
-    pub reach: CapId,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
