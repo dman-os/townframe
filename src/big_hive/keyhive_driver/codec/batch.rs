@@ -2,8 +2,8 @@
 //! the steps of a [`Batch`] (a group to found, a grant, a revocation), the principals and
 //! resources they name, and the byte form the Keyhive boundary machine carries them in without
 //! looking inside. A group a step founds is named by a [`GroupRef`], the position of its founding
-//! among the steps, which later steps name it by. The byte form is a document flag and its
-//! founding, then the steps in order, each a tag and its operands.
+//! among the steps, which later steps name it by. The byte form is the count of documents and each
+//! one's founding, then the steps in order, each a tag and its operands.
 
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
@@ -111,13 +111,14 @@ pub(crate) enum BatchStep {
 }
 
 /// What a plan's locked run does to keyhive, in this order: found the groups its steps name,
-/// found the document if there is one, then apply every membership change as one keyhive batch
+/// found the documents, in order, then apply every membership change as one keyhive batch
 /// (one reconciliation of the documents' readers, not one per change). The steps keep the order
 /// the caller wrote them in, and a refusal names a step by its position.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
-    /// The document the plan founds, with the kind it is founded as.
-    pub document: Option<(FoundKind, Founding)>,
+    /// The documents the plan founds, in the order they are founded, each with the kind it is
+    /// founded as.
+    pub documents: Vec<(FoundKind, Founding)>,
     pub steps: Vec<BatchStep>,
 }
 
@@ -137,12 +138,9 @@ impl Batch {
                     .to_le_bytes(),
             );
         };
-        match &self.document {
-            Some((kind, founding)) => {
-                out.push(1);
-                founding.encode_into(*kind, &mut out);
-            }
-            None => out.push(0),
+        index(&mut out, self.documents.len());
+        for (kind, founding) in &self.documents {
+            founding.encode_into(*kind, &mut out);
         }
         index(&mut out, self.steps.len());
         for step in &self.steps {
@@ -193,11 +191,9 @@ impl Batch {
 
     pub(crate) fn decode(bytes: &[u8]) -> Self {
         let mut reader = Reader::new(bytes);
-        let document = match reader.byte() {
-            0 => None,
-            1 => Some(Founding::decode_from(&mut reader)),
-            other => panic!("a batch payload has a document flag, not {other}"),
-        };
+        let documents = (0..reader.count())
+            .map(|_| Founding::decode_from(&mut reader))
+            .collect();
         let steps = (0..reader.count())
             .map(|_| {
                 let principal = |reader: &mut Reader<'_>| Principal::decode_from(reader);
@@ -224,7 +220,7 @@ impl Batch {
             })
             .collect();
         reader.finish();
-        Self { document, steps }
+        Self { documents, steps }
     }
 }
 
@@ -244,18 +240,27 @@ mod tests {
     #[test]
     fn a_batch_survives_the_byte_form() {
         let batch = Batch {
-            document: Some((
-                FoundKind::Document {
-                    reserved: Some([4; 32]),
-                },
-                Founding {
-                    roots: Roots::Explicit(vec![
-                        (id(1).into(), Power::Edit),
-                        (GroupRef(0).into(), Power::Read),
-                    ]),
-                    members: vec![(id(2), Power::Read)],
-                },
-            )),
+            documents: vec![
+                (
+                    FoundKind::Document {
+                        reserved: Some([4; 32]),
+                    },
+                    Founding {
+                        roots: Roots::Explicit(vec![
+                            (id(1).into(), Power::Edit),
+                            (GroupRef(0).into(), Power::Read),
+                        ]),
+                        members: vec![(id(2), Power::Read)],
+                    },
+                ),
+                (
+                    FoundKind::Document { reserved: None },
+                    Founding {
+                        roots: Roots::Admins(vec![]),
+                        members: vec![],
+                    },
+                ),
+            ],
             steps: vec![
                 BatchStep::FoundGroup(Roots::Admins(vec![id(3).into()])),
                 BatchStep::Add {

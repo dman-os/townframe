@@ -40,13 +40,23 @@
 //! then documents). Founding moves no other document's key epoch, so the entries keep their
 //! encryptions.
 //!
+//! A plan may found several documents ([`Plan::found`] more than once): they are founded in the
+//! order of the calls, in one locked run beside the groups of the plan's membership batch (see
+//! below; with no batch the run is an empty one), each with its first history encrypted in the
+//! run. That run encrypts the plan's entries too, so a plan of several foundings is, like a batch
+//! plan, one individual's: its entries are views of the founding individual. A document whose
+//! content names another's identity is founded under reservations ([`DocReservation`]) taken
+//! up front: the caller reserves each identity, builds the content with them, and founds all in
+//! one plan, so that no crash leaves a document that names one that does not exist. A founding
+//! keyhive refuses undoes the whole plan ([`PlanError::Founding`], naming its position).
+//!
 //! # Membership changes in a plan
 //!
 //! [`Plan::memberships`] adds a [`MembershipBatch`]: groups to found, grants and revocations,
 //! all in the plan's one transaction with its document writes, or none of it. A role rotation is
 //! one batch: found the role, grant it into the documents and groups it serves, re-roster its
 //! members, revoke the old role's grants. The steps run as ONE locked keyhive operation in the
-//! order they were written (groups founded first, then the document the plan founds, then the
+//! order they were written (groups founded first, then the documents the plan founds, then the
 //! changes as one keyhive batch, which reconciles the readers of every document it holds once and
 //! not once per change), and a step keyhive refuses undoes the whole plan
 //! ([`PlanError::Membership`], naming the step).
@@ -139,8 +149,8 @@ pub struct Plan<D: SqliteDb, E = Infallible> {
     writes: Vec<(Target, Work<Output>)>,
     /// The document each entry is of, to refuse a second entry for it.
     documents: Vec<DocumentId>,
-    /// The document the plan founds in its transaction, if any.
-    founding: Option<Founding>,
+    /// The documents the plan founds in its transaction, in the order they were added.
+    foundings: Vec<Founding>,
     /// The membership batch the plan commits before its writes, if any.
     memberships: Option<Memberships>,
     /// The individual each entry is written as (see [`Plan::memberships`]).
@@ -166,7 +176,7 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             hive: Arc::clone(hive),
             writes: Vec::new(),
             documents: Vec::new(),
-            founding: None,
+            foundings: Vec::new(),
             memberships: None,
             writers: Vec::new(),
             rows: None,
@@ -235,24 +245,31 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         self.push::<()>(handle, Work::Changes(changes));
     }
 
-    /// Also found a document in the plan's transaction: as `by`, with `new`'s parents as admins
-    /// (so creating a document and granting its group is one founding) and its content as its
-    /// first history. The document exists, with all its content, exactly when every entry of the
-    /// plan committed. At most one per plan, and it needs at least one entry besides.
+    /// Also found a document in the plan's transaction: as `by`, with `new`'s roots (or its parents
+    /// as admins, so creating a document and granting its group is one founding) and its content
+    /// as its first history. The document exists, with all its content, exactly when every entry
+    /// of the plan committed.
     ///
-    /// Answers the identity the document will have, which the caller may put into the plan's
-    /// closures (`new`'s reservation, or a fresh one).
+    /// Any number of documents may be founded in one plan, in the order of the calls; they are
+    /// founded together with the plan's membership batch's groups (a root may name one:
+    /// [`GroupRef`]), after all of them, and a refusal of any founding undoes the whole plan
+    /// ([`PlanError::Founding`], naming its position). A plan may found documents and carry no
+    /// entry at all.
+    ///
+    /// Answers the identity the document will have, which the caller may put into the content of
+    /// a later founding or into the plan's closures (`new`'s reservation, or a fresh one). A
+    /// plan that founds several documents of which one's content names another's identity
+    /// reserves them first ([`BigHive::reserve_doc`]) and founds each under its reservation:
+    /// the reservation is spent here, and the key it holds signs the founding inside the run and
+    /// is dropped when the run ends, so no key outlives the plan.
     ///
     /// It commits as part of a locked keyhive operation: the exclusive keyhive lock is taken
-    /// first, then the plan's documents are already held. Founding a document moves no other
-    /// document's key epoch, so the entries are encrypted under their own current epochs. A
-    /// reservation whose document this hive already holds is
-    /// [`PlanError::AlreadyFounded`]: the plan that founded it committed.
+    /// first, then the plan's documents are already held. A plan that founds one document and
+    /// carries no batch encrypts its entries before the lock (founding moves no other document's
+    /// key epoch); any other plan encrypts them in the run (see [`Plan::memberships`]), and then
+    /// every founding and entry is `by`'s. A reservation whose document this hive already holds
+    /// is [`PlanError::AlreadyFounded`]: the plan that founded it committed.
     pub fn found(&mut self, by: IndividualId, new: NewDoc) -> Result<DocumentId, CreateError> {
-        assert!(
-            self.founding.is_none(),
-            "a plan founds at most one document"
-        );
         let NewDoc {
             parents,
             roots,
@@ -267,7 +284,7 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             })
             .transpose()?;
         let id = reservation.id();
-        self.founding = Some(Founding {
+        self.foundings.push(Founding {
             by,
             reservation,
             roots: Roots::of(parents, roots),
@@ -489,6 +506,82 @@ impl MembershipBatch {
 }
 
 impl<D: SqliteDb> BigHive<D> {
+    /// The keyhive operation a plan carries, and the names it reserved in the directory for the
+    /// documents it founds (which the caller settles or releases once the plan is answered).
+    /// `None` is a founding under a reservation whose document the hive holds (nothing is
+    /// reserved then).
+    ///
+    /// One founding and no batch is the founding operation, whose entries are encrypted before
+    /// the lock; a batch, or several foundings, is the batch operation (an empty one, for
+    /// foundings alone), whose run founds the groups, then every document in order, then
+    /// encrypts the entries (see [`Plan::memberships`]). The reservation's key moves into the
+    /// operation here, signs each founding in the run, and is dropped with the operation when the
+    /// plan is answered: nothing keeps it.
+    fn operation(
+        &self,
+        foundings: Vec<Founding>,
+        memberships: Option<Memberships>,
+    ) -> Option<(Option<PlanOp>, Vec<DocId>)> {
+        // the rules first, so that nothing is reserved by a plan that panics
+        for founding in &foundings {
+            Founding::check(founding.by, &founding.roots, memberships.as_ref());
+        }
+        if let Some(first) = foundings.first() {
+            assert!(
+                foundings.iter().all(|founding| founding.by == first.by),
+                "a plan's foundings run as one individual"
+            );
+        }
+        let mut names = Vec::with_capacity(foundings.len());
+        let mut foundations = Vec::with_capacity(foundings.len());
+        for Founding {
+            by,
+            reservation,
+            roots,
+            genesis,
+        } in foundings
+        {
+            let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by)) else {
+                for doc in names {
+                    self.directory.release(doc);
+                }
+                return None;
+            };
+            names.push(doc);
+            foundations.push(Foundation {
+                by,
+                doc,
+                reserved: reservation.key,
+                founding: crate::keyhive_driver::Founding {
+                    roots,
+                    members: Vec::new(),
+                },
+                genesis,
+            });
+        }
+        let op = match (foundations.len(), memberships) {
+            (0, None) => None,
+            (1, None) => Some(PlanOp::Found(Box::new(
+                foundations.pop().expect("one founding"),
+            ))),
+            (_, Some(Memberships { by, steps, groups })) => {
+                Some(PlanOp::Batch(Box::new(Batched {
+                    by,
+                    steps,
+                    documents: foundations,
+                    groups,
+                })))
+            }
+            (_, None) => Some(PlanOp::Batch(Box::new(Batched {
+                by: foundations[0].by,
+                steps: Vec::new(),
+                documents: foundations,
+                groups: Arc::new(OnceLock::new()),
+            }))),
+        };
+        Some((op, names))
+    }
+
     /// Commit every entry of `plan`, or none: see the [module docs](self). Answered once the
     /// plan is durable. A refusal names its document ([`PlanError`]) and nothing was stored.
     ///
@@ -502,7 +595,7 @@ impl<D: SqliteDb> BigHive<D> {
         let Plan {
             writes,
             documents,
-            founding,
+            foundings,
             memberships,
             writers,
             rows,
@@ -512,11 +605,21 @@ impl<D: SqliteDb> BigHive<D> {
             Some(PlanRows { rows, failure, .. }) => (Some(rows), Some(failure)),
             None => (None, None),
         };
-        assert!(!writes.is_empty(), "a plan writes something");
-        if let Some(batch) = &memberships {
+        assert!(
+            !writes.is_empty() || !foundings.is_empty() || memberships.is_some(),
+            "a plan writes or founds something"
+        );
+        // a plan whose keyhive run encrypts its entries (a batch, or several foundings) runs as
+        // one individual, whose views its entries are
+        let runner = match &memberships {
+            Some(batch) => Some(batch.by),
+            None if foundings.len() > 1 => Some(foundings[0].by),
+            None => None,
+        };
+        if let Some(by) = runner {
             assert!(
-                writers.iter().all(|writer| *writer == batch.by),
-                "a batch plan's entries are views of the individual that runs the batch (see Plan::memberships)"
+                writers.iter().all(|writer| *writer == by),
+                "the entries of a plan whose run encrypts them are views of the individual that runs it (see Plan::memberships)"
             );
         }
         // before anything is locked or prepared: a document not held is refused, not waited for
@@ -533,52 +636,11 @@ impl<D: SqliteDb> BigHive<D> {
         }
         let writes = resolved;
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
-        // The keyhive operation the plan carries, if any: a founding, a membership batch, or a
-        // batch that also founds the document.
+        // The keyhive operation the plan carries, if any: a founding, a membership batch, or
+        // several foundings (with or without a batch).
         let groups = memberships.as_ref().map(|batch| Arc::clone(&batch.groups));
-        let (op, founded) = match (founding, memberships) {
-            (None, None) => (None, None),
-            (founding, memberships) => {
-                let foundation = match founding {
-                    None => None,
-                    Some(Founding {
-                        by,
-                        reservation,
-                        roots,
-                        genesis,
-                    }) => {
-                        Founding::check(by, &roots, memberships.as_ref());
-                        let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by))
-                        else {
-                            return Err(PlanError::AlreadyFounded);
-                        };
-                        Some(Foundation {
-                            by,
-                            doc,
-                            reserved: reservation.key,
-                            founding: crate::keyhive_driver::Founding {
-                                roots,
-                                members: Vec::new(),
-                            },
-                            genesis,
-                        })
-                    }
-                };
-                let founded = foundation.as_ref().map(|foundation| foundation.doc);
-                let op = match (foundation, memberships) {
-                    (Some(foundation), None) => PlanOp::Found(Box::new(foundation)),
-                    (document, Some(Memberships { by, steps, groups })) => {
-                        PlanOp::Batch(Box::new(Batched {
-                            by,
-                            steps,
-                            document,
-                            groups,
-                        }))
-                    }
-                    (None, None) => unreachable!("matched above"),
-                };
-                (Some(op), founded)
-            }
+        let Some((op, founded)) = self.operation(foundings, memberships) else {
+            return Err(PlanError::AlreadyFounded);
         };
         let answered = match op {
             None => self
@@ -597,7 +659,7 @@ impl<D: SqliteDb> BigHive<D> {
                         .submit_with(writes, Some(op), rows)
                         .await
                         .expect("the hive cannot drain while a handle is held");
-                    if let Some(doc) = founded {
+                    for doc in founded {
                         match &answered {
                             Ok(_) => directory.settle(doc),
                             Err(_) => directory.release(doc),

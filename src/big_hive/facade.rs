@@ -572,11 +572,15 @@ impl<E: Embedder> Keyring for Keys<E> {
 /// behind it, so dropping it abandons it (nothing was written), and a restart forgets it (its
 /// identity is then never founded).
 ///
-/// Founding twice under one reservation is idempotent: the second finds the document the first
-/// made and changes nothing, so a caller that lost the answer of a founding (it failed with
-/// [`CreateError::Draining`], or its future was dropped after the founding committed) retries with
-/// a clone. Two foundings under one reservation at the same time are a programming error.
-#[derive(Clone)]
+/// **A reservation is spent by the founding that takes it.** It is not `Clone`: the key signs the
+/// document's founding inside the keyhive run and is dropped (and so wiped) once the founding
+/// ends, committed or not, so no copy of the document's signing authority outlives it. A founding
+/// that failed is built again under a fresh reservation (and the content that named the old
+/// identity is built again with it); one whose answer was lost (the future dropped after the
+/// founding committed, or the hive draining) is found out by the next start, which holds the
+/// document or does not. A founding under a key whose document the hive already holds changes
+/// nothing, but only a caller that still holds the key can ask, and nothing keeps it past the
+/// first founding.
 pub struct DocReservation {
     key: ed25519_dalek::SigningKey,
 }
@@ -585,6 +589,15 @@ impl DocReservation {
     /// The identity a document founded under this reservation has.
     pub fn id(&self) -> DocumentId {
         DocumentId::from(Identifier::from(&self.key))
+    }
+
+    /// A second reservation of the same identity, which production code must never hold (see
+    /// the type's docs): tests found one identity twice to pin the founding's idempotence.
+    #[cfg(test)]
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+        }
     }
 }
 
@@ -598,7 +611,7 @@ impl std::fmt::Debug for DocReservation {
 }
 
 /// What a document is founded with ([`BigHive::create_doc`]).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct NewDoc {
     /// Principals (agents, groups or documents) made admins of the document by root edges signed
     /// in the founding itself, so they hold it without a later grant. A group among them governs
@@ -645,7 +658,7 @@ pub enum CreateError {
     #[error("keyhive refused the founding")]
     Refused,
     /// The hive ended before the founding was answered: whether it committed is for the next
-    /// start to find out (a retry under a reservation finds out).
+    /// start to find out.
     #[error("the hive is draining")]
     Draining,
     /// The content cannot be stored as commits: a change depends on more changes than a commit

@@ -222,7 +222,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
         let born = hive.reserve_doc();
         control.arm_statement(at, Statement::Hang);
-        let answered = run(&hive, &control, me, doc, born.clone(), history.clone()).await;
+        let answered = run(&hive, &control, me, doc, born.duplicate(), history.clone()).await;
         control.disarm();
         drop(hive);
 

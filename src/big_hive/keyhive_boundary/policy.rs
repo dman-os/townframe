@@ -202,8 +202,9 @@ impl KeyhiveBoundary {
             _ => None,
         };
         let founds = match &op {
-            Some(LockedOp::Found { doc, .. } | LockedOp::Batch { doc, .. }) => *doc,
-            _ => None,
+            Some(LockedOp::Found { doc, .. }) => doc.iter().copied().collect(),
+            Some(LockedOp::Batch { docs, .. }) => docs.clone(),
+            _ => Vec::new(),
         };
         let call = self.fresh_call();
         self.active = Some(Active {

@@ -381,14 +381,14 @@ pub enum PlanEntries {
 }
 
 /// A membership batch a plan carries, run as `by`: its steps in the order the caller wrote them,
-/// and the document the plan founds, if it does (founded after the batch's groups and before its
+/// and the documents the plan founds, in order (founded after the batch's groups and before its
 /// changes). `groups` is where the run leaves the id of each group the steps founded, by step
 /// position, once the plan committed.
 #[derive(Clone)]
 pub struct Batched {
     pub by: IndividualId,
     pub(crate) steps: Vec<BatchStep>,
-    pub document: Option<Foundation>,
+    pub documents: Vec<Foundation>,
     pub groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
 }
 

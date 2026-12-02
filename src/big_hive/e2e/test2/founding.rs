@@ -214,7 +214,7 @@ async fn founding_under_a_reservation_twice_makes_one_document() {
     let made = a
         .create_doc_from(NewDoc {
             content: Some(first.clone()),
-            reservation: Some(reservation.clone()),
+            reservation: Some(reservation.duplicate()),
             ..NewDoc::default()
         })
         .await
@@ -226,7 +226,7 @@ async fn founding_under_a_reservation_twice_makes_one_document() {
     let again = a
         .create_doc_from(NewDoc {
             content: Some(second),
-            reservation: Some(reservation.clone()),
+            reservation: Some(reservation.duplicate()),
             ..NewDoc::default()
         })
         .await
@@ -477,7 +477,7 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
                 me,
                 NewDoc {
                     content: Some(history.clone()),
-                    reservation: Some(reservation.clone()),
+                    reservation: Some(reservation.duplicate()),
                     ..NewDoc::default()
                 },
             )
