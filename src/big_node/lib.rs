@@ -9,11 +9,8 @@ mod info;
 mod listeners;
 pub mod peers;
 
-pub use info::ConfigDrawer;
-pub use info::ConfigDrawerRole;
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
-pub use info::NodeDrawers;
 pub use info::NodeInfo;
 pub use info::NodeInfoError;
 #[cfg(unix)]
@@ -27,11 +24,8 @@ use big_cabinet::Authority;
 use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
-use big_cabinet::DrawerAccess;
-use big_cabinet::DrawerConfig;
-use big_cabinet::Drawers;
 use big_cabinet::SchemaRepo;
-use big_cabinet::drawer::access::DrawerWorker;
+use big_cabinet::keyline_drawers::host_service::DrawerHost;
 use big_cabinet::index::Indexes;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -41,16 +35,9 @@ use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::RetractCapability;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::dmeta::Uuid7;
-use big_cabinet_core::drawer::DrawerAccess as EntryAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::GrantDrawer;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cartridges::Cartridges;
-use big_cartridges::CartridgesConfig;
 use big_cartridges_core::CartridgeId;
-use big_cartridges_core::protocol::CartridgesScope;
-use big_cartridges_core::protocol::MintCartridgesCapability;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
 use big_dispatch::ServiceProvider;
@@ -58,7 +45,6 @@ use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
 use big_nodule::Nodules;
-use big_nodule::NodulesConfig;
 use big_nodule::executor::NoduleExecutor;
 use big_hive::ServingNode;
 use futures::FutureExt;
@@ -66,7 +52,6 @@ use secrets_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -89,6 +74,7 @@ pub struct ExecutorDeps {
 }
 
 impl ExecutorDeps {
+    #[expect(dead_code, reason = "called by boot_consumers once it exists")]
     fn of(
         blobs: &Arc<BlobService>,
         dispatch: &service_client_native_rs::Client<DispatchProtocol>,
@@ -265,17 +251,16 @@ pub struct BigNode {
     pub cartridges_actor: OpenedActor,
     pub dispatch_actor: OpenedActor,
     pub indexes: Arc<Indexes>,
-    pub drawer_access: Arc<DrawerAccess>,
     pub docs: DocsRepo,
-    pub drawers: Drawers,
+    /// The drawer service on Keyline, with the acting individual's default drawer.
+    pub drawers: DrawerHost,
     pub dispatch: Dispatch,
     /// Hosts the nodules' handlers: the wasm executor on a production node, or whatever
     /// [`BigNode::boot_with`] was given.
     pub executor: Arc<dyn NoduleExecutor>,
     pub nodules: Nodules,
-    /// The cartridge registry service and the grouped drawer it keeps its cartridges in.
+    /// The cartridge registry service.
     pub cartridges: Cartridges,
-    pub registry_drawer: DrawerId,
     /// What the node listens on, as bound (a TCP port of `0` in the config is resolved here).
     pub listeners: Listeners,
     /// The Unix socket listener's connections, when it runs. A process that opened the node only
@@ -319,30 +304,6 @@ impl BigNode {
         Ok(())
     }
 
-    /// The drawers `getNodeInfo` reports, each sourced where the node already records it: the
-    /// four local drawers from the drawers service's local record, the registry from boot, and the
-    /// cartridge config drawer from the nodule service that owns it.
-    fn node_drawers(&self) -> NodeDrawers {
-        let local = self.drawers.local();
-        let config = |role, drawer_id: DrawerId| ConfigDrawer { role, drawer_id };
-        NodeDrawers {
-            present: local.present_id,
-            originated: local.originated_id,
-            config: vec![
-                config(ConfigDrawerRole::KnownDrawers, local.known_drawers_id),
-                config(ConfigDrawerRole::NodeConfig, local.config_id),
-                config(
-                    ConfigDrawerRole::CartridgeRegistry,
-                    self.registry_drawer.clone(),
-                ),
-                config(
-                    ConfigDrawerRole::CartridgeConfig,
-                    self.nodules.shared_config_drawer.clone(),
-                ),
-            ],
-        }
-    }
-
     /// Starts the attachments the config asks for and registers the late built-in providers
     /// ([`BigNode::register_late_built_ins`]). They come last in boot, so they stop first: nothing is served or dialed from a node whose services
     /// are coming down. Each is pushed as soon as it runs, so a later one failing to start still
@@ -364,7 +325,8 @@ impl BigNode {
                 .await?,
             );
         }
-        stop.stages.push(self.register_late_built_ins());
+        let default_drawer = self.drawers.node_default_drawer().await?;
+        stop.stages.push(self.register_late_built_ins(default_drawer));
         (self.listeners, self.unix_clients, self.fd_clients) =
             attach_listeners(self, attachments.listeners, stop).await?;
         Ok(())
@@ -444,15 +406,17 @@ impl BigNode {
             )
             .await?;
             stop.stages.push(Stage::Indexes(index_stop));
-            let (drawer_access, provider) = open_drawer_access(
-                &authority,
-                &drawers_actor,
-                drawers_namespace,
-                &config.sql,
-                &indexes,
-                &mut stop,
+            let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
+                big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
+                    hive: Arc::clone(&hive),
+                    db: config.sql.clone(),
+                    acting,
+                    authority: authority.client.clone(),
+                    namespace: drawers_namespace,
+                },
             )
             .await?;
+            stop.stages.push(Stage::Service(drawers_stop));
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
                 acting,
@@ -460,30 +424,21 @@ impl BigNode {
                 authority: authority.client.clone(),
                 issuer: docs_actor.capability,
                 namespace: docs_namespace,
-                access: Arc::clone(&drawer_access) as Arc<dyn DocAccess>,
+                access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
+                    Arc::clone(&hive),
+                    acting,
+                    Arc::clone(&drawers.drawers),
+                )) as Arc<dyn DocAccess>,
                 sql: config.sql.clone(),
                 datum_set: Some(Arc::clone(&indexes.datum_set)),
                 datum_ref: Some(Arc::clone(&indexes.datum_ref)),
             })
             .await?;
             stop.stages.push(Stage::Service(docs_stop));
-            let drawers = start_drawers(provider, &docs, &mut stop).await?;
             // The blob workers are configured with the drawers they maintain blobs for, so the registry is created (or found) before they start; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
 
-            let (blob_workers, registry_drawer) =
+            let blob_workers =
                 blob_boot::boot(config.sql.clone(), &blobs, &docs, &drawers, &mut stop).await?;
-            let cartridges = boot_cartridges(
-                &authority,
-                &docs,
-                &drawers,
-                &registry_drawer,
-                &cartridges_actor,
-                cartridges_namespace,
-                &blobs,
-                config.sql.clone(),
-                &mut stop,
-            )
-            .await?;
             let (dispatch, dispatch_authorities) = boot_dispatch(
                 &authority,
                 nodules_actor.actor.actor_id,
@@ -491,19 +446,16 @@ impl BigNode {
                 &mut stop,
             )
             .await?;
-            let (executor, nodules) = boot_nodules(
+            let (cartridges, executor, nodules) = boot_consumers(
                 &authority,
                 &docs,
                 &drawers,
-                &drawers_actor,
-                &nodules_actor,
-                nodules_namespace,
+                &blobs,
                 &dispatch,
                 dispatch_authorities,
                 host,
-                &blobs,
-                &cartridges,
-                &drawer_access,
+                (&nodules_actor, &cartridges_actor),
+                (nodules_namespace, cartridges_namespace),
                 schemas,
                 config.allow_slot_takeover,
                 config.sql,
@@ -527,14 +479,12 @@ impl BigNode {
                 cartridges_actor,
                 dispatch_actor,
                 indexes,
-                drawer_access,
                 docs,
                 drawers,
                 dispatch,
                 executor,
                 nodules,
                 cartridges,
-                registry_drawer,
                 listeners: Listeners::default(),
                 unix_clients: None,
                 #[cfg(unix)]
@@ -571,7 +521,7 @@ impl BigNode {
     /// service stops) to break the router-to-client cycle and to stop routing to services about
     /// to go away. The stage retires the claims signal before it unbinds, so the nodule service,
     /// which is still running then, does not reconcile against claims being withdrawn.
-    fn register_late_built_ins(&self) -> Stage {
+    fn register_late_built_ins(&self, default_drawer: DrawerRef) -> Stage {
         let provider = ServiceProvider::default().serve(&self.nodules.client);
         provider.register(&self.dispatch.router, "builtin:nodules");
         // The node's own facts are not a hosted service: there is no client behind them, only
@@ -580,7 +530,7 @@ impl BigNode {
             &self.dispatch.router,
             "builtin:node",
             self.node_id.clone(),
-            self.node_drawers(),
+            default_drawer,
             self.peers.clone(),
         );
         Stage::BuiltIns {
@@ -600,11 +550,12 @@ impl BigNode {
 /// registrations are unbound on stop (the returned stage) after the nodule service stops and
 /// before the services behind them stop, to break that cycle and to stop routing to services about
 /// to go away.
+#[expect(dead_code, reason = "called by boot_consumers once it exists")]
 fn register_built_ins(
     dispatch: &Dispatch,
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &Drawers,
+    drawers: &DrawerHost,
     blobs: &big_blobs::Blobs,
     cartridges: &Cartridges,
 ) -> Stage {
@@ -659,48 +610,38 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
     Ok(authority)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "boot wiring of already-built services"
-)]
-async fn boot_cartridges(
-    authority: &Authority,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    registry_drawer: &DrawerId,
-    actor: &OpenedActor,
-    namespace: Namespace,
-    blobs: &big_blobs::Blobs,
-    sql: Database,
-    stop: &mut StopToken,
-) -> Res<Cartridges> {
-    let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {
-        authority: authority.client.clone(),
-        docs: docs.client.clone(),
-        drawers: drawers.client.clone(),
-        registry_drawer: registry_drawer.clone(),
-        actor: actor.clone(),
-        namespace,
-        blobs: Arc::clone(&blobs.service),
-        node_key: big_cartridges::NodeKey {
-            public_key: authority.service.node_public_key(),
-            sign: Arc::new({
-                let service = Arc::clone(&authority.service);
-                // The registry hands over its whole signing message; the authority re-binds the
-                // cartridge domain itself, so this closure cannot sign anything outside that domain.
-                move |message: &[u8]| {
-                    let payload = message
-                        .strip_prefix(big_cartridges_core::signature::SIGNING_DOMAIN)
-                        .expect("the registry only signs cartridge signing messages");
-                    service.sign_as_node(big_cartridges_core::signature::SIGNING_DOMAIN, payload)
-                }
-            }),
-        },
-        sql,
-    })
-    .await?;
-    stop.stages.push(Stage::Service(cartridges_stop));
-    Ok(cartridges)
+/// The wiring point of the cartridge registry and the nodule service, the two consumers of the old
+/// drawer layer (`big_cartridges::ensure_registry_drawer`, `big_nodule::ensure_shared_config_drawer`,
+/// node-local config drawers, `DrawersProtocol` handles). The old drawer layer is not booted any
+/// more, so this stays a `todo!()` until both crates move onto [`DrawerHost`]: the registry and the
+/// nodule config become docs of their own kinds (`cartridge.registry`, `nodule.config`) in the
+/// acting individual's default drawer, placed with `KeylineDrawers::add_doc`.
+///
+/// The order it must keep (the old body is in this file's history): the built-in providers
+/// ([`register_built_ins`]) are in dispatch's router before the nodule service boots, then the
+/// executor (`host`), then the nodule service; the registry boots before both and after the blob
+/// workers.
+#[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
+async fn boot_consumers<Host, Hosting>(
+    _authority: &Authority,
+    _docs: &DocsRepo,
+    _drawers: &DrawerHost,
+    _blobs: &big_blobs::Blobs,
+    _dispatch: &Dispatch,
+    _dispatch_authorities: (CapId, OpenedActor, CapId),
+    _host: Host,
+    _actors: (&OpenedActor, &OpenedActor),
+    _namespaces: (Namespace, Namespace),
+    _schemas: Arc<SchemaRepo>,
+    _allow_slot_takeover: bool,
+    _sql: Database,
+    _stop: &mut StopToken,
+) -> Res<(Cartridges, Arc<dyn NoduleExecutor>, Nodules)>
+where
+    Host: FnOnce(ExecutorDeps) -> Hosting + Send,
+    Hosting: Future<Output = Res<HostedExecutor>> + Send,
+{
+    todo!("cartridge registry and nodule service on the keyline drawer host")
 }
 
 /// The schema groups the node's own services declare, each with the crate that owns it: blobs,
@@ -716,55 +657,6 @@ pub fn schema_groups() -> Vec<(&'static str, big_cabinet::SchemaRegistrationGrou
             .map(|group| ("big_cartridges", group)),
     );
     groups
-}
-
-/// Opens the drawer access policy the docs service consults, as the drawers actor. The policy
-/// knows the operator only as the holder of the authority's root capability, the cabinet's
-/// superuser: that capability reaches every drawer on this node without a standing grant, so it
-/// can lend a handle on a drawer that synced in from a peer, where no local actor holds one.
-async fn open_drawer_access(
-    authority: &Authority,
-    drawers_actor: &OpenedActor,
-    namespace: Namespace,
-    sql: &Database,
-    indexes: &Indexes,
-    stop: &mut StopToken,
-) -> Res<(
-    Arc<DrawerAccess>,
-    big_cabinet::drawer::access::DrawerProvider,
-)> {
-    let _ = (authority, drawers_actor, namespace, sql, indexes, stop);
-    todo!(
-        "consumer migration onto drawer::host::Drawers (the drawer lane's service surface): the \
-         docs service's DocAccess and the drawers service come from the new host, per acting \
-         individual"
-    )
-}
-
-/// Starts the drawer policy worker, recovers the documents it needs, then boots the drawers
-/// service on that worker. The worker is a stage of its own (it must outlive the service), so it
-/// is pushed and read back from `stop` rather than owned here.
-async fn start_drawers(
-    provider: big_cabinet::drawer::access::DrawerProvider,
-    docs: &DocsRepo,
-    stop: &mut StopToken,
-) -> Res<Drawers> {
-    let (worker, worker_stop) = provider.start(docs.client.clone());
-    stop.stages.push(Stage::DrawerWorker {
-        worker,
-        stop: worker_stop,
-    });
-    docs.recover().await?;
-    let Stage::DrawerWorker { worker, .. } = stop
-        .stages
-        .last()
-        .expect("drawer worker was constructed last")
-    else {
-        unreachable!("drawer worker was constructed last");
-    };
-    let (drawers, drawers_stop) = big_cabinet::boot_drawers(DrawerConfig { worker }).await?;
-    stop.stages.push(Stage::Service(drawers_stop));
-    Ok(drawers)
 }
 
 /// Starts the listeners the config asks for and returns what they bound. They come last in boot,
@@ -876,200 +768,6 @@ async fn open_micros(authority: &Authority) -> Res<OpenedActor> {
         .await?)
 }
 
-/// Boots the nodule service's executor through `host`, then the nodule service on the node's
-/// config drawer after granting the nodules actor admin over it. The executor is called by the
-/// nodule service, so it boots before it and stops after it (its stop stage is pushed first); it
-/// uses the blob service and dispatch, which stop later still.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "boot wiring of already-built services"
-)]
-async fn boot_nodules<Host, Hosting>(
-    authority: &Authority,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    drawers_actor: &OpenedActor,
-    nodules_actor: &OpenedActor,
-    namespace: Namespace,
-    dispatch: &Dispatch,
-    (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),
-    host: Host,
-    blobs: &big_blobs::Blobs,
-    cartridges: &Cartridges,
-    drawer_access: &DrawerAccess,
-    schemas: Arc<SchemaRepo>,
-    allow_slot_takeover: bool,
-    sql: Database,
-    stop: &mut StopToken,
-) -> Res<(Arc<dyn NoduleExecutor>, Nodules)>
-where
-    Host: FnOnce(ExecutorDeps) -> Hosting + Send,
-    Hosting: Future<Output = Res<HostedExecutor>> + Send,
-{
-    // The node's own providers must be in the router before the nodule service boots: its Boot
-    // reconcile resolves every nodule's requests against what the router claims, and a nodule
-    // requiring a docs or drawers method would otherwise be held at `ProviderMissing` until
-    // something else reconciles it (nothing does when built-ins appear). Pushed before the
-    // executor and nodule stages, so shutdown unbinds them only after the nodule service (their
-    // consumer, which holds the router) has stopped, and before the services behind them and
-    // dispatch stop.
-    stop.stages.push(register_built_ins(
-        dispatch, authority, docs, drawers, blobs, cartridges,
-    ));
-    let (executor, executor_stop) = host(ExecutorDeps::of(
-        &blobs.service,
-        &dispatch.client,
-        core_cartridge::id(&cartridges.publisher),
-    ))
-    .await?;
-    stop.stages.push(Stage::Service(executor_stop));
-    let config_drawer = drawers.local().config_id.clone();
-    grant_drawer(
-        drawers,
-        drawers_actor,
-        nodules_actor,
-        &config_drawer,
-        EntryAccess::Admin,
-    )
-    .await?;
-    // Installs pin versions in the registry's documents, which the nodule service reads at the
-    // pinned heads and never writes.
-    grant_drawer(
-        drawers,
-        drawers_actor,
-        nodules_actor,
-        &cartridges.registry_drawer,
-        EntryAccess::Read,
-    )
-    .await?;
-    // The cartridge config documents live in a drawer of their own that the nodule service
-    // creates, and so administers (ADR 044 §1).
-    let shared_config_drawer =
-        big_nodule::ensure_shared_config_drawer(big_nodule::SharedConfigDrawerConfig {
-            drawers,
-            actor: nodules_actor,
-            access: drawer_access,
-            sql: sql.clone(),
-        })
-        .await?;
-    // The nodule service resolves the versions its installs pin through the cartridges service,
-    // presenting a read-only handle the operator introduces to it, bound to its own actor.
-    let cartridges_handle = cartridges
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            MintCartridgesCapability {
-                scope: CartridgesScope::default(),
-                rights: Rights::USE,
-                subject: Some(nodules_actor.actor.actor_id),
-            },
-        )
-        .await?
-        .capability_id;
-    // The nodule service mints each routine's blobs handle for the blobs operations its permbinds
-    // name (ADR 049 §6.2), so it holds, as their delegator, a handle for every operation-level
-    // blobs flag. Only the operator's root capability mints a blobs handle unscoped by another, so the
-    // operator introduces this one to the service's actor.
-    let blobs_delegator =
-        mint_blobs_delegator(blobs, authority, nodules_actor.actor.actor_id).await?;
-    // The core cartridge's nodule acts as `micros`, a sibling of `nodules`, and an introduction
-    // may only name a descendant of the delegator's subject. So its routine handles are minted
-    // from delegators the operator introduces to `micros`, as it introduces the nodule service's
-    // to `nodules` ([`boot_dispatch`] for dispatch, above for blobs): the blobs one for the
-    // operation-level flags, and a docs one that reaches the cartridge config documents in the
-    // shared config drawer, the most a routine's docs handle can name. (A drawers handle is
-    // minted by the `micros` actor's identity capability, as the nodule service's are by its
-    // own.)
-    let micros_blobs_delegator =
-        mint_blobs_delegator(blobs, authority, micros_actor.actor.actor_id).await?;
-    let micros_docs_delegator = docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            big_cabinet_core::doc::MintDocCapability {
-                capability: None,
-                scope: big_cabinet_core::doc::DocScope {
-                    drawers: std::collections::BTreeMap::from([(
-                        shared_config_drawer.clone(),
-                        big_cabinet_core::doc::DrawerReach::all_kinds(EntryAccess::Write),
-                    )]),
-                    ..Default::default()
-                },
-                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
-                subject: Some(micros_actor.actor.actor_id),
-            },
-        )
-        .await?
-        .capability_id;
-    let (nodules, nodules_stop) = big_nodule::boot(NodulesConfig {
-        authority: authority.client.clone(),
-        docs: docs.client.clone(),
-        drawers: drawers.client.clone(),
-        config_drawer,
-        registry_drawer: cartridges.registry_drawer.clone(),
-        shared_config_drawer,
-        actor: nodules_actor.clone(),
-        actor_path: "nodules".into(),
-        namespace,
-        dispatch: Arc::clone(&dispatch.router),
-        dispatch_client: dispatch.client.clone(),
-        dispatch_authority,
-        cartridges: cartridges.client.clone(),
-        cartridges_authorization: Authorization {
-            authority: cartridges_handle,
-            signer: nodules_actor.capability,
-        },
-        blobs: blobs.client.clone(),
-        blobs_capability: blobs_delegator,
-        executor: Some(Arc::clone(&executor)),
-        schemas,
-        allow_slot_takeover,
-        core_cartridge: core_cartridge::pin(
-            &cartridges.publisher,
-            micros_actor,
-            big_nodule::CoreDelegators {
-                dispatch: micros_dispatch_authority,
-                docs: micros_docs_delegator,
-                blobs: micros_blobs_delegator,
-            },
-        ),
-        sql,
-        granted: cartridges.granted.clone(),
-    })
-    .await?;
-    stop.stages.push(Stage::Service(nodules_stop));
-    Ok((executor, nodules))
-}
-
-/// The handle for every operation-level blobs flag (`put`) that the operator introduces to a
-/// subsystem actor, so it can mint each routine's blobs handle from it (ADR 049 section 6.2).
-/// Only the operator's root capability mints a blobs handle unscoped by another.
-async fn mint_blobs_delegator(
-    blobs: &big_blobs::Blobs,
-    authority: &Authority,
-    subject: Uuid7,
-) -> Res<CapId> {
-    Ok(blobs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            big_blobs_core::MintBlobsCapability {
-                capability: None,
-                scope: big_blobs_core::protocol::BlobsScope {
-                    put: true,
-                    ..Default::default()
-                },
-                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
-                subject: Some(subject),
-            },
-        )
-        .await?
-        .capability_id)
-}
-
 /// Boots dispatch first: the nodule service registers its providers in dispatch's router, so it
 /// must stop first and dispatch last (reverse of construction).
 ///
@@ -1156,57 +854,10 @@ async fn boot_dispatch(
     Ok((dispatch, (delegators[0], micros_actor, delegators[1])))
 }
 
-/// Mints the drawers actor's admin capability over `drawer` and grants `access` to `subject`, which
-/// is how a service's actor becomes able to use a drawer the drawers actor owns: the nodule
-/// service over the node's config drawer (Admin) and the registry drawer (Read, to read the
-/// versions its installs pin), the cartridge registry over its registry drawer (Admin).
-async fn grant_drawer(
-    drawers: &Drawers,
-    issuer: &OpenedActor,
-    subject: &OpenedActor,
-    drawer: &DrawerId,
-    access: EntryAccess,
-) -> Res<()> {
-    let cap = drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(issuer.capability).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::from([(drawer.clone(), EntryAccess::Admin)]),
-                    create: false,
-                },
-                rights: Rights::USE | Rights::DELEGATE,
-                subject: None,
-            },
-        )
-        .await?;
-    drawers
-        .client
-        .call(
-            RequestContext::root(),
-            GrantDrawer {
-                capability: cap.capability_id,
-                drawer_id: drawer.clone(),
-                subject_id: subject.actor.actor_id,
-                access,
-                durable: false,
-            },
-        )
-        .await?;
-    Ok(())
-}
-
 enum Stage {
     Service(service_utils_rs::StopToken),
     Indexes(big_cabinet::index::StopToken),
     Hive(hive::NodeHive),
-    DrawerWorker {
-        worker: DrawerWorker,
-        stop: service_utils_rs::StopToken,
-    },
     /// A listener serving the router; stopping closes it and removes its socket file.
     Listener(Listener),
     /// The network attachment; stopping closes its connections, workers, router and endpoint.
@@ -1224,10 +875,6 @@ impl Stage {
             Self::Service(stop) => stop.stop().await,
             Self::Indexes(stop) => stop.stop().await,
             Self::Hive(hive) => hive.stop().await,
-            Self::DrawerWorker { worker, stop } => {
-                stop.stop().await;
-                drop(worker);
-            }
             Self::Listener(listener) => return listener.stop().await,
             Self::Peers(peers) => return peers.stop().await,
             Self::BuiltIns {

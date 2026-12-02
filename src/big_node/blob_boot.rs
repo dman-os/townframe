@@ -12,19 +12,17 @@ use service_client_native_rs::Client;
 #[cfg(test)]
 use std::collections::BTreeSet;
 
-/// The one site where the blob workers and the cartridge registry drawer are wired. Both wait on
-/// other lanes: the blob workers on `big_blobs` leaving `big_repo` and `big_sync` (branch
-/// `stack/node-128-blobs-on-hive`), the registry drawer on the consumer migration onto
-/// `drawer::host::Drawers` (the registry becomes a `cartridge.registry` doc in the acting
-/// individual's default drawer).
+/// The one site where the blob workers are wired. It waits on `big_blobs` leaving `big_repo` and
+/// `big_sync` (branch `stack/node-128-blobs-on-hive`); the drawers they maintain blobs for are then
+/// the docs of the acting individual's drawers.
 pub(super) async fn boot(
     _sql: Database,
     _blobs: &big_blobs::Blobs,
     _docs: &DocsRepo,
-    _drawers: &Drawers,
+    _drawers: &DrawerHost,
     _stop: &mut StopToken,
-) -> Res<(big_blobs::workers::BlobWorkers, DrawerId)> {
-    todo!("blob workers on the hive (blobs lane) and the registry doc in the default drawer")
+) -> Res<big_blobs::workers::BlobWorkers> {
+    todo!("blob workers on the hive (blobs lane)")
 }
 
 #[cfg(test)]
