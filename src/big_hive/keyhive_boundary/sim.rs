@@ -296,6 +296,7 @@ impl Sim {
         let op = match slot.and_then(|slot| self.slots[slot]) {
             Some(from) => LockedOp::Ingest {
                 from,
+                peer: [0; 32],
                 events: payload,
             },
             None => LockedOp::Membership(payload),
@@ -308,7 +309,7 @@ impl Sim {
     /// A founding of document `doc`.
     pub fn found(&mut self, doc: u64) -> Ticket {
         self.next_ticket += 1;
-        let spec = self.next_ticket.to_be_bytes().to_vec();
+        let spec = super::Secret::new(self.next_ticket.to_be_bytes().to_vec());
         self.m.locked(
             self.next_ticket,
             LockedOp::Found {
@@ -496,13 +497,14 @@ impl Sim {
                     Some(
                         LockedOp::Membership(bytes)
                         | LockedOp::Ingest { events: bytes, .. }
-                        | LockedOp::ContactCard { card: bytes, .. }
-                        | LockedOp::Found { spec: bytes, .. },
-                    ) => Some(u64::from_be_bytes(
-                        bytes.clone().try_into().expect("ticket"),
-                    )),
+                        | LockedOp::ContactCard { card: bytes, .. },
+                    ) => Some(&bytes[..]),
+                    Some(LockedOp::Found { spec, .. } | LockedOp::Batch { spec, .. }) => {
+                        Some(&spec[..])
+                    }
                     Some(LockedOp::Retry) | None => None,
-                };
+                }
+                .map(|bytes| u64::from_be_bytes(bytes.try_into().expect("ticket")));
                 let ended = if refuse && !cancelled {
                     Ended::Refused
                 } else {
@@ -514,8 +516,9 @@ impl Sim {
                     _ => None,
                 };
                 let founds = match &op {
-                    Some(LockedOp::Found { doc, .. }) => *doc,
-                    _ => None,
+                    Some(LockedOp::Found { doc, .. }) => doc.iter().copied().collect(),
+                    Some(LockedOp::Batch { docs, .. }) => docs.clone(),
+                    _ => Vec::new(),
                 };
                 self.o.ran(ticket, card, founds, refill, &ended);
                 self.m.ran(call, ended);
@@ -595,13 +598,16 @@ impl Sim {
         // the machine holds a founded document loaded whether or not the report lists it, so the
         // sim's driver leaves it out; the founding moves its epoch all the same
         self.tx_docs = hydrated.clone();
-        let hydrated = match op {
-            Some(LockedOp::Found { doc: Some(doc), .. }) => {
-                self.tx_docs.push(*doc);
-                hydrated.into_iter().filter(|d| d != doc).collect()
-            }
-            _ => hydrated,
+        let founds: Vec<DocId> = match op {
+            Some(LockedOp::Found { doc, .. }) => doc.iter().copied().collect(),
+            Some(LockedOp::Batch { docs, .. }) => docs.clone(),
+            _ => Vec::new(),
         };
+        self.tx_docs.extend(founds.iter().copied());
+        let hydrated = hydrated
+            .into_iter()
+            .filter(|d| !founds.contains(d))
+            .collect();
         let prekeys = if refill {
             self.m.config.prekey_floor + self.draw(3)
         } else {

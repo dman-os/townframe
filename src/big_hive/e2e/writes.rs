@@ -34,7 +34,7 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
             .write(handle, put("k", "v"))
             .await
             .expect("the write commits");
-        assert_eq!(out.as_deref(), Some("v"));
+        assert_eq!(out.out.as_deref(), Some("v"));
 
         // one commit, signed by the node, whose id is the change's hash (which its frontier
         // names)
@@ -280,7 +280,6 @@ fn a_checkpoint_that_is_due_is_committed_beside_the_document_and_only_once_per_h
         let doc = world.start(0).await;
         let handle = doc.open().await;
         doc.write(handle, put("k", "1")).await.unwrap();
-        let first = world.commits(0).await[0].payload().head();
         // the driver checks after the commit, in a call of its own
         let commits = loop {
             let commits = world.commits(0).await;
@@ -289,6 +288,14 @@ fn a_checkpoint_that_is_due_is_committed_beside_the_document_and_only_once_per_h
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         };
+        // the commits come back in no promised order, which the checkpoint may precede under load:
+        // the document's own commit is the one with no parent, the checkpoint the one covering it
+        let first = commits
+            .iter()
+            .map(|commit| commit.payload())
+            .find(|payload| payload.parents().is_empty())
+            .expect("the document's commit has no parent")
+            .head();
         let checkpoint = commits
             .iter()
             .map(|commit| commit.payload())

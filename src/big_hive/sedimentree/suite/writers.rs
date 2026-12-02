@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
+use super::TestDb;
 use big_automata::rev::RevSource as _;
 use future_form::Sendable;
 use futures::executor::block_on;
@@ -20,7 +21,6 @@ use sedimentree_core::crypto::digest::Digest;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sedimentree_core::loose_commit::id::CommitId;
-use sqlite_rs::Database;
 use subduction_core::storage::traits::Storage;
 use subduction_crypto::signer::memory::MemorySigner;
 
@@ -31,7 +31,7 @@ use super::pooled;
 use super::seal;
 use super::seal_fragment_by;
 use super::tree_id;
-use crate::executor::suite::fresh_db;
+use crate::executor::suite::fresh_db as fresh_database;
 use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::write::PLANT;
@@ -55,25 +55,25 @@ fn document(tree: SedimentreeId) -> Identifier {
 }
 
 /// A store that asks the Keyline of `db` about the writers of the trees of [`document`].
-fn keyed(db: &Database) -> Store {
+fn keyed(db: &TestDb) -> Store {
     SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |tree| {
         Some(document(tree))
     })
 }
 
-async fn grant(db: &Database, seed: u8, power: Power) {
+async fn grant(db: &TestDb, seed: u8, power: Power) {
     let document = document(tree_id(TREE));
     let cert = signed(delegation(document, id(seed), document, power));
-    Keyline::<Sendable>::insert(&SqliteKeyline::<(), Database>::new(db.clone()), vec![cert])
+    Keyline::<Sendable>::insert(&SqliteKeyline::<(), TestDb>::new(db.clone()), vec![cert])
         .await
         .expect("a grant inserts");
 }
 
-async fn revoke(db: &Database, seed: u8, power: Power) {
+async fn revoke(db: &TestDb, seed: u8, power: Power) {
     let document = document(tree_id(TREE));
     let granted = delegation(document, id(seed), document, power);
     let cert = signed(revocation::<()>(document, granted.digest()));
-    Keyline::<Sendable>::insert(&SqliteKeyline::<(), Database>::new(db.clone()), vec![cert])
+    Keyline::<Sendable>::insert(&SqliteKeyline::<(), TestDb>::new(db.clone()), vec![cert])
         .await
         .expect("a revocation inserts");
 }
@@ -124,7 +124,7 @@ async fn fragment(store: &Store, seed: u8, head: u8, checkpoints: &[u8], blob: u
 
 /// The heads of the commit rows, and of the fragment rows with the verdict each was stored
 /// under.
-async fn rows(store: &Store, db: &Database) -> (Vec<CommitId>, Vec<(CommitId, bool)>) {
+async fn rows(store: &Store, db: &TestDb) -> (Vec<CommitId>, Vec<(CommitId, bool)>) {
     let id = tree_id(TREE);
     let mut commits: Vec<_> = Storage::<Sendable>::list_commit_ids(store, id)
         .await
@@ -143,7 +143,7 @@ async fn rows(store: &Store, db: &Database) -> (Vec<CommitId>, Vec<(CommitId, bo
 }
 
 /// The fragment rows as the table holds them: head, verdict and digest.
-async fn fragment_rows(db: &Database) -> Vec<(CommitId, bool, Vec<u8>)> {
+async fn fragment_rows(db: &TestDb) -> Vec<(CommitId, bool, Vec<u8>)> {
     let set = db
         .query(
             "SELECT fragment_head, covers, digest FROM sedimentree_fragments ORDER BY fragment_head",
@@ -190,7 +190,7 @@ async fn chain(store: &Store) {
 /// nothing is deleted, in the save that stores them or in any later one, even by a store that
 /// opens the rows afresh; and then the writer's own fragment prunes what is under it.
 async fn a_fragment_of_a_non_writer_covers_nothing(standing: Option<Power>) {
-    let db = fresh_db().await;
+    let db = TestDb::new(fresh_database().await);
     grant(&db, WRITER, Power::Edit).await;
     if let Some(power) = standing {
         grant(&db, OTHER, power).await;
@@ -254,7 +254,7 @@ fn law_1_a_fragment_of_a_relay_a_reader_or_a_stranger_covers_nothing() {
 fn law_1_an_editor_or_an_admin_covers() {
     for power in [Power::Edit, Power::Admin] {
         block_on(async {
-            let db = fresh_db().await;
+            let db = TestDb::new(fresh_database().await);
             grant(&db, OTHER, power).await;
             let store = keyed(&db);
             chain(&store).await;
@@ -270,7 +270,7 @@ fn law_1_an_editor_or_an_admin_covers() {
 #[test]
 fn law_1_a_tree_of_no_document_has_no_writer() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         let store = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
         chain(&store).await;
@@ -287,7 +287,7 @@ fn law_1_a_head_holds_the_writers_payload_whichever_has_the_lower_digest_or_come
     for (writers, others) in [(0, 1), (1, 0)] {
         for writer_first in [true, false] {
             block_on(async {
-                let db = fresh_db().await;
+                let db = TestDb::new(fresh_database().await);
                 grant(&db, WRITER, Power::Edit).await;
                 let store = keyed(&db);
                 chain(&store).await;
@@ -329,7 +329,7 @@ fn law_1_a_head_holds_the_writers_payload_whichever_has_the_lower_digest_or_come
 #[test]
 fn law_1_a_writer_revoked_later_keeps_what_its_fragment_pruned_and_covers_nothing_new() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, OTHER, Power::Edit).await;
         let store = keyed(&db);
         chain(&store).await;
@@ -375,7 +375,7 @@ fn a_store_that_lets_a_non_writers_fragment_cover_is_caught() {
 /// retry loop exists for) promotes the stored fragment on the next rejudge, which prunes what it
 /// spans, and the tree ends where it would have had the grant come first. Run in both orders.
 async fn a_grant_that_arrives_late_promotes_the_fragment(late: bool) {
-    let db = fresh_db().await;
+    let db = TestDb::new(fresh_database().await);
     let store = keyed(&db);
     if !late {
         grant(&db, OTHER, Power::Edit).await;
@@ -437,7 +437,7 @@ fn a_store_that_never_rejudges_is_caught() {
 #[test]
 fn law_1_a_rejudge_promotes_on_standing_now_and_a_promotion_is_final() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         let store = keyed(&db);
         chain(&store).await;
         fragment(&store, OTHER, B2, &[C1, C0], 0).await;
@@ -473,7 +473,7 @@ fn law_1_a_rejudge_promotes_on_standing_now_and_a_promotion_is_final() {
 #[test]
 fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_it() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         let store = keyed(&db);
         grant(&db, OTHER, Power::Edit).await;
         chain(&store).await;
@@ -496,7 +496,7 @@ fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_i
 
         // a fragment of someone with no standing is stored and covers nothing, so it holds
         // neither its head nor what it lists
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         let store = keyed(&db);
         grant(&db, WRITER, Power::Edit).await;
         chain(&store).await;
@@ -520,7 +520,7 @@ fn law_1_a_head_is_held_when_the_tree_covers_it_and_not_when_it_only_refers_to_i
 #[test]
 fn law_1_a_head_over_a_missing_middle_is_held_and_its_history_is_not() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         grant(&db, OTHER, Power::Edit).await;
         let store = keyed(&db);
@@ -565,7 +565,7 @@ fn law_1_a_head_over_a_missing_middle_is_held_and_its_history_is_not() {
         assert!(history(&store, &[C3]).await, "the chain is whole");
 
         // a covering fragment absorbs the middle: no row stores it, and it is not a gap
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         grant(&db, OTHER, Power::Edit).await;
         let store = keyed(&db);
@@ -575,7 +575,7 @@ fn law_1_a_head_over_a_missing_middle_is_held_and_its_history_is_not() {
         assert!(history(&store, &[C3]).await, "history a fragment holds");
 
         // a fragment that covers nothing absorbs nothing, so the gap under its head stays one
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         let store = keyed(&db);
         commit(&store, C3, &[B2]).await;
@@ -605,7 +605,7 @@ fn law_1_a_branch_from_inside_a_fragments_range_keeps_its_parents_and_lacking_th
         };
 
         // the holder of everything: the chain and the branch, then the writer's fragment
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         grant(&db, OTHER, Power::Edit).await;
         let store = keyed(&db);
@@ -623,7 +623,7 @@ fn law_1_a_branch_from_inside_a_fragments_range_keeps_its_parents_and_lacking_th
         );
 
         // a holder of the fragment, the branch and the tip, and not of the interior commit
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         grant(&db, WRITER, Power::Edit).await;
         grant(&db, OTHER, Power::Edit).await;
         let store = keyed(&db);
@@ -659,7 +659,7 @@ fn law_1_a_branch_from_inside_a_fragments_range_keeps_its_parents_and_lacking_th
 #[test]
 fn law_1_the_tree_the_node_is_handed_lists_no_fragment_that_covers_nothing() {
     block_on(async {
-        let db = fresh_db().await;
+        let db = TestDb::new(fresh_database().await);
         let store = keyed(&db);
         grant(&db, WRITER, Power::Edit).await;
         chain(&store).await;

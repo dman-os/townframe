@@ -11,15 +11,15 @@
 //!   the new rev back, all inside the caller's write transaction. A rollback takes the rev with
 //!   it. The watch is moved by [`SqlitePartTx::commit`], after the commit is visible.
 //! - **`read`** is a keyset-paged range scan of `(namespace_id, rev, key)` in one read
-//!   snapshot: each statement asks for at most `max_entries + 1` rows past the last row seen,
-//!   and rows are grouped by rev as they arrive so a page never splits a revision. The selector
-//!   is part of the statement, so rows it rejects are never read.
+//!   snapshot: each statement asks for at most `max_entries + 1` rows past the last row seen
+//!   (the cursor's own row, to begin with), and rows go into the page one at a time until a
+//!   limit stops it, so a revision bigger than a page spans several. The selector is part of
+//!   the statement, so rows it rejects are never read.
 //! - **The consumer verbs** are not part of a transaction. Each takes the database's one writer
 //!   for a statement or two, so none may be called while holding an open [`SqlitePartTx`].
 //!   `prune` is one `DELETE` bounded by the lowest registered cursor.
 
 use std::fmt::Write as _;
-use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use big_automata::okv::KeyRange;
@@ -28,7 +28,9 @@ use big_automata::okv::OkvStore;
 use big_automata::okv::Pruned;
 use big_automata::okv::Selector;
 use big_automata::okv::row_bytes;
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
+use big_automata::rev::Filler;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -140,67 +142,29 @@ fn push_selector(query: &mut Sql, selector: &Selector<Vec<u8>>) {
     }
 }
 
-/// A page being filled one whole revision at a time.
-struct Paging<'a> {
-    page: &'a mut Page<Vec<u8>, Vec<u8>>,
-    max_entries: usize,
-    max_bytes: usize,
-    bytes: usize,
-}
-
-impl Paging<'_> {
-    /// Whether a revision of `len` entries and `bytes` bytes may join the page: the first
-    /// revision always does, however big, and later ones only if both limits still hold.
-    fn fits(&self, len: usize, bytes: usize) -> bool {
-        self.page.entries.is_empty()
-            || (self.page.entries.len() + len <= self.max_entries
-                && self.bytes.saturating_add(bytes) <= self.max_bytes)
-    }
-
-    /// Add the finished revision `group` if it fits. When it does not, the page is done and
-    /// its `through` is its last revision.
-    fn admit(&mut self, group: &mut Vec<Entry<Vec<u8>, Vec<u8>>>, group_bytes: usize) -> bool {
-        if !self.fits(group.len(), group_bytes) {
-            self.stop();
-            return false;
-        }
-        self.bytes = self.bytes.saturating_add(group_bytes);
-        self.page.entries.append(group);
-        true
-    }
-
-    fn stop(&mut self) {
-        self.page.through = self.page.entries.last().expect(ERROR_IMPOSSIBLE).rev;
-    }
-}
-
 impl<D: SqliteDb> SqliteOkv<D> {
-    /// Fill `page` from `(after, until]` inside the snapshot `x`; see [`RevSource::read`].
+    /// Fill `page` with the rows after `after` up to `until` inside the snapshot `x`; see
+    /// [`RevSource::read`].
     async fn read_page(
         &self,
         x: &impl sqlite_rs::QueryExecutor,
         selector: &Selector<Vec<u8>>,
-        after: Rev,
+        after: &Cursor<Vec<u8>>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Vec<u8>, Vec<u8>>,
     ) -> Res<()> {
-        page.entries.clear();
-        page.through = until;
         if matches!(selector, Selector::Keys(keys) if keys.is_empty()) {
+            page.entries.clear();
+            page.through = Cursor::whole(until);
             return Ok(());
         }
+        // One row past the page's entries tells where it stops.
         let chunk = limits.max_entries.get().saturating_add(1).min(READ_CHUNK);
-        let mut paging = Paging {
-            page,
-            max_entries: limits.max_entries.get(),
-            max_bytes: limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get),
-            bytes: 0,
-        };
-        // The revision being collected: its rows may span statements.
-        let mut group = Vec::<Entry<Vec<u8>, Vec<u8>>>::new();
-        let mut group_bytes = 0_usize;
-        let mut last_seen: Option<(Rev, Vec<u8>)> = None;
+        let mut fill = Filler::new(page, limits);
+        // The last row seen: a statement continues after it, whether the page's own or the
+        // read's `after`.
+        let mut last_seen: Option<(Rev, Vec<u8>)> = after.key.clone().map(|key| (after.rev, key));
         loop {
             // A key set is looked up in the primary key `(namespace_id, key)`, then the matches
             // sorted. Left to itself the planner walks `(namespace_id, rev, key)` instead, to
@@ -222,7 +186,7 @@ impl<D: SqliteDb> SqliteOkv<D> {
             });
             query.bind(self.namespace);
             match &last_seen {
-                None => query.push(" AND rev > ").bind(sql::rev_to_sql(after)),
+                None => query.push(" AND rev > ").bind(sql::rev_to_sql(after.rev)),
                 Some((rev, key)) => query
                     .push(" AND (rev, key) > (")
                     .bind(sql::rev_to_sql(*rev))
@@ -242,25 +206,16 @@ impl<D: SqliteDb> SqliteOkv<D> {
             let exhausted = rows.len() < chunk;
             for (key, rev, value) in rows {
                 let rev = sql::rev_from_sql(rev);
-                if group.last().is_some_and(|last| last.rev != rev)
-                    && !paging.admit(&mut group, std::mem::take(&mut group_bytes))
-                {
+                let cost = row_bytes(&key, value.as_ref());
+                if !fill.has_room(cost) {
+                    fill.cut(rev);
                     return Ok(());
                 }
-                group_bytes = group_bytes.saturating_add(row_bytes(&key, value.as_ref()));
                 last_seen = Some((rev, key.clone()));
-                group.push(Entry { key, rev, value });
-                // A revision that cannot fit once the page has entries is not worth reading
-                // to its end.
-                if !paging.fits(group.len(), group_bytes) {
-                    paging.stop();
-                    return Ok(());
-                }
+                fill.push(Entry { key, rev, value }, cost);
             }
             if exhausted {
-                if !group.is_empty() {
-                    paging.admit(&mut group, group_bytes);
-                }
+                fill.finish(until);
                 return Ok(());
             }
         }
@@ -282,12 +237,15 @@ impl<D: SqliteDb> RevSource for SqliteOkv<D> {
     async fn read(
         &self,
         selector: &Selector<Vec<u8>>,
-        after: Rev,
+        after: &Cursor<Vec<u8>>,
         until: Rev,
         limits: Limits,
         page: &mut Page<Vec<u8>, Vec<u8>>,
     ) -> Res<()> {
-        assert!(after < until, "empty read window ({after}, {until}]");
+        assert!(
+            after.rev < until || (after.rev == until && after.key.is_some()),
+            "empty read window after {after:?} until {until}"
+        );
         let reader = self.db.begin_read().await?;
         let latest = sql::rev_from_sql(queries::okv_namespace_rev(&reader, self.namespace).await?);
         assert!(

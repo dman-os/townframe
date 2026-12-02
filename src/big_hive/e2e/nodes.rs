@@ -39,13 +39,13 @@ use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
+use super::hub_keyhive::Db;
 use super::hub_keyhive::TestEmbedder;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::Config;
 use crate::Connection;
 use crate::CreateError;
-use crate::Embedder as _;
 use crate::NewDoc;
 use crate::PeerRpc;
 use crate::ServingNode;
@@ -59,12 +59,12 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(InProcessClient<HivePartStore<Database>, RuntimeTimer>);
+pub(super) struct Client(InProcessClient<HivePartStore<Db>, RuntimeTimer>);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
     pub(super) fn to(
-        served: &ServingNode<Database>,
+        served: &ServingNode<Db>,
         reader: keyhive_crypto::identifier::Identifier,
     ) -> Self {
         Self(InProcessClient::new(
@@ -135,7 +135,7 @@ pub(super) async fn until(what: &str, mut condition: impl AsyncFnMut() -> bool) 
 /// individual as the acting one (`by`, `of`) and derefs to the hive for everything that names no
 /// individual. A test of several individuals calls the hive itself.
 pub(super) struct Acting {
-    hive: Arc<BigHive<Database>>,
+    hive: Arc<BigHive<Db>>,
     pub(super) me: IndividualId,
 }
 
@@ -203,14 +203,14 @@ impl Acting {
             .await
     }
 
-    pub(super) async fn create_doc_from(&self, new: NewDoc) -> Result<DocumentId, CreateError> {
+    pub(super) async fn create_doc_from(&self, new: NewDoc<'_>) -> Result<DocumentId, CreateError> {
         self.hive.create_doc(self.me, new).await
     }
 
     pub(super) async fn get_doc(
         &self,
         document_id: &DocumentId,
-    ) -> Result<BigDocHandle<Database>, Draining> {
+    ) -> Result<BigDocHandle<Db>, Draining> {
         self.hive
             .get_doc(self.me, document_id, crate::OpenOptions::default())
             .await
@@ -265,7 +265,7 @@ impl Acting {
 }
 
 impl std::ops::Deref for Acting {
-    type Target = Arc<BigHive<Database>>;
+    type Target = Arc<BigHive<Db>>;
 
     fn deref(&self) -> &Self::Target {
         &self.hive
@@ -287,7 +287,7 @@ pub(super) struct Host {
     /// Each individual of the running hive as itself, by slot.
     actings: Vec<Acting>,
     /// The node serving each slot's individual, `None` while it is stopped.
-    nodes: Vec<Option<ServingNode<Database>>>,
+    nodes: Vec<Option<ServingNode<Db>>>,
 }
 
 impl Host {
@@ -334,7 +334,7 @@ impl Host {
 
     /// The host's database, to look at what the hive stored.
     pub(super) fn db(&self) -> Database {
-        self.embedder.db()
+        self.embedder.database()
     }
 
     /// The host's embedder, which holds the seed of every individual its tests make.
@@ -343,7 +343,7 @@ impl Host {
     }
 
     /// The running hive, whoever acts in it.
-    pub(super) fn hive(&self) -> &Arc<BigHive<Database>> {
+    pub(super) fn hive(&self) -> &Arc<BigHive<Db>> {
         &self.actings[0].hive
     }
 
@@ -407,6 +407,8 @@ impl Host {
         while gone.strong_count() > 0 {
             tokio::task::yield_now().await;
         }
+        // the dead process is gone: the file answers again, and no fault is armed
+        self.embedder.faults().recover();
         self.boot().await;
     }
 
@@ -424,7 +426,7 @@ pub(super) struct Seat<'a> {
 
 impl Seat<'_> {
     /// The individual's node, which must be serving.
-    pub(super) fn node(&self) -> &ServingNode<Database> {
+    pub(super) fn node(&self) -> &ServingNode<Db> {
         self.host.nodes[self.slot]
             .as_ref()
             .expect("the node is running")
@@ -442,6 +444,7 @@ impl Seat<'_> {
         use big_automata::part_store::LogKey;
         use big_automata::part_store::LogRoutes;
         use big_automata::part_store::PartStoreServe;
+        use big_automata::rev::Cursor;
         use big_automata::rev::Limits;
         let parts = self.node().part_store();
         let head = PartStoreServe::latest_rev(&parts).await.unwrap();
@@ -450,10 +453,10 @@ impl Seat<'_> {
             .read_authorized(
                 &PeerKey::new(&peer.to_bytes()),
                 &LogRoutes {
-                    parts: [(crate::scope::group_part(peer), 0)].into(),
+                    parts: [(crate::scope::group_part(peer), Cursor::whole(0))].into(),
                     objects: Default::default(),
                 },
-                0,
+                &Cursor::whole(0),
                 head,
                 Limits {
                     max_entries: std::num::NonZeroUsize::MAX,
@@ -516,25 +519,36 @@ impl std::ops::Deref for Seat<'_> {
 /// An individual that is served: what two of them need to be introduced and linked.
 pub(super) trait Peer {
     fn acting(&self) -> &Acting;
-    fn node(&self) -> &ServingNode<Database>;
+    fn node(&self) -> &ServingNode<Db>;
+    /// The fault injector over the database the peer's hive stores in: a simulated network asks
+    /// it when the peer's process dies, to drop the peer's links and stop its calls.
+    fn faults(&self) -> Db;
 }
 
 impl Peer for Seat<'_> {
+    fn faults(&self) -> Db {
+        self.host.embedder().faults().clone()
+    }
+
     fn acting(&self) -> &Acting {
         self
     }
 
-    fn node(&self) -> &ServingNode<Database> {
+    fn node(&self) -> &ServingNode<Db> {
         Seat::node(self)
     }
 }
 
 impl Peer for Node {
+    fn faults(&self) -> Db {
+        self.host.embedder().faults().clone()
+    }
+
     fn acting(&self) -> &Acting {
         self
     }
 
-    fn node(&self) -> &ServingNode<Database> {
+    fn node(&self) -> &ServingNode<Db> {
         Node::node(self)
     }
 }
@@ -594,7 +608,7 @@ impl Node {
         self.host.embedder()
     }
 
-    pub(super) fn node(&self) -> &ServingNode<Database> {
+    pub(super) fn node(&self) -> &ServingNode<Db> {
         self.host.nodes[0].as_ref().expect("the node is running")
     }
 
@@ -602,6 +616,11 @@ impl Node {
     /// peers are linked again by the test.
     pub(super) async fn restart(&mut self) {
         self.host.restart().await;
+    }
+
+    /// [`Host::kill`]: the hive dies where it stands and opens again on the database.
+    pub(super) async fn kill(&mut self) {
+        self.host.kill().await;
     }
 
     pub(super) async fn shutdown(self) {

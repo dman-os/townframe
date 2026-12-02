@@ -27,6 +27,7 @@ use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::SessionError;
 use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::TargetAddition;
 use big_automata_rpc_core::replay::UpdateSession;
 
 #[cfg(test)]
@@ -163,16 +164,17 @@ where
 
     /// The round's authorized read up to `until`.
     ///
-    /// The read starts at the round's lowest cursor, capped at `until`: a cursor past the
-    /// store's head reads the empty window and is answered with its verdict and its own
+    /// The read starts at the round's lowest cursor, capped at the end of `until`: a cursor past
+    /// the store's head reads the empty window and is answered with its verdict and its own
     /// cursor as `resume`.
     async fn read_round(&mut self, principal: &PeerKey, until: Rev) -> Res<()> {
         let round = &self.round;
+        let after = round.after_within(until);
         self.store
             .read_authorized(
                 principal,
                 round.routes(),
-                round.after().min(until),
+                &after,
                 until,
                 round.limits(),
                 &mut self.read,
@@ -201,7 +203,7 @@ where
         } = self;
         admit_parts.clear();
         admit_objects.clear();
-        for (_, route) in &update.additions {
+        for TargetAddition { route, .. } in &update.additions {
             match route {
                 // Only whether a summary comes back matters here, and a `since` past every row
                 // asks for no dirt.

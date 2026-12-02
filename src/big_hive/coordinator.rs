@@ -61,12 +61,20 @@
 //!    on any failure each gets [`Command::Abort`]. A document that changed nothing is always
 //!    aborted, which costs it nothing. [`Command::Reply`] answers the caller.
 //!
-//! **A plan may also carry a locked keyhive operation** (a founding, today), which the driver holds
-//! beside the machine: the machine only knows that the plan has one (`submit`'s `keyhive_op`).
+//! **A plan may also carry a locked keyhive operation** (a founding or a membership batch), which the driver holds
+//! beside the machine: the machine only knows what kind it is (`submit`'s [`PlanKind`]).
 //! Such a plan commits even if every document turned out to change nothing, and its one commit
 //! is the operation's locked run, which writes the plan's rows in the operation's transaction
 //! (see the keyhive driver's docs, "A founding in a plan"). Everything else, the laws included,
-//! is the same.
+//! is the same, except for a batch.
+//!
+//! **A membership batch plan skips Encrypting** ([`PlanKind::Batch`]). The batch moves the key
+//! epoch of every document it touches (a revocation rotates the CGKA keys), so an encryption made
+//! before the commit would always be under a stale epoch and every attempt would be refused; and
+//! the commit's run holds the exclusive keyhive lock, so nothing else can move an epoch between
+//! the run's own encryption (after the batch, under the epochs it produced) and its commit. The
+//! plan goes from preparing to committing with the plain changes ([`Command::CommitUnsealed`]),
+//! and has no tokens to settle and no stale retries.
 //!
 //! # The states of a plan
 //!
@@ -141,6 +149,8 @@ use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
+use crate::document::Written;
+use automerge::ChangeHash;
 use keyhive_core::principal::document::id::DocumentId;
 
 pub mod driver;
@@ -195,11 +205,24 @@ pub enum PlanError<O, R = ()> {
     /// plan took any lock, with nothing stored; the plan does not wait for the arrival, since
     /// it would wait holding the documents it names.
     Absent(DocumentId),
-    /// Keyhive refused the plan's founding (a parent it does not know, say): the shared leaf
-    /// `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
+    /// The plan's keyhive run was refused for a reason of the acting individual's keys, not of
+    /// any step or document of the plan: the embedder could not give its keys, or its signer
+    /// refused to sign the run's prekey refill (a keystore that is locked or unreachable).
+    /// Nothing was stored; the plan may be tried again once the keys are available.
+    KeysUnavailable,
+    /// Keyhive refused the plan's founding at position `at` among the documents the plan founds
+    /// ([`Plan::found`](crate::Plan::found), in the order it was called; 0 for a plan that founds
+    /// one): a root it does not know, a founder that cannot start the document's history ... The
+    /// shared leaf `Refused` of the facade's errors ([`CreateError::Refused`](crate::CreateError),
     /// [`MembershipError::Refused`](crate::MembershipError)), not a failure of the hive. Nothing was
-    /// stored.
-    FoundingRefused,
+    /// stored: the groups and documents founded before it were undone with the rest, and the
+    /// reservations the plan was given still hold their keys, to found again.
+    Founding { at: usize },
+    /// Keyhive refused the step of the plan's membership batch at position `at` among the steps the
+    /// caller wrote (a group it could not found, a grant its author may not make, a revocation of
+    /// a member that is not one ...). Nothing was stored: the steps before it were undone with the
+    /// rest.
+    Membership { at: usize },
     /// The plan's rows ([`Plan::with_rows`](crate::Plan::with_rows)) failed with the caller's own
     /// error, given back as it was. Nothing was stored.
     Rows(R),
@@ -219,7 +242,9 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
-            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::KeysUnavailable => PlanError::KeysUnavailable,
+            PlanError::Founding { at } => PlanError::Founding { at },
+            PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(rows),
         }
     }
@@ -233,7 +258,9 @@ impl<O, R> PlanError<O, R> {
             PlanError::Stale { doc } => PlanError::Stale { doc },
             PlanError::AlreadyFounded => PlanError::AlreadyFounded,
             PlanError::Absent(document) => PlanError::Absent(document),
-            PlanError::FoundingRefused => PlanError::FoundingRefused,
+            PlanError::KeysUnavailable => PlanError::KeysUnavailable,
+            PlanError::Founding { at } => PlanError::Founding { at },
+            PlanError::Membership { at } => PlanError::Membership { at },
             PlanError::Rows(rows) => PlanError::Rows(convert(rows)),
         }
     }
@@ -243,15 +270,21 @@ impl<O, R> PlanError<O, R> {
 /// not a stale epoch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitStop {
-    /// Keyhive refused the plan's founding.
-    FoundingRefused,
+    /// The run was refused for a reason of the acting individual's keys.
+    KeysUnavailable,
+    /// Keyhive refused the founding at this position among the plan's foundings.
+    Founding(usize),
+    /// Keyhive refused the step of the plan's membership batch at this position.
+    Membership(usize),
+    /// Keyhive would not encrypt the plan's change of this document once the batch was applied.
+    Denied(DocId),
     /// The caller's rows refused.
     RowsAborted,
 }
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
-pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
+pub type Answer<O> = Result<Vec<(DocId, Written<Option<O>>)>, PlanError<O>>;
 
 /// One document's rows of a plan's commit, by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +295,33 @@ pub struct DocRows {
     /// The store refuses the commit if this document's epoch is no longer this. Only the
     /// plan's own documents are checked.
     pub if_epoch: Option<Epoch>,
+}
+
+/// The locked keyhive operation a plan carries, which the driver holds beside the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanKind {
+    /// None: the plan is documents only.
+    Documents,
+    /// A founding: the plan's documents are encrypted first ([`Stage::Encrypting`]) and the
+    /// operation commits them in its own transaction. Founding moves no other document's epoch,
+    /// so those encryptions stay good.
+    Founding,
+    /// A membership batch: the operation commits the plan's documents too, but encrypts them
+    /// itself, after the batch, and the plan goes from preparing straight to committing, with
+    /// no [`Stage::Encrypting`]. The batch moves the key epoch of every document it touches (a
+    /// revocation rotates the CGKA keys), so an encryption made before the commit would always be
+    /// under a stale epoch, and the commit's run holds the exclusive keyhive lock, so nothing
+    /// else can move an epoch between its own encryption and its commit. No stale retry exists
+    /// for such a plan.
+    Batch,
+}
+
+/// One document's changes of a [`PlanKind::Batch`] plan, which the commit's run encrypts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocChanges {
+    pub doc: DocId,
+    pub changes: Vec<Draft>,
+    pub frontier: Option<FrontierRow>,
 }
 
 #[derive(Debug)]
@@ -285,6 +345,12 @@ pub enum Command<O> {
         plan: PlanId,
         rows: Vec<DocRows>,
     },
+    /// Commit the plan's changes, which the commit's own run encrypts ([`PlanKind::Batch`]).
+    CommitUnsealed {
+        call: CallId,
+        plan: PlanId,
+        docs: Vec<DocChanges>,
+    },
     /// The preparation `token` was committed (`applied`) or will not be.
     SettleEncrypt { token: u64, applied: bool },
     /// The plan committed: the Document applies it, with what its tree reported.
@@ -307,7 +373,7 @@ struct Queued<O> {
     ticket: Ticket,
     plan: PlanId,
     writes: Vec<(DocId, Work<O>)>,
-    keyhive_op: bool,
+    kind: PlanKind,
 }
 
 /// What a Document answered to its prepare.
@@ -316,6 +382,7 @@ struct Prepared<O> {
     changes: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
+    heads: Vec<ChangeHash>,
 }
 
 enum Stage<O> {
@@ -345,9 +412,9 @@ struct Running<O> {
     stage: Stage<O>,
     /// Encryptions repeated so far because the commit found an epoch stale.
     stale_retries: u32,
-    /// The plan commits a locked keyhive operation in its transaction (the driver holds it): it
-    /// commits even if every document turned out to change nothing.
-    keyhive_op: bool,
+    /// The locked keyhive operation the plan commits in its transaction (the driver holds it): a
+    /// plan with one commits even if every document turned out to change nothing.
+    kind: PlanKind,
 }
 
 /// Bugs planted on purpose, to show the simulation catches them (see `tests`).
@@ -411,9 +478,12 @@ impl<O> Coordinator<O> {
         &mut self,
         ticket: Ticket,
         writes: Vec<(DocId, Work<O>)>,
-        keyhive_op: bool,
+        kind: PlanKind,
     ) -> PlanId {
-        assert!(!writes.is_empty(), "a plan writes something");
+        assert!(
+            !writes.is_empty() || kind != PlanKind::Documents,
+            "a plan writes or carries a keyhive operation"
+        );
         let docs: BTreeSet<_> = writes.iter().map(|(doc, _)| doc).collect();
         assert_eq!(docs.len(), writes.len(), "a plan names a document once");
         self.next_plan += 1;
@@ -422,7 +492,7 @@ impl<O> Coordinator<O> {
             ticket,
             plan,
             writes,
-            keyhive_op,
+            kind,
         });
         plan
     }
@@ -452,6 +522,7 @@ impl<O> Coordinator<O> {
                         changes: answer.changes,
                         frontier: answer.frontier,
                         out: answer.out,
+                        heads: answer.heads,
                     },
                 );
                 if waiting.is_empty() {
@@ -530,7 +601,10 @@ impl<O> Coordinator<O> {
             return;
         };
         let error = match stop {
-            CommitStop::FoundingRefused => PlanError::FoundingRefused,
+            CommitStop::KeysUnavailable => PlanError::KeysUnavailable,
+            CommitStop::Founding(at) => PlanError::Founding { at },
+            CommitStop::Membership(at) => PlanError::Membership { at },
+            CommitStop::Denied(doc) => PlanError::Denied { doc },
             CommitStop::RowsAborted => PlanError::Rows(()),
         };
         self.abort(plan, error, None);
@@ -562,6 +636,10 @@ impl<O> Coordinator<O> {
     /// held throughout. Past the retry limit the plan aborts.
     fn stale(&mut self, plan: PlanId, doc: DocId) {
         let running = self.running.get_mut(&plan).expect("a plan in flight");
+        assert!(
+            running.kind != PlanKind::Batch,
+            "a batch plan's commit validates no epoch"
+        );
         assert!(
             running.docs.contains(&doc),
             "a commit is stale only for a document of its plan (law 9)"
@@ -692,8 +770,9 @@ impl<O> Coordinator<O> {
             ticket,
             plan,
             writes,
-            keyhive_op,
+            kind,
         } = queued;
+        let no_entries = writes.is_empty();
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
         self.busy.extend(docs.iter().copied());
         for (doc, work) in writes {
@@ -709,9 +788,14 @@ impl<O> Coordinator<O> {
                 },
                 docs,
                 stale_retries: 0,
-                keyhive_op,
+                kind,
             },
         );
+        // a plan that only carries a keyhive operation (foundings with no entry) has nothing to
+        // wait for
+        if no_entries {
+            self.encrypt(plan);
+        }
     }
 
     /// Every Document has prepared: encrypt the changes, or finish at once if none changed.
@@ -727,8 +811,32 @@ impl<O> Coordinator<O> {
             .filter(|doc| !prepared[doc].changes.is_empty())
             .map(|doc| (*doc, prepared[doc].changes.clone()))
             .collect();
+        if running.kind == PlanKind::Batch {
+            // the commit's run encrypts the changes after its batch (see [`PlanKind::Batch`]), and
+            // commits even if every document changed nothing
+            let docs = running
+                .docs
+                .iter()
+                .filter(|doc| !prepared[doc].changes.is_empty())
+                .map(|doc| DocChanges {
+                    doc: *doc,
+                    changes: prepared[doc].changes.clone(),
+                    frontier: prepared[doc].frontier.clone(),
+                })
+                .collect();
+            let call = self.fresh_call();
+            let running = self.running.get_mut(&plan).expect("a plan in flight");
+            running.stage = Stage::Committing {
+                call,
+                prepared,
+                encrypted: BTreeMap::new(),
+            };
+            self.pending
+                .push(Command::CommitUnsealed { call, plan, docs });
+            return;
+        }
         if changed.is_empty() {
-            let keyhive_op = running.keyhive_op;
+            let keyhive_op = running.kind == PlanKind::Founding;
             running.stage = Stage::Encrypting {
                 calls: BTreeMap::new(),
                 prepared,
@@ -811,11 +919,16 @@ impl<O> Coordinator<O> {
             } => (prepared, encrypted),
             Stage::Preparing { .. } => unreachable!("a plan is released after it has prepared"),
         };
-        assert_eq!(
-            landed.len(),
-            encrypted.len(),
-            "a commit reports each of its rows"
-        );
+        // a batch plan's documents are encrypted by its commit, so what it wrote is what changed
+        let wrote = if running.kind == PlanKind::Batch {
+            prepared
+                .values()
+                .filter(|prepared| !prepared.changes.is_empty())
+                .count()
+        } else {
+            encrypted.len()
+        };
+        assert_eq!(landed.len(), wrote, "a commit reports each of its rows");
         let mut landed: BTreeMap<DocId, Landed> = landed.into_iter().collect();
         for doc in &running.docs {
             self.busy.remove(doc);
@@ -835,7 +948,16 @@ impl<O> Coordinator<O> {
         let outs = running
             .docs
             .iter()
-            .map(|doc| (*doc, prepared.get_mut(doc).and_then(|p| p.out.take())))
+            .map(|doc| {
+                let prepared = prepared
+                    .get_mut(doc)
+                    .expect("every document of a plan prepared");
+                let written = Written {
+                    out: prepared.out.take(),
+                    heads: std::mem::take(&mut prepared.heads),
+                };
+                (*doc, written)
+            })
             .collect();
         self.pending.push(Command::Reply {
             ticket: running.ticket,

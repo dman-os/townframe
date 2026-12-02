@@ -1381,7 +1381,7 @@ dependencies = [
 [[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -1540,7 +1540,7 @@ dependencies = [
  "service_utils_rs",
  "sha2 0.10.9",
  "sqlite_rs",
- "subduction_iroh 0.10.2",
+ "subduction_iroh",
  "surelock",
  "tempfile",
  "thiserror 2.0.21",
@@ -1600,7 +1600,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh 0.10.2",
+ "subduction_iroh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1772,17 +1772,17 @@ dependencies = [
  "proptest",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
- "sedimentree_core 0.17.0",
+ "sedimentree_core",
  "serde",
  "serde_json",
  "service_core_rs",
  "sim_rs",
  "sqlite_rs",
  "subduction_composed",
- "subduction_core 0.21.0",
- "subduction_crypto 0.12.0",
- "subduction_ephemeral 0.11.0",
- "subduction_keyhive 0.13.0",
+ "subduction_core",
+ "subduction_crypto",
+ "subduction_ephemeral",
+ "subduction_keyhive",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1819,8 +1819,8 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_core 0.21.0",
- "subduction_iroh 0.13.0",
+ "subduction_core",
+ "subduction_iroh",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1951,7 +1951,7 @@ dependencies = [
  "service_client_native_rs",
  "service_utils_rs",
  "sqlite_rs",
- "subduction_iroh 0.10.2",
+ "subduction_iroh",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2087,15 +2087,15 @@ dependencies = [
  "rand 0.8.8",
  "rand 0.9.5",
  "secrets_rs",
- "sedimentree_core 0.14.2",
+ "sedimentree_core",
  "serde",
  "serde_json",
  "sqlite_rs",
- "subduction_core 0.18.2",
- "subduction_crypto 0.9.2",
- "subduction_ephemeral 0.8.2",
- "subduction_iroh 0.10.2",
- "subduction_keyhive 0.9.0",
+ "subduction_core",
+ "subduction_crypto",
+ "subduction_ephemeral",
+ "subduction_iroh",
+ "subduction_keyhive",
  "subduction_websocket",
  "surelock",
  "tempfile",
@@ -8460,7 +8460,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -8469,7 +8469,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -8512,7 +8512,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -8562,7 +8562,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -8609,7 +8609,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -8626,7 +8626,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=3de53ee205e6646528a7694417ad5e783f037385#3de53ee205e6646528a7694417ad5e783f037385"
+source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
 dependencies = [
  "async-lock",
  "future_form",
@@ -9275,6 +9275,7 @@ dependencies = [
 name = "method_lexicon"
 version = "0.1.0"
 dependencies = [
+ "big_automata_rpc_core",
  "big_blobs_core",
  "big_cabinet_core",
  "big_cartridges_core",
@@ -13103,29 +13104,8 @@ dependencies = [
 
 [[package]]
 name = "sedimentree_core"
-version = "0.14.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
-dependencies = [
- "async-lock",
- "bijoux",
- "blake3",
- "future_form",
- "futures",
- "futures-util",
- "getrandom 0.2.17",
- "nonempty",
- "num-bigint",
- "rayon",
- "serde",
- "siphasher",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "sedimentree_core"
 version = "0.17.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -13138,6 +13118,7 @@ dependencies = [
  "nonempty",
  "num-bigint",
  "rand 0.8.8",
+ "rayon",
  "serde",
  "siphasher",
  "thiserror 2.0.21",
@@ -14350,42 +14331,21 @@ dependencies = [
 [[package]]
 name = "subduction_composed"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "future_form",
  "futures",
- "sedimentree_core 0.17.0",
- "subduction_core 0.21.0",
- "subduction_ephemeral 0.11.0",
- "subduction_keyhive 0.13.0",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_ephemeral",
+ "subduction_keyhive",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "subduction_core"
-version = "0.18.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
-dependencies = [
- "async-channel",
- "async-lock",
- "bijoux",
- "blake3",
- "ed25519-dalek 2.2.0",
- "future_form",
- "futures",
- "getrandom 0.2.17",
- "nonempty",
- "sedimentree_core 0.14.2",
- "siphasher",
- "subduction_crypto 0.9.2",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
 name = "subduction_core"
 version = "0.21.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "arbitrary",
  "async-channel",
@@ -14398,10 +14358,10 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "nonempty",
- "sedimentree_core 0.17.0",
+ "sedimentree_core",
  "siphasher",
  "spin 0.10.1",
- "subduction_crypto 0.12.0",
+ "subduction_crypto",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -14409,55 +14369,23 @@ dependencies = [
 
 [[package]]
 name = "subduction_crypto"
-version = "0.9.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
-dependencies = [
- "ed25519-dalek 2.2.0",
- "future_form",
- "futures",
- "getrandom 0.2.17",
- "sedimentree_core 0.14.2",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "subduction_crypto"
 version = "0.12.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "arbitrary",
  "ed25519-dalek 2.2.0",
  "future_form",
  "futures",
  "getrandom 0.2.17",
- "sedimentree_core 0.17.0",
+ "sedimentree_core",
  "serde",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "subduction_ephemeral"
-version = "0.8.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
-dependencies = [
- "async-channel",
- "async-lock",
- "bijoux",
- "future_form",
- "futures",
- "nonempty",
- "sedimentree_core 0.14.2",
- "subduction_core 0.18.2",
- "subduction_crypto 0.9.2",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
 name = "subduction_ephemeral"
 version = "0.11.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -14465,17 +14393,17 @@ dependencies = [
  "future_form",
  "futures",
  "nonempty",
- "sedimentree_core 0.17.0",
- "subduction_core 0.21.0",
- "subduction_crypto 0.12.0",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
  "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "subduction_iroh"
-version = "0.10.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
+version = "0.13.0"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -14483,66 +14411,17 @@ dependencies = [
  "futures",
  "iroh",
  "rand 0.8.8",
- "sedimentree_core 0.14.2",
- "subduction_core 0.18.2",
- "subduction_crypto 0.9.2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "subduction_iroh"
-version = "0.13.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
-dependencies = [
- "async-channel",
- "async-lock",
- "future_form",
- "futures",
- "iroh",
- "rand 0.8.8",
- "sedimentree_core 0.17.0",
- "subduction_core 0.21.0",
- "subduction_crypto 0.12.0",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
  "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
 name = "subduction_keyhive"
-version = "0.9.0"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
-dependencies = [
- "async-channel",
- "async-lock",
- "base64 0.22.1",
- "bincode",
- "blake3",
- "ciborium",
- "dupe",
- "ed25519-dalek 2.2.0",
- "future_form",
- "futures",
- "keyhive_core 0.6.0",
- "keyhive_crypto 0.2.1",
- "rand 0.8.8",
- "sedimentree_core 0.14.2",
- "serde",
- "serde_bytes",
- "serde_json",
- "subduction_core 0.18.2",
- "subduction_crypto 0.9.2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "subduction_keyhive"
 version = "0.13.0"
-source = "git+https://github.com/dman-os/subduction?rev=b7a9525c7988897a77528caaea70217e334e821c#b7a9525c7988897a77528caaea70217e334e821c"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "async-lock",
  "base64 0.22.1",
@@ -14559,17 +14438,18 @@ dependencies = [
  "keyline_memory",
  "nonempty",
  "rand 0.8.8",
- "sedimentree_core 0.17.0",
- "subduction_core 0.21.0",
- "subduction_crypto 0.12.0",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "subduction_websocket"
-version = "0.12.2"
-source = "git+https://github.com/dman-os/subduction?rev=082f51f4eaac7d0fd166fd419110fea9a5140262#082f51f4eaac7d0fd166fd419110fea9a5140262"
+version = "0.15.0"
+source = "git+https://github.com/dman-os/subduction?rev=13c2126a698f16c1cfed26976ff1f25e648c7954#13c2126a698f16c1cfed26976ff1f25e648c7954"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -14580,9 +14460,9 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "rand 0.8.8",
- "sedimentree_core 0.14.2",
- "subduction_core 0.18.2",
- "subduction_crypto 0.9.2",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

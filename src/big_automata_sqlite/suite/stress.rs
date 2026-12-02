@@ -890,12 +890,13 @@ impl Cluster {
                 // removal leaves one only where the member was live, and a membership removed
                 // while still pending, or never seen, leaves none), so nodes that hold the same
                 // members still differ there
-                parts.push((counted, root.fp.0));
+                parts.push((counted, root.live_fp));
                 eprintln!(
-                    "INSTR aligned node {at} part {of}: live {} dead {} fp {:?}",
+                    "INSTR aligned node {at} part {of}: live {} dead {} live_fp {:?} dead_fp {:?}",
                     root.live_count,
                     root.len - root.live_count,
-                    root.fp
+                    root.live_fp,
+                    root.dead_fp
                 );
             }
             per_node.push(parts);

@@ -33,6 +33,7 @@ use crate::coordinator::DocId;
 use crate::keyhive_boundary::Config as BoundaryConfig;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
+use crate::keyhive_driver::Founder;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Individuals;
@@ -118,7 +119,18 @@ pub(crate) struct Scene {
 /// key-encryption key all of them share (a test needs the isolation the keys of one individual
 /// give, which the scoped store gives by identity too).
 #[derive(Default)]
-pub(crate) struct Keys(std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>);
+pub(crate) struct Keys(
+    std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>,
+    std::sync::atomic::AtomicBool,
+);
+
+impl Keys {
+    /// From now on a key takes a turn of the executor to fetch, as a keyring's does in production
+    /// (the default is a key that is ready at once, so no other task runs while it is asked for).
+    pub(crate) fn yield_at_signer(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl Individuals<MemorySigner> for Keys {
     fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<MemorySigner, KeyUnavailable>> {
@@ -128,7 +140,14 @@ impl Individuals<MemorySigner> for Keys {
             .expect("never held across a panic")
             .get(&who)
             .cloned();
-        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        let yields = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if yields {
+                tokio::task::yield_now().await;
+            }
+            found.ok_or(KeyUnavailable)
+        }
+        .boxed()
     }
 
     fn keks(
@@ -157,6 +176,40 @@ pub(crate) struct World<D: SqliteDb> {
     pub keys: Arc<Keys>,
     pub parts: HivePartStore<D>,
     pub hive: Arc<Hive<D, MemorySigner, OsRng>>,
+    /// Where the hive finds its [`Founder`]: `Some` only for a world made by [`World::on_founding`], bound
+    /// once the test has built the backend whose stores a founding's writes go through. Every other
+    /// world has no founder, as before.
+    pub founder: Option<Arc<std::sync::OnceLock<Arc<dyn Founder<D>>>>>,
+}
+
+/// A [`Founder`] the test binds after the hive exists: the backend that writes a founding's
+/// content is built over the hive's own database, with a directory that names the documents
+/// the hive founded, so it cannot exist before it.
+pub(crate) struct LateFounder<D: SqliteDb>(pub Arc<std::sync::OnceLock<Arc<dyn Founder<D>>>>);
+
+impl<D: SqliteDb> Founder<D> for LateFounder<D> {
+    fn write<'a>(
+        &'a self,
+        tx: &'a mut big_automata_sqlite::SqlitePartTx<D>,
+        writes: Vec<crate::translate::Write>,
+        rows: Option<crate::executor::Rows>,
+    ) -> BoxFuture<'a, Result<crate::keyhive_driver::Written, crate::executor::Stop>> {
+        self.0
+            .get()
+            .expect("the test binds a founder before a founding writes")
+            .write(tx, writes, rows)
+    }
+
+    fn committed(
+        &self,
+        written: crate::keyhive_driver::Written,
+        parts_rev: Option<big_automata_rpc_core::Rev>,
+    ) -> crate::executor::Executed {
+        self.0
+            .get()
+            .expect("the test binds a founder before a founding writes")
+            .committed(written, parts_rev)
+    }
 }
 
 /// An individual's identity written to `db` as a keyhive that was just generated leaves it
@@ -184,6 +237,16 @@ impl<D: SqliteDb> World<D> {
     /// Our identity written to `db` as a keyhive that was just generated leaves it, and a hive
     /// over it (which opens the instance when it is first asked for it).
     pub(crate) async fn on(db: D) -> Self {
+        Self::open(db, false).await
+    }
+
+    /// [`on`](Self::on), for a test of a plan that founds a document: the hive has a [`Founder`] the
+    /// test binds ([`World::founder`]) before the plan runs.
+    pub(crate) async fn on_founding(db: D) -> Self {
+        Self::open(db, true).await
+    }
+
+    async fn open(db: D, founding: bool) -> Self {
         // The hive's identity is the key its node signs sedimentree commits with, as in
         // production, so what a test's Document commits is authored by an identity that founded
         // the documents it writes (and so is an editor of them).
@@ -204,8 +267,10 @@ impl<D: SqliteDb> World<D> {
         )
         .await
         .unwrap();
+        let founder = founding.then(Arc::default);
         Self {
-            hive: Self::instance(&db, &parts, &keys),
+            hive: Self::instance(&db, &parts, &keys, &founder),
+            founder,
             db,
             us,
             keys,
@@ -238,6 +303,7 @@ impl<D: SqliteDb> World<D> {
         db: &D,
         parts: &HivePartStore<D>,
         keys: &Arc<Keys>,
+        founder: &Option<Arc<std::sync::OnceLock<Arc<dyn Founder<D>>>>>,
     ) -> Arc<Hive<D, MemorySigner, OsRng>> {
         Arc::new(Hive::open(
             db.clone(),
@@ -245,7 +311,9 @@ impl<D: SqliteDb> World<D> {
             crate::keyhive_driver::Embedding {
                 individuals: Arc::clone(keys) as Arc<dyn Individuals<MemorySigner>>,
                 make_rng: Arc::new(|| OsRng),
-                founder: None,
+                founder: founder
+                    .as_ref()
+                    .map(|cell| Arc::new(LateFounder(Arc::clone(cell))) as Arc<dyn Founder<D>>),
             },
             partitions(),
             64,
@@ -254,7 +322,7 @@ impl<D: SqliteDb> World<D> {
 
     /// A new instance over the same database, as after a restart.
     pub(crate) async fn restart(&mut self) {
-        self.hive = Self::instance(&self.db, &self.parts, &self.keys);
+        self.hive = Self::instance(&self.db, &self.parts, &self.keys, &self.founder);
     }
 
     /// Our identifier, as a peer names us.
@@ -264,13 +332,15 @@ impl<D: SqliteDb> World<D> {
 
     /// `peer` learns our prekeys, so that it can add us to a document.
     pub(crate) async fn introduce_us_to(&self, peer: &Peer) {
-        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), self.us, kek());
+        self.introduce_to(self.us, peer).await;
+    }
+
+    /// `peer` learns the prekeys of `who`, an individual of ours, so that it can add `who` to a
+    /// document.
+    pub(crate) async fn introduce_to(&self, who: IndividualId, peer: &Peer) {
+        let store = SqliteKeyhiveStore::<Ref, D>::new(self.db.clone(), who, kek());
         let reader = self.db.begin_read().await.unwrap();
-        let ours = store
-            .session(&reader)
-            .load_prekey_ops(self.us)
-            .await
-            .unwrap();
+        let ours = store.session(&reader).load_prekey_ops(who).await.unwrap();
         D::end_read(reader).await.unwrap();
         for op in &ours {
             peer.receive_prekey_op(op).await.unwrap();
@@ -321,6 +391,34 @@ impl<D: SqliteDb> World<D> {
         let events = self.events_for_us(&scene).await;
         Scene { events, ..scene }
     }
+
+    /// [`founded`](Self::founded), and the peer also makes `sibling`, another individual of ours,
+    /// an editor of the document. Answers the scene (whose events are what the peer sends us) and
+    /// what it sends `sibling`: a peer sends an individual what that individual may see, so the
+    /// document's events reach `sibling` too, and a sibling's own session is where it gets them.
+    pub(crate) async fn founded_with_sibling(
+        &self,
+        sibling: IndividualId,
+    ) -> (Scene, Vec<StaticEvent<Ref>>) {
+        let scene = self.unshared().await;
+        self.introduce_to(sibling, &scene.founder).await;
+        self.grant(&scene, Power::Admin).await;
+        scene
+            .founder
+            .add_member(Identifier::from(sibling), scene.doc, Power::Edit)
+            .await
+            .expect("the founder adds the sibling");
+        let events = self.events_for_us(&scene).await;
+        let for_sibling = scene
+            .founder
+            .events_for_agent(Identifier::from(sibling))
+            .await
+            .expect("the founder serves the sibling")
+            .into_values()
+            .map(StaticEvent::from)
+            .collect();
+        (Scene { events, ..scene }, for_sibling)
+    }
 }
 
 /// A handle on the driver that acts as one of our individuals: the calls that name who acts
@@ -366,7 +464,16 @@ impl Mine {
         from: crate::keyhive_boundary::SessionId,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), crate::keyhive_driver::MembershipError> {
-        self.handle.ingest(self.us, from, events).await
+        // Test sessions are never opened, so there is no peer to name: the batch is taken to come
+        // from whoever issued its first event, as a peer's honest round leads with its own.
+        let peer = events.first().map_or([0; 32], |event| match event {
+            StaticEvent::PrekeysExpanded(signed) => signed.issuer().to_bytes(),
+            StaticEvent::PrekeyRotated(signed) => signed.issuer().to_bytes(),
+            StaticEvent::CgkaOperation(signed) => signed.issuer().to_bytes(),
+            StaticEvent::Delegated(signed) => signed.issuer().to_bytes(),
+            StaticEvent::Revoked(signed) => signed.issuer().to_bytes(),
+        });
+        self.handle.ingest(self.us, from, peer, events).await
     }
 
     pub(crate) async fn serve(
@@ -382,8 +489,9 @@ impl Mine {
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
     ) -> Result<Founded, crate::keyhive_driver::MembershipError> {
+        let reserved = reserved.map(crate::cipher::ReservedKey::new);
         self.handle
-            .found_document(self.us, doc, reserved, founding, None)
+            .found_document(self.us, doc, reserved.as_ref(), founding, None)
             .await
     }
 
@@ -428,10 +536,10 @@ impl crate::cipher::Cipher for Mine {
     async fn commit_plan(
         &self,
         op: &crate::cipher::PlanOp,
-        writes: Vec<crate::translate::Write>,
+        entries: crate::cipher::PlanEntries,
         rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.handle.commit_plan(op, writes, rows).await
+        self.handle.commit_plan(op, entries, rows).await
     }
 
     async fn decrypt(

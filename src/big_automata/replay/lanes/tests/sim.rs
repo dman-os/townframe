@@ -3,6 +3,7 @@
 //! per-step properties checked on the way.
 
 use super::*;
+use big_automata_rpc_core::replay::TargetCursor;
 
 use crate::replay::lanes::oracle::ORound;
 use crate::replay::lanes::oracle::Oracle;
@@ -203,7 +204,7 @@ impl Harness {
             (0..ROUTES)
                 .find(|index| self::route(*index) == *route)
                 .and_then(|index| cursors[index])
-                .map(Rev::from)
+                .map(|cursor| Cursor::whole(u64::from(cursor)))
         };
         let mut out = vec![];
         self.lanes
@@ -218,7 +219,12 @@ impl Harness {
                 let targets = page
                     .targets
                     .iter()
-                    .map(|(id, cursor)| (self.client.route_of(*id).unwrap().clone(), *cursor))
+                    .map(|TargetCursor { target, cursor }| {
+                        (
+                            self.client.route_of(*target).unwrap().clone(),
+                            cursor.clone(),
+                        )
+                    })
                     .collect();
                 ORound {
                     call: *call,
@@ -251,7 +257,7 @@ impl Harness {
                 assert!(!round.targets.is_empty());
                 assert!(u64::from(round.limit) <= window as u64);
                 for (route, cursor) in &round.targets {
-                    assert_eq!(cursor_of(route), Some(*cursor));
+                    assert_eq!(cursor_of(route).as_ref(), Some(cursor));
                     assert_eq!(
                         self.lanes.lane_of(route),
                         Some(lane),

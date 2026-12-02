@@ -9,8 +9,8 @@ use automerge::transaction::Transactable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
-use sqlite_rs::Database;
 
+use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
 use super::super::multi_individual::read;
@@ -23,11 +23,7 @@ use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 
-async fn open(
-    hive: &Arc<BigHive<Database>>,
-    by: IndividualId,
-    doc: DocumentId,
-) -> BigDocHandle<Database> {
+async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")
@@ -157,7 +153,7 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     assert_eq!(read(&hive, b, d2, "by").await.as_deref(), Some("b"));
 
     // each change is signed as its own view's individual: the actor is the view's
-    async fn actors(handle: &BigDocHandle<Database>) -> Vec<automerge::ActorId> {
+    async fn actors(handle: &BigDocHandle<Db>) -> Vec<automerge::ActorId> {
         handle
             .read(|doc| {
                 doc.get_changes(&[])
@@ -199,9 +195,7 @@ async fn two_plans_over_the_same_documents_in_reversed_order_do_not_deadlock() {
     // lock taken in the order of the entries would deadlock here (a hang is the test's
     // failure; nextest's hard timeout reports it)
     const ROUNDS: usize = 25;
-    let side = |first: Arc<BigDocHandle<Database>>,
-                second: Arc<BigDocHandle<Database>>,
-                key: &'static str| {
+    let side = |first: Arc<BigDocHandle<Db>>, second: Arc<BigDocHandle<Db>>, key: &'static str| {
         let hive = Arc::clone(&hive);
         tokio::spawn(async move {
             for _ in 0..ROUNDS {
@@ -273,6 +267,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
             NewDoc {
                 // grant at birth: b is an admin from the founding's own root edges
                 parents: vec![b.into()],
+                roots: None,
                 content: Some(history),
                 reservation: None,
             },
@@ -317,13 +312,17 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.clone()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
     .unwrap();
     assert!(hive.write_docs(plan).await.is_err());
     assert!(!hive.doc_ids().contains(&born), "nothing was founded");
+    assert!(
+        !reservation.is_spent(),
+        "a plan that failed leaves the key whole"
+    );
 
     // the same reservation founds it with a plan that commits
     let mut plan = Plan::new(&hive);
@@ -331,13 +330,14 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation.clone()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
     .unwrap();
     hive.write_docs(plan).await.expect("the plan commits");
     assert!(hive.doc_ids().contains(&born));
+    assert!(reservation.is_spent(), "the commit dropped the key");
 
     // and once founded, the reservation is spent
     let mut plan = Plan::new(&hive);
@@ -345,7 +345,7 @@ async fn a_plan_whose_edit_fails_does_not_found_its_document() {
     plan.found(
         a,
         NewDoc {
-            reservation: Some(reservation),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         },
     )
@@ -426,7 +426,7 @@ async fn a_plan_whose_founding_is_refused_answers_refused_and_stores_nothing() {
         .unwrap();
     assert!(matches!(
         hive.write_docs(plan).await.err(),
-        Some(PlanError::FoundingRefused)
+        Some(PlanError::Founding { at: 0 })
     ));
     assert!(!hive.doc_ids().contains(&born), "nothing was founded");
     assert_eq!(

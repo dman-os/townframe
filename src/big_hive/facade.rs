@@ -146,6 +146,7 @@ use crate::declared::PartitionState;
 use crate::document::Epoch;
 use crate::document::Rejected;
 use crate::document::Work;
+use crate::document::Written;
 use crate::document::driver::DocumentHandle;
 use crate::executor::Executor;
 use crate::executor::Fault;
@@ -166,7 +167,9 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
+use crate::keyhive_driver::Principal;
 use crate::keyhive_driver::Ref;
+use crate::keyhive_driver::Roots;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::translate::Directory;
@@ -201,6 +204,7 @@ pub use net::NodeEphemeral;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
+pub use plan::MembershipBatch;
 pub use plan::Plan;
 pub use plan::PlanOutputs;
 pub use plan::Slot;
@@ -212,6 +216,7 @@ pub use sync::SyncKeyhiveError;
 mod edit;
 
 pub use edit::DocEdit;
+pub use edit::Edited;
 
 pub use crate::document::NotYet;
 pub use crate::document::driver::Notified;
@@ -569,19 +574,30 @@ impl<E: Embedder> Keyring for Keys<E> {
 /// behind it, so dropping it abandons it (nothing was written), and a restart forgets it (its
 /// identity is then never founded).
 ///
-/// Founding twice under one reservation is idempotent: the second finds the document the first
-/// made and changes nothing, so a caller that lost the answer of a founding (it failed with
-/// [`CreateError::Draining`], or its future was dropped after the founding committed) retries with
-/// a clone. Two foundings under one reservation at the same time are a programming error.
-#[derive(Clone)]
+/// **Only a commit spends a reservation.** A founding takes it by reference ([`NewDoc::reservation`]):
+/// the key is never copied out of it. The keyhive run reads the key's seed to sign the founding
+/// under, and the founding that commits (or that finds the document made already) drops the key,
+/// wiping it, so nothing signs for the document afterwards whoever still holds the reservation. A
+/// founding that fails before it commits (a refusal, a plan whose edit failed, the hive
+/// draining before the commit) leaves the key in the reservation, which the caller founds under
+/// again: the same identity, nothing copied. A founding whose answer was lost may have
+/// committed; founding under the reservation again finds out (the document is held, and the
+/// founding changes nothing), as does the next start by the identity. It is not `Clone`.
+/// Two foundings under one reservation at the same time are a programming error.
 pub struct DocReservation {
-    key: ed25519_dalek::SigningKey,
+    id: DocumentId,
+    key: Arc<crate::cipher::ReservedKey>,
 }
 
 impl DocReservation {
     /// The identity a document founded under this reservation has.
     pub fn id(&self) -> DocumentId {
-        DocumentId::from(Identifier::from(&self.key))
+        self.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_spent(&self) -> bool {
+        self.key.is_spent()
     }
 }
 
@@ -589,18 +605,28 @@ impl std::fmt::Debug for DocReservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // the key is the document's signing authority: only its identity is shown
         f.debug_struct("DocReservation")
-            .field("id", &self.id())
+            .field("id", &self.id)
             .finish_non_exhaustive()
     }
 }
 
 /// What a document is founded with ([`BigHive::create_doc`]).
-#[derive(Debug, Clone, Default)]
-pub struct NewDoc {
+#[derive(Debug, Default)]
+pub struct NewDoc<'a> {
     /// Principals (agents, groups or documents) made admins of the document by root edges signed
     /// in the founding itself, so they hold it without a later grant. A group among them governs
     /// the document: its members reach it.
     pub parents: Vec<Identifier>,
+    /// Exactly these `(audience, power)` root edges instead of `parents`, which must then be
+    /// empty. The founder is a root only if listed, so a document may be founded with nobody at
+    /// `Admin` (its root edges are then irrevocable), say the founder and a role at `Edit`.
+    /// The founder must still be able to start the document's history: it must be a root
+    /// audience (at any power) or an `Admin` of one, or reach it through a role it administers;
+    /// keyhive refuses the founding otherwise, which is [`CreateError::Refused`] (peers would deny
+    /// the first CGKA operation the founder signs). A root may name a group a membership batch of
+    /// the same plan founds ([`GroupRef`]), which is founded before the document. `None` is `parents` as admins beside the
+    /// founder, as every founding was before roots were explicit.
+    pub roots: Option<Vec<(Principal, Power)>>,
     /// The document's first history. `None` is an empty document. A given `Automerge` document
     /// is the whole of its history: every change of it becomes a commit of the new document (the
     /// way [`BigDocHandle::ingest`] stores a burst), encrypted under the document's own founding
@@ -613,7 +639,7 @@ pub struct NewDoc {
     /// as it is. The actors inside the changes are kept as they are.
     pub content: Option<automerge::Automerge>,
     /// The identity to found under; `None` draws a fresh one.
-    pub reservation: Option<DocReservation>,
+    pub reservation: Option<&'a DocReservation>,
 }
 
 /// The acting individual has no live connection to the peer, whether it never had one or lost it
@@ -632,7 +658,7 @@ pub enum CreateError {
     #[error("keyhive refused the founding")]
     Refused,
     /// The hive ended before the founding was answered: whether it committed is for the next
-    /// start to find out (a retry under a reservation finds out).
+    /// start to find out.
     #[error("the hive is draining")]
     Draining,
     /// The content cannot be stored as commits: a change depends on more changes than a commit
@@ -1125,25 +1151,12 @@ impl<D: SqliteDb> BigHive<D> {
     /// The part store a local consumer lists **automerge heads** from (`big_repo`'s
     /// `frontier_part_store`): a document's automerge-heads object (the heads of its materialized
     /// copy, with the tree revision they reflect) is a member of the
-    /// [`automerge_heads_part`](Self::automerge_heads_part) of every group part the document's object is in, so
+    /// [`heads::part`](crate::heads::part) of every group part the document's object is in, so
     /// the consumer knows which group parts a document comes from. The parts are local: nobody is
     /// ever granted them, so no peer is served or replays an automerge-heads object (executor law 6). Read it, do
     /// not write it.
     pub fn automerge_heads_part_store(&self) -> HivePartStore<D> {
         self.parts.clone()
-    }
-
-    /// The part that lists the automerge heads of the documents in the group part `group`, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_part(group: &PartKey) -> PartKey {
-        crate::executor::frontier_part(group)
-    }
-
-    /// The part that lists **every** automerge-heads object the scope admits, including those of
-    /// documents in no group part, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_all_part() -> PartKey {
-        crate::executor::frontier_all_part()
     }
 
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
@@ -1505,8 +1518,10 @@ impl<D: SqliteDb> BigHive<D> {
     /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
     /// row: the key is drawn from the embedder's randomness and held by the caller.
     pub fn reserve_doc(&self) -> DocReservation {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
         DocReservation {
-            key: ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key()),
+            id: DocumentId::from(Identifier::from(&key)),
+            key: Arc::new(crate::cipher::ReservedKey::new(key)),
         }
     }
 
@@ -1532,15 +1547,28 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn create_doc(
         &self,
         by: IndividualId,
-        new: NewDoc,
+        new: NewDoc<'_>,
     ) -> Result<DocumentId, CreateError> {
         let NewDoc {
             parents,
+            roots,
             content,
             reservation,
         } = new;
-        let reserved = reservation.unwrap_or_else(|| self.reserve_doc()).key;
-        let id = DocumentId::from(Identifier::from(&reserved));
+        let roots = Roots::of(parents, roots);
+        assert!(
+            roots.refs().next().is_none(),
+            "a root names a group founded in the same plan's batch, which only a plan has"
+        );
+        let fresh;
+        let reservation = match reservation {
+            Some(reservation) => reservation,
+            None => {
+                fresh = self.reserve_doc();
+                &fresh
+            }
+        };
+        let (id, reserved) = (reservation.id, Arc::clone(&reservation.key));
         // before anything is reserved, and off the founding's critical section: encoding a
         // large history is the caller's own time, not the exclusive lock's
         let genesis = content
@@ -1551,6 +1579,7 @@ impl<D: SqliteDb> BigHive<D> {
             .transpose()?;
         let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
             // the first founding under this key committed: its document stands
+            reserved.spend();
             return Ok(id);
         };
         let (keyhive, directory) = (self.keyhive.clone(), self.directory.clone());
@@ -1562,9 +1591,9 @@ impl<D: SqliteDb> BigHive<D> {
                 .found_document(
                     by,
                     doc,
-                    Some(reserved),
+                    Some(&*reserved),
                     &Founding {
-                        coparents: parents,
+                        roots,
                         members: Vec::new(),
                     },
                     genesis,
@@ -1573,6 +1602,8 @@ impl<D: SqliteDb> BigHive<D> {
             {
                 Ok(Founded::Document { id: made, created }) => {
                     assert_eq!(made, id, "the document's identity is its reserved key's");
+                    // committed, or made by an earlier founding: the key has nothing left to sign
+                    reserved.spend();
                     if created {
                         directory.settle(doc);
                     } else {
@@ -1721,7 +1752,7 @@ impl<D: SqliteDb> BigHive<D> {
             .found_group(
                 self.acting(by),
                 &Founding {
-                    coparents: parents,
+                    roots: Roots::Admins(parents.into_iter().map(Principal::Id).collect()),
                     members: Vec::new(),
                 },
             )
@@ -2028,8 +2059,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the whole call. This does not: the closure runs on the document's loop and sees one
     /// consistent document while it runs, but remote changes may be applied between it and its
     /// persist (see the [module docs](self)), and a refused or failed write is an error value. A
-    /// closure that needs the document unchanged since an earlier read has to check the heads
-    /// itself, or write at them ([`DocEdit::at`]).
+    /// write that needs the document unchanged since an earlier read says so
+    /// ([`DocEdit::if_heads`], judged by the document's machine), or is made at those heads
+    /// ([`DocEdit::at`]).
+    ///
+    /// Answers the closure's value with the document's heads after the commit ([`Edited`]).
+    /// For a document the hive does not hold the write waits for it, unless it was made with
+    /// [`DocEdit::refuse_absent`].
     ///
     /// This goes through the hive's one write path
     /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
@@ -2038,13 +2074,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
     /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
     /// [module docs](self) on what a write is now.
-    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E, Infallible>>
+    pub async fn edit<R, E>(
+        &self,
+        edit: DocEdit<R, E>,
+    ) -> Result<Edited<R>, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
     {
+        let wait = edit.waits();
         let work = Work::Op(edit.erase());
-        let bound = self.wait_bound().await;
+        let bound = if wait {
+            self.wait_bound().await
+        } else {
+            self.bound()
+                .await
+                .ok_or(PlanError::Absent(self.document_id))?
+        };
         let answered = self
             .hive
             .hub
@@ -2064,10 +2110,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
                 })
                 .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
-        let (doc, out) = answer.pop().expect("a plan answers each of its documents");
+        let (doc, Written { out, heads }) =
+            answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, bound.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
-        Ok(*out.downcast::<R>().expect("the write's own output"))
+        Ok(Edited {
+            value: *out.downcast::<R>().expect("the write's own output"),
+            heads,
+        })
     }
 
     /// Commit changes an external author built on a document of their own, as automerge changes

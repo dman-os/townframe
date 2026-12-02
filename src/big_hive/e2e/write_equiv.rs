@@ -300,10 +300,10 @@ impl Cipher for Gated {
     async fn commit_plan(
         &self,
         op: &crate::cipher::PlanOp,
-        writes: Vec<crate::translate::Write>,
+        entries: crate::cipher::PlanEntries,
         rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.inner.commit_plan(op, writes, rows).await
+        self.inner.commit_plan(op, entries, rows).await
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
@@ -552,10 +552,9 @@ async fn run(steps: &[Step], route: Route, plant: Option<Plant>) -> Trace {
         let submit = |hub: &Hub, writes: Vec<(DocId, Work<Out>)>| {
             let hub = hub.clone();
             tokio::task::spawn_local(async move {
-                format!(
-                    "{:?}",
-                    hub.submit(writes).await.expect("the Hub is not draining")
-                )
+                // the heads of an answer are change hashes, which runs do not share (see above)
+                let answer = hub.submit(writes).await.expect("the Hub is not draining");
+                format!("{:?}", outputs_of(answer))
             })
         };
         match step {
@@ -744,6 +743,15 @@ impl Model {
     }
 }
 
+/// An answer without the heads it names: the outputs by document, or why nothing committed.
+fn outputs_of(answer: Answer<Out>) -> Result<Vec<(DocId, Option<Out>)>, PlanError<Out>> {
+    answer.map(|docs| {
+        docs.into_iter()
+            .map(|(doc, written)| (doc, written.out))
+            .collect()
+    })
+}
+
 /// What an answer must be.
 enum Expect {
     Exact(String),
@@ -751,7 +759,7 @@ enum Expect {
 }
 
 fn ok_answer(op: &Op, s: usize, i: usize) -> String {
-    let answer: Answer<Out> = Ok(match op {
+    let answer: Result<Vec<(DocId, Option<Out>)>, PlanError<Out>> = Ok(match op {
         Op::Burst { doc, .. } => vec![(DocId::from(*doc), None)],
         _ => puts(op, s, i)
             .into_iter()
@@ -762,7 +770,7 @@ fn ok_answer(op: &Op, s: usize, i: usize) -> String {
 }
 
 fn err_answer(error: PlanError<Out>) -> String {
-    format!("{:?}", Answer::<Out>::Err(error))
+    format!("{:?}", outputs_of(Answer::<Out>::Err(error)))
 }
 
 /// The answer an op gets, with no fault, and whether it committed.

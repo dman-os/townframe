@@ -207,7 +207,7 @@ impl big_automata::rev::RevSource for TurnTrees {
     fn read(
         &self,
         selector: &(),
-        after: Rev,
+        after: &big_automata::rev::Cursor<SedimentreeId>,
         until: Rev,
         limits: big_automata::rev::Limits,
         page: &mut big_automata::rev::Page<SedimentreeId, ()>,
@@ -397,7 +397,7 @@ impl HubWorld<Watched<crate::keyhive_driver::tests::world::Mine>> {
     /// A hive on the real keyhive, whose node has founded the documents `docs` and is told by the
     /// keyhive driver when an epoch moves, as the composition does.
     pub(crate) async fn real(config: Config, docs: &[u8]) -> Self {
-        let (mut keyhive, rig, cipher, directory) = super::real::Keyhive::start(docs).await;
+        let (mut keyhive, rig, cipher, directory) = super::real::Keyhive::start(docs, false).await;
         let mut world = Self::with(
             keyhive.world.db.clone(),
             rig,
@@ -825,7 +825,7 @@ fn a_plan_across_two_documents_lands_through_the_router() {
         assert_eq!(
             answer
                 .into_iter()
-                .map(|(doc, out)| (doc, out.flatten()))
+                .map(|(doc, written)| (doc, written.out.flatten()))
                 .collect::<Vec<_>>(),
             [(0, Some("1".to_owned())), (1, Some("2".to_owned()))]
         );

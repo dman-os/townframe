@@ -67,12 +67,6 @@ pub(crate) fn object_key(doc: DocumentId) -> ObjKey {
     ObjKey::new(&doc.to_bytes())
 }
 
-const FRONTIER_PREFIX: &[u8] = b"frontier/";
-
-pub(crate) fn frontier_key(doc: DocumentId) -> ObjKey {
-    ObjKey::new(&[FRONTIER_PREFIX, &doc.to_bytes()].concat())
-}
-
 /// Every name of a view, which are all functions of its keyhive document and individual: the
 /// hive's own number for it ([`DocDirectory`]) is not one of them, so a view that is not
 /// registered has names.
@@ -81,7 +75,7 @@ pub(crate) fn names_of(keyhive: DocumentId, individual: IndividualId) -> DocName
         individual,
         tree: SedimentreeId::new(keyhive.to_bytes()),
         keyhive,
-        frontier: frontier_key(keyhive),
+        frontier: crate::heads::key(keyhive),
         object: object_key(keyhive),
     }
 }

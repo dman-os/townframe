@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use keyline::power::Power;
-use sqlite_rs::Database;
 
+use super::super::hub_keyhive::Db;
 use super::Site;
 use super::link;
 use crate::BigHive;
@@ -19,7 +19,7 @@ use crate::e2e::nodes::until;
 use crate::hub::Availability;
 
 /// Wait for `interest` to be ready, for as long as a loaded runner may take.
-async fn ready(interest: &mut Interest<Database>) {
+async fn ready(interest: &mut Interest<Db>) {
     tokio::time::timeout(Duration::from_secs(30), interest.ready())
         .await
         .expect("never became ready")
@@ -27,7 +27,7 @@ async fn ready(interest: &mut Interest<Database>) {
 }
 
 async fn demand(
-    hive: &Arc<BigHive<Database>>,
+    hive: &Arc<BigHive<Db>>,
     by: keyhive_core::principal::individual::id::IndividualId,
 ) -> usize {
     hive.interests(by).borrow().len()

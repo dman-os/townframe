@@ -19,6 +19,7 @@ use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead as _;
 use big_automata::part_store::PartStoreWrite as _;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata_rpc_core::ObjKey;
@@ -50,8 +51,8 @@ mod costs;
 use super::*;
 use crate::declared::GroupPartPolicy;
 use crate::executor::suite::file_db;
-use crate::facade::directory::frontier_key;
 use crate::facade::directory::object_key;
+use crate::heads::key as automerge_heads_key;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::sedimentree::Mutation;
@@ -246,15 +247,15 @@ impl<D: SqliteDb> World<D> {
         let until = RevSource::latest_rev(&self.parts).await.unwrap();
         let mut page = Page::default();
         let mut members = BTreeMap::new();
-        let mut after = 0;
-        while after < until {
+        let mut after = Cursor::whole(0);
+        while !after.is_past(until) {
             self.parts
                 .read(
                     &LogSelector::Routes(LogRoutes {
-                        parts: [(part.clone(), 0)].into(),
+                        parts: [(part.clone(), Cursor::whole(0))].into(),
                         objects: Default::default(),
                     }),
-                    after,
+                    &after,
                     until,
                     Limits {
                         max_entries: std::num::NonZeroUsize::new(64).unwrap(),
@@ -268,7 +269,7 @@ impl<D: SqliteDb> World<D> {
                 let LogKey::Member { obj, .. } = &entry.key;
                 members.insert(obj.clone(), entry.value.is_some());
             }
-            after = page.through;
+            after = page.through.clone();
         }
         members
             .into_iter()
@@ -379,7 +380,7 @@ impl<D: SqliteDb> World<D> {
                 self.naive(*principal)
                     .await
                     .iter()
-                    .map(|obj| frontier_key(work::document_of_bytes(obj.as_bytes())))
+                    .map(|obj| automerge_heads_key(work::document_of_bytes(obj.as_bytes())))
                     .collect()
             } else {
                 BTreeSet::new()
@@ -549,19 +550,19 @@ proptest! {
 /// position ran ahead of its rows, no row of an uncommitted batch is there.
 #[tokio::test]
 async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() {
-    use crate::executor::suite::flaky::Break;
-    use crate::executor::suite::flaky::Flaky;
+    use sqlite_rs::FaultyDb;
+    use sqlite_rs::Statement;
 
     let writes = {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let (harness, worker) = (Flaky::new(db.clone()), Flaky::new(db));
-        worker.control.disarm();
+        let (harness, worker) = (FaultyDb::new(db.clone()), FaultyDb::new(db));
+        worker.disarm();
         let mut world = World::over(harness, worker.clone(), GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(!world.crashed);
         world.stop().await.expect("the worker ends cleanly");
-        worker.control.writes()
+        worker.writes()
     };
     assert!(
         writes >= 6,
@@ -570,9 +571,10 @@ async fn a_crash_at_every_write_of_the_worker_recovers_to_the_naive_recompute() 
     for at in 0..writes {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let worker = Flaky::new(db.clone());
-        worker.control.arm(at, Break::Fail);
-        let mut world = World::over(Flaky::new(db.clone()), worker, GroupScope::All, tiny()).await;
+        let worker = FaultyDb::new(db.clone());
+        worker.arm_statement(at, Statement::Fail);
+        let mut world =
+            World::over(FaultyDb::new(db.clone()), worker, GroupScope::All, tiny()).await;
         scenario(&mut world).await;
         assert!(world.crashed, "the fault at write {at} was not reached");
         // the crash was already reaped by `quiesce`: nothing is left to stop
@@ -750,14 +752,17 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
         .parts
         .set_payloads(
             &mut tx,
-            vec![(frontier_key(document), serde_json::json!({"heads": []}))],
+            vec![(
+                automerge_heads_key(document),
+                serde_json::json!({"heads": []}),
+            )],
         )
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let live = world
         .parts
-        .obj_states(&[frontier_key(document)])
+        .obj_states(&[automerge_heads_key(document)])
         .await
         .unwrap()
         .remove(0)

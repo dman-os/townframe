@@ -61,7 +61,7 @@ impl Probes {
             store
                 .read(
                     &LogSelector::All,
-                    before,
+                    &Cursor::whole(before),
                     rev,
                     Limits {
                         max_entries: NonZeroUsize::new(1 << 20).expect(ERROR_IMPOSSIBLE),
@@ -72,7 +72,7 @@ impl Probes {
                 .await?;
             for entry in &page.entries {
                 assert_eq!(entry.rev, rev, "the commit's rev stamps its rows");
-                for interest in entry.key.interests() {
+                for interest in LogInterest::of_row(&entry.key) {
                     *expected.entry(interest).or_default() += 1;
                 }
             }

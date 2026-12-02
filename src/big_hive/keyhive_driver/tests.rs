@@ -5,6 +5,7 @@
 mod access;
 mod access_feed;
 mod cards;
+mod closure;
 mod conformance;
 mod costs;
 pub(crate) mod documents;

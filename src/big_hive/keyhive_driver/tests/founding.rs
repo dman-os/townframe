@@ -2,6 +2,7 @@
 //! or group made by one locked operation, with its coparents and members, named and usable at once,
 //! and either all committed or nothing. No peer keyhive founds anything here.
 
+use crate::keyhive_driver::Roots;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -18,8 +19,6 @@ use super::world::quick;
 use super::world::started;
 use crate::cipher::Cipher;
 use crate::executor::suite::dump;
-use crate::executor::suite::flaky::Break;
-use crate::executor::suite::flaky::Flaky;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_boundary::Step;
 use crate::keyhive_driver::Exit;
@@ -29,7 +28,9 @@ use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Ref;
 use keyhive_core::content::heads::ContentHeads;
+use sqlite_rs::FaultyDb;
 use sqlite_rs::SqliteDb;
+use sqlite_rs::Statement;
 
 async fn members<D: SqliteDb>(
     world: &World<D>,
@@ -49,7 +50,7 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
     let reserved = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
     let id = DocumentId::from(keyhive_crypto::identifier::Identifier::from(&reserved));
     let founding = Founding {
-        coparents: vec![],
+        roots: Roots::Admins(vec![]),
         members: vec![(third.id().into(), Power::Read)],
     };
     let (_, exit) = started(&world, async |handle, notices| {
@@ -126,7 +127,7 @@ async fn a_refused_founding_leaves_nothing_and_names_nothing() {
                 DOC,
                 None,
                 &Founding {
-                    coparents: vec![unknown.id().into()],
+                    roots: Roots::Admins(vec![unknown.id().into()]),
                     members: vec![],
                 },
             )
@@ -149,8 +150,8 @@ async fn a_refused_founding_leaves_nothing_and_names_nothing() {
 
 #[tokio::test]
 async fn a_store_failure_in_a_founding_traps_and_the_document_does_not_exist() {
-    let db = Flaky::new(fresh_db().await);
-    let control = std::sync::Arc::clone(&db.control);
+    let db = FaultyDb::new(fresh_db().await);
+    let control = db.clone();
     let world = World::on(db.clone()).await;
     let reserved = ed25519_dalek::SigningKey::from_bytes(&[6; 32]);
     let id = DocumentId::from(keyhive_crypto::identifier::Identifier::from(&reserved));
@@ -162,12 +163,12 @@ async fn a_store_failure_in_a_founding_traps_and_the_document_does_not_exist() {
             .receive_contact_card(1, &peer().await.get_existing_contact_card().await)
             .await
             .unwrap();
-        let before = dump(&db.inner).await;
-        control.arm(2, Break::Fail);
+        let before = dump(db.inner()).await;
+        control.arm_statement(2, Statement::Fail);
         let result = handle
             .found_document(DOC, Some(reserved.clone()), &Founding::default())
             .await;
-        (result, dump(&db.inner).await == before)
+        (result, dump(db.inner()).await == before)
     })
     .await;
     assert_eq!(result.0, Err(MembershipError::Draining));
@@ -206,7 +207,7 @@ async fn a_group_is_founded_with_its_members_and_can_then_be_a_member_of_a_docum
             .unwrap();
         let group = handle
             .found_group(&Founding {
-                coparents: vec![],
+                roots: Roots::Admins(vec![]),
                 members: vec![(third.id().into(), Power::Edit)],
             })
             .await
@@ -222,7 +223,7 @@ async fn a_group_is_founded_with_its_members_and_can_then_be_a_member_of_a_docum
                 DOC,
                 None,
                 &Founding {
-                    coparents: vec![group.into()],
+                    roots: Roots::Admins(vec![group.into()]),
                     members: vec![],
                 },
             )

@@ -10,7 +10,7 @@ use super::*;
 pub(super) struct ORound {
     pub call: CallId,
     pub lane: Lane,
-    pub targets: BTreeSet<(Route, Rev)>,
+    pub targets: BTreeSet<(Route, Cursor<LogKey>)>,
     pub limit: u32,
     pub hold_ms: u32,
     pub linger_ms: Option<u32>,
@@ -168,7 +168,7 @@ impl Oracle {
         now: Instant,
         acked: &[Route],
         window: usize,
-        cursor_of: &dyn Fn(&Route) -> Option<Rev>,
+        cursor_of: &dyn Fn(&Route) -> Option<Cursor<LogKey>>,
     ) -> Vec<ORound> {
         self.last_flush = Some(now);
         for lane in [Lane::Live, Lane::Bulk] {
@@ -206,7 +206,7 @@ impl Oracle {
                 .as_ref()
                 .map(|(_, routes, _)| routes.clone())
                 .unwrap_or_default();
-            let targets: BTreeSet<(Route, Rev)> = self
+            let targets: BTreeSet<(Route, Cursor<LogKey>)> = self
                 .members
                 .iter()
                 .filter(|(route, have)| {

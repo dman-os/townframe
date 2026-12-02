@@ -33,7 +33,7 @@ static HEAP: CountingAllocator = CountingAllocator;
 
 /// Off until a test in this module turns it on, so the rest of the binary pays one relaxed load
 /// per allocation.
-static COUNTING: AtomicBool = AtomicBool::new(false);
+pub(crate) static COUNTING: AtomicBool = AtomicBool::new(false);
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 /// Bytes allocated and not yet freed since counting started. A block allocated before counting
 /// and freed after drives it below zero, so only differences of it mean anything.
@@ -224,12 +224,12 @@ fn live() -> i64 {
 }
 
 /// What one awaited operation allocated and how long it took.
-struct Usage {
-    wall: Duration,
-    allocations: u64,
+pub(crate) struct Usage {
+    pub(crate) wall: Duration,
+    pub(crate) allocations: u64,
 }
 
-async fn measure<T>(work: impl Future<Output = T>) -> (T, Usage) {
+pub(crate) async fn measure<T>(work: impl Future<Output = T>) -> (T, Usage) {
     let before = ALLOCATIONS.load(Relaxed);
     let start = Instant::now();
     let out = Box::pin(work).await;
@@ -305,7 +305,7 @@ pub(crate) struct Cost {
 pub(crate) struct Probe {
     start: Instant,
     cpu: u64,
-    allocations: u64,
+    pub(crate) allocations: u64,
     sql: [u64; 5],
     hold: [u64; 3],
     restarts: u64,
@@ -1049,4 +1049,251 @@ async fn census_heap_of_an_individual_by_owner() {
         total / 1024,
         profiled / 1024
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// An individual's lifecycle: what booting, using after idleness and stopping its parts cost, which
+// sets how long they may stay open. (a) the keyhive instance, opened cold and closed idle, by the
+// documents in its closure; (b) the serving node, booted and stopped; (c) the first request to an
+// idle individual. Each row is one operation: wall, process CPU, allocations, SQLite leases and
+// statements (the worker's jobs), and the heap it left live. Take the wall and CPU numbers in
+// release; the counts do not depend on the build.
+//
+//   BIG_HIVE_COSTS_CLOSURE=0,10,100,1000   documents in the individual's closure (a)
+//   BIG_HIVE_COSTS_NODE_CLOSURE=0,100      (b)
+//   BIG_HIVE_COSTS_FIRST_CLOSURE=10,100    (c)
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use crate::keyhive_driver::INSTANCES_CLOSED;
+use crate::keyhive_driver::INSTANCES_OPENED;
+
+/// How long an instance stays open in these tests, in place of the five minutes of the default.
+const LIFECYCLE_IDLE: Duration = Duration::from_millis(300);
+
+/// One operation of the lifecycle census: its cost, and the heap it left live (negative if it
+/// released more than it took). Counting must be on.
+async fn lifecycle<T>(
+    label: &str,
+    ordinal: usize,
+    work: impl Future<Output = T>,
+) -> (T, Cost, i64) {
+    let heap = live();
+    let threads_before = threads();
+    let probe = Probe::start();
+    let out = Box::pin(work).await;
+    let cost = probe.stop();
+    let left = live() - heap;
+    cost.instr(label, ordinal);
+    eprintln!(
+        "COST {label} ({ordinal}): wall {:.1?} cpu {} ms; allocations {}; sqlite leases {} write + {} read, statements {}; heap left {} KB; threads {:+}",
+        cost.wall,
+        cost.cpu_ms,
+        cost.allocations,
+        cost.write_leases,
+        cost.read_leases,
+        cost.worker_jobs,
+        left / 1024,
+        threads() as i64 - threads_before as i64,
+    );
+    (out, cost, left)
+}
+
+/// A hive on a fresh database whose one individual (seed 1) is the founder of `documents`
+/// documents, each written once, then shut down: the database holds the closure and no instance
+/// is open. Answers the embedder, the individual, the first document and the config the hive is
+/// reopened with (its instances close after [`LIFECYCLE_IDLE`]).
+async fn individual_with_closure(
+    documents: usize,
+) -> (
+    Arc<TestEmbedder>,
+    IndividualId,
+    Option<DocumentId>,
+    crate::Config,
+) {
+    let embedder = TestEmbedder::new().await;
+    let me = embedder.individual(1);
+    let mut config = Node::config();
+    config.keyhive.idle = LIFECYCLE_IDLE;
+    let hive = BigHive::open(Arc::clone(&embedder), config.clone()).await;
+    hive.register_individual(me)
+        .await
+        .expect("the embedder holds the seed");
+    let mut first = None;
+    for ordinal in 0..documents {
+        let doc = hive
+            .create_doc(me, NewDoc::default())
+            .await
+            .expect("founds a document");
+        if ordinal == 0 {
+            let handle = hive
+                .get_doc(me, &doc, crate::OpenOptions::default())
+                .await
+                .unwrap();
+            handle
+                .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "k", "v")))
+                .await
+                .expect("writes");
+            first = Some(doc);
+        }
+    }
+    hive.shutdown().await;
+    (embedder, me, first, config)
+}
+
+/// Wait until one more instance has closed than `closed` counted.
+async fn until_closed(closed: u64) {
+    while INSTANCES_CLOSED.load(Relaxed) == closed {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// (a) The keyhive instance of an individual, opened cold (after a restart, none open) and closed
+/// by idleness, by the documents in the individual's closure. The open reads the individual's
+/// rows; the close drops what the instance held, and costs the wait for the idle only.
+#[tokio::test]
+async fn census_a_keyhive_instance_open_and_close_by_documents_in_its_closure() {
+    // the first open of a process pays one-time initialisation, which is not what is measured
+    individual_with_closure(0).await;
+    for documents in sizes("BIG_HIVE_COSTS_CLOSURE", &[0, 10, 100, 1000]) {
+        let (embedder, me, _, config) = individual_with_closure(documents).await;
+        let hive = BigHive::open(embedder, config).await;
+        COUNTING.store(true, Relaxed);
+        let (opened, closed) = (
+            INSTANCES_OPENED.load(Relaxed),
+            INSTANCES_CLOSED.load(Relaxed),
+        );
+        let (_, _, held) = lifecycle(
+            "keyhive instance open, cold",
+            documents,
+            hive.local_keyhive_contact_card(me),
+        )
+        .await;
+        assert_eq!(
+            INSTANCES_OPENED.load(Relaxed) - opened,
+            1,
+            "one instance opened"
+        );
+        let (_, close, freed) = lifecycle(
+            "keyhive instance close, idle",
+            documents,
+            until_closed(closed),
+        )
+        .await;
+        COUNTING.store(false, Relaxed);
+        eprintln!(
+            "COST keyhive instance, {documents} documents: holds {} KB open; close frees {} KB; the close itself is {:.1?} of which {:.1?} is the idle",
+            held / 1024,
+            -freed / 1024,
+            close.wall,
+            LIFECYCLE_IDLE,
+        );
+        hive.shutdown().await;
+    }
+}
+
+/// (b) The serving node of an individual, booted and stopped: the subduction node, its signer and
+/// the pump, with the individual's keyhive instance already open (the node's own share) and cold
+/// (a boot that opens it), by the documents in the closure.
+#[tokio::test]
+async fn census_a_serving_node_boot_and_stop() {
+    individual_with_closure(0).await;
+    for documents in sizes("BIG_HIVE_COSTS_NODE_CLOSURE", &[0, 100]) {
+        for warm in [true, false] {
+            let (embedder, me, _, mut config) = individual_with_closure(documents).await;
+            // the instance must not close under the measurement
+            config.keyhive.idle = Duration::from_secs(300);
+            let hive = BigHive::open(embedder, config).await;
+            COUNTING.store(true, Relaxed);
+            if warm {
+                hive.local_keyhive_contact_card(me).await;
+            }
+            let state = if warm {
+                "instance open"
+            } else {
+                "instance cold"
+            };
+            let (node, ..) = lifecycle(&format!("serving node boot, {state}"), documents, async {
+                hive.serve(me).await.expect("the individual serves")
+            })
+            .await;
+            lifecycle(
+                &format!("serving node stop, {state}"),
+                documents,
+                node.shutdown(),
+            )
+            .await;
+            COUNTING.store(false, Relaxed);
+            hive.shutdown().await;
+        }
+    }
+}
+
+/// (c) The first request to an idle individual: its instance idle-closed, a write is the first
+/// answer (reopen, encrypt, commit) against the same write with the instance open; and after a
+/// restart, the first read of a document (reopen, hydrate, decrypt).
+#[tokio::test]
+async fn census_the_first_request_to_an_idle_individual_pays_the_reopen() {
+    individual_with_closure(0).await;
+    for documents in sizes("BIG_HIVE_COSTS_FIRST_CLOSURE", &[10, 100]) {
+        let (embedder, me, first, config) = individual_with_closure(documents).await;
+        let doc = first.expect("a document");
+        let hive = BigHive::open(Arc::clone(&embedder), config.clone()).await;
+        let handle = hive
+            .get_doc(me, &doc, crate::OpenOptions::default())
+            .await
+            .unwrap();
+        COUNTING.store(true, Relaxed);
+        // the opens of the setup close, and the individual is idle
+        let closed = INSTANCES_CLOSED.load(Relaxed);
+        handle
+            .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "warmup", "v")))
+            .await
+            .expect("writes");
+        until_closed(closed).await;
+        let write = |key: &'static str| {
+            handle.edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
+        };
+        let opened = INSTANCES_OPENED.load(Relaxed);
+        let (first, ..) =
+            lifecycle("first write after idle (reopen)", documents, write("first")).await;
+        first.expect("the first write commits");
+        assert_eq!(
+            INSTANCES_OPENED.load(Relaxed) - opened,
+            1,
+            "the write reopened it"
+        );
+        let (second, ..) = lifecycle("second write (open)", documents, write("second")).await;
+        second.expect("the second write commits");
+        COUNTING.store(false, Relaxed);
+        drop(handle);
+        hive.shutdown().await;
+
+        // a restart: nothing is open, the document is not hydrated
+        let hive = BigHive::open(embedder, config).await;
+        COUNTING.store(true, Relaxed);
+        lifecycle(
+            "first read after restart (reopen, hydrate)",
+            documents,
+            async {
+                let handle = hive
+                    .get_doc(me, &doc, crate::OpenOptions::default())
+                    .await
+                    .unwrap();
+                let seen = handle
+                    .read(|doc| {
+                        use automerge::ReadDoc as _;
+                        doc.get(ROOT, "k").unwrap().is_some()
+                    })
+                    .await
+                    .expect("reads");
+                drop(handle);
+                seen
+            },
+        )
+        .await;
+        COUNTING.store(false, Relaxed);
+        hive.shutdown().await;
+    }
 }

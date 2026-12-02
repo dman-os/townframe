@@ -27,6 +27,8 @@ use big_automata::rev::Limits;
 use big_automata::rev::RevWatch;
 use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
@@ -62,7 +64,7 @@ impl PartStoreServe for Watched {
         &self,
         principal: &PeerKey,
         routes: &LogRoutes,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
         page: &mut AuthorizedPage,
@@ -181,11 +183,13 @@ impl Served {
         let mut puller = Puller::new(session, &[part_route(index)]);
         puller.settle(&*self.client).await;
         let head = self.store.inner.latest_rev().await.unwrap();
-        puller.cursors.insert(part_route(index), head);
+        puller
+            .cursors
+            .insert(part_route(index), Cursor::whole(head));
         puller
             .machine
             .round(
-                |route| puller.cursors.get(route).copied(),
+                |route| puller.cursors.get(route).cloned(),
                 16,
                 hold_ms,
                 None,
@@ -261,7 +265,7 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
         )
         .await
         .expect("summaries");
-    assert!(summaries.contains_key(&part(1)));
+    assert!(summaries.summaries.contains_key(&part(1)));
     assert!(!held.is_finished(), "a summary waited for the held round");
 
     // a write to the part it holds releases it, with that write

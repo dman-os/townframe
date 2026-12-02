@@ -132,6 +132,7 @@ use super::Rejected;
 use super::Start;
 use super::Ticket;
 use super::Work;
+use super::Written;
 use crate::backend::Backend;
 use crate::backend::Seen;
 use crate::cipher::Cipher;
@@ -152,6 +153,9 @@ use crate::translate::Write;
 /// Where a read or a write's answer goes.
 pub type Reply<O> = oneshot::Sender<Result<O, Rejected<O>>>;
 
+/// Where a write's answer goes: the output and the heads its commit left.
+pub type WriteReply<O> = oneshot::Sender<Result<Written<O>, Rejected<O>>>;
+
 /// What reaches a Document's loop.
 pub enum Input<O> {
     /// A handle asks to open the document: [`Document::opened`].
@@ -161,7 +165,7 @@ pub enum Input<O> {
     Write {
         handle: Handle,
         edit: Edit<O>,
-        reply: Reply<O>,
+        reply: WriteReply<O>,
     },
     Read {
         handle: Handle,
@@ -174,7 +178,7 @@ pub enum Input<O> {
     /// Changes an external author built, to commit as a write of their own.
     Ingest {
         changes: Vec<Change>,
-        reply: oneshot::Sender<Result<(), Rejected<O>>>,
+        reply: oneshot::Sender<Result<Vec<ChangeHash>, Rejected<O>>>,
     },
     /// What the Hub knows, as one message.
     Notice(Notice),
@@ -309,7 +313,7 @@ impl<O> DocumentHandle<O> {
 
     /// Run `op` in a transaction on the live document and commit it. Answered once the change is
     /// durable.
-    pub async fn write(&self, handle: Handle, edit: Edit<O>) -> Result<O, Rejected<O>> {
+    pub async fn write(&self, handle: Handle, edit: Edit<O>) -> Result<Written<O>, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Write {
             handle,
@@ -354,7 +358,7 @@ impl<O> DocumentHandle<O> {
     }
 
     /// Commit changes an external author built.
-    pub async fn ingest(&self, changes: Vec<Change>) -> Result<(), Rejected<O>> {
+    pub async fn ingest(&self, changes: Vec<Change>) -> Result<Vec<ChangeHash>, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Ingest { changes, reply });
         answer.await.expect("the loop answers every request")
@@ -542,6 +546,9 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
             }
             Command::Reply { ticket, result } => {
                 write!(formatter, "Reply({ticket}, {})", verdict(result))
+            }
+            Command::Wrote { ticket, result } => {
+                write!(formatter, "Wrote({ticket}, {})", verdict(result))
             }
             Command::Ingested { ticket, result } => {
                 write!(formatter, "Ingested({ticket}, {})", verdict(result))
@@ -781,7 +788,8 @@ async fn read<B: Backend, C: Cipher>(
 /// What a ticket's caller waits on.
 enum Answer<O> {
     Output(Reply<O>),
-    Ingest(oneshot::Sender<Result<(), Rejected<O>>>),
+    Write(WriteReply<O>),
+    Ingest(oneshot::Sender<Result<Vec<ChangeHash>, Rejected<O>>>),
 }
 
 struct Driver<B, C, O> {
@@ -889,7 +897,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 edit,
                 reply,
             } => {
-                let ticket = self.ticket(Answer::Output(reply));
+                let ticket = self.ticket(Answer::Write(reply));
                 self.machine.write(ticket, handle, edit);
             }
             Input::Read {
@@ -1160,6 +1168,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         reply.send(result).ok();
                     }
                     _ => unreachable!("a reply names a write or a read that is waiting"),
+                },
+                Command::Wrote { ticket, result } => match self.tickets.remove(&ticket) {
+                    Some(Answer::Write(reply)) => {
+                        // as for a read: a caller that dropped its future has no use for the answer (the write
+                        // itself already happened or failed)
+                        reply.send(result).ok();
+                    }
+                    _ => unreachable!("a write answer names a write that is waiting"),
                 },
                 Command::Ingested { ticket, result } => match self.tickets.remove(&ticket) {
                     Some(Answer::Ingest(reply)) => {

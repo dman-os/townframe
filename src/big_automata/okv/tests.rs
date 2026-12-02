@@ -16,6 +16,7 @@ use super::memory::MemoryDb;
 use super::memory::MemoryOkv;
 use super::memory::MemoryTx;
 use super::*;
+use crate::rev::Cursor;
 use crate::rev::Entry;
 use crate::rev::Page;
 use crate::rev::RevStream;
@@ -85,8 +86,13 @@ fn wakeups_follow_commit() -> Res<()> {
 }
 
 #[test]
-fn soft_limits() -> Res<()> {
-    block_on(laws::soft_limits(&Memory))
+fn hard_limits() -> Res<()> {
+    block_on(laws::hard_limits(&Memory))
+}
+
+#[test]
+fn large_revision() -> Res<()> {
+    block_on(laws::large_revision(&Memory))
 }
 
 #[test]
@@ -162,7 +168,7 @@ fn read_all(table: &Table, until: u64) -> Res<Page<Bytes, Bytes>> {
     block_on(RevSource::read(
         table,
         &Selector::All,
-        0,
+        &Cursor::whole(0),
         until,
         limits(10, None),
         &mut page,
@@ -228,7 +234,7 @@ fn a_conflicting_commit_leaves_no_trace() -> Res<()> {
                 rev: 1,
                 value: Some(b"won".to_vec()),
             }],
-            through: 1,
+            through: Cursor::whole(1),
         }
     );
 
@@ -325,7 +331,7 @@ fn read_reuses_the_callers_page() -> Res<()> {
     block_on(RevSource::read(
         &table,
         &Selector::All,
-        0,
+        &Cursor::whole(0),
         2,
         limits(10, None),
         &mut page,
@@ -335,7 +341,7 @@ fn read_reuses_the_callers_page() -> Res<()> {
     block_on(RevSource::read(
         &table,
         &Selector::All,
-        1,
+        &Cursor::whole(1),
         2,
         limits(10, None),
         &mut page,
@@ -390,7 +396,11 @@ fn a_registered_stream_hears_each_tombstone_before_it_is_pruned() -> Res<()> {
     let pruned = block_on(OkvStore::prune(&table))?;
     assert_eq!(pruned.tombstones, 0, "the walker has not reported yet");
 
-    block_on(OkvStore::report_cursor(&table, "walker", page.through))?;
+    block_on(OkvStore::report_cursor(
+        &table,
+        "walker",
+        page.through.settled_rev(),
+    ))?;
     assert_eq!(block_on(OkvStore::prune(&table))?.tombstones, 1);
     // A restart registers again, resumes at its cursor and reads only the live row.
     let cursor = block_on(OkvStore::register_consumer(&table, "walker"))?;

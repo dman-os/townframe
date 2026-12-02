@@ -38,6 +38,7 @@ use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::part::PayloadDigest;
 use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
 use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
@@ -227,13 +228,16 @@ impl<S: Store> Responder<S> {
             )
             .await?
             .expect("one part is under the cap");
-        Ok(answer.remove(part).map(|summary| summary.member_count))
+        Ok(answer
+            .summaries
+            .remove(part)
+            .map(|summary| summary.member_count))
     }
 
     pub async fn changed_buckets(
         &mut self,
         req: GetChangedBucketsRequest,
-    ) -> Res<Result<Vec<BucketSummary>, BucketsError>> {
+    ) -> Res<Result<GetChangedBucketsResponse, BucketsError>> {
         self.traffic
             .entry(req.part_key.clone())
             .or_default()
@@ -241,7 +245,7 @@ impl<S: Store> Responder<S> {
         let part_key = req.part_key.clone();
         let answer = self.rpc.changed_buckets(&self.principal, req).await?;
         if let Ok(listed) = &answer {
-            self.traffic.entry(part_key).or_default().buckets_out += listed.len() as u64;
+            self.traffic.entry(part_key).or_default().buckets_out += listed.buckets.len() as u64;
         }
         Ok(answer)
     }
@@ -256,6 +260,7 @@ impl<S: Store> Responder<S> {
         let answer = self.rpc.leaf_buckets(&self.principal, req).await?;
         if let Ok(pages) = &answer {
             traffic.leaf_entries_out += pages
+                .pages
                 .values()
                 .map(|page| page.entries.len() as u64)
                 .sum::<u64>();
@@ -309,7 +314,7 @@ pub async fn list_dirty<S: Store>(
         let Ok(listed) = listed else {
             return Ok(None);
         };
-        match filter_buckets(part.clone(), working_level, listed, requester).await? {
+        match filter_buckets(part.clone(), working_level, listed.buckets, requester).await? {
             FilteredBuckets::Relist(next) => offset = next,
             FilteredBuckets::Done => return Ok(Some(default())),
             FilteredBuckets::Handoff(dirty) => return Ok(Some(dirty)),
@@ -459,7 +464,8 @@ impl<S: Store> Driver<S> {
                         })
                         .await?
                         .expect("the part stays readable");
-                    let pages = filter_objects(part.clone(), pages, seed, &self.requester).await?;
+                    let pages =
+                        filter_objects(part.clone(), pages.pages, seed, &self.requester).await?;
                     machine.on_obj_page(pages, &mut out);
                 }
                 BucketMachineCommand::SyncObj {

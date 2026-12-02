@@ -13,7 +13,7 @@ use crate::OpenOptions;
 use crate::Plan;
 use keyhive_core::principal::document::id::DocumentId;
 
-type Hive = crate::BigHive<crate::executor::suite::flaky::Flaky>;
+type Hive = crate::BigHive<sqlite_rs::FaultyDb<sqlite_rs::Database>>;
 
 async fn value(
     hive: &std::sync::Arc<Hive>,
@@ -40,7 +40,7 @@ async fn value(
 /// loop dropped where it stands, as a dying process leaves them).
 async fn run(
     hive: &std::sync::Arc<Hive>,
-    control: &crate::executor::suite::flaky::Control,
+    control: &sqlite_rs::FaultyDb<sqlite_rs::Database>,
     me: keyhive_core::principal::individual::id::IndividualId,
     docs: [DocumentId; 2],
 ) -> bool {
@@ -67,7 +67,7 @@ async fn run(
             done.expect("a plan that no write broke commits");
             true
         }
-        () = control.reached.notified() => {
+        () = control.reached() => {
             hive.crash();
             // the dropped loops are released when the runtime next schedules them
             tokio::task::yield_now().await;
@@ -80,11 +80,11 @@ async fn run(
 /// committed leaves all of it.
 #[tokio::test]
 async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
-    use crate::executor::suite::flaky::Break;
+    use sqlite_rs::Statement;
 
     let embedder = Shaky::new().await;
     let me = embedder.individual();
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
 
     // how many statements the plan writes
     let total = {
@@ -100,7 +100,7 @@ async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
     assert!(total > 4, "a plan of two documents writes many statements");
 
     let embedder = Shaky::new().await;
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
     let mut died_before_the_commit = 0;
     for at in 0..total {
         let hive = settled(&embedder).await;
@@ -108,7 +108,7 @@ async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
             hive.create_doc(me, NewDoc::default()).await.unwrap(),
             hive.create_doc(me, NewDoc::default()).await.unwrap(),
         ];
-        control.arm(at, Break::Hang);
+        control.arm_statement(at, Statement::Hang);
         let answered = run(&hive, &control, me, docs).await;
         control.disarm();
         drop(hive);
@@ -144,7 +144,7 @@ async fn a_plan_that_dies_at_any_write_leaves_all_of_it_or_none() {
 /// edit of the other document landed.
 #[tokio::test]
 async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at_all() {
-    use crate::executor::suite::flaky::Break;
+    use sqlite_rs::Statement;
 
     let history = super::founding::forked_history();
     let heads = super::founding::sorted_heads(&history);
@@ -152,10 +152,10 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
     /// Run the plan, answering whether it did before the armed write was reached.
     async fn run(
         hive: &std::sync::Arc<Hive>,
-        control: &crate::executor::suite::flaky::Control,
+        control: &sqlite_rs::FaultyDb<sqlite_rs::Database>,
         me: keyhive_core::principal::individual::id::IndividualId,
         doc: DocumentId,
-        born: crate::DocReservation,
+        born: std::sync::Arc<crate::DocReservation>,
         history: automerge::Automerge,
     ) -> bool {
         let task = {
@@ -171,7 +171,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                     me,
                     NewDoc {
                         content: Some(history),
-                        reservation: Some(born),
+                        reservation: Some(&*born),
                         ..NewDoc::default()
                     },
                 )
@@ -184,7 +184,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                 done.expect("a plan that no write broke commits");
                 true
             }
-            () = control.reached.notified() => {
+            () = control.reached() => {
                 hive.crash();
                 tokio::task::yield_now().await;
                 false
@@ -194,7 +194,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
 
     let embedder = Shaky::new().await;
     let me = embedder.individual();
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
     let total = {
         let hive = settled(&embedder).await;
         let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
@@ -205,7 +205,7 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
                 &control,
                 me,
                 doc,
-                hive.reserve_doc(),
+                std::sync::Arc::new(hive.reserve_doc()),
                 history.clone()
             )
             .await
@@ -215,14 +215,22 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
     assert!(total > 10, "a founding with content writes many statements");
 
     let embedder = Shaky::new().await;
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
     let mut died_before_the_commit = 0;
     for at in 0..total {
         let hive = settled(&embedder).await;
         let doc = hive.create_doc(me, NewDoc::default()).await.unwrap();
-        let born = hive.reserve_doc();
-        control.arm(at, Break::Hang);
-        let answered = run(&hive, &control, me, doc, born.clone(), history.clone()).await;
+        let born = std::sync::Arc::new(hive.reserve_doc());
+        control.arm_statement(at, Statement::Hang);
+        let answered = run(
+            &hive,
+            &control,
+            me,
+            doc,
+            std::sync::Arc::clone(&born),
+            history.clone(),
+        )
+        .await;
         control.disarm();
         drop(hive);
 

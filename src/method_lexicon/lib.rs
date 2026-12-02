@@ -247,6 +247,8 @@ fn builtin_list() -> &'static [Builtin] {
                     <$method as MethodSchema>::schemas as fn() -> MethodSchemas,
                 )),*] };
             }
+        use big_automata_rpc_core::replay;
+        use big_automata_rpc_core::sync_rpc;
         use big_blobs_core::protocol as blobs;
         use big_cabinet_core::authority;
         use big_cabinet_core::doc as docs;
@@ -337,6 +339,12 @@ fn builtin_list() -> &'static [Builtin] {
             cartridges::ListCartridgeGrants,
             cartridges::AwaitCartridgeGrants,
             cartridges::ObserveCartridgeInstalls,
+            replay::UpdateSession,
+            replay::PageSession,
+            replay::CloseSession,
+            sync_rpc::summary::PartSummariesRequest,
+            sync_rpc::bucket::GetChangedBucketsRequest,
+            sync_rpc::bucket::LeafBucketsRequest,
         ]
     });
     &LIST

@@ -2,11 +2,13 @@
 //! the admission or not at all, that a consumer's own cursor walks it exactly once across a
 //! restart, and that no principal is served it.
 
+use crate::keyhive_driver::Roots;
 use std::collections::BTreeMap;
 
 use big_automata::part_store::LogKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -52,7 +54,13 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
     };
     world
         .parts
-        .read(&access_selector(), after, until, limits, &mut page)
+        .read(
+            &access_selector(),
+            &Cursor::whole(after),
+            until,
+            limits,
+            &mut page,
+        )
         .await
         .unwrap();
     let objects: Vec<_> = page
@@ -75,7 +83,7 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
             delta
         })
         .collect();
-    (deltas, page.through)
+    (deltas, page.through.settled_rev())
 }
 
 /// The deltas of `subject` among `deltas`, as principal -> power maps.
@@ -332,7 +340,7 @@ async fn a_founding_writes_the_entry_of_what_it_founds() {
             .unwrap();
         let group = handle
             .found_group(&crate::keyhive_driver::Founding {
-                coparents: vec![],
+                roots: Roots::Admins(vec![]),
                 members: vec![(third.id().into(), Power::Edit)],
             })
             .await

@@ -35,9 +35,9 @@ tracing.workspace = true
 # node must implement the very `Transport` trait `big_hive` names. The subduction rev contains
 # the fork's fix that makes `subduction_iroh`'s tokio a dev-dependency, without which tokio/net
 # (and mio) is unified into the wasm32-unknown-unknown build.
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c" }
-subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "b7a9525c7988897a77528caaea70217e334e821c", default-features = false }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954", default-features = false }
 
 [dev-dependencies]
 #
@@ -53,8 +53,8 @@ service_client_native_rs = { workspace = true, features = ["iroh"] }
 
 #
 # misc
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605" }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "c1ba1cd6ae06a2025e01b5a9992546f299c49605", default-features = false, features = ["std"] }
 automerge.workspace = true
 web-time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

@@ -30,9 +30,9 @@ default_features = true
 code = "ERROR_SEND_DISCARDED"
 path = "src/big_hive/document/driver.rs"
 symbol = "module::Driver < B , C , O >::flush"
-ceiling = 3
+ceiling = 4
 class = "ARCHITECTURAL_EXCEPTION"
-reason = "two are a caller's one-shot answer (a read, write or ingest whose caller dropped its future before the answer, which is the caller's right: the write itself already happened or failed), and one is the broadcast of a heads notification, which has zero or more subscribers and is not a lifecycle signal"
+reason = "three are a caller's one-shot answer (a read, write or ingest whose caller dropped its future before the answer, which is the caller's right: the write itself already happened or failed), and one is the broadcast of a heads notification, which has zero or more subscribers and is not a lifecycle signal"
 reference = "docs/scratch/big-hive-runtime.md"
 
 [[exemptions]]

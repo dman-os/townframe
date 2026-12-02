@@ -17,7 +17,7 @@ fn outputs(answer: coordinator::Answer<Out>) -> Vec<(DocId, Option<String>)> {
     answer
         .expect("the plan commits")
         .into_iter()
-        .map(|(doc, out)| (doc, out.flatten()))
+        .map(|(doc, written)| (doc, written.out.flatten()))
         .collect()
 }
 
@@ -386,6 +386,105 @@ fn a_plans_rows_run_in_the_attempt_that_commits_after_an_epoch_moved() {
         assert_eq!(caller::keys(&world.db).await, ["r"]);
 
         drop((zero, one));
+        world.finish().await;
+    });
+}
+
+#[test]
+// Real keyhive, with a hook on the cipher (`Watched::after_encrypting`) because a membership
+// change cannot otherwise land between a plan's encryption and its locked run. The hook sits in
+// the cipher and not at the facade or in the sim: it is test code over the real keyhive driver,
+// so no production code grows a seam, and the coordinator driver is where the race is (the
+// facade only wraps it, and the sim has no keyhive to move the epoch of).
+fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_founds_once_under_the_new_one()
+ {
+    use crate::cipher::Foundation;
+    use crate::cipher::PlanOp;
+    use crate::keyhive_driver::Founding;
+    use crate::keyhive_driver::Membership;
+    use crate::keyhive_driver::tests::world::introduction;
+    use crate::keyhive_driver::tests::world::peer;
+    use keyhive_core::principal::membered::id::MemberedId;
+    use keyline::power::Power;
+
+    local(async {
+        let mut world = World::real_founding(&[0, 1]).await;
+        let (zero, one) = (world.start(0).await, world.start(1).await);
+        let mine = world.cipher.inner.clone();
+        let edited = world
+            .keyhive
+            .as_ref()
+            .expect("a hive on the real keyhive")
+            .documents[&1];
+        let third = peer().await;
+        mine.ingest(7, &introduction(&third).await).await.unwrap();
+        let count = async |world: &World<Watched<crate::keyhive_driver::tests::world::Mine>>,
+                           table: &str|
+               -> i64 {
+            world
+                .db
+                .query(&format!("SELECT COUNT(*) AS n FROM {table}"), ())
+                .await
+                .unwrap()
+                .rows[0]
+                .get::<i64>("n")
+                .unwrap()
+        };
+        let documents = count(&world, "hive_document").await;
+
+        // document 1 is encrypted under the epoch it is at; before the plan commits, a third
+        // member joins it, which is a CGKA operation and moves that epoch
+        let moved = {
+            let mine = mine.clone();
+            async move {
+                mine.membership(Membership::Add {
+                    who: third.id().into(),
+                    resource: MemberedId::DocumentId(edited),
+                    can: Power::Read,
+                })
+                .await
+                .expect("the member joins");
+            }
+        };
+        world.cipher.after_encrypting(1, moved);
+        let founding = PlanOp::Found(Box::new(Foundation {
+            by: mine.us,
+            doc: 9,
+            reserved: std::sync::Arc::new(crate::cipher::ReservedKey::new(
+                ed25519_dalek::SigningKey::from_bytes(&[5; 32]),
+            )),
+            founding: Founding::default(),
+            genesis: None,
+        }));
+        let answer = world
+            .coordinator
+            .submit(
+                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                Some(founding),
+                None,
+            )
+            .await;
+        outputs(answer);
+
+        // the run found document 1 at a later epoch than its encryption and wrote nothing; the
+        // plan encrypted that document again (and only it) and the second run committed
+        assert_eq!(world.cipher.encryptions_of(1), 2);
+        assert_eq!(world.cipher.encryptions_of(0), 1);
+        let settled = world.cipher.settled.lock().unwrap().clone();
+        assert_eq!(
+            settled.iter().filter(|(_, applied)| !applied).count(),
+            1,
+            "the stale encryption was settled as not applied"
+        );
+        assert_eq!(settled.iter().filter(|(_, applied)| *applied).count(), 2);
+        // the stale run's founding was undone with it: one document, not two
+        assert_eq!(count(&world, "hive_document").await, documents + 1);
+        assert_eq!(world.commits(0).await.len(), 1);
+        assert_eq!(world.commits(1).await.len(), 1);
+
+        // every handle the test made is dropped before the world is wound down, the keyhive's
+        // loop among them
+        drop((zero, one, mine));
         world.finish().await;
     });
 }

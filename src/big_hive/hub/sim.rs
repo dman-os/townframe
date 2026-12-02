@@ -682,7 +682,11 @@ impl Sim {
                     .cancelled = true;
             }
             C::Notify { .. } | C::SettleEncrypt { .. } => {}
-            C::PrepareEncrypt { .. } | C::Commit { .. } | C::Reply { .. } | C::Ingested { .. } => {
+            C::PrepareEncrypt { .. }
+            | C::Commit { .. }
+            | C::Reply { .. }
+            | C::Wrote { .. }
+            | C::Ingested { .. } => {
                 unreachable!("the simulation writes only through plans")
             }
         }
@@ -742,6 +746,9 @@ impl Sim {
             C::Commit { call, rows, .. } => {
                 let doc = rows.first().map_or(0, |row| row.doc as usize);
                 self.fly(doc, call, Ask::Commit { rows });
+            }
+            C::CommitUnsealed { .. } => {
+                unimplemented!("the hub's simulation submits no batch plan")
             }
             C::SettleEncrypt { .. } => {}
             C::Cancel { call } => {

@@ -9,11 +9,11 @@ use super::cgka_chain;
 use super::committed;
 use super::doc_key;
 use super::dump;
-use super::flaky::Break;
-use super::flaky::Flaky;
 use super::fresh_db;
 use super::plan;
 use crate::executor::Verdict;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 /// A membership change of `doc`, as a plan of its own: the next operation of its CGKA history.
 async fn membership_change(rig: &Rig<sqlite_rs::Database>, doc: u8) {
@@ -118,19 +118,19 @@ async fn membership_change_replay(rig: &Rig<sqlite_rs::Database>) {
 fn validation_comes_before_any_write() {
     block_on(async {
         let db = fresh_db().await;
-        let rig = Rig::on(Flaky::new(db.clone())).await;
+        let rig = Rig::on(FaultyDb::new(db.clone())).await;
         let mut change = plan(vec![]).await;
         change.keyhive_of(super::fixture_individual()).cgka_ops =
             vec![(doc_key(0), cgka_chain(0, 1))];
         committed(rig.exec.execute(change).await.unwrap());
 
         // The first write of the plan would fail, but the plan is stale first.
-        rig.db.control.arm(0, Break::Fail);
+        rig.db.arm_statement(0, Statement::Fail);
         let mut stale = plan(vec![Doc::new(0).commits(&[0]).if_epoch(0)]).await;
         stale.certificates = vec![certificate(3)];
         let verdict = rig.exec.execute(stale).await.unwrap();
         assert_eq!(verdict, Verdict::Stale { doc: 0 });
-        assert_eq!(rig.db.control.writes(), 0, "no write statement ran");
+        assert_eq!(rig.db.writes(), 0, "no write statement ran");
     });
 }
 

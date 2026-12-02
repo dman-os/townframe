@@ -20,6 +20,7 @@ use sqlite_rs::SqliteRuntime;
 use subduction_crypto::signer::memory::MemorySigner;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
+use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -39,7 +40,12 @@ mod plans;
 mod rev;
 mod writers;
 
-pub(crate) type Store = SedimentreeStore<Database, CountLeadingZeroBytes>;
+/// The browser backend's exclusion rules over the native database: a store call that opens a snapshot
+/// under its own writer (or the reverse) panics naming both, as it would hang on the browser
+/// ([`crate::executor::suite::exclusive`]).
+pub(crate) type TestDb = crate::executor::suite::exclusive::Exclusive<Database>;
+
+pub(crate) type Store = SedimentreeStore<TestDb, CountLeadingZeroBytes>;
 
 pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
@@ -49,13 +55,15 @@ pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
 });
 
 /// A new, empty database on its own ephemeral file, migrated.
-pub(crate) fn fresh_db() -> Database {
-    RUNTIME
-        .ephemeral(MIGRATIONS)
-        .expect("an ephemeral database opens")
+pub(crate) fn fresh_db() -> TestDb {
+    TestDb::new(
+        RUNTIME
+            .ephemeral(MIGRATIONS)
+            .expect("an ephemeral database opens"),
+    )
 }
 
-pub(crate) fn store_on(db: &Database) -> Store {
+pub(crate) fn store_on(db: &TestDb) -> Store {
     SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
 }
 
@@ -212,9 +220,9 @@ pub(crate) async fn entries_after(store: &Store, after: u64) -> Vec<Entry<Sedime
         max_bytes: None,
     };
     store
-        .read(&(), after, until, limits, &mut page)
+        .read(&(), &Cursor::whole(after), until, limits, &mut page)
         .await
         .unwrap();
-    assert_eq!(page.through, until);
+    assert_eq!(page.through, Cursor::whole(until));
     page.entries
 }

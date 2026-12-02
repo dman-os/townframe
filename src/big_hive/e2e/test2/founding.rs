@@ -214,7 +214,7 @@ async fn founding_under_a_reservation_twice_makes_one_document() {
     let made = a
         .create_doc_from(NewDoc {
             content: Some(first.clone()),
-            reservation: Some(reservation.clone()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         })
         .await
@@ -226,7 +226,7 @@ async fn founding_under_a_reservation_twice_makes_one_document() {
     let again = a
         .create_doc_from(NewDoc {
             content: Some(second),
-            reservation: Some(reservation.clone()),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         })
         .await
@@ -243,7 +243,7 @@ async fn founding_under_a_reservation_twice_makes_one_document() {
     a.restart().await;
     let after = a
         .create_doc_from(NewDoc {
-            reservation: Some(reservation),
+            reservation: Some(&reservation),
             ..NewDoc::default()
         })
         .await
@@ -288,7 +288,7 @@ async fn a_history_that_cannot_be_stored_is_refused_before_anything_is_founded()
 /// A node's storage whose writes can be made to fail at the n-th statement of a transaction: the
 /// embedder of the crash test, over a database that outlives the hives opened on it.
 pub(super) struct Shaky {
-    pub(super) db: crate::executor::suite::flaky::Flaky,
+    pub(super) db: sqlite_rs::FaultyDb<sqlite_rs::Database>,
     seed: [u8; 32],
 }
 
@@ -306,7 +306,7 @@ impl Shaky {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         std::sync::Arc::new(Self {
-            db: crate::executor::suite::flaky::Flaky::new(db),
+            db: sqlite_rs::FaultyDb::new(db),
             seed: [1; 32],
         })
     }
@@ -320,7 +320,7 @@ impl Shaky {
 }
 
 impl crate::Embedder for Shaky {
-    type Db = crate::executor::suite::flaky::Flaky;
+    type Db = sqlite_rs::FaultyDb<sqlite_rs::Database>;
     type Keks = keyhive_sqlite::Kek;
     type Rng = rand08::rngs::OsRng;
 
@@ -362,7 +362,7 @@ impl crate::Embedder for Shaky {
 /// writes afterwards is what the test asks of it.
 pub(super) async fn settled(
     embedder: &std::sync::Arc<Shaky>,
-) -> std::sync::Arc<crate::BigHive<crate::executor::suite::flaky::Flaky>> {
+) -> std::sync::Arc<crate::BigHive<sqlite_rs::FaultyDb<sqlite_rs::Database>>> {
     let me = embedder.individual();
     let hive = crate::BigHive::open(std::sync::Arc::clone(embedder), Node::config()).await;
     hive.register_individual(me)
@@ -380,6 +380,40 @@ pub(super) async fn settled(
     hive
 }
 
+/// The tables a founding writes and nothing else does: the registry row, the content's tree,
+/// commits and fragments, and the keyhive and Keyline rows of the document. A hive opened over
+/// documents writes in the background too (prekeys, the hub's cursors, frontier rows, which live in
+/// other tables), so the whole database cannot be compared; these can, because no loop of the hive
+/// writes them for a document that is not being founded.
+const FOUNDED_TABLES: [&str; 9] = [
+    "hive_document",
+    "sedimentree_trees",
+    "sedimentree_commits",
+    "sedimentree_fragments",
+    "kh_cgka_op",
+    "kh_cgka_op_pred",
+    "kh_content_key",
+    "kh_content_heads",
+    "keyline_certificates",
+];
+
+/// Every row of [`FOUNDED_TABLES`], sorted, straight on the database (a read that is not one of
+/// the writes the test counts).
+async fn founded_rows(embedder: &std::sync::Arc<Shaky>) -> Vec<(String, Vec<String>)> {
+    let rows: Vec<_> = crate::executor::suite::dump(embedder.db.inner())
+        .await
+        .into_iter()
+        .filter(|(table, _)| FOUNDED_TABLES.contains(&table.as_str()))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        FOUNDED_TABLES.len(),
+        "every table a founding owns exists in the schema: {:?}",
+        rows.iter().map(|(table, _)| table).collect::<Vec<_>>()
+    );
+    rows
+}
+
 /// A crash between any two writes of a founding with content leaves nothing of the document,
 /// and a founding that committed leaves all of it. The write that fails is every one of the
 /// founding's, counted from a founding that succeeds: the keyhive rows, the registry row, the
@@ -388,45 +422,62 @@ pub(super) async fn settled(
 /// document whole afterwards.
 #[tokio::test]
 async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_retry_leaves_all() {
-    use crate::executor::suite::flaky::Break;
+    use sqlite_rs::Statement;
 
     let history = forked_history();
     let embedder = Shaky::new().await;
     let me = embedder.individual();
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
 
-    // how many statements a founding with this content writes
-    let total = {
+    // how many statements a founding with this content writes, and how many rows of each owned
+    // table a whole founding adds
+    let (total, whole) = {
         let hive = settled(&embedder).await;
         control.disarm();
+        let empty = founded_rows(&embedder).await;
         let reservation = hive.reserve_doc();
         hive.create_doc(
             me,
             NewDoc {
                 content: Some(history.clone()),
-                reservation: Some(reservation),
+                reservation: Some(&reservation),
                 ..NewDoc::default()
             },
         )
         .await
         .expect("a founding commits");
-        control.writes()
+        let founded = founded_rows(&embedder).await;
+        let whole: Vec<usize> = founded
+            .iter()
+            .zip(&empty)
+            .map(|((_, after), (_, before))| after.len() - before.len())
+            .collect();
+        // (the history is too short to make a fragment, so that table is the one that may stay
+        // empty; a table that did not move at all would make the check below vacuous)
+        for ((table, _), added) in founded.iter().zip(&whole) {
+            assert!(
+                *added > 0 || table == "sedimentree_fragments",
+                "a founding with content writes {table}: {whole:?}"
+            );
+        }
+        (control.writes(), whole)
     };
     assert!(total > 10, "a founding with content writes many statements");
 
     // a fresh database for the crashes, so that the document above is not in it
     let embedder = Shaky::new().await;
-    let control = std::sync::Arc::clone(&embedder.db.control);
+    let control = embedder.db.clone();
     for at in 0..total {
         let hive = settled(&embedder).await;
         let reservation = hive.reserve_doc();
-        control.arm(at, Break::Fail);
+        let before = founded_rows(&embedder).await;
+        control.arm_statement(at, Statement::Fail);
         let died = hive
             .create_doc(
                 me,
                 NewDoc {
                     content: Some(history.clone()),
-                    reservation: Some(reservation.clone()),
+                    reservation: Some(&reservation),
                     ..NewDoc::default()
                 },
             )
@@ -461,16 +512,35 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
             committed || died.is_err(),
             "a founding that answered committed"
         );
-        // (the database is not compared with its state before: a hive opened over documents
-        // writes in the background too, and the armed write may be one of those. That nothing
-        // of the founding is left is what the restarted hive says: it does not list the document
-        // and founds it whole below)
+        // What the founding owns is judged exactly, whichever write died (the other tables are
+        // the hive's background writes, and the armed write may be one of those): a founding
+        // that did not commit left every owned table as it was, row for row, and one that did
+        // added a whole founding's rows to each and took nothing away.
+        let after = founded_rows(&embedder).await;
+        for (index, ((table, now), (_, was))) in after.iter().zip(&before).enumerate() {
+            if committed {
+                assert_eq!(
+                    now.len(),
+                    was.len() + whole[index],
+                    "a committed founding is whole in {table} (write {at})"
+                );
+                assert!(
+                    was.iter().all(|row| now.contains(row)),
+                    "a committed founding took a row out of {table} (write {at})"
+                );
+            } else {
+                assert_eq!(
+                    now, was,
+                    "a founding that died at write {at} of {total} left rows in {table}"
+                );
+            }
+        }
         let id = hive
             .create_doc(
                 me,
                 NewDoc {
                     content: Some(history.clone()),
-                    reservation: Some(reservation),
+                    reservation: Some(&reservation),
                     ..NewDoc::default()
                 },
             )

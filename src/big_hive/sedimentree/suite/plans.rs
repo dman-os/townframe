@@ -10,19 +10,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use super::TestDb;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
-use sqlite_rs::Database;
 use sqlite_rs::ExecuteResult;
 use sqlite_rs::Executor;
 use sqlite_rs::IntoParams;
 use sqlite_rs::QueryExecutor;
-use sqlite_rs::ReadTx;
 use sqlite_rs::ResultSet;
 use sqlite_rs::SqlResult;
 use sqlite_rs::SqlValue;
 use sqlite_rs::SqliteDb;
-use sqlite_rs::Tx;
 use subduction_core::minimized_tree_store::MinimizedTreeStore;
 use subduction_core::storage::traits::Storage;
 
@@ -31,6 +29,7 @@ use super::fresh_db;
 use super::pcs_hash;
 use super::seal;
 use super::tree_id;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
@@ -42,17 +41,17 @@ type Log = Arc<Mutex<Vec<(String, Vec<SqlValue>)>>>;
 
 #[derive(Clone)]
 struct Recording {
-    db: Database,
+    db: TestDb,
     log: Log,
 }
 
 struct RecordingWrite {
-    tx: Tx,
+    tx: <TestDb as SqliteDb>::Write,
     log: Log,
 }
 
 struct RecordingRead {
-    tx: ReadTx,
+    tx: <TestDb as SqliteDb>::Read,
     log: Log,
 }
 
@@ -107,15 +106,15 @@ impl SqliteDb for Recording {
     }
 
     async fn commit(tx: RecordingWrite) -> SqlResult<()> {
-        tx.tx.commit().await
+        TestDb::commit(tx.tx).await
     }
 
     async fn rollback(tx: RecordingWrite) -> SqlResult<()> {
-        tx.tx.rollback().await
+        TestDb::rollback(tx.tx).await
     }
 
     async fn end_read(tx: RecordingRead) -> SqlResult<()> {
-        tx.tx.rollback().await
+        TestDb::end_read(tx.tx).await
     }
 }
 
@@ -273,16 +272,16 @@ fn every_statement_is_served_by_an_index() {
             max_bytes: None,
         };
         store
-            .read(&(), 0, latest, limits(1000), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(1000), &mut page)
             .await
             .unwrap();
         // A window with a revision over the bound, and one cut mid-window.
         store
-            .read(&(), 0, latest, limits(1), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(1), &mut page)
             .await
             .unwrap();
         store
-            .read(&(), 0, latest, limits(2), &mut page)
+            .read(&(), &Cursor::whole(0), latest, limits(2), &mut page)
             .await
             .unwrap();
 

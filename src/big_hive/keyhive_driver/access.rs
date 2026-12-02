@@ -420,7 +420,9 @@ impl KeyhiveAccess<Sendable> for Access {
                     Err(_) => undecodable.push(bytes),
                 }
             }
-            self.handle.ingest(self.who, session, &decoded).await?;
+            self.handle
+                .ingest(self.who, session, *from.verifying_key(), &decoded)
+                .await?;
             Ok(NotIngested {
                 pending: Vec::new(),
                 undecodable,

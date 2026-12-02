@@ -341,8 +341,8 @@ impl Net {
                     .await
                     .expect("a hive takes a card");
                 // A node pulls the part of its own principal from a peer, which serves it only if it
-                // declared it, and once the group-part worker has derived it: introducing a peer
-                // declares its part, as `big_hive_iroh`'s two-hive e2e does. Without it the peer
+                // indexed it, and once the group-part worker has derived it: introducing a peer
+                // indexes its part, as `big_hive_iroh`'s two-hive e2e does. Without it the peer
                 // never learns the grants made to it, and its pulls are refused for want of a
                 // delegation.
                 hive.index_group_parts(&[Identifier::from(card.id())]).await;

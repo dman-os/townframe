@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::TestDb;
 use sedimentree_core::blob::Blob;
 use sedimentree_core::blob::has_meta::HasBlobMeta;
 use sedimentree_core::crypto::digest::Digest;
@@ -9,10 +10,9 @@ use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::fragment::Fragment;
 use sedimentree_core::loose_commit::LooseCommit;
 use sedimentree_core::sedimentree::Sedimentree;
-use sqlite_rs::Database;
 use subduction_crypto::signed::Signed;
 
-async fn column(db: &Database, sql: &str, name: &str) -> Vec<Vec<u8>> {
+async fn column(db: &TestDb, sql: &str, name: &str) -> Vec<Vec<u8>> {
     db.query(sql, ())
         .await
         .unwrap()
@@ -23,7 +23,7 @@ async fn column(db: &Database, sql: &str, name: &str) -> Vec<Vec<u8>> {
 }
 
 /// Every table, row by row, for comparing a database with itself at another time.
-pub(crate) async fn dump(db: &Database) -> Vec<String> {
+pub(crate) async fn dump(db: &TestDb) -> Vec<String> {
     let mut lines = Vec::new();
     for (table, order) in [
         ("sedimentree_trees", "tree_id"),
@@ -42,7 +42,7 @@ pub(crate) async fn dump(db: &Database) -> Vec<String> {
 }
 
 /// The invariants of the module docs, from the file.
-pub(crate) async fn assert_invariants(db: &Database) {
+pub(crate) async fn assert_invariants(db: &TestDb) {
     // Rows have a live tree, and a dead tree has no rows (no foreign key says so).
     for table in ["sedimentree_commits", "sedimentree_fragments"] {
         let orphans = column(
