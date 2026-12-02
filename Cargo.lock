@@ -1965,6 +1965,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "automerge",
+ "big_automata",
  "big_blobs",
  "big_blobs_core",
  "big_cabinet",
@@ -1973,15 +1974,20 @@ dependencies = [
  "big_cartridges_core",
  "big_dispatch",
  "big_dispatch_core",
+ "big_hive",
  "big_nodule_core",
  "bytes",
+ "ed25519-dalek 2.2.0",
  "futures",
  "http",
  "indexmap",
  "irpc",
+ "keyhive_core",
+ "keyhive_sqlite",
  "keyring-core",
  "method_core",
  "method_lexicon",
+ "rand 0.8.8",
  "secrets_rs",
  "serde",
  "serde_json",
@@ -1994,6 +2000,7 @@ dependencies = [
  "tokio",
  "tracing",
  "utils_rs",
+ "web-time",
 ]
 
 [[package]]
