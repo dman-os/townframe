@@ -1515,10 +1515,13 @@ dependencies = [
  "async-trait",
  "automerge",
  "bao-tree",
+ "big_automata",
+ "big_automata_rpc_core",
+ "big_automata_sqlite",
  "big_blobs_core",
  "big_cabinet",
  "big_cabinet_core",
- "big_repo",
+ "big_hive",
  "big_sync",
  "big_sync_core",
  "blake3",
@@ -1531,8 +1534,13 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "irpc",
+ "keyhive_core 0.12.3",
+ "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
+ "keyline",
  "method_core",
  "proptest",
+ "rand 0.8.8",
  "rand 0.9.5",
  "rustix",
  "serde",
@@ -1550,6 +1558,7 @@ dependencies = [
  "tracing",
  "url",
  "utils_rs",
+ "web-time",
 ]
 
 [[package]]
@@ -1557,8 +1566,8 @@ name = "big_blobs_core"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "big_automata_rpc_core",
  "big_cabinet_core",
- "big_sync_core",
  "bs58",
  "irpc",
  "macros",

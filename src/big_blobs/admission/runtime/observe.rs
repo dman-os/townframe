@@ -7,9 +7,11 @@ use big_cabinet::index::DatumSetStore;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::DrawerLayout;
 use big_cabinet_core::drawer::protocol::DrawersError;
+use big_hive::Availability;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
+use big_hive::Subject;
 use futures::FutureExt;
 use service_utils_rs::RequestContext;
 use std::collections::BTreeSet;
@@ -54,24 +56,31 @@ impl InventoryMirrors {
                     runtime.admission.observe_drawer(&drawer, generation, snapshot).await?;
                     continue;
                 }
-                let mut readiness: FuturesUnordered<_> = interests.iter().map(|(document, (_, receiver))| {
+                let woken = {
+                let mut readiness: FuturesUnordered<_> = interests.iter_mut().map(|(document, interest)| {
                     let document = document.clone();
-                    let mut readiness = receiver.clone();
                     Box::pin(async move {
-                        readiness.changed().await.expect("document readiness outlives discovery interest");
+                        interest.changed().await.expect("the hive outlives discovery interest");
                         document
                     })
                 }).collect();
                 tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Ok::<_, utils_rs::prelude::eyre::Report>(()),
-                    changed = changes.changed() => changed.expect("admission outlives discovery"),
+                    changed = changes.changed() => { changed.expect("admission outlives discovery"); None }
                     changed = policy.changed() => {
                         changed.expect("drawer policy outlives discovery");
                         runtime.admission.rearm_discovery().await?;
+                        None
                     }
-                    Some(document) = readiness.next(), if !interests.is_empty() => {
-                        interests.get_mut(&document).unwrap().1.borrow_and_update();
+                    Some(document) = readiness.next() => {
+                        Some(document)
+                    }
+                }
+                };
+                if let Some(document) = woken {
+                    // `changed` is a wake-up, not a fact: act only on a document that is ready now.
+                    if interests[&document].availability().await == Availability::Ready {
                         runtime.invalidate_metadata(&sql, BTreeSet::from([document.clone()])).await?;
                         if runtime.admission.selected_inventories().await?.contains(&document) {
                             runtime.refresh_authorization(&document).await?;
@@ -86,7 +95,7 @@ impl InventoryMirrors {
     async fn discovery_interests(
         &self,
         sql: &Database,
-        interests: &mut HashMap<DocId, (big_repo::DocInterest, watch::Receiver<bool>)>,
+        interests: &mut HashMap<DocId, big_hive::Interest<Database>>,
     ) -> Res<()> {
         let drawers = self.admission.discovery_documents().await?;
         let inventories = self.admission.selected_inventories().await?;
@@ -106,10 +115,16 @@ impl InventoryMirrors {
         interests.retain(|document, _| desired.contains(document));
         for document in desired {
             if !interests.contains_key(&document) {
-                let interest = self.projection.repo.interest(document.clone()).await?;
-                let mut readiness = interest.readiness();
-                let ready = *readiness.borrow_and_update();
-                interests.insert(document.clone(), (interest, readiness));
+                let interest = self
+                    .projection
+                    .hive
+                    .interest(
+                        self.projection.acting.for_node(),
+                        Subject::Document(big_cabinet::hive::document_id(&document)?),
+                    )
+                    .await?;
+                let ready = interest.availability().await == Availability::Ready;
+                interests.insert(document.clone(), interest);
                 if ready {
                     self.invalidate_metadata(sql, BTreeSet::from([document.clone()]))
                         .await?;

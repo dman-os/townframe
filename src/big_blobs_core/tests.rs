@@ -5,7 +5,7 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Stored;
 use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::datum::reconcile_json_atomic;
-use big_sync_core::ObjKey;
+use big_automata_rpc_core::ObjKey;
 use method_core::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -587,8 +587,8 @@ fn protocol_requests_results_and_errors_round_trip() {
 #[test]
 fn a_scope_covers_drawer_reaches_only_at_equal_or_lower_access() {
     use big_cabinet_core::drawer::DrawerAccess;
-    let drawer = ObjKey::new([1; 32]);
-    let other = ObjKey::new([2; 32]);
+    let drawer = ObjKey::new(&[1; 32]);
+    let other = ObjKey::new(&[2; 32]);
     let reach = |drawers: &[(&ObjKey, DrawerAccess)]| BlobsScope {
         drawers: drawers
             .iter()

@@ -97,7 +97,7 @@ async fn pin_first_and_object_first_download_only_after_same_inventory_admission
         let (router, started, finish) = source(&bytes, false).await?;
         harness
             .backend
-            .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+            .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
         harness
             .mirrors
             .select_inventory(inventory.clone(), "root".into())
@@ -203,7 +203,7 @@ async fn late_transfer_cannot_publish_after_deselection_pin_removal_or_source_re
         let (router, started, finish) = source(&bytes, false).await?;
         harness
             .backend
-            .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+            .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
         harness
             .mirrors
             .select_inventory(inventory.clone(), "root".into())
@@ -335,7 +335,7 @@ async fn both_arrival_orders_download_after_reopen_and_keep_bytes_across_a_secon
         let (router, started, finish) = source(&bytes, false).await?;
         harness
             .backend
-            .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+            .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
         if pin_first {
             harness.observe(&inventory, digest, 10, true).await?;
         } else {
@@ -410,7 +410,7 @@ async fn interrupted_transfer_reopens_as_recoverable_work_not_completed_bytes() 
     let (router, started, _) = source(&bytes, false).await?;
     harness
         .backend
-        .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+        .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
     harness.observe(&inventory, digest, 10, true).await?;
     started.notified().await;
     assert!(
@@ -439,7 +439,7 @@ async fn interrupted_transfer_reopens_as_recoverable_work_not_completed_bytes() 
     let (router, started, finish) = source(&bytes, false).await?;
     harness
         .backend
-        .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+        .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
     started.notified().await;
     finish.notify_one();
     harness.wait_membership(&inventory, digest, true).await?;
@@ -564,7 +564,7 @@ async fn completion_releases_capacity_for_the_ninth_eligible_transfer() -> Res<(
         let (router, started, finish) = source(&bytes, false).await?;
         harness
             .backend
-            .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+            .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
         harness
             .mirrors
             .select_inventory(inventory.clone(), "root".into())
@@ -616,7 +616,7 @@ async fn identical_remote_bytes_do_not_cross_unlock_inventory_pairs() -> Res<()>
     let (router, started, finish) = source(&bytes, false).await?;
     harness
         .backend
-        .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+        .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
     for inventory in [&first, &second] {
         harness
             .mirrors
@@ -703,7 +703,7 @@ async fn corrupt_download_parks_without_advertising_or_acknowledging_bytes() -> 
     let (router, started, finish) = source(&bytes, true).await?;
     harness
         .backend
-        .register_peer_addr(PeerKey::new([103; 32]), router.endpoint().addr());
+        .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
     harness
         .mirrors
         .select_inventory(inventory.clone(), "root".into())

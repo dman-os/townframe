@@ -5,7 +5,8 @@ use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
-use big_sync_core::revisioned_store::RevisionReadLimits;
+use big_automata::driver::ObjJob;
+use big_automata::driver::SyncBackend as _;
 use futures::future::BoxFuture;
 use service_client_native_rs::Client;
 use service_client_native_rs::InlineRoute;
@@ -27,7 +28,7 @@ pub(super) struct Harness {
     pub endpoint: iroh::Endpoint,
     pub mirrors: InventoryMirrors,
     pub stop: StopToken,
-    pub repo_stop: big_repo::BigRepoStopToken,
+    pub hive: crate::test_hive::TestHive,
 }
 
 impl Harness {
@@ -48,30 +49,25 @@ impl Harness {
         // waiting on a notification the dead task would have sent.
         utils_rs::testing::setup_tracing_once();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-        let (repo, repo_stop) = big_repo::BigRepo::boot(big_repo::Config {
-            node_identity_seed: [seed; 32],
-            storage: match path {
-                Some(path) => big_repo::Storage::in_directory(&runtime, &path.join("repo"), None)?,
-                None => big_repo::Storage::memory(&runtime)?,
-            },
-            scope_key: "inventory-transfers".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await?;
+        let hive = match path {
+            Some(path) => {
+                let db = runtime.database(path.join("hive.sqlite"), &[], "fixture_hive_migrations");
+                crate::test_hive::TestHive::open_in(db, &[seed]).await
+            }
+            None => crate::test_hive::TestHive::open(&runtime, seed).await,
+        };
         let sql = match path {
             Some(path) => {
                 runtime.database(path.join("blob-state.sqlite"), &[], "fixture_migrations")
             }
             None => runtime.ephemeral(&[])?,
         };
-        let parts: big_repo::SharedPartStore = match path {
-            Some(_) => Arc::new(
-                big_sync::SqlitePartStore::new(sql.clone(), "inventory-transfers", 4).await?,
-            ),
-            None => Arc::new(big_sync::MemoryPartStore::new()),
+        let parts = match path {
+            Some(path) => {
+                let db = runtime.database(path.join("blob-parts.sqlite"), &[], "fixture_part_migrations");
+                hive.parts_in(db, sql.clone()).await
+            }
+            None => hive.parts(&runtime, sql.clone()).await,
         };
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
@@ -92,7 +88,15 @@ impl Harness {
         .await?;
         let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
         let (mirrors, mirror_stop) =
-            InventoryMirrors::boot(sql, blobs.service, parts, repo, queue).await?;
+            InventoryMirrors::boot(
+                sql,
+                blobs.service,
+                parts,
+                Arc::clone(&hive.hive),
+                hive.acting,
+                queue,
+            )
+            .await?;
         let lookup = iroh::address_lookup::MemoryLookup::default();
         let endpoint_builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(iroh::SecretKey::from_bytes(&[seed; 32]))
@@ -106,22 +110,12 @@ impl Harness {
             endpoint,
             mirrors,
             stop: mirror_stop.then(blob_stop),
-            repo_stop,
+            hive,
         })
     }
 
     pub async fn inventory(&self) -> Res<big_cabinet_core::DocId> {
-        let mut document = automerge::Automerge::new();
-        let mut tx = document.transaction();
-        tx.put(automerge::ROOT, "fixture", true)?;
-        tx.commit();
-        let inventory = self
-            .mirrors
-            .projection
-            .repo
-            .create_doc(document)
-            .await?
-            .document_id();
+        let inventory = self.hive.create_doc().await;
         self.mirrors.admission.register(&inventory).await?;
         Ok(inventory)
     }
@@ -149,11 +143,23 @@ impl Harness {
         let parts = vec![crate::workers::inventory_part(inventory)];
         if present {
             self.backend
-                .sync_obj(PeerKey::new([103; 32]), digest.into(), parts, None)
+                .for_peer(PeerKey::new(&[103; 32]))
+                .record(ObjJob {
+                    obj: digest.into(),
+                    add: parts,
+                    remove: Vec::new(),
+                    payload: Some(serde_json::json!({"lengthOctets": 0})),
+                })
                 .await?;
         } else {
             self.backend
-                .remove_obj_from_parts(PeerKey::new([103; 32]), digest.into(), parts)
+                .for_peer(PeerKey::new(&[103; 32]))
+                .record(ObjJob {
+                    obj: digest.into(),
+                    add: Vec::new(),
+                    remove: parts,
+                    payload: None,
+                })
                 .await?;
         }
         Ok(())
@@ -167,19 +173,27 @@ impl Harness {
     ) -> Res<()> {
         let parts = &self.mirrors.projection.parts;
         let part = crate::workers::inventory_part(inventory);
-        let mut reader = parts.open_revision_reader_all(0).await?.unwrap();
+        let mut seen = 0;
         loop {
             if parts.obj_parts(digest.into()).await?.contains(&part) == present {
                 return Ok(());
             }
-            reader.next(RevisionReadLimits::default()).await?;
+            seen = parts.wait_past(seen).await;
         }
     }
 
     pub async fn shutdown(self) -> Res<()> {
-        self.stop.stop().await;
-        self.endpoint.close().await;
-        self.repo_stop.stop().await?;
+        let Self {
+            backend,
+            endpoint,
+            mirrors,
+            stop,
+            hive,
+        } = self;
+        stop.stop().await;
+        endpoint.close().await;
+        drop((backend, mirrors));
+        hive.stop().await;
         Ok(())
     }
 }
@@ -250,24 +264,31 @@ async fn observations_are_durable_candidates_not_hash_only_admission() -> Res<()
 async fn unknown_parts_and_non_digest_objects_are_rejected_without_side_effects() -> Res<()> {
     let harness = Harness::new().await?;
     let digest = BlobId::new([104; 32]);
-    let part = big_sync_core::PartKey::new([105; 32]);
+    let part = big_automata_rpc_core::PartKey::new(&[105; 32]);
     for object in [ObjKey::from(digest), ObjKey::new(b"/not/a/blob/digest")] {
         assert!(
             harness
                 .backend
-                .sync_obj(
-                    PeerKey::new([103; 32]),
-                    object.clone(),
-                    vec![part.clone()],
-                    None
-                )
+                .for_peer(PeerKey::new(&[103; 32]))
+                .record(ObjJob {
+                    obj: object.clone(),
+                    add: vec![part.clone()],
+                    remove: Vec::new(),
+                    payload: None,
+                })
                 .await
                 .is_err()
         );
         assert!(
             harness
                 .backend
-                .remove_obj_from_parts(PeerKey::new([103; 32]), object.clone(), vec![part.clone()])
+                .for_peer(PeerKey::new(&[103; 32]))
+                .record(ObjJob {
+                    obj: object.clone(),
+                    add: Vec::new(),
+                    remove: vec![part.clone()],
+                    payload: None,
+                })
                 .await
                 .is_err()
         );
@@ -288,12 +309,13 @@ async fn unknown_parts_and_non_digest_objects_are_rejected_without_side_effects(
 #[tokio::test]
 async fn peer_registration_is_shared_and_revocable() -> Res<()> {
     let harness = Harness::new().await?;
-    let peer = PeerKey::new([103; 32]);
+    let peer = PeerKey::new(&[103; 32]);
     let backend = harness.backend.clone();
     backend.register_peer_addr(peer.clone(), iroh::EndpointAddr::new(harness.endpoint.id()));
     assert_eq!(harness.backend.active_peer_ids(), vec![peer.clone()]);
     harness.backend.unregister_peer_addr(peer.clone());
     harness.backend.unregister_peer_addr(peer);
     assert!(backend.active_peer_ids().is_empty());
+    drop(backend);
     harness.shutdown().await
 }

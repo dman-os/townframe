@@ -13,6 +13,10 @@ pub mod documents;
 pub mod encrypt;
 mod interlude;
 mod ownership;
+pub mod parts;
+mod tail;
+#[cfg(test)]
+mod test_hive;
 pub mod pair_roots;
 mod permissions;
 pub mod projection;
