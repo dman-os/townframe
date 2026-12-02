@@ -234,7 +234,7 @@ impl Fixture {
             PeerKey::new(
                 linked
                     .as_ref()
-                    .map_or(hive.individuals[1], |linked| linked.owner.who)
+                    .map_or_else(|| hive.individuals[1], |linked| linked.owner.who)
                     .as_bytes(),
             ),
             owner.router.endpoint().addr(),
@@ -255,7 +255,7 @@ impl Fixture {
     }
 
     fn owner(&self) -> IndividualId {
-        self.owner_hive().individuals[1 - usize::from(self.linked.is_some())]
+        self.linked.as_ref().map_or_else(|| self.hive.individuals[1], |linked| linked.owner.who)
     }
 
     /// The hive the owner acts in.
