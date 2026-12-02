@@ -13,7 +13,6 @@ allowed_dependencies = [
     "big_nodule_core",
     "big_nodule_exec",
     "big_cartridges_core",
-    "big_repo",
     "method_core",
     "method_lexicon",
     "secret_utils_rs",

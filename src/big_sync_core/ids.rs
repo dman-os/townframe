@@ -2,7 +2,6 @@
 // be repo scoped
 
 use crate::interlude::*;
-use crate::rpc::BuckLevel;
 
 macro_rules! alias_byte_key {
     ($name:ident) => {
@@ -245,125 +244,6 @@ impl autosurgeon::Reconcile for ByteKey {
 impl autosurgeon::Hydrate for ByteKey {
     fn hydrate_bytes(bytes: &[u8]) -> Result<Self, autosurgeon::HydrateError> {
         Ok(Self::new(bytes))
-    }
-}
-
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[repr(transparent)]
-#[serde(transparent)]
-pub struct BuckId(u32);
-
-impl BuckId {
-    pub const ROOT: Self = Self::new(0, 0);
-    pub const ARITY: u16 = 16;
-    pub const BITS_PER_LEVEL: u8 = Self::ARITY.ilog2() as _;
-    pub const MAX_LEVEL: u8 = u16::BITS as u8 / Self::BITS_PER_LEVEL;
-
-    #[inline]
-    pub const fn new(level: u8, index: u16) -> Self {
-        let level = if level > Self::MAX_LEVEL {
-            Self::MAX_LEVEL
-        } else {
-            level
-        };
-        let index = if level == Self::MAX_LEVEL {
-            index
-        } else {
-            let max_index = (1u32 << (level as u32 * Self::BITS_PER_LEVEL as u32)) as u16;
-            if index >= max_index {
-                max_index.saturating_sub(1)
-            } else {
-                index
-            }
-        };
-        Self(((level as u32) << 16) | index as u32)
-    }
-
-    #[inline]
-    pub const fn level(&self) -> u8 {
-        (self.0 >> 16) as _
-    }
-
-    #[inline]
-    pub const fn index(&self) -> u16 {
-        self.0 as _
-    }
-
-    #[inline]
-    pub const fn parent(&self) -> Self {
-        self.to_level(self.level().saturating_sub(1))
-    }
-
-    /// When going up levels, returns the parent of the current bucket.
-    /// When going deeper, returns the first child at that level.
-    #[inline]
-    pub const fn to_level(&self, level: u8) -> Self {
-        let level = if level > Self::MAX_LEVEL {
-            Self::MAX_LEVEL
-        } else {
-            level
-        };
-        if level == self.level() {
-            *self
-        } else if level < self.level() {
-            let diff = self.level() - level;
-            let shift = (diff as u32) * (Self::BITS_PER_LEVEL as u32);
-            Self::new(level, ((self.index() as u32) >> shift) as u16)
-        } else {
-            let diff = level - self.level();
-            let shift = (diff as u32) * (Self::BITS_PER_LEVEL as u32);
-            Self::new(level, ((self.index() as u32) << shift) as u16)
-        }
-    }
-
-    /// The deepest bucket an object key falls into: the full hash-derived index.
-    ///
-    /// ADR 012 decision 1: distribution is an explicitly chosen hash of the key at the
-    /// point of use, never an index inherited from the key's own leading bytes. Keys are
-    /// arbitrary byte strings whose prefixes now *mean* something — every object part key
-    /// begins `o:`, and a textual key's leading bytes are its path — so an inherited index
-    /// would pile unrelated objects into one bucket and degenerate the tree at its top
-    /// level (every `o:`-prefixed key would land in the single level-4 bucket `0x6f3a`).
-    ///
-    /// Hashing first keeps the level/truncation hierarchy intact, because a parent is
-    /// still a prefix of its children in *hash* space. It severs only the correspondence
-    /// between bucket order and key order, and nothing in the protocol relies on that:
-    /// requests, pages and relists are all ordered and compared in bucket order, and the
-    /// per-part authorization boundary means a bucket is never a disclosure unit.
-    #[inline]
-    #[must_use]
-    pub fn deepest_from_obj_key(obj_key: &ObjKey) -> Self {
-        let hash = blake3::hash(obj_key.as_bytes());
-        let bytes = hash.as_bytes();
-        Self::new(Self::MAX_LEVEL, u16::from_be_bytes([bytes[0], bytes[1]]))
-    }
-
-    /// The bucket an object key falls into at `level`.
-    #[inline]
-    #[must_use]
-    pub fn from_obj_key(level: BuckLevel, obj_key: &ObjKey) -> Self {
-        debug_assert!(level <= Self::MAX_LEVEL);
-        Self::deepest_from_obj_key(obj_key).to_level(level)
-    }
-
-    /// The next page cursor within this level.
-    ///
-    /// ADR 012 decision 1 audit: this counts pages *at one level*, it does not walk the
-    /// tree, and an increment past this level's last index deliberately leaves the level
-    /// field alone. Requests are level-scoped (`get_changed_buckets` matches on
-    /// `offset.level()`), so the overflowed index is only ever an exclusive lower bound in
-    /// bucket order: the store answers an empty page, `filter_buckets` reads that as
-    /// `Done`, and that *is* what "nothing more at this level" looks like. Offsets that do
-    /// change level come from a dive (`Relist(dirty.to_level(level + 1))`), which the
-    /// machine's `next_page_offset.level() > working_level` check catches. None of this
-    /// depends on key order, which is why the hash-derived index needed no change here.
-    #[inline]
-    pub fn increment(&self) -> Self {
-        if *self == Self::new(Self::MAX_LEVEL, u16::MAX) {
-            *self
-        } else {
-            Self(self.0 + 1)
-        }
     }
 }
 

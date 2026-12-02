@@ -9,8 +9,8 @@
 //! # Identity
 //!
 //! Today a node has exactly one individual, and its seed is the node identity seed: the node id,
-//! the keyhive individual, the subduction handshake signer and the iroh endpoint's key are the
-//! same 32 bytes (`big_hive_iroh` requires the last today). [`Acting`] is the seam that later
+//! the keyhive individual, the subduction handshake signer and the authority's node key are the
+//! same 32 bytes; the iroh endpoint has a key of its own (`peers`). A change's Automerge actor names its author, and a verifier takes the expected issuer of a datum's attribution certificate from it, so the authority's node key is this seed too. [`Acting`] is the seam that later
 //! picks the individual per document (the drawer is the realm; ADR 073).
 
 use std::sync::Arc;

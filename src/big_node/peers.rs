@@ -36,9 +36,17 @@
 //! ([`BigNode::receive_contact_card`](crate::BigNode::receive_contact_card)); how cards travel
 //! between nodes outside tests is not settled.
 //!
-//! Blob transfer is not on this service yet: the iroh-blobs protocol is served from the same
-//! router so peers can fetch, and the blob sync (what to fetch from whom) is the blobs lane's.
+//! **Blob transfer** rides the same endpoint: the iroh-blobs protocol is served from the router so
+//! peers can fetch, the blob part store is a second part-store service on the router under its own
+//! ALPN, and each connected peer has a blob sync driver (`blob_boot`). The actor tells the blob
+//! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
+//! when that connection ends.
 
+use crate::blob_boot::BLOB_PARTS_ALPN;
+use crate::blob_boot::BlobTransfer;
+use big_automata_rpc_core::PeerKey;
+use big_blobs::sync::BlobSyncBackend;
+use big_hive_iroh::PartStoreHost;
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use keyhive_core::contact_card::ContactCard;
@@ -271,6 +279,8 @@ pub(crate) struct PeersStop {
     iroh: Arc<IrohHive<Database>>,
     /// The individual added to `iroh`, removed before it stops.
     individual: IndividualId,
+    /// The blob part store's service, which stops with the router and before the iroh half.
+    blob_parts: PartStoreHost,
 }
 
 impl PeersStop {
@@ -280,6 +290,7 @@ impl PeersStop {
             router,
             iroh,
             individual,
+            blob_parts,
         } = self;
         // The router first: no connection is accepted (and so no accept holds the serving node)
         // once it is down. Then the actor, which closes its connections; then the part-store
@@ -290,6 +301,7 @@ impl PeersStop {
         tasks.stop().await;
         // the node is out of the endpoint's routing now; the node hive stage shuts it down
         drop(iroh.remove(Identifier::from(individual)).await);
+        blob_parts.stop().await;
         Arc::into_inner(iroh)
             .expect("the actor stopped before the iroh half")
             .stop()
@@ -304,6 +316,9 @@ pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
     pub serving: &'a Arc<ServingNode<Database>>,
     pub blobs: &'a big_blobs::Blobs,
+    pub blob_workers: &'a big_blobs::workers::BlobWorkers,
+    /// The database of the blob part store, which the blob drivers keep their cursors in.
+    pub blob_parts: Database,
 }
 
 #[derive(Debug)]
@@ -335,10 +350,16 @@ pub(crate) async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id
 
 /// The node's Iroh endpoint, keyed by `seed`: on loopback only with relays off for
 /// [`PeersConfig::loopback_only`], on every interface at a fixed port for
-/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port.
-async fn bind_endpoint(config: &PeersConfig, seed: [u8; 32]) -> Res<iroh::Endpoint> {
+/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port. `lookup` is
+/// the address book the blob downloader dials peers through.
+async fn bind_endpoint(
+    config: &PeersConfig,
+    seed: [u8; 32],
+    lookup: &iroh::address_lookup::MemoryLookup,
+) -> Res<iroh::Endpoint> {
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-        .secret_key(iroh::SecretKey::from_bytes(&seed));
+        .secret_key(iroh::SecretKey::from_bytes(&seed))
+        .address_lookup(lookup.clone());
     let port = config.listen_port.unwrap_or(0);
     if config.loopback_only {
         builder = builder
@@ -359,7 +380,8 @@ pub(crate) async fn boot(
     config: PeersConfig,
     seed: [u8; 32],
 ) -> Res<(Peers, PeersStop)> {
-    let endpoint = bind_endpoint(&config, seed).await?;
+    let lookup = iroh::address_lookup::MemoryLookup::new();
+    let endpoint = bind_endpoint(&config, seed, &lookup).await?;
     let (incoming_tx, incoming_rx) = mpsc::unbounded_channel();
     let iroh = IrohHive::new(
         endpoint.clone(),
@@ -372,6 +394,17 @@ pub(crate) async fn boot(
         RouteLimits::default(),
     );
     iroh.add(Arc::clone(node.serving));
+    let iroh = Arc::new(iroh);
+    let (stop, tasks) = service_utils_rs::StopToken::new();
+    let blob = BlobTransfer::start(
+        node.blob_workers,
+        &iroh,
+        Identifier::from(node.serving.individual()),
+        endpoint.clone(),
+        lookup,
+        node.blob_parts,
+        &tasks,
+    );
     let router = iroh
         .register(iroh::protocol::Router::builder(endpoint.clone()))
         .accept(
@@ -381,9 +414,8 @@ pub(crate) async fn boot(
                 None,
             )),
         )
+        .accept(BLOB_PARTS_ALPN, blob.host.handler())
         .spawn();
-    let iroh = Arc::new(iroh);
-    let (stop, tasks) = service_utils_rs::StopToken::new();
     let (events, _) = broadcast::channel(1024);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
@@ -391,6 +423,8 @@ pub(crate) async fn boot(
         hive: Arc::clone(node.hive),
         iroh: Arc::clone(&iroh),
         local: Identifier::from(node.serving.individual()),
+        endpoint: endpoint.clone(),
+        blob: blob.backend,
         individual: node.serving.individual(),
         events: events.clone(),
         internal_tx,
@@ -420,6 +454,7 @@ pub(crate) async fn boot(
             router,
             iroh,
             individual: node.serving.individual(),
+            blob_parts: blob.host,
         },
     ))
 }
@@ -459,6 +494,9 @@ enum Internal {
 struct Actor {
     hive: Arc<Hive>,
     iroh: Arc<IrohHive<Database>>,
+    endpoint: iroh::Endpoint,
+    /// Where the blob downloader and the blob drivers reach each connected peer.
+    blob: BlobSyncBackend,
     local: Identifier,
     individual: IndividualId,
     events: broadcast::Sender<PeersEvent>,
@@ -502,9 +540,9 @@ impl Actor {
                 biased;
                 () = cancel.cancelled() => break,
                 Some(command) = commands.recv() => self.command(command),
-                Some(connection) = incoming.recv() => self.connected(connection, Direction::Incoming),
+                Some(connection) = incoming.recv() => self.connected(connection, Direction::Incoming).await,
                 Some(message) = internal.recv() => {
-                    self.internal(message);
+                    self.internal(message).await;
                     next_due = self.sweep();
                 }
                 () = due => next_due = self.sweep(),
@@ -620,13 +658,13 @@ impl Actor {
         }
     }
 
-    fn internal(&mut self, message: Internal) {
+    async fn internal(&mut self, message: Internal) {
         match message {
             Internal::Dialed { peer, resp, result } => {
                 let answer = match result {
                     Ok(conn) => {
                         self.redial.remove(&peer);
-                        self.connected(conn, Direction::Outgoing);
+                        self.connected(conn, Direction::Outgoing).await;
                         Ok(peer)
                     }
                     Err(error) => {
@@ -664,6 +702,8 @@ impl Actor {
                 }
                 tracing::info!(%reason, "connection ended");
                 self.slots.remove(&peer);
+                self.blob
+                    .unregister_peer_addr(PeerKey::new(&peer.to_bytes()));
                 if self
                     .targets
                     .iter()
@@ -683,9 +723,27 @@ impl Actor {
     }
 
     /// Makes `conn` the peer's slot and watches for its end.
-    fn connected(&mut self, conn: IrohConnection, direction: Direction) {
+    async fn connected(&mut self, conn: IrohConnection, direction: Direction) {
         let peer = conn.peer();
         self.slots.insert(peer, Slot::Connected(conn.clone()));
+        // The endpoint knows where the connection came from, which is what the blob downloader dials
+        // the peer at; with no record (the connection already died) the bare id is all there is,
+        // and dialing it later is the lookup's job.
+        let remote = conn.remote();
+        let addr = match self.endpoint.remote_info(remote).await {
+            Some(info) => iroh::EndpointAddr::from_parts(
+                info.id(),
+                info.into_addrs().map(|info| info.into_addr()),
+            ),
+            None => iroh::EndpointAddr::new(remote),
+        };
+        self.blob
+            .register_peer_addr(PeerKey::new(&peer.to_bytes()), addr);
+        // A node pulls the part of its own principal from a peer, which serves it only if it declared
+        // it: the embedder declares the part of every peer it is connected to, as the hive's own
+        // iroh suite does on introducing one. The group-part worker derives it in the background and
+        // it is served once ready.
+        self.hive.index_group_parts(&[peer]).await;
         let internal = self.internal_tx.clone();
         let cancel = self.tasks.clone();
         let spawned = self.tasks.spawn(async move {

@@ -22,6 +22,7 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::AddInventory;
+use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -65,6 +66,7 @@ use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
 use crate::hive::Acting;
 use crate::hive::Hive;
+use crate::index::datum_set::DatumSetStore;
 
 /// What the service is made of.
 pub struct DrawerHostConfig {
@@ -75,6 +77,9 @@ pub struct DrawerHostConfig {
     pub authority: Client<AuthorityProtocol>,
     /// The namespace this service mints its handles in.
     pub namespace: Namespace,
+    /// The node's datum-set index: a doc joining or leaving a drawer is recorded in its frontier,
+    /// which is how a poll that follows a drawer learns of it.
+    pub index: Arc<DatumSetStore>,
 }
 
 #[derive(Clone)]
@@ -172,7 +177,7 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawerHostError {
         }
         HostError::NotADoc(doc) => DrawerHostError::InvalidDoc(doc.clone()),
         HostError::Storage(_)
-        | HostError::Listing(ListingError::Storage(_))
+        | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
         | HostError::Doc(_) => DrawerHostError::Failed(error.to_string()),
@@ -390,6 +395,8 @@ impl DrawerHostService {
                 open.add_member_manager(individual_key(who)?).await
             }
             MemberChange::RemoveMemberManager { who } => open.rotate(individual_key(who)?).await,
+            MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
+            MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
         };
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }
@@ -430,7 +437,7 @@ impl DrawerHostService {
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: AddInventory,
-    ) -> Result<DocId, DrawerHostError> {
+    ) -> Result<AddedInventory, DrawerHostError> {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
@@ -438,9 +445,11 @@ impl DrawerHostService {
             .get(caller.individual, params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
-        open.add_inventory(&params.name)
+        let doc = open
+            .add_inventory(&params.name)
             .await
-            .map_err(|error| host_error(error.into(), Some(&params.drawer)))
+            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+        Ok(AddedInventory { doc })
     }
 
     async fn change_listing(
@@ -498,7 +507,7 @@ handle! {
     ChangeMembers => (), change_members;
     ChangeLinks => (), change_links;
     ChangeListing => (), change_listing;
-    AddInventory => DocId, add_inventory;
+    AddInventory => AddedInventory, add_inventory;
 }
 
 service_utils_rs::bind_service_protocol! {
@@ -533,7 +542,7 @@ pub async fn boot_host(
     );
     let namespace_stop = capabilities.stop_token();
     let drawers = Arc::new(
-        KeylineDrawers::open(&config.hive, config.db)
+        KeylineDrawers::open(&config.hive, config.db, config.index)
             .await
             .map_err(|error| host_error(error, None))?,
     );
@@ -579,7 +588,7 @@ mod tests {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
         let (authority, authority_stop) =
-            crate::authority::boot(&secrets, "test-node", runtime.ephemeral(&[]).unwrap())
+            crate::authority::boot(&secrets, "test-node", [7; 32], runtime.ephemeral(&[]).unwrap())
                 .await
                 .unwrap();
         let actor = authority
@@ -601,6 +610,7 @@ mod tests {
             .unwrap();
         let (service, stop) = boot_host(DrawerHostConfig {
             hive: Arc::clone(&hive),
+            index: crate::keyline_drawers::test_hive::index(&db).await,
             db,
             acting: Acting::node(who[0]),
             authority: authority.client.clone(),

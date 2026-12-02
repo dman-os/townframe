@@ -1736,6 +1736,7 @@ async fn a_nodule_requiring_built_in_methods_is_ready_after_a_restart() {
             .await
             .unwrap();
         let mut cfg = config(Arc::clone(&secrets), bindings.sql);
+        cfg.blob_parts = bindings.blob_parts;
         cfg.blob_storage = bindings.blobs;
         BigNode::boot(cfg).await.unwrap()
     };

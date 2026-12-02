@@ -16,11 +16,6 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerChildEntry;
-use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::DrawerMetaDoc;
-use big_cabinet_core::drawer::MetaRoot;
 use crate::parts::Parts;
 use big_automata_rpc_core::ObjKey;
 use futures::future::BoxFuture;
@@ -35,7 +30,7 @@ use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
 /// Whether this node can commit to an inventory doc: its own keyhive standing on it, the
-/// predicate big_repo's commit gate enforces. The metadata capability cannot answer this: it is
+/// predicate the hive's commit gate enforces. The metadata capability cannot answer this: it is
 /// minted by the operator, a cabinet superuser on every drawer the node knows, including a
 /// drawer synced in from a peer where the node holds only keyhive Read.
 pub(crate) type InventoryWriteAccess =
@@ -53,13 +48,13 @@ pub(crate) struct Retention {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WriterTarget {
     drawer: DocId,
-    root: MetaRoot,
     name: String,
     inventory: DocId,
 }
 
 impl Retention {
     pub(crate) async fn migrate(sql: &Database) -> Res<()> {
+        crate::drawers::migrate(sql).await?;
         sql.apply_migrations(
             "big_blobs_retention_migrations",
             sqlite::queries::MIGRATIONS,
@@ -123,7 +118,6 @@ impl Retention {
                     (
                         row.doc_id,
                         row.drawer_id,
-                        row.root,
                         row.name,
                         row.inventory_id,
                     )
@@ -192,17 +186,11 @@ impl Retention {
     }
 
     async fn candidates(&self, doc: &DocId) -> Res<Vec<WriterTarget>> {
-        let rows = sqlite::queries::candidate_targets(
-            &self.sql,
-            doc.to_string(),
-            crate::workers::INVENTORY_KIND.to_owned(),
-        )
-        .await?;
+        let rows = sqlite::queries::candidate_targets(&self.sql, doc.to_string()).await?;
         rows.into_iter()
             .map(|row| {
                 Ok(WriterTarget {
                     drawer: row.drawer_id.parse()?,
-                    root: row.root.parse()?,
                     name: row.name,
                     inventory: row.doc_id.parse()?,
                 })
@@ -210,124 +198,34 @@ impl Retention {
             .collect()
     }
 
+    /// Brings the pins `doc` is retained under into the inventories its drawers name, from the
+    /// drawer mirror ([`crate::drawers`]): a drawer that lists the doc and names the inventory
+    /// claims for it, and one that stopped listing it (or naming the inventory) releases.
     async fn refresh_targets(&mut self, doc: &DocId) -> Res<()> {
-        let mut snapshots = BTreeMap::new();
-        let targets = self.candidates(doc).await?;
-        let member_keys = [DrawerDocEntry::ID, DrawerChildEntry::ID].map(|tag| {
-            DatumKey::from_text(tag, doc.to_string()).expect("a doc id is a datum slot")
-        });
-        let descriptor_key = DatumKey::from_text(Drawer::ID, "main")?;
-        for target in &targets {
-            // A doc is a candidate for the inventory of every drawer that contains it, and a
-            // drawer synced in from a peer may grant this node only Read: its inventory is that
-            // peer's to pin into, not ours. Such a target is left exactly as it stands, like a
-            // denied read below: never newly claimed, and claims made while the node could
-            // write are kept until it can write again (ADR 026 §5: an unreadable or unwritable
-            // inventory must not shrink retention). Asking first keeps retention from staging
-            // pins that keyhive refuses at commit; a grant arriving later rearms the work queue
-            // through the permissions ingress, which reruns this.
+        for target in self.candidates(doc).await? {
+            // A doc is a candidate for the inventory of every drawer that lists it, and a drawer
+            // synced in from a peer may grant this node only Read: its inventory is that peer's to
+            // pin into, not ours. Such a target is left exactly as it stands: never newly claimed,
+            // and claims made while the node could write are kept until it can write again (ADR 026
+            // §5: an unwritable inventory must not shrink retention). Asking first keeps retention
+            // from staging pins that keyhive refuses at commit; a grant arriving later rearms the
+            // work queue through the permissions ingress, which reruns this.
             if !(self.writable)(target.inventory.clone()).await? {
                 continue;
             }
-            if !snapshots.contains_key(&target.drawer) {
-                let mut keys = Self::reference_keys(&targets, &target.drawer, MetaRoot::Public)?;
-                keys.extend(member_keys.clone());
-                keys.insert(descriptor_key.clone());
-                snapshots.insert(
-                    target.drawer.clone(),
-                    self.read(&target.drawer, keys).await?,
-                );
-            }
-            let Some(public) = &snapshots[&target.drawer] else {
-                continue;
-            };
-            let Some(DatumRead::Accepted { value, .. }) = public.datums.get(&descriptor_key) else {
-                continue;
-            };
-            let drawer: Drawer = serde_json::from_value(value.clone())?;
-            if drawer.groups().is_none() {
-                continue;
-            }
-            if member_keys.iter().any(|key| {
-                matches!(
-                    public.datums.get(key),
-                    Some(
-                        DatumRead::Pending { .. }
-                            | DatumRead::Undecodable { .. }
-                            | DatumRead::Rejected { .. }
-                    )
-                )
-            }) {
-                continue;
-            }
-            if !member_keys
-                .iter()
-                .any(|key| matches!(public.datums.get(key), Some(DatumRead::Accepted { .. })))
-            {
-                if member_keys.iter().all(|key| matches!(public.datums.get(key), Some(DatumRead::Absent { .. })))
-                    && member_keys.iter().any(|key| matches!(public.datums.get(key), Some(DatumRead::Absent { version }) if !version.heads.is_empty())) {
-                    self.update_target(doc, target, None).await?;
-                }
-                continue;
-            }
-            let root_doc = match target.root {
-                MetaRoot::Public => target.drawer.clone(),
-                MetaRoot::Sensitive => drawer
-                    .sensitive_root()
-                    .expect("a grouped drawer has a sensitive root"),
-            };
-            if !snapshots.contains_key(&root_doc) {
-                let keys = Self::reference_keys(&targets, &target.drawer, target.root)?;
-                snapshots.insert(root_doc.clone(), self.read(&root_doc, keys).await?);
-            }
-            let Some(root) = &snapshots[&root_doc] else {
-                continue;
-            };
-            let key = DatumKey::from_text(
-                DrawerMetaDoc::ID,
-                format!("{}/{}", crate::workers::INVENTORY_KIND, target.name),
-            )?;
-            match root.datums.get(&key) {
-                Some(DatumRead::Accepted { value, .. }) => {
-                    let reference: DrawerMetaDoc = serde_json::from_value(value.clone())?;
-                    let admitted = sqlite::queries::admitted_meta_doc(
-                        &self.sql,
-                        target.drawer.to_string(),
-                        target.root.as_str().to_owned(),
-                        crate::workers::INVENTORY_KIND.to_owned(),
-                        target.name.clone(),
-                        reference.doc_id.to_string(),
-                    )
-                    .await?;
-                    if !admitted.is_empty() && reference.doc_id == target.inventory {
-                        self.update_target(doc, target, Some(&target.inventory))
-                            .await?;
-                    }
-                }
-                Some(DatumRead::Absent { version }) if !version.heads.is_empty() => {
-                    self.update_target(doc, target, None).await?
-                }
-                None | Some(_) => (),
-            }
+            let current = !sqlite::queries::target_current(
+                &self.sql,
+                doc.to_string(),
+                target.drawer.to_string(),
+                target.name.clone(),
+                target.inventory.to_string(),
+            )
+            .await?
+            .is_empty();
+            self.update_target(doc, &target, current.then_some(&target.inventory))
+                .await?;
         }
         Ok(())
-    }
-
-    fn reference_keys(
-        targets: &[WriterTarget],
-        drawer: &DocId,
-        root: MetaRoot,
-    ) -> Res<BTreeSet<DatumKey>> {
-        targets
-            .iter()
-            .filter(|target| target.drawer == *drawer && target.root == root)
-            .map(|target| {
-                Ok(DatumKey::from_text(
-                    DrawerMetaDoc::ID,
-                    format!("{}/{}", crate::workers::INVENTORY_KIND, target.name),
-                )?)
-            })
-            .collect()
     }
 
     async fn update_target(
@@ -349,7 +247,6 @@ impl Retention {
                     let params = (
                         doc.to_string(),
                         target.drawer.to_string(),
-                        target.root.as_str(),
                         target.name.as_str(),
                     );
                     let previous = sqlite::queries::writer_target_inventory(
@@ -357,7 +254,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     let claims = sqlite::queries::target_claims(
@@ -365,18 +261,13 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?
                     .into_iter()
                     .map(|row| (row.digest, row.length_octets as u64))
                     .collect::<Vec<_>>();
                     let desired = if inventory.is_some() {
-                        sqlite::queries::target_retention(
-                            tx,
-                            doc.to_string(),
-                            target.root.as_str().to_owned(),
-                        )
+                        sqlite::queries::target_retention(tx, doc.to_string())
                         .await?
                         .into_iter()
                         .map(|row| (row.digest, row.length_octets as u64))
@@ -394,7 +285,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::writer_effects_from_claims(
@@ -402,7 +292,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::delete_claims(
@@ -410,7 +299,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::delete_targets(
@@ -418,7 +306,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
 
@@ -428,7 +315,6 @@ impl Retention {
                             params.0.clone(),
                             params.1.clone(),
                             params.2.to_owned(),
-                            params.3.to_owned(),
                             inventory.to_string(),
                         )
                         .await?;
@@ -437,7 +323,6 @@ impl Retention {
                             params.0.clone(),
                             params.1.clone(),
                             params.2.to_owned(),
-                            params.3.to_owned(),
                             inventory.to_string(),
                         )
                         .await?;
@@ -447,7 +332,6 @@ impl Retention {
                         params.0.clone(),
                         params.1.clone(),
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
                     sqlite::queries::writer_effects_from_claims(
@@ -455,7 +339,6 @@ impl Retention {
                         params.0,
                         params.1,
                         params.2.to_owned(),
-                        params.3.to_owned(),
                     )
                     .await?;
 
@@ -471,13 +354,9 @@ impl Retention {
     }
 
     pub(crate) async fn is_inventory(&self, doc: &DocId) -> Res<bool> {
-        Ok(!sqlite::queries::is_inventory(
-            &self.sql,
-            doc.to_string(),
-            crate::workers::INVENTORY_KIND.to_owned(),
-        )
-        .await?
-        .is_empty())
+        Ok(!sqlite::queries::is_inventory(&self.sql, doc.to_string())
+            .await?
+            .is_empty())
     }
 
     pub async fn replace(
@@ -494,18 +373,14 @@ impl Retention {
                     "a retained representation has no plaintext bytes"
                 ));
             };
+            // The ciphertext is what an inventory claims (its row links the plaintext); the plaintext
+            // digest is retained beside it without a link, like a pin, and claimed by no inventory.
             representations.push((
                 pair.ciphertext,
                 Some(pair.plaintext.to_string()),
                 pair.length_octets,
-                MetaRoot::Public,
             ));
-            representations.push((
-                pair.plaintext,
-                None,
-                plain.length_octets,
-                MetaRoot::Sensitive,
-            ));
+            representations.push((pair.plaintext, None, plain.length_octets));
         }
         let doc_id = doc.to_string();
         let service = Arc::clone(&self.service);
@@ -523,26 +398,24 @@ impl Retention {
                     if !preserve {
                         sqlite::queries::delete_retention_doc(tx, doc_id.clone()).await?;
                     }
-                    for (digest, plaintext, length, root) in representations {
-                        match root {
-                            MetaRoot::Public => {
+                    for (digest, plaintext, length) in representations {
+                        match plaintext {
+                            Some(plaintext) => {
                                 sqlite::queries::insert_retention_plain(
                                     tx,
                                     doc_id.clone(),
                                     digest.to_string(),
-                                    plaintext.expect("public retention has plaintext"),
+                                    plaintext,
                                     i64::try_from(length)?,
-                                    root.as_str().to_owned(),
                                 )
                                 .await?;
                             }
-                            MetaRoot::Sensitive => {
-                                sqlite::queries::insert_retention_cipher(
+                            None => {
+                                sqlite::queries::insert_retention_plaintext(
                                     tx,
                                     doc_id.clone(),
                                     digest.to_string(),
                                     i64::try_from(length)?,
-                                    root.as_str().to_owned(),
                                 )
                                 .await?;
                             }

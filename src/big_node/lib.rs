@@ -100,8 +100,10 @@ impl ExecutorDeps {
 /// Two nodes may be handed the same `SqliteRuntime` (it is a pool of workers). `sql` is not
 /// scoped (the hive's tables are in it), so each node needs a database of its own.
 pub struct Config {
-    /// The node identity seed: the node id, its keyhive individual, its subduction signer and (for
-    /// now) its Iroh endpoint key are this one key.
+    /// The node identity seed, the node's one identity: the node id, its keyhive individual, its
+    /// subduction signer and the issuer of its attribution certificates (the authority's node key) are
+    /// this one key. The Iroh endpoint has a key of its own.  A database that holds another node key
+    /// refuses to boot.
     pub identity_seed: [u8; 32],
     /// The hive's tuning. The node sets `actor_base` itself.
     pub hive: big_hive::Config,
@@ -116,11 +118,15 @@ pub struct Config {
     pub index_concurrency: NonZeroUsize,
     /// The blob store, opened by the composition root.
     pub blob_storage: big_blobs::Storage,
+    /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
+    /// part store's tables are named by its migrations, so the hive's database cannot hold a second
+    /// one. One per node.
+    pub blob_parts: Database,
     /// The attachments that serve the node's router. Empty is a complete node.
     pub listeners: Listeners,
     /// The network attachment: the Iroh endpoint and the peers service. `None` is a
-    /// complete node that talks to no other node. The endpoint is keyed by `identity_seed` (see
-    /// [`peers`] for the interim and the target).
+    /// complete node that talks to no other node. The endpoint has a key of its own, kept in the
+    /// node's secrets (see [`peers`]).
     pub peers: Option<peers::PeersConfig>,
     /// The dev takeover hook (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5): whether the
     /// nodule service lets a dev build run as an installed cartridge, with its data and grants.
@@ -137,7 +143,7 @@ pub struct Config {
 }
 
 /// A node's id: the public half of its identity seed in lowercase hex, which is its keyhive
-/// peer id and its Iroh endpoint id (ADR 033 section 6: one node key). It is derivable before
+/// individual (the id of a peer it dials or is dialed by). It is derivable before
 /// the node boots, which is what lets a host name per-node resources (keyring entries, the
 /// Unix socket) without opening the node.
 pub fn node_id(identity_seed: &[u8; 32]) -> String {
@@ -216,18 +222,21 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
 /// ```text
 /// Config {
 ///     sql: bindings.sql,
+///     blob_parts: bindings.blob_parts,
 ///     blob_storage: bindings.blobs,
 ///     ..
 /// }
 /// ```
 pub struct Bindings {
     pub sql: Database,
+    /// The database of the blob part store.
+    pub blob_parts: Database,
     pub blobs: big_blobs::Storage,
 }
 
 impl Bindings {
-    /// Opens the node's database and blob store under `directory`: `node.sqlite` (the hive's tables
-    /// are in it) and `blobs/`.
+    /// Opens the node's databases and blob store under `directory`: `node.sqlite` (the hive's tables
+    /// are in it), `blob-parts.sqlite` and `blobs/`.
     pub async fn in_directory(
         runtime: &SqliteRuntime,
         directory: &Path,
@@ -235,6 +244,11 @@ impl Bindings {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
+            blob_parts: runtime.database(
+                directory.join("blob-parts.sqlite"),
+                &[],
+                "_sqlite_rs_migrations",
+            ),
             blobs: big_blobs::Storage::filesystem(directory.join("blobs")).await?,
         })
     }
@@ -290,6 +304,8 @@ struct Attachments {
     endpoint_key: Option<[u8; 32]>,
     /// The node's serving node, which the peers service serves on its endpoint.
     serving: Arc<ServingNode<Database>>,
+    /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
+    blob_parts: Database,
 }
 
 impl BigNode {
@@ -330,6 +346,7 @@ impl BigNode {
                         .endpoint_key
                         .expect("a node with peers config has an endpoint key"),
                     &attachments.serving,
+                    attachments.blob_parts,
                     stop,
                 )
                 .await?,
@@ -399,6 +416,7 @@ impl BigNode {
                     None => None,
                 },
                 serving: Arc::clone(&node_hive.serving),
+                blob_parts: config.blob_parts.clone(),
             };
             stop.stages.push(Stage::Hive(node_hive));
             let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
@@ -426,6 +444,7 @@ impl BigNode {
                     acting,
                     authority: authority.client.clone(),
                     namespace: drawers_namespace,
+                    index: Arc::clone(&indexes.datum_set),
                 },
             )
             .await?;
@@ -448,10 +467,43 @@ impl BigNode {
             })
             .await?;
             stop.stages.push(Stage::Service(docs_stop));
-            // The blob workers are configured with the drawers they maintain blobs for, so the registry is created (or found) before they start; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
-
-            let blob_workers =
-                blob_boot::boot(config.sql.clone(), &blobs, &docs, &drawers, &mut stop).await?;
+            // Settles what a crash left in the command ledger before anything else uses the docs; a ledger it
+            // cannot read fails the boot, which unwinds the stages already running.
+            docs.recover().await?;
+            // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
+            // interest of its own, so this follower asserts it for as long as the drawers list them.
+            let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
+            let cancel = follow_tasks.clone();
+            let (follow_drawers, follow_hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
+            follow_tasks
+                .spawn(async move {
+                    big_cabinet::keyline_drawers::follow::follow(
+                        follow_drawers,
+                        follow_hive,
+                        acting,
+                        cancel.cancelled(),
+                    )
+                    .await
+                    .unwrap()
+                })
+                .expect("a fresh stop token accepts tasks");
+            stop.stages.push(Stage::Service(follow_stop));
+            // The blob workers follow every drawer the individual stands in (through the drawer host's listing), so they need no drawer named up front; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
+            let blob_workers = blob_boot::boot(
+                blob_boot::BlobBoot {
+                    sql: config.sql.clone(),
+                    parts: config.blob_parts.clone(),
+                    hive: &hive,
+                    acting,
+                    blobs: &blobs,
+                    docs: &docs,
+                    drawers: &drawers,
+                    indexes: &indexes,
+                    signer: blobs_actor.capability,
+                },
+                &mut stop,
+            )
+            .await?;
             let (dispatch, dispatch_authorities) = boot_dispatch(
                 &authority,
                 nodules_actor.actor.actor_id,
@@ -618,7 +670,12 @@ fn register_built_ins(
 /// its stop.
 async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) -> Res<Authority> {
     let (authority, authority_stop) =
-        big_cabinet::authority::boot(&config.secrets, node_id, config.sql.clone()).await?;
+        big_cabinet::authority::boot(
+            &config.secrets,
+            node_id,
+            config.identity_seed,
+            config.sql.clone(),
+        ).await?;
     stop.stages.push(Stage::Service(authority_stop));
     Ok(authority)
 }
@@ -882,6 +939,7 @@ async fn attach_peers(
     config: peers::PeersConfig,
     identity: [u8; 32],
     serving: &Arc<ServingNode<Database>>,
+    blob_parts: Database,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
     let (peers, peers_stop) = peers::boot(
@@ -889,6 +947,8 @@ async fn attach_peers(
             hive: &node.hive,
             serving,
             blobs: &node.blobs,
+            blob_workers: &node.blob_workers,
+            blob_parts,
         },
         config,
         identity,

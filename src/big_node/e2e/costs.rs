@@ -40,8 +40,6 @@
 //!   scale test's tenths were. Both are also separate bench targets, which cannot reach this
 //!   `cfg(test)` harness.
 
-use super::blob_discovery::collection;
-use super::blob_discovery::invite;
 use super::harness::Cluster;
 use super::harness::Topology;
 use super::listeners::MAX_RESPONSE;
@@ -50,7 +48,7 @@ use super::listeners::tcp_client;
 use super::*;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::DrawerAccess as Access;
+use big_cabinet_core::drawer::views::MemberLevel;
 use method_core::Method;
 use service_client_native_rs::XrpcClient;
 use std::alloc::GlobalAlloc;
@@ -265,24 +263,19 @@ fn disk(path: &std::path::Path) -> u64 {
         .sum()
 }
 
-/// A document's size three ways: its Automerge change count, its compacted `save()` and what the
-/// repo stores for it (the encrypted sedimentree blobs a peer pulls).
-async fn document(node: &BigNode, doc: &DocId) -> (usize, usize, usize) {
-    let big_repo::DocLookup::Ready(handle) = node.repo.get_doc(doc).await.unwrap() else {
-        panic!("{doc} is not materialized");
-    };
-    let (changes, saved) = handle
-        .with_document_read(|doc| (doc.get_changes(&[]).len(), doc.save().len()))
-        .await;
-    let stored = node
-        .repo
-        .inspect_stored_doc_blobs(doc.clone())
+/// A document's size two ways: its Automerge change count and its compacted `save()`.
+async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
+    let document = big_cabinet::hive::document_id(doc).unwrap();
+    let handle = node
+        .hive
+        .get_doc(node.acting.for_doc(doc), &document, big_hive::OpenOptions::default())
+        .await
+        .unwrap();
+    assert!(handle.is_held().await, "{doc} is not held");
+    handle
+        .read(|doc| (doc.get_changes(&[]).len(), doc.save().len()))
         .await
         .unwrap()
-        .iter()
-        .map(Vec::len)
-        .sum();
-    (changes, saved, stored)
 }
 
 /// Samples per operation, in the order they were taken, and free-form facts, printed as
@@ -488,23 +481,20 @@ async fn long_test_cost_table() {
         mib((resident() - rss) as i64 / 2),
     ));
 
-    for ordinal in 0..2 {
+    for _ in 0..2 {
         let drawer = table
-            .run(
-                "create drawer",
-                collection(cluster.node(0), &format!("costs-{ordinal}")),
-            )
+            .run("create drawer", cluster.share_drawer(0, &[]))
             .await;
         table
             .run(
-                "invite a peer to a drawer",
-                invite(cluster.node(0), cluster.node(1), &drawer, Access::Write),
+                "admit a peer to a drawer",
+                cluster.admit(0, 1, &drawer, MemberLevel::Edit),
             )
             .await;
     }
     let drawer = table
         .run(
-            "share drawer (create, blob inventory, invite, both remember)",
+            "share drawer (create, admit)",
             cluster.share_drawer(0, &[1]),
         )
         .await;
@@ -525,17 +515,11 @@ async fn long_test_cost_table() {
     }
     table.fact(format!(
         "node directory grew {} bytes per note",
-        (disk(cluster.home(0)) - home) / count as u64,
+        disk(cluster.home(0)).saturating_sub(home) / count as u64,
     ));
-    let (changes, saved, stored) = document(cluster.node(0), &notes[0]).await;
+    let (changes, saved) = document(cluster.node(0), &notes[0]).await;
     table.fact(format!(
-        "a note: {changes} Automerge changes, {saved} bytes saved, {stored} bytes stored"
-    ));
-    let (changes, saved, stored) = document(cluster.node(0), &drawer.id).await;
-    table.fact(format!(
-        "the drawer after {count} notes: {changes} changes, {saved} bytes saved ({} per note), \
-         {stored} bytes stored",
-        saved / count
+        "a note: {changes} Automerge changes, {saved} bytes saved"
     ));
 
     for note in notes.iter().take(10) {
@@ -550,26 +534,6 @@ async fn long_test_cost_table() {
                 cluster.read_note(0, note).await.unwrap()
             })
             .await;
-    }
-
-    let bytes = vec![7_u8; 64 * 1024];
-    let mut blobs = Vec::new();
-    for _ in 0..3 {
-        blobs.push(
-            table
-                .run(
-                    "put 64 KiB blob and publish it in the drawer",
-                    cluster.add_blob(0, &drawer, &bytes),
-                )
-                .await
-                .1,
-        );
-    }
-    for blob in &blobs {
-        let read = table
-            .run("read 64 KiB blob", cluster.read_blob(0, *blob))
-            .await;
-        assert_eq!(read.as_deref(), Some(bytes.as_slice()));
     }
 
     let (live, rss) = (LIVE.load(Relaxed), resident());
@@ -622,14 +586,6 @@ async fn long_test_cost_table() {
         mib(LIVE.load(Relaxed) - live),
         mib(resident() as i64 - rss as i64),
     ));
-    let received = table
-        .run(
-            "replicate a 64 KiB blob (mirror the inventory)",
-            cluster.blob_arrives(1, &drawer, blobs[0]),
-        )
-        .await;
-    assert_eq!(received, bytes);
-
     tracing::info!(target: "instr", "INSTR phase replicate end"); // INSTR
     eprintln!("INSTR dump for connect+replicate"); // INSTR
     if std::env::var("BIG_NODE_COSTS_SAMPLE").is_ok() {

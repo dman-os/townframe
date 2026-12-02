@@ -124,6 +124,7 @@ impl Admission {
             .await
     }
 
+    #[cfg(test)]
     pub async fn discovery_documents(&self) -> Res<Vec<DocId>> {
         self.run(move |state| Box::pin(async move { state.discovery_documents().await }))
             .await

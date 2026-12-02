@@ -13,13 +13,11 @@ pub mod authority;
 pub mod capability;
 pub mod datum_store;
 pub mod doc;
-pub mod drawer;
+mod drawer;
 pub mod grants;
 pub mod hive;
 pub mod index;
 pub mod keyline_drawers;
-#[cfg(test)]
-mod peer_net;
 pub mod schema;
 #[cfg(test)]
 mod test_poll;
@@ -41,12 +39,6 @@ pub use doc::DocsRepo;
 pub use doc::DocsService;
 pub use doc::LedgerAccess;
 pub use doc::boot as boot_docs;
-pub use drawer::DrawerAccess;
-pub use drawer::DrawerConfig;
-pub use drawer::DrawerService;
-pub use drawer::Drawers;
-pub use drawer::DrawersHandler;
-pub use drawer::boot as boot_drawers;
 pub use index::datum_ref::DatumRefStore;
 pub use index::datum_set::DatumSetStore;
 pub use schema::SchemaHandle;

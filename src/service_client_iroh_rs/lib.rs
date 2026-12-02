@@ -141,6 +141,7 @@ enum ConnectionCommand {
 struct ConnectionActor {
     endpoint: iroh::Endpoint,
     endpoint_addr: iroh::EndpointAddr,
+    alpn: &'static [u8],
     connection: Option<iroh::endpoint::Connection>,
 }
 
@@ -178,7 +179,7 @@ impl ConnectionActor {
         }
         let connection = self
             .endpoint
-            .connect(self.endpoint_addr.clone(), IROH_XRPC_HTTP_ALPN)
+            .connect(self.endpoint_addr.clone(), self.alpn)
             .await
             .map_err(|error| error.to_string())?;
         self.connection = Some(connection.clone());
@@ -207,6 +208,17 @@ impl IrohHttp {
         endpoint_addr: iroh::EndpointAddr,
         max_response_bytes: usize,
     ) -> Self {
+        Self::on(endpoint, endpoint_addr, max_response_bytes, IROH_XRPC_HTTP_ALPN)
+    }
+
+    /// [`Self::new`] for an XRPC server the peer hosts on `alpn` instead of [`IROH_XRPC_HTTP_ALPN`]:
+    /// a node that serves more than one service of the same protocol gives each its own.
+    pub fn on(
+        endpoint: iroh::Endpoint,
+        endpoint_addr: iroh::EndpointAddr,
+        max_response_bytes: usize,
+        alpn: &'static [u8],
+    ) -> Self {
         assert!(
             max_response_bytes > 0,
             "response body limit must be positive"
@@ -220,6 +232,7 @@ impl IrohHttp {
             ConnectionActor {
                 endpoint,
                 endpoint_addr,
+                alpn,
                 connection: None,
             }
             .run(commands),

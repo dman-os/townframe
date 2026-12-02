@@ -199,6 +199,9 @@ pub enum MemberChange {
     AddMemberManager { who: PrincipalKey },
     /// Remove a member manager and rotate the classes below it, as one plan. Needs an owner.
     RemoveMemberManager { who: PrincipalKey },
+    /// Admit to Relays: served the drawer, unable to read its content. Needs Admin over Relays.
+    AddRelay { who: PrincipalKey },
+    RemoveRelay { who: PrincipalKey },
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -282,6 +285,14 @@ pub struct AddInventory {
     pub name: String,
 }
 
+/// What [`AddInventory`] founded: the new inventory doc.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedInventory {
+    pub doc: DocId,
+}
+
 method_core::methods! {
     error = DrawerHostError, nsid_prefix = "org.example.daybook.drawerHost.";
     MintHostCapability => Capability, procedure, "mintHostCapability";
@@ -294,7 +305,7 @@ method_core::methods! {
     ChangeMembers => (), procedure, "changeMembers";
     ChangeLinks => (), procedure, "changeLinks";
     ChangeListing => (), procedure, "changeListing";
-    AddInventory => DocId, procedure, "addInventory";
+    AddInventory => AddedInventory, procedure, "addInventory";
 }
 
 declare_service_protocol! {
