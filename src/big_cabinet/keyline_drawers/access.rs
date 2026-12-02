@@ -280,3 +280,58 @@ impl DocAccess for KeylineAccess {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyline_drawers::test_hive::hive_with_db;
+    use big_hive::NewDoc;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn standing_in_the_graph_decides_access_and_placement_supplies_into_the_drawer() {
+        let (hive, db, who) = hive_with_db(&[1, 2]).await;
+        let drawers = Arc::new(KeylineDrawers::open(&hive, db).await.unwrap());
+        let access = KeylineAccess::new(Arc::clone(&hive), Acting::node(who[0]), Arc::clone(&drawers));
+        let reference = drawers
+            .create(who[0], big_cabinet_core::drawer::node::DocKind::everything(), false)
+            .await
+            .unwrap();
+        let placement = format!("drawer {}", DocId::new(reference.drawer.node().0));
+        let context = RequestContext::root();
+
+        // the acting individual owns the drawer, so it may create in it; a bad placement is refused
+        assert!(access
+            .check(&context, Holder::Operator, AccessRequest::Create { placement: &placement })
+            .await
+            .unwrap());
+        assert!(!access
+            .check(&context, Holder::Operator, AccessRequest::Create { placement: "elsewhere" })
+            .await
+            .unwrap());
+
+        // a doc the individual founds is placed by supplying it into the drawer, and then listed
+        let created = hive.create_doc(who[0], NewDoc::default()).await.unwrap();
+        let doc = crate::hive::doc_id(created);
+        assert!(access
+            .check(&context, Holder::Operator, AccessRequest::Write(&doc))
+            .await
+            .unwrap());
+        access.place(&context, None, &doc, &placement).await.unwrap();
+        access.place(&context, None, &doc, &placement).await.unwrap();
+        let readable = access
+            .readable_in_drawer(&context, Holder::Operator, &DocId::new(reference.drawer.node().0))
+            .await
+            .unwrap()
+            .expect("the owner reads the drawer");
+        assert_eq!(readable, BTreeSet::from([doc.clone()]));
+
+        // a doc nobody gave the individual is not its to write
+        let other = hive.create_doc(who[1], NewDoc::default()).await.unwrap();
+        assert!(!access
+            .check(&context, Holder::Operator, AccessRequest::Write(&crate::hive::doc_id(other)))
+            .await
+            .unwrap());
+        drop((access, drawers));
+        hive.shutdown().await;
+    }
+}
