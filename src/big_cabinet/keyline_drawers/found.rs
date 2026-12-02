@@ -59,6 +59,8 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::InventoryEntry;
+use big_cabinet_core::drawer::node::MAIN_INVENTORY;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_hive::Known;
@@ -121,6 +123,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     let [owners, meta, member_managers, members, curators, relays, drawer, shared, delisted] =
         std::array::from_fn(|_| hive.reserve_group());
     let descriptor_doc = hive.reserve_doc();
+    let main_inventory = hive.reserve_doc();
 
     let roles: Vec<(RoleKind, GroupKey)> = [
         (RoleKind::Owners, &owners),
@@ -152,6 +155,11 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             .collect(),
         accepts: new.accepts,
         realm_default: new.realm_default,
+        inventories: vec![InventoryEntry {
+            name: MAIN_INVENTORY.into(),
+            doc: crate::hive::doc_id(main_inventory.id()),
+            extra: Default::default(),
+        }],
         extra: Default::default(),
     };
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
@@ -211,6 +219,22 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             ]),
             content: Some(first_history),
             reservation: Some(&descriptor_doc),
+        },
+    )
+    .map_err(|_| FoundError::Unstorable)?;
+    // The main blob inventory is founded with the drawer: a doc rooted in Meta, like the
+    // descriptor (and Owners, for the same reason), that the descriptor names. It starts empty;
+    // the blob workers write it.
+    plan.found(
+        by,
+        NewDoc {
+            parents: Vec::new(),
+            roots: Some(vec![
+                (Principal::Founded(meta_ref), Power::Edit),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ]),
+            content: None,
+            reservation: Some(&main_inventory),
         },
     )
     .map_err(|_| FoundError::Unstorable)?;
@@ -315,6 +339,14 @@ mod tests {
             assert_eq!(power(me, identifier(roles[&role])).await, Some(Power::Admin), "{role:?}");
         }
         assert!(power(me, descriptor_doc).await >= Some(Power::Edit));
+
+        // the main blob inventory was founded with the drawer, named by the descriptor, and is rooted
+        // in Meta: the founder writes it and every role that reads metadata reads it
+        let main = descriptor.inventory(MAIN_INVENTORY).expect("the main inventory is named");
+        let main = Identifier::from_bytes(main.to_bytes32().unwrap()).unwrap();
+        assert!(power(me, main).await >= Some(Power::Edit));
+        let members = identifier(roles[&RoleKind::Members]);
+        assert_eq!(power(members, main).await, Some(Power::Read));
 
         // the descriptor is found from the drawer id alone
         assert_eq!(

@@ -271,6 +271,17 @@ pub struct ChangeListing {
     pub change: ListingChange,
 }
 
+/// Add a named blob inventory to a drawer: a doc rooted in its Meta node, named in the descriptor.
+/// Needs Admin over the drawer (an owner).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddInventory {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    pub name: String,
+}
+
 method_core::methods! {
     error = DrawerHostError, nsid_prefix = "org.example.daybook.drawerHost.";
     MintHostCapability => Capability, procedure, "mintHostCapability";
@@ -283,6 +294,7 @@ method_core::methods! {
     ChangeMembers => (), procedure, "changeMembers";
     ChangeLinks => (), procedure, "changeLinks";
     ChangeListing => (), procedure, "changeListing";
+    AddInventory => DocId, procedure, "addInventory";
 }
 
 declare_service_protocol! {
@@ -297,7 +309,8 @@ declare_service_protocol! {
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
             ChangeLinks(ChangeLinks),
-            ChangeListing(ChangeListing)
+            ChangeListing(ChangeListing),
+            AddInventory(AddInventory)
         }
         stream {}
     }

@@ -36,6 +36,7 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::views::MemberLevel as Level;
@@ -78,6 +79,8 @@ pub enum DrawerError {
     Denied { needs: RoleKind },
     #[error("the plan was not committed: {0:?}")]
     Plan(PlanError<Infallible, Infallible>),
+    #[error("the drawer already has an inventory named `{0}`")]
+    InventoryExists(String),
     #[error("the hive is draining")]
     Draining,
 }
@@ -331,6 +334,57 @@ impl OpenDrawer {
         self.commit_rewriting(batch, next).await
     }
 
+    /// Add a named blob inventory: a doc rooted in the Meta node (like the descriptor, so the roles
+    /// that read metadata read it) and the descriptor's rewrite naming it, as one plan. Needs Admin
+    /// over Owners, since only an owner may write the descriptor. Answers the inventory's doc.
+    pub async fn add_inventory(&mut self, name: &str) -> Result<big_cabinet_core::DocId, DrawerError> {
+        if self.descriptor.inventory(name).is_some() {
+            return Err(DrawerError::InventoryExists(name.to_owned()));
+        }
+        let owners = self.administered(RoleKind::Owners).await?;
+        let meta = self.role(RoleKind::Meta)?;
+        let reserved = self.hive.reserve_doc();
+        let inventory = crate::hive::doc_id(reserved.id());
+        let mut next = self.descriptor.clone();
+        next.inventories.push(InventoryEntry {
+            name: name.to_owned(),
+            doc: inventory.clone(),
+            extra: Default::default(),
+        });
+        let document: DocumentId = crate::hive::document_id(&self.reference.descriptor)
+            .map_err(|_| DrawerError::NotADescriptor)?;
+        let handle = self
+            .hive
+            .get_doc(self.by, &document, OpenOptions::default())
+            .await
+            .map_err(|_| DrawerError::Draining)?;
+        let written = next.clone();
+        let mut plan = Plan::<_, Infallible>::new(&self.hive);
+        plan.edit(
+            &handle,
+            big_hive::DocEdit::<(), Infallible>::new(move |tx| {
+                descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
+                Ok(())
+            }),
+        );
+        plan.found(
+            self.by,
+            big_hive::NewDoc {
+                parents: Vec::new(),
+                roots: Some(vec![
+                    (Principal::Id(identifier(meta)), Power::Edit),
+                    (Principal::Id(identifier(owners)), Power::Edit),
+                ]),
+                content: None,
+                reservation: Some(&reserved),
+            },
+        )
+        .expect("a doc with no content is storable");
+        self.hive.write_docs(plan).await?;
+        self.descriptor = next;
+        Ok(inventory)
+    }
+
     /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
     /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
     /// counts while `by` stands in Curators.
@@ -511,6 +565,31 @@ mod tests {
             Err(DrawerError::NotADescriptor)
         ));
         drop(open);
+        hive.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twice() {
+        let (hive, who) = hive(&[1, 2]).await;
+        let [owner, bob] = [who[0], who[1]];
+        let (reference, mut drawer) = drawer(&hive, owner).await;
+        let added = drawer.add_inventory("sensitive").await.expect("an owner adds one");
+        assert_eq!(drawer.descriptor().inventory("sensitive"), Some(&added));
+        assert!(matches!(
+            drawer.add_inventory("sensitive").await,
+            Err(DrawerError::InventoryExists(_))
+        ));
+        drawer.add_member(Identifier::from(bob), Level::Read).await.unwrap();
+        let inventory = Identifier::from_bytes(added.to_bytes32().unwrap()).unwrap();
+        assert_eq!(
+            hive.agent_access_on(Identifier::from(bob), inventory).await,
+            Some(Power::Read)
+        );
+        // the rewrite reads back from the descriptor doc
+        let reopened = OpenDrawer::open(&hive, owner, reference).await.unwrap();
+        assert_eq!(reopened.descriptor().inventory("sensitive"), Some(&added));
+        assert!(reopened.descriptor().inventory("main").is_some());
+        drop((reopened, drawer));
         hive.shutdown().await;
     }
 
