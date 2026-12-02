@@ -49,7 +49,13 @@ impl Harness {
         // waiting on a notification the dead task would have sent.
         utils_rs::testing::setup_tracing_once();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-        let hive = crate::test_hive::TestHive::open(&runtime, seed).await;
+        let hive = match path {
+            Some(path) => {
+                let db = runtime.database(path.join("hive.sqlite"), &[], "fixture_hive_migrations");
+                crate::test_hive::TestHive::open_in(db, &[seed]).await
+            }
+            None => crate::test_hive::TestHive::open(&runtime, seed).await,
+        };
         let sql = match path {
             Some(path) => {
                 runtime.database(path.join("blob-state.sqlite"), &[], "fixture_migrations")
@@ -177,9 +183,17 @@ impl Harness {
     }
 
     pub async fn shutdown(self) -> Res<()> {
-        self.stop.stop().await;
-        self.endpoint.close().await;
-        self.hive.shutdown().await;
+        let Self {
+            backend,
+            endpoint,
+            mirrors,
+            stop,
+            hive,
+        } = self;
+        stop.stop().await;
+        endpoint.close().await;
+        drop((backend, mirrors));
+        hive.stop().await;
         Ok(())
     }
 }
@@ -302,5 +316,6 @@ async fn peer_registration_is_shared_and_revocable() -> Res<()> {
     harness.backend.unregister_peer_addr(peer.clone());
     harness.backend.unregister_peer_addr(peer);
     assert!(backend.active_peer_ids().is_empty());
+    drop(backend);
     harness.shutdown().await
 }

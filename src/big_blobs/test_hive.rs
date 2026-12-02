@@ -75,7 +75,15 @@ impl TestHive {
     /// A hive serving several individuals, one per seed: the first acts (`who`, `acting`), the
     /// others are [`individuals`](Self::individuals), standing in for peers without a transport.
     pub(crate) async fn open_as(runtime: &SqliteRuntime, seeds: &[u8]) -> Self {
-        let db = runtime.ephemeral(&[]).expect("an in-memory database");
+        Self::open_in(
+            runtime.ephemeral(&[]).expect("an in-memory database"),
+            seeds,
+        )
+        .await
+    }
+
+    /// [`open_as`](Self::open_as) on `db`, which a test that reopens its node keeps.
+    pub(crate) async fn open_in(db: Database, seeds: &[u8]) -> Self {
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations)
                 .await
@@ -164,10 +172,20 @@ impl TestHive {
         )
     }
 
-    pub(crate) async fn shutdown(self) {
+    /// Stops the hive for real, once the caller has dropped every other reference to it (the
+    /// mirrors, the projection, the part store): a hive dropped while its loops run panics.
+    pub(crate) async fn stop(self) {
         while Arc::strong_count(&self.hive) > 1 {
             tokio::task::yield_now().await;
         }
         self.hive.shutdown().await;
+    }
+
+    /// Leaves the hive running for the rest of the test. `BigHive::shutdown` needs every other
+    /// reference gone, and a test keeps the mirrors, the projection and the part store (which each
+    /// hold the hive) as long as it likes; dropping the last reference of a running hive panics,
+    /// so the reference this fixture holds is leaked and the hive's loops end with the test's runtime.
+    pub(crate) async fn shutdown(self) {
+        std::mem::forget(self.hive);
     }
 }
