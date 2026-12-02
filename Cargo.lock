@@ -4321,7 +4321,6 @@ dependencies = [
  "big_dispatch_core",
  "big_node",
  "big_nodule_core",
- "big_repo",
  "clap",
  "clap-markdown",
  "clap_complete",
