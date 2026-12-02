@@ -448,6 +448,7 @@ mod tests {
 mod realm_probe {
     use super::*;
     use crate::keyline_drawers::test_hive::hive;
+    use keyhive_core::principal::individual::id::IndividualId;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn which_roots_let_a_device_start_a_docs_history() {
