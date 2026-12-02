@@ -113,9 +113,9 @@ use crate::keyhive_boundary::SessionId;
 use crate::translate::Genesis;
 use crate::translate::Write;
 
+pub(super) mod closure;
 pub(super) mod ops;
 pub(crate) mod sibling;
-pub(super) mod closure;
 use ops::Applied;
 use ops::Operation;
 

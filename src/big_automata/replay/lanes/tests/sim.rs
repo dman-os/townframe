@@ -220,7 +220,10 @@ impl Harness {
                     .targets
                     .iter()
                     .map(|TargetCursor { target, cursor }| {
-                        (self.client.route_of(*target).unwrap().clone(), cursor.clone())
+                        (
+                            self.client.route_of(*target).unwrap().clone(),
+                            cursor.clone(),
+                        )
                     })
                     .collect();
                 ORound {

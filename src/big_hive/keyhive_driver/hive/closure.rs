@@ -301,9 +301,7 @@ fn keep(events: Vec<StaticEvent<Ref>>, inputs: Inputs) -> (Vec<StaticEvent<Ref>>
                 }
                 kept
             }
-            Parsed::Revocation { revoked: target } => {
-                revoked.get(target).is_some_and(|subject| in_scope(subject))
-            }
+            Parsed::Revocation { revoked: target } => revoked.get(target).is_some_and(&in_scope),
             Parsed::Cgka { doc, issuer, added } => {
                 let kept = reach.contains(doc);
                 if kept {
