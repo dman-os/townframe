@@ -21,14 +21,12 @@
 //!   inclusion rides their standing. A drawer that wants its managers to cut inclusions, or
 //!   inclusions that outlive the includer, routes them through a Links role.
 //!
-//! # Why a descriptor edit follows a rotation or a new role, in a second plan
+//! # One plan per operation, including the descriptor
 //!
-//! The descriptor names role nodes by key, and the keys of the nodes a plan founds exist only
-//! after it ran (same limit as [`super::found`]). So a rotation or a new Links role is a plan for
-//! the nodes and a second one rewriting the descriptor. Between them the descriptor still names
-//! the retired generation; a rotation's old generation has been revoked from the Drawer node by
-//! then, so a stale reader fails closed (its grants reach nothing). When big_hive takes a
-//! caller-supplied group key the two become one plan.
+//! The descriptor names role nodes by key. A rotation, a new Links role and a first Shared or
+//! Delisted node found groups, so they found them under reserved identities
+//! ([`Hive::reserve_group`]): the new descriptor is known before the plan runs, and its rewrite is an
+//! entry of the same plan as the nodes and memberships, all or nothing.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -47,7 +45,6 @@ use big_hive::Principal;
 use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
-use big_hive::document::OpError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -55,6 +52,7 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::descriptor_doc;
+use super::found::key;
 use crate::hive::Hive;
 
 /// What a member may do in the drawer's content: a membership carries one of these, never more
@@ -116,9 +114,6 @@ fn group(node: GroupKey) -> GroupId {
     GroupId::from(identifier(node))
 }
 
-fn key(group: GroupId) -> GroupKey {
-    GroupKey(Identifier::from(group).to_bytes())
-}
 
 impl OpenDrawer {
     /// Open the drawer `reference` names as `by`: read its descriptor doc and accept it only if it
@@ -187,10 +182,12 @@ impl OpenDrawer {
         Ok(self.hive.write_docs(plan).await?)
     }
 
-    /// Rewrite the descriptor with `change` applied, in its own write.
-    async fn rewrite(
+    /// Commit `batch` and, in the same plan, rewrite the descriptor to `next`: a change of roles
+    /// lands together with the nodes it names (founded under reserved identities), or not at all.
+    async fn commit_rewriting(
         &mut self,
-        change: impl FnOnce(&mut DrawerDescriptor) + Send + 'static,
+        batch: MembershipBatch,
+        next: DrawerDescriptor,
     ) -> Result<(), DrawerError> {
         let document: DocumentId = crate::hive::document_id(&self.reference.descriptor)
             .map_err(|_| DrawerError::NotADescriptor)?;
@@ -199,15 +196,18 @@ impl OpenDrawer {
             .get_doc(self.by, &document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
-        let mut next = self.descriptor.clone();
-        change(&mut next);
         let written = next.clone();
-        handle
-            .edit(big_hive::DocEdit::<(), String>::new(move |tx| {
-                descriptor_doc::write(tx, &written).map_err(OpError::Typed)
-            }))
-            .await
-            .map_err(|error| DrawerError::Descriptor(format!("{error:?}")))?;
+        let mut plan = Plan::<_, Infallible>::new(&self.hive);
+        plan.edit(
+            &handle,
+            big_hive::DocEdit::<(), Infallible>::new(move |tx| {
+                // the descriptor is this crate's own datum: failing to write it is a bug
+                descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
+                Ok(())
+            }),
+        );
+        plan.memberships(self.by, batch);
+        self.hive.write_docs(plan).await?;
         self.descriptor = next;
         Ok(())
     }
@@ -321,44 +321,41 @@ impl OpenDrawer {
     /// Mint the Links role: an Edit member of the Drawer node (transit, so rotating a parent's
     /// managers never rotates this drawer) administered by MemberManagers, who admit parents into
     /// it and cut them alone. Needs Admin over MemberManagers and over the Drawer node's owners.
+    /// One plan: the role, its membership and the descriptor's rewrite.
     pub(crate) async fn add_links_role(&mut self) -> Result<(), DrawerError> {
         let managers = self.administered(RoleKind::MemberManagers).await?;
+        let reserved = self.hive.reserve_group();
         let mut batch = MembershipBatch::new();
-        let links = batch.found_group(Roots::Explicit(vec![(
-            Principal::Id(identifier(managers)),
-            Power::Admin,
-        )]));
+        let links = batch.found_group(
+            Roots::Explicit(vec![(Principal::Id(identifier(managers)), Power::Admin)]),
+            Some(&reserved),
+        );
         batch.add(links, group(self.reference.drawer.node()), Power::Edit);
-        let outputs = self.commit(batch).await?;
-        let node = key(outputs.group(links));
-        self.rewrite(move |descriptor| {
-            descriptor.roles.push(RoleEntry {
-                role: RoleKind::Links,
-                node,
-                extra: Default::default(),
-            })
-        })
-        .await
+        let mut next = self.descriptor.clone();
+        next.roles.push(RoleEntry {
+            role: RoleKind::Links,
+            node: key(reserved.id()),
+            extra: Default::default(),
+        });
+        self.commit_rewriting(batch, next).await
     }
 
     /// Mint a role node the drawer did not found with, rooted in `roots`, and record it in the
-    /// descriptor (second plan, as for Links). A role that exists is left alone.
+    /// descriptor, in one plan. A role that exists is left alone.
     async fn mint_role(&mut self, role: RoleKind, roots: Roots) -> Result<(), DrawerError> {
         if self.descriptor.role(&role).is_some() {
             return Ok(());
         }
+        let reserved = self.hive.reserve_group();
         let mut batch = MembershipBatch::new();
-        let node = batch.found_group(roots);
-        let outputs = self.commit(batch).await?;
-        let found = key(outputs.group(node));
-        self.rewrite(move |descriptor| {
-            descriptor.roles.push(RoleEntry {
-                role,
-                node: found,
-                extra: Default::default(),
-            })
-        })
-        .await
+        batch.found_group(roots, Some(&reserved));
+        let mut next = self.descriptor.clone();
+        next.roles.push(RoleEntry {
+            role,
+            node: key(reserved.id()),
+            extra: Default::default(),
+        });
+        self.commit_rewriting(batch, next).await
     }
 
     /// Found the Shared node on first use: the Drawer node is its root audience at Edit, so
@@ -407,15 +404,15 @@ impl OpenDrawer {
     }
 
     /// Remove `removed`, an Admin member of MemberManagers, and rotate: a fresh generation of
-    /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one membership
-    /// batch signed by `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
+    /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one plan signed by
+    /// `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
     /// still revoke is live afterwards. Documents are untouched: they are rooted and supplied at
     /// Edit, so no doc's root edge or supply moves.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
-    /// generation is retired from the Drawer node and Meta in the same batch. The descriptor is
-    /// rewritten right after ([module docs](self)).
+    /// generation is retired from the Drawer node and Meta in the same batch. The new nodes are
+    /// founded under reserved identities, so the descriptor's rewrite is an entry of the same plan.
     pub(crate) async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
         let owners = self.administered(RoleKind::Owners).await?;
         let (old_managers, old_members, old_curators, meta) = (
@@ -431,18 +428,21 @@ impl OpenDrawer {
             self.roster(old_curators)
         );
 
+        let [reserved_managers, reserved_members, reserved_curators] =
+            std::array::from_fn(|_| self.hive.reserve_group());
         let mut batch = MembershipBatch::new();
-        let new_managers = batch.found_group(Roots::Explicit(vec![(
-            Principal::Id(identifier(owners)),
-            Power::Admin,
-        )]));
+        let new_managers = batch.found_group(
+            Roots::Explicit(vec![(Principal::Id(identifier(owners)), Power::Admin)]),
+            Some(&reserved_managers),
+        );
         let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
-        let new_members = batch.found_group(admins(new_managers));
-        let new_curators = batch.found_group(admins(new_managers));
+        let new_members = batch.found_group(admins(new_managers), Some(&reserved_members));
+        let new_curators = batch.found_group(admins(new_managers), Some(&reserved_curators));
         batch
             .add(new_members, drawer, Power::Edit)
             .add(new_members, group(meta), Power::Read)
-            .add(new_curators, drawer, Power::Edit);
+            .add(new_curators, drawer, Power::Edit)
+            .add(new_curators, group(meta), Power::Read);
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted
         for (who, power) in &managers {
@@ -468,24 +468,18 @@ impl OpenDrawer {
         batch
             .revoke(identifier(old_members), drawer, false)
             .revoke(identifier(old_members), group(meta), false)
-            .revoke(identifier(old_curators), drawer, false);
-        let outputs = self.commit(batch).await?;
-        let (managers, members, curators) = (
-            key(outputs.group(new_managers)),
-            key(outputs.group(new_members)),
-            key(outputs.group(new_curators)),
-        );
-        self.rewrite(move |descriptor| {
-            for entry in &mut descriptor.roles {
-                match entry.role {
-                    RoleKind::MemberManagers => entry.node = managers,
-                    RoleKind::Members => entry.node = members,
-                    RoleKind::Curators => entry.node = curators,
-                    _ => {}
-                }
+            .revoke(identifier(old_curators), drawer, false)
+            .revoke(identifier(old_curators), group(meta), false);
+        let mut next = self.descriptor.clone();
+        for entry in &mut next.roles {
+            match entry.role {
+                RoleKind::MemberManagers => entry.node = key(reserved_managers.id()),
+                RoleKind::Members => entry.node = key(reserved_members.id()),
+                RoleKind::Curators => entry.node = key(reserved_curators.id()),
+                _ => {}
             }
-        })
-        .await
+        }
+        self.commit_rewriting(batch, next).await
     }
 }
 
