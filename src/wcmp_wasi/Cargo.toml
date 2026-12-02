@@ -15,6 +15,9 @@ getrandom.workspace = true
 http.workspace = true
 thiserror.workspace = true
 wcmp.workspace = true
+
+# Native hosts sleep on tokio's timer; a browser has none (and tokio's mio does not build there).
+[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))'.dependencies]
 tokio = { workspace = true, features = ["time"] }
 
 # Browser hosts (wasm32-unknown-unknown): std Instant/SystemTime panic there, so the

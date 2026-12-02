@@ -203,9 +203,6 @@ struct Response {
 pub fn define<T: HasHttp>(linker: &mut Linker<T>, component: &Component) -> Result<(), Error> {
     if let Some(items) = dynamic::imported_items(component, TYPES) {
         let mut types = linker.instance(&dynamic::interface(TYPES));
-        for name in RESOURCES.names {
-            types.resource(*name, RESOURCES.identity(name), destructor::<T>(name))?;
-        }
         for item in items {
             let ExternType::Function(ty) = &item.ty else {
                 continue;
