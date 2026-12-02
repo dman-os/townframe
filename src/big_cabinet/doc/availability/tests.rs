@@ -356,7 +356,28 @@ async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
     );
     assert!(!node.holds(&unknown).await);
     drop(interest);
-    node.stop().await;
+    let service = Arc::clone(&node.docs.service);
+    node.hive.hive.crash();
+    // the aborted tasks are dropped when the runtime next schedules them
+    tokio::task::yield_now().await;
+    for doc_id in [known, unknown] {
+        assert_eq!(
+            service
+                .availability(
+                    &RequestContext::root(),
+                    &Default::default(),
+                    GetDocAvailability {
+                        capability: empty,
+                        doc_id
+                    }
+                )
+                .await,
+            Err(DocsError::Denied)
+        );
+    }
+    drop(service);
+    node.docs_stop.stop().await;
+    node.authority_stop.stop().await;
 }
 
 #[tokio::test]

@@ -42,11 +42,9 @@ use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
-use big_automata_rpc_core::ObjKey;
 use big_hive::HivePartStore;
 use big_hive::executor::Frontier;
 use keyhive_core::principal::document::id::DocumentId;
-use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 
@@ -103,22 +101,6 @@ enum Outcome {
         batch: Option<WriteBatch<DocumentId>>,
         position: Option<Pos>,
     },
-}
-
-/// The prefix of a document's row in the heads part ([`big_hive::heads::key`]). The facade names
-/// the key of a document and not the document of a key, so the walk's reading of a page repeats
-/// the prefix here.
-const HEADS_KEY_PREFIX: &[u8] = b"frontier/";
-
-fn document_of(obj: &ObjKey) -> DocumentId {
-    let bytes = obj
-        .as_bytes()
-        .strip_prefix(HEADS_KEY_PREFIX)
-        .expect("the heads part lists only heads objects");
-    DocumentId::from(
-        Identifier::from_bytes(bytes.try_into().expect("a document id is 32 bytes"))
-            .expect("a document id is an identifier"),
-    )
 }
 
 impl Env {
@@ -185,7 +167,7 @@ async fn call(env: Arc<Env>, call: Call) -> Res<Outcome> {
                 .iter()
                 .map(|entry| {
                     let LogKey::Member { obj, .. } = &entry.key;
-                    document_of(obj)
+                    big_hive::heads::doc(obj).expect("the heads part lists only heads objects")
                 })
                 .collect();
             Outcome::Read {
