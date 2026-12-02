@@ -167,6 +167,7 @@ use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
+use crate::keyhive_driver::Roots;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::translate::Directory;
@@ -201,6 +202,7 @@ pub use net::NodeEphemeral;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
+pub use plan::MembershipBatch;
 pub use plan::Plan;
 pub use plan::PlanOutputs;
 pub use plan::Slot;
@@ -601,6 +603,15 @@ pub struct NewDoc {
     /// in the founding itself, so they hold it without a later grant. A group among them governs
     /// the document: its members reach it.
     pub parents: Vec<Identifier>,
+    /// Exactly these `(audience, power)` root edges instead of `parents`, which must then be
+    /// empty. The founder is a root only if listed, so a document may be founded with nobody at
+    /// `Admin` (its root edges are then irrevocable), say the founder and a role at `Edit`.
+    /// The founder must still be able to start the document's history: it must be a root
+    /// audience (at any power) or an `Admin` of one, or reach it through a role it administers;
+    /// keyhive refuses the founding otherwise, which is [`CreateError::Refused`] (peers would deny
+    /// the first CGKA operation the founder signs). `None` is `parents` as admins beside the
+    /// founder, as every founding was before roots were explicit.
+    pub roots: Option<Vec<(Identifier, Power)>>,
     /// The document's first history. `None` is an empty document. A given `Automerge` document
     /// is the whole of its history: every change of it becomes a commit of the new document (the
     /// way [`BigDocHandle::ingest`] stores a burst), encrypted under the document's own founding
@@ -1536,6 +1547,7 @@ impl<D: SqliteDb> BigHive<D> {
     ) -> Result<DocumentId, CreateError> {
         let NewDoc {
             parents,
+            roots,
             content,
             reservation,
         } = new;
@@ -1564,7 +1576,7 @@ impl<D: SqliteDb> BigHive<D> {
                     doc,
                     Some(reserved),
                     &Founding {
-                        coparents: parents,
+                        roots: Roots::of(parents, roots),
                         members: Vec::new(),
                     },
                     genesis,
@@ -1721,7 +1733,7 @@ impl<D: SqliteDb> BigHive<D> {
             .found_group(
                 self.acting(by),
                 &Founding {
-                    coparents: parents,
+                    roots: Roots::Admins(parents),
                     members: Vec::new(),
                 },
             )

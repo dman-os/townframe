@@ -743,6 +743,9 @@ impl Sim {
                 let doc = rows.first().map_or(0, |row| row.doc as usize);
                 self.fly(doc, call, Ask::Commit { rows });
             }
+            C::CommitUnsealed { .. } => {
+                unimplemented!("the hub's simulation submits no batch plan")
+            }
             C::SettleEncrypt { .. } => {}
             C::Cancel { call } => {
                 if let Some(flight) = self.flights.iter_mut().find(|f| f.call == call) {

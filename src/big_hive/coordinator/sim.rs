@@ -408,6 +408,11 @@ impl Sim {
                 self.awaiting_recommit.remove(&plan);
                 self.fly(Owner::Coordinator, call, Ask::Commit { plan, rows });
             }
+            Command::CommitUnsealed { .. } => {
+                unimplemented!(
+                    "the simulation's store does not run batch plans (see tests::a_batch_plan)"
+                )
+            }
             Command::SettleEncrypt { token, .. } => {
                 assert!(
                     self.issued.contains(&token),
@@ -525,7 +530,7 @@ impl Sim {
             Err(PlanError::Absent(_)) => {
                 unreachable!("the simulation names no handle")
             }
-            Err(PlanError::FoundingRefused | PlanError::Rows(_)) => {
+            Err(PlanError::FoundingRefused | PlanError::Membership { .. } | PlanError::Rows(_)) => {
                 unreachable!("the simulation submits no operation and no rows")
             }
             Err(PlanError::Stale { .. }) => {
@@ -552,8 +557,8 @@ impl Sim {
     // ── ops ─────────────────────────────────────────────────────────────────────────────────
 
     /// Submit a plan over the documents of `mask`, each part as `parts` says, that also commits a
-    /// locked keyhive operation if `keyhive_op`.
-    pub fn submit(&mut self, mask: usize, parts: &[Part], keyhive_op: bool) -> Ticket {
+    /// locked keyhive operation of `kind`.
+    pub fn submit(&mut self, mask: usize, parts: &[Part], kind: PlanKind) -> Ticket {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let mut docs = vec![];
@@ -566,7 +571,7 @@ impl Sim {
             docs.push(doc);
             writes.push((doc as DocId, self.work(doc, part)));
         }
-        let plan = self.coordinator.submit(ticket, writes, keyhive_op);
+        let plan = self.coordinator.submit(ticket, writes, kind);
         self.order.push(plan);
         self.plans.insert(
             plan,

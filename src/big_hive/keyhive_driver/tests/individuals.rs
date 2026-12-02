@@ -3,6 +3,7 @@
 //! coherent, an instance is closed only when nothing depends on it, and one failed locked
 //! operation leaves every individual as committed.
 
+use crate::keyhive_driver::Roots;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -42,7 +43,7 @@ const SOURCE: u64 = 7;
 /// at its founding, so it can load the document and write it.
 async fn shared_by(a: &Mine, b: IndividualId) -> DocumentId {
     let founding = Founding {
-        coparents: Vec::new(),
+        roots: Roots::Admins(Vec::new()),
         members: vec![(Identifier::from(b), Power::Edit)],
     };
     match a
@@ -314,7 +315,7 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
         a_handle.ingest(SOURCE, &intro).await.unwrap();
         let group = a_handle
             .found_group(&Founding {
-                coparents: vec![],
+                roots: Roots::Admins(vec![]),
                 members: vec![(Identifier::from(third.id()), Power::Edit)],
             })
             .await
@@ -324,7 +325,7 @@ async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through
                 DOC + 1,
                 None,
                 &Founding {
-                    coparents: vec![group.into()],
+                    roots: Roots::Admins(vec![group.into()]),
                     members: vec![],
                 },
             )

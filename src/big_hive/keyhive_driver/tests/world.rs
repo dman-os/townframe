@@ -487,10 +487,10 @@ impl crate::cipher::Cipher for Mine {
     async fn commit_plan(
         &self,
         op: &crate::cipher::PlanOp,
-        writes: Vec<crate::translate::Write>,
+        entries: crate::cipher::PlanEntries,
         rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.handle.commit_plan(op, writes, rows).await
+        self.handle.commit_plan(op, entries, rows).await
     }
 
     async fn decrypt(

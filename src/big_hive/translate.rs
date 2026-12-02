@@ -529,6 +529,45 @@ impl Genesis {
     }
 }
 
+/// One document's changes of a plan whose keyhive run encrypts them itself (a membership batch's
+/// plan): the plaintext batch the shared path would have encrypted, and what its commit needs
+/// besides, with the frontier the Document built. The run encrypts it after its batch, under the
+/// epoch the batch produced, then [`write`](Self::write) makes the commit's part.
+#[derive(Clone)]
+pub struct Unsealed {
+    pub(crate) doc: DocId,
+    pub(crate) plains: Vec<Plain>,
+    items: Vec<Item>,
+    frontier: Option<FrontierRow>,
+}
+
+impl Unsealed {
+    /// `None` if a change has more dependencies than a commit can name parents, or a fragment is
+    /// larger than the wire format holds (as [`encrypt`] answers [`Outcome::Failed`]).
+    pub fn of(doc: DocId, drafts: Vec<Draft>, frontier: Option<FrontierRow>) -> Option<Self> {
+        let (plains, items) = plain_batch(drafts)?;
+        Some(Self {
+            doc,
+            plains,
+            items,
+            frontier,
+        })
+    }
+
+    /// The write that stores these changes once the run `prepared` them. Nothing validates an
+    /// epoch (`if_epoch` is none): the run holds the exclusive keyhive lock from the batch to the
+    /// commit, so no epoch moves in between, and the frontier keeps the epoch the Document gave
+    /// it (its epoch moves are the Hub's to deliver, [`FrontierRow`]).
+    pub(crate) fn write(self, prepared: Prepared) -> Write {
+        Write {
+            doc: self.doc,
+            changes: Some(extras(prepared, self.items)),
+            frontier: self.frontier,
+            if_epoch: None,
+        }
+    }
+}
+
 /// Encrypt a checkpoint ([`crate::cipher::checkpoint_of`]) as a batch of one, for a commit of its
 /// own: it is no change of the document, so it goes through no machine (see the
 /// [document driver](crate::document::driver)). [`Outcome::Denied`] if keyhive refuses the write

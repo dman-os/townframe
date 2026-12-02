@@ -498,7 +498,8 @@ impl Sim {
                         LockedOp::Membership(bytes)
                         | LockedOp::Ingest { events: bytes, .. }
                         | LockedOp::ContactCard { card: bytes, .. }
-                        | LockedOp::Found { spec: bytes, .. },
+                        | LockedOp::Found { spec: bytes, .. }
+                        | LockedOp::Batch { spec: bytes, .. },
                     ) => Some(u64::from_be_bytes(
                         bytes.clone().try_into().expect("ticket"),
                     )),
@@ -515,7 +516,7 @@ impl Sim {
                     _ => None,
                 };
                 let founds = match &op {
-                    Some(LockedOp::Found { doc, .. }) => *doc,
+                    Some(LockedOp::Found { doc, .. } | LockedOp::Batch { doc, .. }) => *doc,
                     _ => None,
                 };
                 self.o.ran(ticket, card, founds, refill, &ended);
@@ -597,7 +598,9 @@ impl Sim {
         // sim's driver leaves it out; the founding moves its epoch all the same
         self.tx_docs = hydrated.clone();
         let hydrated = match op {
-            Some(LockedOp::Found { doc: Some(doc), .. }) => {
+            Some(
+                LockedOp::Found { doc: Some(doc), .. } | LockedOp::Batch { doc: Some(doc), .. },
+            ) => {
                 self.tx_docs.push(*doc);
                 hydrated.into_iter().filter(|d| d != doc).collect()
             }

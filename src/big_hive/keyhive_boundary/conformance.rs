@@ -338,7 +338,9 @@ impl Rig {
         };
         let kinds = if self.shape.found {
             let doc = |op: Option<&LockedOp>| match op {
-                Some(LockedOp::Found { doc: Some(doc), .. }) => *doc as i64,
+                Some(
+                    LockedOp::Found { doc: Some(doc), .. } | LockedOp::Batch { doc: Some(doc), .. },
+                ) => *doc as i64,
                 _ => -1,
             };
             format!(
