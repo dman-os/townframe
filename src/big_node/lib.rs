@@ -2,6 +2,7 @@
 
 mod blob_boot;
 pub mod core_cartridge;
+mod hive;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
 mod info;
@@ -47,7 +48,6 @@ use big_cabinet_core::drawer::protocol::GrantDrawer;
 use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use big_cartridges::Cartridges;
 use big_cartridges::CartridgesConfig;
-use big_cartridges::RegistryDrawerConfig;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::protocol::CartridgesScope;
 use big_cartridges_core::protocol::MintCartridgesCapability;
@@ -60,9 +60,7 @@ use big_dispatch_core::MintDispatchCapability;
 use big_nodule::Nodules;
 use big_nodule::NodulesConfig;
 use big_nodule::executor::NoduleExecutor;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::SharedBigRepo;
+use big_hive::ServingNode;
 use futures::FutureExt;
 use secrets_rs::SecretStore;
 use service_utils_rs::RequestContext;
@@ -108,12 +106,14 @@ impl ExecutorDeps {
 /// root already opened (ADR 033 section 8): no service opens a path, so the node's place on disk,
 /// in memory or in a shared pool is decided by whoever builds this value.
 ///
-/// Two nodes may be handed the same `SqliteRuntime` (it is a pool of workers) and the same
-/// `repo.storage.sql` database when their `repo.scope_key`s differ. `sql` is not scoped, so each
-/// node needs a database of its own for it.
+/// Two nodes may be handed the same `SqliteRuntime` (it is a pool of workers). `sql` is not
+/// scoped (the hive's tables are in it), so each node needs a database of its own.
 pub struct Config {
-    /// The repo's tuning and its bindings, [`big_repo::Config::storage`].
-    pub repo: big_repo::Config,
+    /// The node identity seed: the node id, its keyhive individual, its subduction signer and (for
+    /// now) its Iroh endpoint key are this one key.
+    pub identity_seed: [u8; 32],
+    /// The hive's tuning. The node sets `actor_base` itself.
+    pub hive: big_hive::Config,
     /// The node's own database: authority, blobs, cabinet, indexes, cartridges and nodules. One per
     /// node.
     pub sql: Database,
@@ -127,9 +127,9 @@ pub struct Config {
     pub blob_storage: big_blobs::Storage,
     /// The attachments that serve the node's router. Empty is a complete node.
     pub listeners: Listeners,
-    /// The network attachment: the Iroh endpoint, the peers service and the peer policy. `None`
-    /// is a complete node that talks to no other node. The endpoint is keyed by
-    /// `repo.node_identity_seed`, the same key as the node's keyhive identity.
+    /// The network attachment: the Iroh endpoint and the peers service. `None` is a
+    /// complete node that talks to no other node. The endpoint is keyed by `identity_seed` (see
+    /// [`peers`] for the interim and the target).
     pub peers: Option<peers::PeersConfig>,
     /// The dev takeover hook (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5): whether the
     /// nodule service lets a dev build run as an installed cartridge, with its data and grants.
@@ -208,6 +208,9 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
             .delete_secret(IDENTITY_SERVICE, &identity_key_name(&node_id))
             .await?,
         big_cabinet::authority::delete_wrapping_key(secrets, &node_id).await?,
+        secrets
+            .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
+            .await?,
     ];
     Ok(removed.into_iter().filter(|removed| *removed).count())
 }
@@ -218,7 +221,6 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
 ///
 /// ```text
 /// Config {
-///     repo: big_repo::Config { storage: bindings.repo, .. },
 ///     sql: bindings.sql,
 ///     blob_storage: bindings.blobs,
 ///     ..
@@ -226,29 +228,19 @@ pub async fn delete_secrets(secrets: &SecretStore, identity_seed: &[u8; 32]) -> 
 /// ```
 pub struct Bindings {
     pub sql: Database,
-    pub repo: big_repo::Storage,
     pub blobs: big_blobs::Storage,
 }
 
 impl Bindings {
-    /// Opens the node's databases, keyhive archives and blob store under `directory`:
-    /// `node.sqlite`, `repo/` (`big_repo.sqlite` and `keyhive/`) and `blobs/`.
-    ///
-    /// `keyhive_secrets` sources the keyhive data-encryption keys from the OS keyring; `None`
-    /// keeps them as files under `repo/keyhive`.
+    /// Opens the node's database and blob store under `directory`: `node.sqlite` (the hive's tables
+    /// are in it) and `blobs/`.
     pub async fn in_directory(
         runtime: &SqliteRuntime,
         directory: &Path,
-        keyhive_secrets: Option<Arc<SecretStore>>,
     ) -> Res<Self> {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
-            repo: big_repo::Storage::in_directory(
-                runtime,
-                &directory.join("repo"),
-                keyhive_secrets,
-            )?,
             blobs: big_blobs::Storage::filesystem(directory.join("blobs")).await?,
         })
     }
@@ -257,7 +249,9 @@ impl Bindings {
 pub struct BigNode {
     /// [`node_id`] of the config's identity seed.
     pub node_id: String,
-    pub repo: SharedBigRepo,
+    pub hive: Arc<big_cabinet::hive::Hive>,
+    /// Which individual of `hive` acts on a document.
+    pub acting: big_cabinet::hive::Acting,
     pub authority: Authority,
     pub docs_actor: OpenedActor,
     pub docs_namespace: Namespace,
@@ -301,22 +295,30 @@ struct Attachments {
     peers: Option<peers::PeersConfig>,
     /// The key the peers service's endpoint is built from: the node's keyhive identity.
     identity: [u8; 32],
-    /// The repo's scope key, which namespaces the peers service's cursors in the shared database.
-    scope_key: Arc<str>,
-}
-
-impl Attachments {
-    fn of(config: &Config) -> Self {
-        Self {
-            listeners: config.listeners.clone(),
-            peers: config.peers.clone(),
-            identity: config.repo.node_identity_seed,
-            scope_key: Arc::clone(&config.repo.scope_key),
-        }
-    }
+    /// The node's serving node, which the peers service serves on its endpoint.
+    serving: Arc<ServingNode<Database>>,
 }
 
 impl BigNode {
+    /// This node's keyhive contact card: what another node must receive before it can dial or
+    /// grant this one. Out of band today.
+    pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
+        self.hive
+            .local_keyhive_contact_card(self.acting.for_node())
+            .await
+    }
+
+    /// Takes another node's contact card, which lets this node run a keyhive round with it.
+    pub async fn receive_contact_card(
+        &self,
+        card: &keyhive_core::contact_card::ContactCard,
+    ) -> Res<()> {
+        self.hive
+            .receive_keyhive_contact_card(self.acting.for_node(), card)
+            .await?;
+        Ok(())
+    }
+
     /// The drawers `getNodeInfo` reports, each sourced where the node already records it: the
     /// four local drawers from the drawers service's local record, the registry from boot, and the
     /// cartridge config drawer from the nodule service that owns it.
@@ -356,7 +358,7 @@ impl BigNode {
                     self,
                     config,
                     attachments.identity,
-                    &attachments.scope_key,
+                    &attachments.serving,
                     stop,
                 )
                 .await?,
@@ -390,7 +392,6 @@ impl BigNode {
         Hosting: Future<Output = Res<HostedExecutor>> + Send,
     {
         let mut stop = StopToken::default();
-        let attachments = Attachments::of(&config);
         // Boxed: booting every service inline makes this future large enough (in debug builds); a caller awaiting it, such as a test that reboots a node, overflows its stack.
 
         let boot: Res<Self> = Box::pin(async {
@@ -399,7 +400,7 @@ impl BigNode {
                     .schemas
                     .with_groups(schema_groups().into_iter().map(|(_, group)| group))?,
             );
-            let node_id = node_id(&config.repo.node_identity_seed);
+            let node_id = node_id(&config.identity_seed);
             let authority = boot_authority(&config, &node_id, &mut stop).await?;
             let (docs_actor, docs_namespace) = open_actor(&authority, "documents").await?;
             let (drawers_actor, drawers_namespace) = open_actor(&authority, "drawers").await?;
@@ -408,7 +409,23 @@ impl BigNode {
                 open_actor(&authority, "cartridges").await?;
             let (dispatch_actor, dispatch_namespace) = open_actor(&authority, "dispatch").await?;
             let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
-            let repo = boot_repo(config.repo, &mut stop).await?;
+            let node_hive = hive::NodeHive::boot(
+                config.hive,
+                &config.identity_seed,
+                &node_id,
+                &config.secrets,
+                config.sql.clone(),
+            )
+            .await?;
+            let hive = Arc::clone(&node_hive.hive);
+            let acting = node_hive.acting;
+            let attachments = Attachments {
+                listeners: config.listeners.clone(),
+                peers: config.peers.clone(),
+                identity: config.identity_seed,
+                serving: Arc::clone(&node_hive.serving),
+            };
+            stop.stages.push(Stage::Hive(node_hive));
             let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
                 upload_hold_grace: config.upload_hold_grace,
                 storage: config.blob_storage,
@@ -419,7 +436,8 @@ impl BigNode {
             .await?;
             stop.stages.push(Stage::Service(blobs_stop));
             let (indexes, index_stop) = Indexes::boot(
-                Arc::clone(&repo),
+                Arc::clone(&hive),
+                acting,
                 Arc::clone(&schemas),
                 config.sql.clone(),
                 config.index_concurrency,
@@ -427,7 +445,6 @@ impl BigNode {
             .await?;
             stop.stages.push(Stage::Indexes(index_stop));
             let (drawer_access, provider) = open_drawer_access(
-                &repo,
                 &authority,
                 &drawers_actor,
                 drawers_namespace,
@@ -437,12 +454,12 @@ impl BigNode {
             )
             .await?;
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
-                big_repo: Arc::clone(&repo),
+                hive: Arc::clone(&hive),
+                acting,
                 schema_repo: Arc::clone(&schemas),
                 authority: authority.client.clone(),
                 issuer: docs_actor.capability,
                 namespace: docs_namespace,
-                node_issuer: authority.node_issuer.clone(),
                 access: Arc::clone(&drawer_access) as Arc<dyn DocAccess>,
                 sql: config.sql.clone(),
                 datum_set: Some(Arc::clone(&indexes.datum_set)),
@@ -453,20 +470,8 @@ impl BigNode {
             let drawers = start_drawers(provider, &docs, &mut stop).await?;
             // The blob workers are configured with the drawers they maintain blobs for, so the registry is created (or found) before they start; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
 
-            let (blob_workers, registry_drawer) = blob_boot::boot(
-                config.sql.clone(),
-                &blobs,
-                &docs,
-                &drawers,
-                &drawers_actor,
-                &cartridges_actor,
-                &drawer_access,
-                &repo,
-                Arc::clone(&attachments.scope_key),
-                Arc::clone(&indexes.datum_set),
-                &mut stop,
-            )
-            .await?;
+            let (blob_workers, registry_drawer) =
+                blob_boot::boot(config.sql.clone(), &blobs, &docs, &drawers, &mut stop).await?;
             let cartridges = boot_cartridges(
                 &authority,
                 &docs,
@@ -507,7 +512,8 @@ impl BigNode {
             .await?;
             let mut node = Self {
                 node_id,
-                repo,
+                hive,
+                acting,
                 authority,
                 docs_actor,
                 docs_namespace,
@@ -653,13 +659,6 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
     Ok(authority)
 }
 
-/// Boots the repo and stages its stop.
-async fn boot_repo(config: big_repo::Config, stop: &mut StopToken) -> Res<SharedBigRepo> {
-    let (repo, repo_stop) = BigRepo::boot(config).await?;
-    stop.stages.push(Stage::Repo(repo_stop));
-    Ok(repo)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "boot wiring of already-built services"
@@ -724,7 +723,6 @@ pub fn schema_groups() -> Vec<(&'static str, big_cabinet::SchemaRegistrationGrou
 /// superuser: that capability reaches every drawer on this node without a standing grant, so it
 /// can lend a handle on a drawer that synced in from a peer, where no local actor holds one.
 async fn open_drawer_access(
-    repo: &SharedBigRepo,
     authority: &Authority,
     drawers_actor: &OpenedActor,
     namespace: Namespace,
@@ -735,17 +733,12 @@ async fn open_drawer_access(
     Arc<DrawerAccess>,
     big_cabinet::drawer::access::DrawerProvider,
 )> {
-    let (access, provider, policy_stop) = DrawerAccess::open(
-        Arc::clone(repo),
-        authority.client.clone(),
-        drawers_actor.capability,
-        namespace,
-        sql.clone(),
-        Arc::clone(&indexes.datum_set),
+    let _ = (authority, drawers_actor, namespace, sql, indexes, stop);
+    todo!(
+        "consumer migration onto drawer::host::Drawers (the drawer lane's service surface): the \
+         docs service's DocAccess and the drawers service come from the new host, per acting \
+         individual"
     )
-    .await?;
-    stop.stages.push(Stage::Service(policy_stop));
-    Ok((access, provider))
 }
 
 /// Starts the drawer policy worker, recovers the documents it needs, then boots the drawers
@@ -828,16 +821,13 @@ async fn attach_peers(
     node: &BigNode,
     config: peers::PeersConfig,
     identity: [u8; 32],
-    scope_key: &str,
+    serving: &Arc<ServingNode<Database>>,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
     let (peers, peers_stop) = peers::boot(
         peers::Node {
-            repo: &node.repo,
-            scope_key,
-            drawers: &node.drawers,
+            serving,
             blobs: &node.blobs,
-            blob_workers: &node.blob_workers,
         },
         config,
         identity,
@@ -1211,7 +1201,7 @@ async fn grant_drawer(
 enum Stage {
     Service(service_utils_rs::StopToken),
     Indexes(big_cabinet::index::StopToken),
-    Repo(BigRepoStopToken),
+    Hive(hive::NodeHive),
     DrawerWorker {
         worker: DrawerWorker,
         stop: service_utils_rs::StopToken,
@@ -1232,7 +1222,7 @@ impl Stage {
         match self {
             Self::Service(stop) => stop.stop().await,
             Self::Indexes(stop) => stop.stop().await,
-            Self::Repo(stop) => return stop.stop().await,
+            Self::Hive(hive) => hive.stop().await,
             Self::DrawerWorker { worker, stop } => {
                 stop.stop().await;
                 drop(worker);

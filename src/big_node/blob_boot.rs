@@ -1,142 +1,33 @@
 use super::*;
+#[cfg(test)]
 use big_cabinet_core::authority::Authorization;
-use big_cabinet_core::doc::DocScope;
+#[cfg(test)]
 use big_cabinet_core::doc::DocsError;
+#[cfg(test)]
 use big_cabinet_core::doc::DocsProtocol;
+#[cfg(test)]
 use big_cabinet_core::doc::MintDocCapability;
-use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::protocol::DrawerId;
+#[cfg(test)]
 use service_client_native_rs::Client;
-use std::collections::BTreeMap;
+#[cfg(test)]
 use std::collections::BTreeSet;
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a distinct boot dependency handed to the blob workers; a params struct would only hide the wiring"
-)]
+/// The one site where the blob workers and the cartridge registry drawer are wired. Both wait on
+/// other lanes: the blob workers on `big_blobs` leaving `big_repo` and `big_sync` (branch
+/// `stack/node-128-blobs-on-hive`), the registry drawer on the consumer migration onto
+/// `drawer::host::Drawers` (the registry becomes a `cartridge.registry` doc in the acting
+/// individual's default drawer).
 pub(super) async fn boot(
-    sql: Database,
-    blobs: &big_blobs::Blobs,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    drawers_actor: &OpenedActor,
-    cartridges_actor: &OpenedActor,
-    access: &Arc<DrawerAccess>,
-    repo: &SharedBigRepo,
-    scope_key: Arc<str>,
-    datum_set: Arc<big_cabinet::index::DatumSetStore>,
-    stop: &mut StopToken,
+    _sql: Database,
+    _blobs: &big_blobs::Blobs,
+    _docs: &DocsRepo,
+    _drawers: &Drawers,
+    _stop: &mut StopToken,
 ) -> Res<(big_blobs::workers::BlobWorkers, DrawerId)> {
-    let signer = drawers_actor.capability;
-    let registry_drawer = ensure_registry_drawer(
-        drawers,
-        drawers_actor,
-        cartridges_actor,
-        access,
-        sql.clone(),
-    )
-    .await?;
-    let local = drawers.local();
-    let capability = docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(signer).metadata(),
-            MintDocCapability {
-                capability: None,
-                scope: DocScope {
-                    drawers: BTreeMap::from([
-                        (
-                            local.present_id.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Read),
-                        ),
-                        (
-                            local.originated_id.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
-                        ),
-                        // The config drawer is a self-doc drawer: the nodule service keeps its
-                        // handler artifacts as `Blob` datums in the drawer's own document, so
-                        // the workers retain them and write their cipherBlob/jwk representation
-                        // there like in any other document they maintain.
-                        (
-                            local.config_id.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
-                        ),
-                        // The cartridge registry's grouped drawer: its documents carry the `Blob`
-                        // datums for cartridge artifacts.
-                        (
-                            registry_drawer.clone(),
-                            big_cabinet_core::doc::DrawerReach::all_kinds(Access::Write),
-                        ),
-                    ]),
-                    ..Default::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await?;
-    let parts: big_repo::SharedPartStore = Arc::new(
-        big_sync::SqlitePartStore::new(
-            sql.clone(),
-            "big-blobs-v1",
-            big_sync_core::BuckId::MAX_LEVEL,
-        )
-        .await?,
-    );
-    let (workers, workers_stop) = big_blobs::workers::boot(big_blobs::workers::WorkerConfig {
-        metadata_observer: drawers.metadata_observer(),
-        metadata_capability: metadata_capability(sql.clone(), docs.client.clone(), signer),
-        sql,
-        service: Arc::clone(&blobs.service),
-        docs: docs.client.clone(),
-        capability: capability.capability_id,
-        drawers: vec![
-            local.present_id.clone(),
-            local.originated_id.clone(),
-            local.config_id.clone(),
-            registry_drawer.clone(),
-        ],
-        datum_set,
-        parts,
-        repo: Arc::clone(repo),
-        scope_key,
-        policy: access
-            .subscribe_changes()
-            .expect("drawer access publishes changes"),
-    })
-    .await?;
-    stop.stages.push(Stage::Service(workers_stop));
-    Ok((workers, registry_drawer))
+    todo!("blob workers on the hive (blobs lane) and the registry doc in the default drawer")
 }
 
-/// Creates the cartridge registry drawer on the first boot (owned by the drawers actor, which is also
-/// the identity the blob workers sign as) and grants the cartridges actor admin over it.
-async fn ensure_registry_drawer(
-    drawers: &Drawers,
-    drawers_actor: &OpenedActor,
-    cartridges_actor: &OpenedActor,
-    access: &DrawerAccess,
-    sql: Database,
-) -> Res<DrawerId> {
-    let drawer = big_cartridges::ensure_registry_drawer(RegistryDrawerConfig {
-        drawers,
-        actor: drawers_actor,
-        access,
-        sql,
-    })
-    .await?;
-    grant_drawer(
-        drawers,
-        drawers_actor,
-        cartridges_actor,
-        &drawer,
-        Access::Admin,
-    )
-    .await?;
-    Ok(drawer)
-}
-
+#[cfg(test)]
 pub(super) fn metadata_capability(
     sql: Database,
     docs: Client<DocsProtocol>,
