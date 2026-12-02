@@ -329,6 +329,9 @@ impl Fixture {
             .await
     }
 
+    // TODO(blob_boot): once big_node's blob_boot registers blobs' part store as the second router
+    // service of the endpoint, this check moves onto iroh: the receiver calls the owner's store over
+    // the link instead of the responder in process.
     /// Whether the owner answers the receiver's part-store summary call for `inventory`'s part: the
     /// call a peer's driver opens a sync with, which the owner's store refuses (by leaving the part
     /// out, so the refusal never confirms the part exists) to a peer without standing.

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryState;
@@ -228,12 +229,25 @@ async fn a_doc_shared_from_another_node_stays_unlisted_until_a_curator_attests_i
     a.drawers.listing().catch_up().await.unwrap();
     assert!(!lists(&a.view(&scene.reference).await.unwrap(), &shared));
 
-    // A, a curator, attests it once it knows the doc, which is what the reconciliation brings it
+    // A, a curator, attests it once B's supply into the drawer's Shared role has reached A: the
+    // supply is what the listing judges the doc from, so it is the condition to wait on
     let open = a.drawers.get(a.who, scene.reference.clone()).await.unwrap();
-    until("A knows the shared doc and attests it", async || {
-        open.attest(doc).await.is_ok()
+    let shared_role = Identifier::from_bytes(
+        open.descriptor()
+            .role(&RoleKind::Shared)
+            .expect("a drawer is founded with its Shared role")
+            .0,
+    )
+    .unwrap();
+    until("B's supply reaches A", async || {
+        a.hive
+            .supplies_into(shared_role)
+            .await
+            .iter()
+            .any(|supplied| supplied.subject == Identifier::from(doc))
     })
     .await;
+    open.attest(doc).await.unwrap();
     scene
         .b
         .view_where("B lists the attested doc", &scene.reference, |view| {
