@@ -535,13 +535,13 @@ async fn a_peer_over_the_per_peer_limit_and_a_node_over_its_total_are_refused_an
     host.shutdown().await;
 }
 
-/// C74 F1, a red pin: on the browser backend a revocation hangs the hive. `register` reads the
+/// C74 F1, a pin: on the browser backend a revocation hangs the hive. `register` reads the
 /// delegation a revocation revokes through the keyhive driver's routed Keyline handle after the
 /// run has handed its write transaction to the part store (`SharedTx::close`), so the routed
 /// handle finds its slot empty and opens a snapshot of its own under the writer that the same
 /// task holds. Native lets that read run beside the writer; the browser's one connection waits for
 /// itself ([`crate::executor::suite::exclusive`] panics naming both acquisitions once the wait
-/// outlasts its grace). It is red until the read goes through the transaction the run holds.
+/// outlasts its grace). It was red until the read went through the transaction the run holds, which it now does.
 #[tokio::test]
 async fn a_revocation_does_not_open_a_snapshot_under_its_own_writer() {
     let (owner, reader) = (Site::open_strict(&[1]).await, Site::open(&[2]).await);
