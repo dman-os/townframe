@@ -23,8 +23,7 @@ mod registry;
 mod store;
 
 use big_blobs::BlobService;
-use big_cabinet::hive::Acting;
-use big_cabinet::keyline_drawers::host::KeylineDrawers;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::authority::DomainAuthority;
@@ -46,7 +45,6 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::DrawerAccess as Access;
 use big_cabinet_core::DocId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::ResolvedCartridge;
 use big_cartridges_core::protocol::CartridgeChanges;
@@ -204,12 +202,9 @@ pub type NodeSigner = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
 pub struct CartridgesConfig {
     pub authority: Client<AuthorityProtocol>,
     pub docs: Client<DocsProtocol>,
-    /// The drawer the registry's documents live in: the acting individual's default drawer.
-    pub registry: DrawerRef,
-    /// The drawer service the registry puts its documents in the drawer through.
-    pub drawers: Arc<KeylineDrawers>,
-    /// Which individual of the hive the registry acts as.
-    pub acting: Acting,
+    /// The drawer the registry's documents live in (the acting individual's default drawer) and
+    /// how they are put there.
+    pub placement: Placement,
     pub actor: OpenedActor,
     pub namespace: Namespace,
     pub blobs: Arc<BlobService>,
@@ -578,7 +573,7 @@ pub struct Cartridges {
 /// The returned token stops the host, then the drawer follower, then retires the namespace.
 pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
     store::migrate(&config.sql).await?;
-    let registry_drawer = DocId::new(config.registry.drawer.node().0);
+    let registry_drawer = config.placement.drawer_doc();
     let capability = config
         .docs
         .call_with(
@@ -609,11 +604,7 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
             &tasks,
             config.docs,
             capability,
-            registry::Placement {
-                drawers: config.drawers,
-                acting: config.acting,
-                reference: config.registry,
-            },
+            config.placement,
             config.blobs,
             config.sql,
         )

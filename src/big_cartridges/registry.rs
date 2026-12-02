@@ -42,11 +42,7 @@ use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet::hive::Acting;
-use big_cabinet::keyline_drawers::host::KeylineDrawers;
-use big_cabinet_core::drawer::node::DrawerRef;
-use big_cabinet_core::drawer::views::AddDoc;
-use big_cabinet_core::drawer::views::EntryState;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use big_cabinet_core::reference::DatumPin;
@@ -586,15 +582,6 @@ enum Command {
         left: BTreeSet<DocId>,
         reply: oneshot::Sender<Result<(), CartridgesError>>,
     },
-}
-
-/// Where the registry's documents live: the drawer, and the drawer service that puts documents in
-/// it as the node's acting individual. The registry is that individual's: its documents are rooted
-/// in the drawer (owned), and a document imported from elsewhere is supplied into it (shared).
-pub(crate) struct Placement {
-    pub(crate) drawers: Arc<KeylineDrawers>,
-    pub(crate) acting: Acting,
-    pub(crate) reference: DrawerRef,
 }
 
 /// The registry: a handle to the task that owns the derived [`State`], plus the means to write
@@ -1380,14 +1367,7 @@ impl Registry {
             .id;
         permitted(&id)?;
         self.placement
-            .drawers
-            .add_doc(
-                self.placement.acting.for_node(),
-                AddDoc {
-                    drawer: self.placement.reference.clone(),
-                    doc: Some(doc.clone()),
-                },
-            )
+            .supply(doc)
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
         self.nudge.notify_one();
@@ -1537,19 +1517,12 @@ impl Registry {
         &self,
         datums: BTreeMap<DatumKey, Json>,
     ) -> Result<big_cabinet_core::doc::WriteReceipt, CartridgesError> {
-        let added = self
+        let doc = self
             .placement
-            .drawers
-            .add_doc(
-                self.placement.acting.for_node(),
-                AddDoc {
-                    drawer: self.placement.reference.clone(),
-                    doc: None,
-                },
-            )
+            .create_doc()
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
-        let receipt = self.write(&added.doc, datums, BTreeSet::new()).await?;
+        let receipt = self.write(&doc, datums, BTreeSet::new()).await?;
         self.nudge.notify_one();
         Ok(receipt)
     }
@@ -1558,17 +1531,10 @@ impl Registry {
     /// (ADR 073): which documents are in it is a fact of the authority graph, not of any datum, so
     /// the follower reads it from the listing and takes datum changes from the index.
     async fn listed(&self) -> Result<BTreeSet<DocId>, CartridgesError> {
-        let storage = |error: &dyn std::fmt::Display| CartridgesError::Storage(error.to_string());
-        let listing = self.placement.drawers.listing();
-        listing.catch_up().await.map_err(|error| storage(&error))?;
-        Ok(listing
-            .entries(self.placement.reference.drawer)
+        self.placement
+            .listed()
             .await
-            .map_err(|error| storage(&error))?
-            .into_iter()
-            .filter(|entry| entry.state != EntryState::Delisted)
-            .map(|entry| entry.doc)
-            .collect())
+            .map_err(|error| CartridgesError::Storage(error.to_string()))
     }
 
     /// Follows the registry drawer: folds every document it lists that carries a cartridge
@@ -1597,7 +1563,7 @@ impl Registry {
         };
         tokio::pin!(cancelled);
         let (mut after, mut caught_up, mut ready) = (0, false, Some(ready));
-        let mut listing_changes = self.placement.drawers.listing().subscribe();
+        let mut listing_changes = self.placement.drawers().listing().subscribe();
         let mut members = BTreeSet::new();
         loop {
             let page = tokio::select! {
