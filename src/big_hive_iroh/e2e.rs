@@ -35,10 +35,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::Endpoint;
 use iroh::EndpointAddr;
-use iroh::RelayMode;
-use iroh::SecretKey;
 use iroh::endpoint::ConnectionError;
-use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -53,6 +50,8 @@ use crate::DialError;
 use crate::IrohConnection;
 use crate::IrohHive;
 use crate::RouteLimits;
+use crate::testing::endpoint;
+use crate::testing::until;
 use crate::UNROUTED_CODE;
 
 static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
@@ -116,30 +115,6 @@ impl Embedder for Storage {
     fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
         futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
     }
-}
-
-/// An endpoint keyed by `seed` that dials and is dialed on the loopback only.
-async fn endpoint(seed: u8) -> Endpoint {
-    Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback address binds")
-        .relay_mode(RelayMode::Disabled)
-        .secret_key(SecretKey::from_bytes(&[seed; 32]))
-        .bind()
-        .await
-        .expect("the endpoint binds")
-}
-
-/// Wait, in small steps of real time, for `condition` to hold.
-async fn until(what: &str, mut condition: impl AsyncFnMut() -> bool) {
-    let waited = tokio::time::timeout(Duration::from_secs(60), async {
-        while !condition().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(waited.is_ok(), "never held: {what}");
 }
 
 /// One hive serving its identity: the hive and the node, with no network yet.
