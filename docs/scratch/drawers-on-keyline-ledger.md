@@ -438,3 +438,14 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - #476 wrongly made the node id, the hive individual and the authority key one key (`identity_seed`). Fix: the authority
   issues attribution certificates as the acting individual of the realm (`Acting::for_doc`), never under a node-wide key;
   `identity_seed` as a node identity goes; node info lists individuals.
+
+### Node identity is the device individual in the device realm (operator, 2026-12-02)
+
+- A node needs an identity: one machine runs it. Its canonical node id is its DEVICE individual's id in the user's device
+  realm: the realm holding the keyring, node config, twin/sister relations and device management (a family of drawers).
+- In the device realm the members are device individuals directly (no realm proxy group); in other realms the proxy
+  group is the member and its members are the devices. This is where proxy-group membership is administered, so it is an
+  ordinary Keyline drawer naming different principals, not a special drawer kind. Other no-proxy cases: a relay
+  operator's fleet, a single-device realm before the keyring.
+- The iroh endpoint id is never a node id, in any form; code mapping one to the other is a bug.
+- Until the keyring exists, node setup creates the device individual and a local single-device device realm.
