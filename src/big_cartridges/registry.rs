@@ -434,7 +434,7 @@ impl State {
         {
             Ok(read) => read,
             Err(ClientError::Method(DocsError::DocNotFound { .. } | DocsError::Pending { .. })) => {
-                tracing::debug!(%doc, "a document the registry drawer lists is not available yet; skipped");
+                tracing::info!(%doc, "INSTR registry refresh skipped: doc not available");
                 return Ok(());
             }
             Err(error) => return Err(docs_error(error)),
@@ -450,10 +450,12 @@ impl State {
         doc: DocId,
         read: Option<&DatumsRead>,
     ) -> Result<(), CartridgesError> {
+        tracing::info!(%doc, datums = ?read.map(|read| &read.datums), "INSTR registry apply");
         let folded = match read {
             Some(read) => self.fold_doc_resolved(&doc, read).await,
             None => None,
         };
+        tracing::info!(%doc, folded = folded.is_some(), "INSTR registry applied fold");
         let previous = self.views.get(&doc).map(|view| view.id.clone());
         let next = folded.as_ref().map(|(view, _)| view.id.clone());
         let affected: BTreeSet<CartridgeId> = previous.iter().chain(next.iter()).cloned().collect();
@@ -879,6 +881,7 @@ impl Registry {
             .expect("the registry's gate is never closed");
         let id = params.id.clone();
         let version = params.version.clone();
+        tracing::info!(%id, "INSTR registry stage begin");
         // Refuse a component whose bytes are not here before any document is made for it.
         self.check_components(&id, &params.components).await?;
         let doc = self
@@ -931,6 +934,7 @@ impl Registry {
                 // The registry's projection follows its drawer: wait until it serves the new
                 // document, so a publish that follows this stage finds its cartridge.
                 let created = id.clone();
+                tracing::info!(doc = %receipt.doc_id, "INSTR registry stage created doc; settling");
                 self.settled(move |state| state.primary_doc(&created).is_some())
                     .await;
                 (receipt.doc_id, receipt.heads)
@@ -1607,6 +1611,7 @@ impl Registry {
             }
             // The registry's documents are the identity-tagged ones the drawer lists.
             let listed = self.listed().await?;
+            tracing::info!(page = page.is_some(), touched = touched.len(), left = left.len(), listed = listed.len(), members = members.len(), "INSTR registry follower woke");
             touched.retain(|doc| listed.contains(doc));
             for doc in listed.difference(&members) {
                 left.remove(doc);
