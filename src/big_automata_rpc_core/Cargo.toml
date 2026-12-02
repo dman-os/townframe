@@ -40,7 +40,7 @@ schemars = { version = "1.2", features = ["uuid1"], optional = true }
 # emits the in-process half only. Not `irpc.workspace`: its default features (noq, rustls,
 # aws-lc) do not build for wasm.
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-irpc = { workspace = true, default-features = false, features = ["derive", "spans", "rpc"] }
+irpc = { workspace = true, default-features = false, features = ["derive", "rpc"] }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-irpc = { workspace = true, default-features = false, features = ["derive", "spans"] }
+irpc = { workspace = true, default-features = false, features = ["derive"] }

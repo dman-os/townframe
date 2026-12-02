@@ -400,12 +400,12 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "8e077111e91f818af22cc549b52b7369110e59bb" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604" }
 
 
 #
 # actors
-irpc = { version = "0.17.0", features = ["derive"] }
+irpc = { version = "1", default-features = false, features = ["derive"] }
 # Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
 # already depends on it.
 n0-future = "0.3.2"
