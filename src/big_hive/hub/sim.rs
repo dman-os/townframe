@@ -682,7 +682,11 @@ impl Sim {
                     .cancelled = true;
             }
             C::Notify { .. } | C::SettleEncrypt { .. } => {}
-            C::PrepareEncrypt { .. } | C::Commit { .. } | C::Reply { .. } | C::Ingested { .. } => {
+            C::PrepareEncrypt { .. }
+            | C::Commit { .. }
+            | C::Reply { .. }
+            | C::Wrote { .. }
+            | C::Ingested { .. } => {
                 unreachable!("the simulation writes only through plans")
             }
         }

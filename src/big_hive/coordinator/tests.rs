@@ -302,6 +302,7 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
             changes: vec![draft],
             frontier: None,
             out: None,
+            heads: Vec::new(),
         }),
     );
     machine.prepared(
@@ -311,6 +312,7 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
             changes: Vec::new(),
             frontier: None,
             out: None,
+            heads: Vec::new(),
         }),
     );
     machine.flush(&mut out);

@@ -27,7 +27,9 @@ type Op<R, E> = Box<dyn FnOnce(&mut Transaction<'_>) -> Result<R, OpError<E>> + 
 pub struct DocEdit<R, E = Infallible> {
     op: Op<R, E>,
     at: Option<Vec<ChangeHash>>,
+    if_heads: Option<Vec<ChangeHash>>,
     commit: CommitOptions,
+    wait: bool,
 }
 
 impl<R: Send + 'static, E: Send + 'static> DocEdit<R, E> {
@@ -39,7 +41,9 @@ impl<R: Send + 'static, E: Send + 'static> DocEdit<R, E> {
         Self {
             op: Box::new(op),
             at: None,
+            if_heads: None,
             commit: CommitOptions::default(),
+            wait: true,
         }
     }
 
@@ -52,6 +56,35 @@ impl<R: Send + 'static, E: Send + 'static> DocEdit<R, E> {
         self
     }
 
+    /// Refuse the write unless the document's **live** heads are exactly `heads` when it is applied:
+    /// otherwise [`Rejected::HeadsMoved`](crate::document::Rejected::HeadsMoved) (in
+    /// [`PlanError::Refused`](crate::PlanError::Refused)) with the heads it found, and nothing
+    /// is written. This is a precondition on the document as it is, where [`at`](Self::at) is what
+    /// the change is built on: a caller that read the document at `heads` and writes only if it
+    /// has not moved since, so of any number of writes that expect the same heads at most one
+    /// commits.
+    ///
+    /// The document's machine checks it, in the same serialization that applies the change, because
+    /// the closure cannot: its transaction sees only its own heads, and remote content may be
+    /// applied to the live document between the caller's read and the closure's run, which a
+    /// check made before submitting would miss as well.
+    pub fn if_heads(mut self, heads: Vec<ChangeHash>) -> Self {
+        self.if_heads = Some(heads);
+        self
+    }
+
+    /// Refuse, at once, a write to a document the hive does not hold, with
+    /// [`PlanError::Absent`](crate::PlanError::Absent), where the default waits for it to arrive,
+    /// possibly for ever (see [`BigDocHandle`](super::BigDocHandle)): for a caller, such as a
+    /// service call, that must answer. An option of the write and not a second verb, so the one
+    /// `edit` stays the one path every write takes. It refuses only absence: a held document that
+    /// is still hydrating or waiting for keys is waited for as ever. A write in a [`Plan`](crate::Plan)
+    /// never waits for an absent document and is refused either way, so this changes nothing there.
+    pub fn refuse_absent(mut self) -> Self {
+        self.wait = false;
+        self
+    }
+
     /// Commit the change with these options, its message and time, which are part of the change
     /// (and so of its hash). A caller that must find its change again after a crash looks for the
     /// message it gave here.
@@ -60,17 +93,32 @@ impl<R: Send + 'static, E: Send + 'static> DocEdit<R, E> {
         self
     }
 
+    /// Whether the write waits for an absent document ([`refuse_absent`](Self::refuse_absent)).
+    pub(super) fn waits(&self) -> bool {
+        self.wait
+    }
+
     /// The write the machines run: the closure's answer and failure boxed.
     pub(super) fn erase(self) -> Edit<Output> {
-        let Self { op, at, commit } = self;
+        let Self {
+            op,
+            at,
+            if_heads,
+            commit,
+            wait: _,
+        } = self;
         let edit = Edit::new(move |tx| match op(tx) {
             Ok(out) => Ok(Box::new(out) as Output),
             Err(OpError::Automerge(error)) => Err(OpError::Automerge(error)),
             Err(OpError::Typed(error)) => Err(OpError::Typed(Box::new(error) as Output)),
         })
         .commit_with(commit);
-        match at {
+        let edit = match at {
             Some(heads) => edit.at(heads),
+            None => edit,
+        };
+        match if_heads {
+            Some(heads) => edit.if_heads(heads),
             None => edit,
         }
     }
@@ -83,4 +131,17 @@ impl<R: Send + 'static> DocEdit<R, Infallible> {
     ) -> Self {
         Self::new(move |tx| op(tx).map_err(OpError::Automerge))
     }
+}
+
+/// What a committed [`DocEdit`] answers with: the closure's value and the document's heads
+/// after the commit, which a receipt of the write names.
+///
+/// The heads are those the live document had when the change was applied, with the change in
+/// them, and the commit made them durable; if the closure changed nothing they are the heads it
+/// already had. Remote content may have been applied since, so they are the document as the write
+/// left it and not as it is now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edited<R> {
+    pub value: R,
+    pub heads: Vec<ChangeHash>,
 }

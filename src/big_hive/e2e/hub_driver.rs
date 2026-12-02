@@ -825,7 +825,7 @@ fn a_plan_across_two_documents_lands_through_the_router() {
         assert_eq!(
             answer
                 .into_iter()
-                .map(|(doc, out)| (doc, out.flatten()))
+                .map(|(doc, written)| (doc, written.out.flatten()))
                 .collect::<Vec<_>>(),
             [(0, Some("1".to_owned())), (1, Some("2".to_owned()))]
         );

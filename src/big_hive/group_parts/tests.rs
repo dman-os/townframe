@@ -51,7 +51,7 @@ mod costs;
 use super::*;
 use crate::declared::GroupPartPolicy;
 use crate::executor::suite::file_db;
-use crate::facade::directory::frontier_key;
+use crate::facade::directory::automerge_heads_key;
 use crate::facade::directory::object_key;
 use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
@@ -380,7 +380,7 @@ impl<D: SqliteDb> World<D> {
                 self.naive(*principal)
                     .await
                     .iter()
-                    .map(|obj| frontier_key(work::document_of_bytes(obj.as_bytes())))
+                    .map(|obj| automerge_heads_key(work::document_of_bytes(obj.as_bytes())))
                     .collect()
             } else {
                 BTreeSet::new()
@@ -752,14 +752,17 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
         .parts
         .set_payloads(
             &mut tx,
-            vec![(frontier_key(document), serde_json::json!({"heads": []}))],
+            vec![(
+                automerge_heads_key(document),
+                serde_json::json!({"heads": []}),
+            )],
         )
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let live = world
         .parts
-        .obj_states(&[frontier_key(document)])
+        .obj_states(&[automerge_heads_key(document)])
         .await
         .unwrap()
         .remove(0)

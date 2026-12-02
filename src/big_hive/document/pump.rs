@@ -490,16 +490,19 @@ impl<O> Document<O> {
                         self.answer(ticket, ingest, Err(error));
                         true
                     }
-                    Ok(Drafted { drafts, out, .. }) if drafts.is_empty() => {
-                        self.answer(ticket, ingest, Ok(out));
+                    Ok(Drafted {
+                        drafts, out, heads, ..
+                    }) if drafts.is_empty() => {
+                        self.answer(ticket, ingest, Ok(Written { out, heads }));
                         true
                     }
                     Ok(Drafted {
                         drafts,
                         frontier,
                         out,
+                        heads,
                     }) => {
-                        self.start_encrypt(ticket, drafts, frontier, out);
+                        self.start_encrypt(ticket, drafts, frontier, out, heads);
                         false
                     }
                 }
@@ -516,6 +519,7 @@ impl<O> Document<O> {
                     drafts,
                     frontier,
                     out,
+                    heads,
                 }) => {
                     let changed = !drafts.is_empty();
                     self.pending.push(Command::Prepared {
@@ -524,6 +528,7 @@ impl<O> Document<O> {
                             changes: drafts,
                             frontier: frontier.clone(),
                             out,
+                            heads,
                         }),
                     });
                     self.writes = Writes::HeldForPlan {
@@ -545,6 +550,7 @@ impl<O> Document<O> {
         drafts: Vec<Draft>,
         frontier: Option<FrontierRow>,
         out: Option<O>,
+        heads: Vec<ChangeHash>,
     ) {
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
@@ -558,6 +564,7 @@ impl<O> Document<O> {
                 drafts,
                 frontier,
                 out,
+                heads,
             },
             attempts: 0,
         };
@@ -581,7 +588,15 @@ impl<O> Document<O> {
             unreachable!("a write is made on a live document");
         };
         let (drafts, out): (Vec<Draft>, Option<O>) = match work {
-            Work::Op(Edit { op, at, commit }) => {
+            Work::Op(Edit {
+                op,
+                at,
+                if_heads,
+                commit,
+            }) => {
+                if let Some(expected) = if_heads {
+                    expect_heads(&live.doc, &expected)?;
+                }
                 let mut tx = match at {
                     None => live.doc.transaction(),
                     Some(heads) => {
@@ -639,6 +654,7 @@ impl<O> Document<O> {
                         drafts: Vec::new(),
                         frontier: None,
                         out: Some(out),
+                        heads: live.doc.get_heads(),
                     });
                 };
                 // The change is looked up by the hash the commit returned: a write at heads is made
@@ -663,6 +679,7 @@ impl<O> Document<O> {
                         drafts: Vec::new(),
                         frontier: None,
                         out: None,
+                        heads: live.doc.get_heads(),
                     });
                 }
                 // A change whose dependencies are neither held nor earlier in the burst cannot be
@@ -710,6 +727,7 @@ impl<O> Document<O> {
             drafts,
             frontier,
             out,
+            heads: live.doc.get_heads(),
         })
     }
 }
@@ -834,4 +852,28 @@ fn read_at<O>(doc: &mut Automerge, heads: &[ChangeHash], op: ReadAtOp<O>) -> O {
     let out = op(&mut tx);
     tx.rollback();
     out
+}
+
+/// Whether two head sets are the same set: heads are a set of hashes, in no order.
+fn same_heads(a: &[ChangeHash], b: &[ChangeHash]) -> bool {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    a.sort();
+    a.dedup();
+    b.sort();
+    b.dedup();
+    a == b
+}
+
+/// Refuse a write that expects the live heads ([`Edit::if_heads`]) if the document has others.
+/// This is judged here, against the live heads at the moment the write is applied, because the
+/// machine is what serializes writes with remote content (law 1): a check in the caller's closure
+/// would see only its transaction's heads, and one the caller makes before submitting races every
+/// change applied between its read and this point.
+fn expect_heads<O>(doc: &Automerge, expected: &[ChangeHash]) -> Result<(), Rejected<O>> {
+    let live = doc.get_heads();
+    if same_heads(expected, &live) {
+        Ok(())
+    } else {
+        Err(Rejected::HeadsMoved { live })
+    }
 }

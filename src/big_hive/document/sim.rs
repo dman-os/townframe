@@ -441,7 +441,10 @@ impl Sim {
             }
             Command::Prepared { plan, result } => self.prepared(doc, plan, result),
             Command::Reply { ticket, result } => self.replied(ticket, result),
-            Command::Ingested { ticket, result } => self.ingested(ticket, result),
+            Command::Wrote { ticket, result } => {
+                self.replied(ticket, result.map(|written| written.out))
+            }
+            Command::Ingested { ticket, result } => self.ingested(ticket, result.map(|_| ())),
             Command::Notify { heads, .. } => {
                 let machine = self.machines[doc].as_mut().expect("a machine notifies");
                 machine.notices += 1;

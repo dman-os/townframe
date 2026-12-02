@@ -37,7 +37,7 @@ use utils_rs::prelude::Res;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::frontier_part;
-use crate::facade::directory::frontier_key;
+use crate::facade::directory::automerge_heads_key;
 use crate::facade::directory::object_key;
 use crate::scope::ScopeWatch;
 use crate::scope::group_part;
@@ -237,7 +237,7 @@ pub(crate) async fn judge(
     for document in documents {
         let subject = Identifier::from(document);
         let member = subject != principal && is_member(x, subject, principal).await;
-        let (tree, frontier) = (object_key(document), frontier_key(document));
+        let (tree, frontier) = (object_key(document), automerge_heads_key(document));
         if member {
             intent.add.push((tree, part.clone()));
             if admitted {

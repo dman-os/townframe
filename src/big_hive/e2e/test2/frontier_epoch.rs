@@ -33,7 +33,7 @@ use super::super::nodes::until;
 use super::write;
 use crate::BigHive;
 use crate::executor::Frontier;
-use crate::facade::directory::frontier_key;
+use crate::facade::directory::automerge_heads_key;
 use crate::facade::directory::object_key;
 use crate::scope::group_part;
 use sqlite_rs::Database;
@@ -71,7 +71,7 @@ impl Follower {
     /// Run the walk until it has nothing outstanding, against `node`'s frontier part store.
     async fn follow(&mut self, node: &Node) {
         let store = node.automerge_heads_part_store();
-        let object = frontier_key(self.doc);
+        let object = automerge_heads_key(self.doc);
         loop {
             let head = RevSource::latest_rev(&store).await.expect("the head reads");
             self.walk.head(head);
@@ -257,7 +257,7 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         state.automerge_heads_rev == state.tree_rev
     })
     .await;
-    let object = frontier_key(doc);
+    let object = automerge_heads_key(doc);
     let local = owner.automerge_heads_part_store();
     assert!(
         local

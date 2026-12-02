@@ -99,6 +99,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
+use automerge::ChangeHash;
 use keyhive_core::principal::document::id::DocumentId;
 use sqlite_rs::SqliteDb;
 
@@ -115,6 +116,7 @@ use crate::cipher::ReservedKey;
 use crate::coordinator::DocId;
 use crate::coordinator::PlanError;
 use crate::document::Work;
+use crate::document::Written;
 use crate::executor::Rows;
 use crate::hub::driver::Spawn as _;
 use crate::keyhive_driver::BatchStep;
@@ -363,6 +365,8 @@ enum Target {
 /// What a committed plan's entries answered with.
 pub struct PlanOutputs {
     outputs: Vec<Option<Output>>,
+    /// The heads each entry's document had once its change was applied, by entry.
+    heads: Vec<Vec<ChangeHash>>,
     groups: Option<Arc<OnceLock<BTreeMap<usize, GroupId>>>>,
 }
 
@@ -378,6 +382,13 @@ impl PlanOutputs {
             .expect("a committed batch reports the groups it founded")
             .get(&group.0)
             .expect("a reference to a group this plan's batch founded")
+    }
+
+    /// The heads the document of the entry `slot` names had when the plan's change to it was
+    /// applied, which the commit made durable: with the entry's change in them, or the heads it
+    /// already had if the entry changed nothing. Read before [`take`](Self::take) spends the slot.
+    pub fn heads<R>(&self, slot: &Slot<R>) -> &[ChangeHash] {
+        &self.heads[slot.at]
     }
 
     /// The output of the entry `slot` names. Taking it twice is a programming error.
@@ -733,8 +744,13 @@ impl<D: SqliteDb> BigHive<D> {
             docs,
             "a plan answers each of its documents, in order"
         );
+        let (outputs, heads) = answer
+            .into_iter()
+            .map(|(_, Written { out, heads })| (out, heads))
+            .unzip();
         Ok(PlanOutputs {
-            outputs: answer.into_iter().map(|(_, out)| out).collect(),
+            outputs,
+            heads,
             groups,
         })
     }
