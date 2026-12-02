@@ -450,7 +450,9 @@ fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_foun
         let founding = PlanOp::Found(Box::new(Foundation {
             by: mine.us,
             doc: 9,
-            reserved: ed25519_dalek::SigningKey::from_bytes(&[5; 32]),
+            reserved: std::sync::Arc::new(crate::cipher::ReservedKey::new(
+                ed25519_dalek::SigningKey::from_bytes(&[5; 32]),
+            )),
             founding: Founding::default(),
             genesis: None,
         }));
