@@ -10,10 +10,17 @@
 //! nodule's `dispatch.local` calls, `#net` requests and the like are decided, identically for
 //! every backend.
 //!
-//! Not carried over from `big_nodule_wasm` yet (it still serves the node until the executor
-//! collapse lands): stdout/stderr tails and `materialize` working mounts of blob content (a
-//! plain `working_mount` directory is supported), and the `#net` client, which belongs to the
-//! egress now.
+//! Stdout and stderr of every workload are captured (not inherited) by [`stdio`]: they become
+//! `tracing` events at target `guest` (labelled with the workload's [`HttpSpec::label`]) and the
+//! last 16 KiB of each is carried by the [`Fault`] of a failed call.
+//!
+//! Not carried over from `big_nodule_wasm` (it still serves the node until the executor collapse
+//! lands): `materialize` working mounts of blob content; a plain `working_mount` directory is
+//! supported.
+
+mod stdio;
+
+pub use wash_runtime::wasmtime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -75,9 +82,48 @@ type Egresses = Arc<Mutex<HashMap<String, (Arc<dyn RtEgress>, usize)>>>;
 
 pub struct WasmtimeRuntime {
     host: Arc<Host>,
+    engine: Engine,
+    pipes: stdio::Pipes,
     ingress: Arc<Ingress<Sealed, EgressAdapter>>,
     egresses: Egresses,
     next: AtomicU64,
+}
+
+/// Instances the shared engine's pool holds at once, of each kind (component instances, core
+/// instances, memories, tables). A nodule instantiates per call and a micro holds one instance
+/// for its whole life, so this bounds concurrent calls plus live micros: 256 is far above what a
+/// node runs together, and reserves `256 x 64 MiB` = 16 GiB of address space (untouched until a
+/// guest grows into it), well under a 39-bit mobile address space.
+const POOL_INSTANCES: u32 = 256;
+
+/// Largest linear memory a pooled guest may grow to, matching the 64 MiB micro stores enforce.
+const POOL_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+
+/// The configuration of the node's one wasmtime engine, which nodules and micros both run on.
+///
+/// It is the micros' configuration (what `clay_rt_wasmtime` used to build for itself) with the
+/// pooling allocator nodules need, because that is the stricter one and nodules run fine under it:
+/// - fuel is counted, so a store can be metered (wash sets its own stores to unlimited fuel);
+/// - the component-model async ABI is on, which WASI p3 lifts its streams through;
+/// - instances come from a pool of [`POOL_INSTANCES`] slots of [`POOL_MEMORY_BYTES`] each:
+///   nodules instantiate on every call, which on-demand allocation makes mmap-heavy. wash only
+///   installs its own pool for a default config, so the pool is named here and wash is handed
+///   this config as is.
+///
+/// Both worlds are handed this one policy so that the engine they share is the same engine
+/// whichever of them started it.
+pub fn engine_config() -> wash_runtime::wasmtime::Config {
+    let mut pool = wash_runtime::wasmtime::PoolingAllocationConfig::default();
+    pool.total_component_instances(POOL_INSTANCES)
+        .total_core_instances(POOL_INSTANCES)
+        .total_memories(POOL_INSTANCES)
+        .total_tables(POOL_INSTANCES)
+        .max_memory_size(POOL_MEMORY_BYTES);
+    let mut config = wash_runtime::wasmtime::Config::new();
+    config.consume_fuel(true);
+    config.wasm_component_model_async(true);
+    config.allocation_strategy(wash_runtime::wasmtime::InstanceAllocationStrategy::Pooling(pool));
+    config
 }
 
 /// Starts the wash host. `mount_root` is the one directory a workload's `working_mount` may
@@ -93,12 +139,15 @@ pub async fn boot(mount_root: Option<PathBuf>) -> Result<Arc<WasmtimeRuntime>, S
             .await
             .map_err(|error| error.to_string())?,
     );
+    let pipes = stdio::Pipes::default();
     let engine = Engine::builder()
+        .with_config(engine_config())
+        .with_guest_stdio(Arc::new(stdio::Stdio(Arc::clone(&pipes))))
         .with_allowed_host_paths(mount_root)
         .build()
         .map_err(|error| error.to_string())?;
     let host = HostBuilder::new()
-        .with_engine(engine)
+        .with_engine(engine.clone())
         .with_friendly_name("wasm-rt")
         .with_http_handler(Arc::clone(&ingress) as Arc<dyn HostHandler>)
         .build()
@@ -108,10 +157,19 @@ pub async fn boot(mount_root: Option<PathBuf>) -> Result<Arc<WasmtimeRuntime>, S
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(WasmtimeRuntime {
         host,
+        engine,
+        pipes,
         ingress,
         egresses,
         next: AtomicU64::new(0),
     }))
+}
+
+impl WasmtimeRuntime {
+    /// The node's one wasmtime engine, shared with clay's micro runtimes.
+    pub fn wasmtime_engine(&self) -> &wash_runtime::wasmtime::Engine {
+        self.engine.inner()
+    }
 }
 
 #[async_trait]
@@ -125,13 +183,20 @@ impl Runtime for WasmtimeRuntime {
         Limits::default()
     }
 
-    /// The wash `Host` (which owns the wasmtime engine).
+    /// The node's one `wasmtime::Engine`, the very engine wash runs nodules on, for clay's
+    /// runtimes to bind against: `runtime.engine().downcast_ref::<wash_runtime::wasmtime::Engine>()`.
     fn engine(&self) -> &dyn Any {
-        &self.host
+        self.engine.inner()
     }
 
     async fn load_http(&self, spec: HttpSpec) -> Result<Arc<dyn HttpWorkload>, LoadError> {
         let id = format!("{}#{}", spec.label, self.next.fetch_add(1, Ordering::Relaxed));
+        // wash asks for the workload's stdio while starting it, so the pipes exist first.
+        let pipes = Arc::new(stdio::WorkloadPipes::new(&spec.label));
+        self.pipes
+            .lock()
+            .expect("pipes lock")
+            .insert(id.clone(), Arc::clone(&pipes));
         self.egresses
             .lock()
             .expect("egresses lock")
@@ -180,10 +245,13 @@ impl Runtime for WasmtimeRuntime {
             })
             .await;
         if let Err(error) = started {
+            self.pipes.lock().expect("pipes lock").remove(&id);
             self.egresses.lock().expect("egresses lock").remove(&id);
             return Err(LoadError::Failed(format!("{error:#}")));
         }
         Ok(Arc::new(WasmtimeWorkload {
+            pipes,
+            registry: Arc::clone(&self.pipes),
             id,
             host: Arc::clone(&self.host),
             ingress: Arc::clone(&self.ingress),
@@ -195,6 +263,10 @@ impl Runtime for WasmtimeRuntime {
 
 struct WasmtimeWorkload {
     id: String,
+    /// This workload's captured stdio, which a fault carries the tails of.
+    pipes: Arc<stdio::WorkloadPipes>,
+    /// The runtime's registry of pipes, which the entry of this workload is removed from on stop.
+    registry: stdio::Pipes,
     host: Arc<Host>,
     ingress: Arc<Ingress<Sealed, EgressAdapter>>,
     egresses: Egresses,
@@ -205,7 +277,12 @@ impl Drop for WasmtimeWorkload {
     fn drop(&mut self) {
         // The egress stays registered until the workload is stopped, so calls still draining
         // keep their identity.
-        let (host, egresses, id) = (Arc::clone(&self.host), Arc::clone(&self.egresses), self.id.clone());
+        let (host, egresses, registry, id) = (
+            Arc::clone(&self.host),
+            Arc::clone(&self.egresses),
+            Arc::clone(&self.registry),
+            self.id.clone(),
+        );
         tokio::spawn(async move {
             host.workload_stop(WorkloadStopRequest {
                 workload_id: id.clone(),
@@ -213,6 +290,7 @@ impl Drop for WasmtimeWorkload {
             .await
             .expect("stopping a workload this runtime started");
             egresses.lock().expect("egresses lock").remove(&id);
+            registry.lock().expect("pipes lock").remove(&id);
         });
     }
 }
@@ -252,6 +330,15 @@ fn fault_of(error: wash_runtime::wasmtime::anyhow::Error) -> Fault {
     }
 }
 
+impl WasmtimeWorkload {
+    /// `fault` with the last output of this workload's stdout and stderr, which a Rust guest
+    /// prints its panic message to just before it traps.
+    fn with_tails(&self, mut fault: Fault) -> Fault {
+        (fault.stdout_tail, fault.stderr_tail) = self.pipes.tails();
+        fault
+    }
+}
+
 #[async_trait]
 impl HttpWorkload for WasmtimeWorkload {
     async fn call(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, Fault> {
@@ -272,13 +359,16 @@ impl HttpWorkload for WasmtimeWorkload {
             .ingress
             .dispatch_request(&self.id, request)
             .await
-            .map_err(fault_of)?;
+            .map_err(|error| self.with_tails(fault_of(error)))?;
         let (parts, body) = response.into_parts();
         let body = Limited::new(body, self.max_body_octets)
             .collect()
             .await
             .map_err(|error| {
-                host_fault(format!("the response body failed: {error}"), FaultKind::TooLarge)
+                self.with_tails(host_fault(
+                    format!("the response body failed: {error}"),
+                    FaultKind::TooLarge,
+                ))
             })?
             .to_bytes();
         Ok(http::Response::from_parts(parts, body))

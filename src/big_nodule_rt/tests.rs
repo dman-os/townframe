@@ -111,6 +111,7 @@ impl Fixture {
             Arc::clone(&store) as Arc<dyn HandlerStore>,
             Arc::clone(&egress) as Arc<dyn NoduleEgress>,
             runtime,
+            false,
         );
         let capability = CapId::new_random();
         Self {

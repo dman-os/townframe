@@ -16,6 +16,9 @@ use service_client_native_rs::Client;
 use std::sync::Arc;
 use wasm_rt::Egress;
 
+use crate::net::NetClient;
+use crate::net::NetError;
+
 /// The authority a guest addresses dispatch at. It resolves nowhere: the executor answers it.
 const DISPATCH_AUTHORITY: &str = "dispatch.local";
 
@@ -56,11 +59,21 @@ impl NoduleEgress for DispatchEgress {
 pub(crate) struct WorkloadEgress {
     egress: Arc<dyn NoduleEgress>,
     caller: WorkloadCaller,
+    /// The workload's own `#net` client and connection pool.
+    net: Arc<NetClient>,
 }
 
 impl WorkloadEgress {
-    pub(crate) fn new(egress: Arc<dyn NoduleEgress>, caller: WorkloadCaller) -> Self {
-        Self { egress, caller }
+    pub(crate) fn new(
+        egress: Arc<dyn NoduleEgress>,
+        caller: WorkloadCaller,
+        allow_host_loopback: bool,
+    ) -> Self {
+        Self {
+            egress,
+            caller,
+            net: Arc::new(NetClient::new(allow_host_loopback)),
+        }
     }
 }
 
@@ -116,18 +129,34 @@ impl Egress for WorkloadEgress {
             let (mut parts, body) = request.into_parts();
             if parts.uri.authority().map(|authority| authority.as_str()) != Some(DISPATCH_AUTHORITY)
             {
-                // Anything but dispatch is a `#net` request. Authorizing it is shared with the
-                // wasmtime executor; performing it is not (see the crate's gap table).
-                let refusal = match egress::authorize_net(
+                // Anything but dispatch is a `#net` request: authorized by `authorize_net`
+                // (shared with the wasmtime executor), then performed by this workload's own
+                // client, which re-checks every address it dials (see `net`).
+                if let Err(refusal) = egress::authorize_net(
                     Some(&this.caller),
                     &parts.method,
                     &parts.uri,
                     &parts.headers,
                 ) {
-                    Err(refusal) => refusal,
-                    Ok(()) => egress::net_refused(),
+                    return response_of(refusal).await;
+                }
+                egress::strip_node_headers(&mut parts.headers);
+                return match this
+                    .net
+                    .send(
+                        http::Request::from_parts(parts, body),
+                        crate::MAX_BODY_OCTETS,
+                    )
+                    .await
+                {
+                    Ok(response) => Ok(response),
+                    // A destination in a refused range is answered as an undeclared host is.
+                    Err(NetError::Refused(refused)) => {
+                        tracing::warn!(%refused, "refused a network destination");
+                        response_of(egress::net_refused()).await
+                    }
+                    Err(NetError::Transport(message)) => Err(message),
                 };
-                return response_of(refusal).await;
             }
             let is_json = parts.method == Method::GET
                 || parts

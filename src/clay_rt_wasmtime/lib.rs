@@ -197,7 +197,6 @@ pub(crate) use wash_runtime::wasmtime;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use wasmtime::Config;
 use wasmtime::Engine;
 use wasmtime::Store;
 use wasmtime::StoreLimits;
@@ -501,51 +500,38 @@ pub struct WasmPackage {
     linker: Arc<Linker<WasmStoreState>>,
 }
 
-/// The process-wide engine. Wasmtime's model is one engine per process: it owns the code and
-/// type registries, the allocator, and every policy that has to be uniform (memory reservation,
-/// epoch interruption, compilation cache). One engine per package (`F10`) leaves nowhere to put
-/// those, so packages share this.
-pub fn engine() -> Result<Engine, String> {
-    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            let mut config = Config::new();
-            config.consume_fuel(true);
-            // WASI p3 lifts stream/future types through the component-model async builtins, and
-            // `p3::add_to_linker` registers at least one `async func` import
-            // (`monotonic-clock.wait-for`), so the store requires `*_async` entrypoints: async
-            // export bindings + `instantiate_async`.
-            config.wasm_component_model_async(true);
-            // Stores cap linear memory at 64 MiB (`WasmStoreState::new`). Wasmtime otherwise
-            // reserves 4 GiB of address space per memory, which caps a 39-bit user address space
-            // at tens of instances; reserving the store limit keeps static memories (no bounds
-            // checks) while making the per-instance cost 64 MiB of untouched VA.
-            config.memory_reservation(RESERVED_MEMORY_BYTES);
-            config.memory_guard_size(MEMORY_GUARD_BYTES);
-            Engine::new(&config).map_err(|error| error.to_string())
-        })
-        .clone()
+/// The node's one wasmtime engine, with the linker every micro on it shares.
+///
+/// The engine is not built here: wasmtime's model is one engine per process (it owns the code and
+/// type registries, the allocator, and every policy that has to be uniform), and nodules run on
+/// the same one, so it comes from the node's `wasm_rt_wasmtime` runtime
+/// (`WasmtimeRuntime::wasmtime_engine`), which builds it from `wasm_rt_wasmtime::engine_config`.
+/// The engine must count fuel (stores are metered per call) and have the component-model async
+/// ABI on (WASI p3's `async func` imports need the `*_async` entrypoints); `engine_config` sets
+/// both.
+///
+/// The linker (WASI p3 plus the micro client) is identical for every package on the engine, so it
+/// is built once here rather than per micro.
+#[derive(Clone)]
+pub struct WasmEngine {
+    engine: Engine,
+    linker: Arc<Linker<WasmStoreState>>,
 }
 
-/// Linear-memory reservation per instance, matching the store limit in [`WasmStoreState::new`].
-const RESERVED_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
-/// Wasmtime requires a guard size that is a multiple of the host page size; one page catches the
-/// overflow a guest would otherwise write into its neighbour.
-const MEMORY_GUARD_BYTES: u64 = 64 * 1024;
-
-/// The linker is identical for every package on the shared engine (WASI p3 plus the micro
-/// client), so it is built once rather than rebuilt per micro.
-fn linker(engine: &Engine) -> Result<Arc<Linker<WasmStoreState>>, String> {
-    static LINKER: OnceLock<Result<Arc<Linker<WasmStoreState>>, String>> = OnceLock::new();
-    LINKER
-        .get_or_init(|| {
-            let mut linker = Linker::new(engine);
-            wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|error| error.to_string())?;
-            MicroClient::add_to_linker::<_, HasSelf<WasmStoreState>>(&mut linker, |state| state)
-                .map_err(|error| error.to_string())?;
-            Ok(Arc::new(linker))
+impl WasmEngine {
+    pub fn new(engine: Engine) -> Result<Self, String> {
+        if !engine.get_consume_fuel() {
+            return Err("the micro runtime needs an engine that counts fuel".to_owned());
+        }
+        let mut linker = Linker::new(&engine);
+        wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|error| error.to_string())?;
+        MicroClient::add_to_linker::<_, HasSelf<WasmStoreState>>(&mut linker, |state| state)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            engine,
+            linker: Arc::new(linker),
         })
-        .clone()
+    }
 }
 
 /// Compile a component, reusing a precompiled artifact when one exists.
@@ -643,7 +629,7 @@ impl WasmPackage {
     /// variable `DAYFRAME_<name>_COMPONENT` (uppercased, `-` → `_`; e.g. `sleeper` →
     /// `DAYFRAME_SLEEPER_COMPONENT`). Test and fixture code only: compositions that ship a package
     /// embed or fetch it themselves.
-    pub async fn from_env(name: &str) -> Result<Self, String> {
+    pub async fn from_env(engine: &WasmEngine, name: &str) -> Result<Self, String> {
         let variable = format!(
             "DAYFRAME_{}_COMPONENT",
             name.to_uppercase().replace('-', "_")
@@ -662,7 +648,7 @@ impl WasmPackage {
         }
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("cannot read {variable} at {}: {error}", path.display()))?;
-        Self::from_bytes(bytes).await
+        Self::from_bytes(engine, bytes).await
     }
 
     /// Compile `bytes` off the polling thread and wait for it. Cranelift runs for seconds on a
@@ -676,10 +662,9 @@ impl WasmPackage {
     /// inhibits that auto-advance while a blocking task is in flight, which makes the compile a
     /// real wait that a deterministic test clock respects. Without a runtime (the Android shell
     /// polls on its own executor) a `wasm-compile` thread does the same job.
-    pub async fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        let engine = engine()?;
+    pub async fn from_bytes(engine: &WasmEngine, bytes: Vec<u8>) -> Result<Self, String> {
         let compile = {
-            let engine = engine.clone();
+            let engine = engine.engine.clone();
             move || compile_component(&engine, &bytes)
         };
         let component = match tokio::runtime::Handle::try_current() {
@@ -702,11 +687,10 @@ impl WasmPackage {
                     .expect("the compile thread reports before it exits")?
             }
         };
-        let linker = linker(&engine)?;
         Ok(Self {
-            engine,
+            engine: engine.engine.clone(),
             component,
-            linker,
+            linker: Arc::clone(&engine.linker),
         })
     }
 
