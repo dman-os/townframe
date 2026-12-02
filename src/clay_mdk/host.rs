@@ -17,7 +17,7 @@ pub use crate::native::runtime_scope;
 #[cfg(feature = "wasmtime")]
 pub use crate::wasm::WasmPackage;
 #[cfg(feature = "wasmtime")]
-pub use crate::wasm::component_package;
+pub use crate::wasm::WasmEngine;
 #[cfg(feature = "wasmtime")]
 pub use crate::wasm::set_component_cache_directory;
 #[cfg(feature = "wasmtime")]

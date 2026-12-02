@@ -12,6 +12,7 @@ path = "lib.rs"
 clay_docs = { workspace = true }
 clay_host = { workspace = true }
 clay_mdk = { workspace = true, features = ["in_process", "view", "wasmtime", "package"] }
+wasm_rt_wasmtime = { workspace = true }
 clay_store = { workspace = true }
 dayframe_composition = { workspace = true }
 micro_counter_manifest = { workspace = true }

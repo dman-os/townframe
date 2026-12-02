@@ -65,6 +65,12 @@ members = [
   "./src/clay_rt_wasmtime",
   "./src/clay_rt_wcmp",
   "./src/clay_rt_wcmp_wasmi",
+  "./src/wcmp_wasi",
+  "./src/wasm_rt",
+  "./src/wasm_rt_wcmp",
+  "./src/wasm_rt_wasmtime",
+  "./src/big_nodule_rt",
+  "./src/big_nodule_blobs",
   "./src/clay_guest_session",
   "./src/micro_settings_manifest",
   "./src/micro_settings",
@@ -170,6 +176,8 @@ big_dispatch = { path = "./src/big_dispatch/" }
 big_nodule_core = { path = "./src/big_nodule_core/", default-features = false }
 big_nodule = { path = "./src/big_nodule/" }
 big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
+big_nodule_rt = { path = "./src/big_nodule_rt/" }
+big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
@@ -186,6 +194,10 @@ clay_dioxus_kit = { path = "./src/clay_dioxus_kit" }
 dioxus_storm = { path = "./src/dioxus_storm" }
 clay_rt_wasmtime = { path = "./src/clay_rt_wasmtime" }
 clay_rt_wcmp = { path = "./src/clay_rt_wcmp" }
+wcmp_wasi = { path = "./src/wcmp_wasi" }
+wasm_rt = { path = "./src/wasm_rt" }
+wasm_rt_wcmp = { path = "./src/wasm_rt_wcmp" }
+wasm_rt_wasmtime = { path = "./src/wasm_rt_wasmtime" }
 clay_rt_wcmp_wasmi = { path = "./src/clay_rt_wcmp_wasmi" }
 # Lives in the `src/wasm_utils_rs` workspace (it is the only root-workspace consumer), but
 # `dayframe_web` links it as a plain path dependency.
