@@ -10,6 +10,7 @@ allowed_dependencies = [
     "keyhive_core",
     "keyhive_crypto",
     "keyline",
+    "keyhive_sqlite",
     "big_sync",
     "big_sync_core",
     "method_core",

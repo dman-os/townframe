@@ -52,6 +52,9 @@ jiff.workspace = true
 #
 # crypto and identity
 ed25519-dalek.workspace = true
+keyhive_sqlite.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
 rand.workspace = true
 zeroize = "1"
 

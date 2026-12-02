@@ -1595,10 +1595,12 @@ dependencies = [
  "jiff",
  "keyhive_core 0.12.3",
  "keyhive_crypto 0.6.0",
+ "keyhive_sqlite",
  "keyline",
  "keyring-core",
  "method_core",
  "proptest",
+ "rand 0.8.8",
  "rand 0.9.5",
  "schemars",
  "secrets_rs",
@@ -1616,6 +1618,7 @@ dependencies = [
  "url",
  "utils_rs",
  "uuid",
+ "web-time",
  "zeroize",
 ]
 

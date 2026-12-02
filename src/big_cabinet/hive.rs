@@ -65,3 +65,106 @@ pub fn document_id(doc: &DocId) -> Result<DocumentId, DocsError> {
 pub fn doc_id(document: DocumentId) -> DocId {
     DocId::new(document.to_bytes())
 }
+
+/// A hive for the tests of this crate: the production wiring on an in-memory database, one
+/// individual whose seed the test holds in place of a keyring.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::Acting;
+    use super::Hive;
+    use big_hive::BigHive;
+    use big_hive::Embedder;
+    use big_hive::KeyUnavailable;
+    use big_hive::Seed;
+    use futures::FutureExt;
+    use futures::future::BoxFuture;
+    use keyhive_core::principal::individual::id::IndividualId;
+    use keyhive_sqlite::Kek;
+    use sqlite_rs::Database;
+    use std::sync::Arc;
+
+    struct Storage {
+        db: Database,
+        who: IndividualId,
+        seed: [u8; 32],
+    }
+
+    impl Embedder for Storage {
+        type Db = Database;
+        type Keks = Kek;
+        type Rng = rand08::rngs::OsRng;
+
+        fn db(&self) -> Database {
+            self.db.clone()
+        }
+
+        fn clock(&self) -> big_automata::kit::Clock {
+            Arc::new(web_time::Instant::now)
+        }
+
+        fn wall(&self) -> big_hive::WallClock {
+            big_hive::WallClock::system()
+        }
+
+        fn rng(&self) -> Self::Rng {
+            rand08::rngs::OsRng
+        }
+
+        fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
+            let found = (who == self.who).then(|| Seed::new(self.seed));
+            futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        }
+
+        fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+            futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+        }
+    }
+
+    /// One hive serving one individual, opened with the cabinet's actor base.
+    pub(crate) struct TestHive {
+        pub(crate) hive: Arc<Hive>,
+        pub(crate) acting: Acting,
+        pub(crate) who: IndividualId,
+    }
+
+    impl TestHive {
+        pub(crate) async fn open(seed: u8) -> Self {
+            let db = sqlite_rs::test_support::db(&[])
+                .expect("an in-memory database")
+                .clone();
+            for (table, migrations) in BigHive::<Database>::migrations() {
+                db.apply_migrations(table, migrations)
+                    .await
+                    .expect("the hive's schema applies");
+            }
+            let who = IndividualId::try_from(
+                ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key(),
+            )
+            .expect("a signing key is a valid key");
+            let hive = BigHive::open(
+                Arc::new(Storage {
+                    db,
+                    who,
+                    seed: [seed; 32],
+                }),
+                big_hive::Config {
+                    actor_base: Some(crate::doc::actor_base()),
+                    ..big_hive::Config::default()
+                },
+            )
+            .await;
+            hive.register_individual(who)
+                .await
+                .expect("the embedder holds the seed");
+            Self {
+                hive,
+                acting: Acting::node(who),
+                who,
+            }
+        }
+
+        pub(crate) async fn shutdown(self) {
+            self.hive.shutdown().await;
+        }
+    }
+}
