@@ -687,3 +687,18 @@ impl GrantsFeed {
         changed
     }
 }
+
+#[cfg(feature = "test-support")]
+impl MissingAuthorityLookup {
+    /// A lookup attached to no service: it knows no routine, so every refusal stays a denial, and
+    /// a drawer report finds no service to take it. For tests of an executor outside this crate,
+    /// which cannot reach the state actor that normally makes one.
+    pub fn detached(cartridge_id: CartridgeId) -> Self {
+        Self {
+            cartridge_id,
+            commands: mpsc::channel(1).0.downgrade(),
+            routines: Arc::default(),
+            requests: watch::channel(Requests::new()).1,
+        }
+    }
+}
