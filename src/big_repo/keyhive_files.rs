@@ -1,7 +1,7 @@
 //! The filesystem binding of a repo's keyhive storage.
 
 use crate::keyhive_storage::create_layout;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;

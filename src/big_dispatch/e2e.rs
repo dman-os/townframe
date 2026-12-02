@@ -32,7 +32,7 @@ use futures::StreamExt;
 use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Encoding;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;

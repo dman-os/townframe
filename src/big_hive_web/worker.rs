@@ -18,6 +18,7 @@
 //!                  {"id": 10, "op": "sync_doc", "doc": "<hex>", "peer": "<endpoint id>"}
 //!                  {"id": 11, "op": "subscribe", "doc": "<hex>"}
 //!                  {"id": 12, "op": "publish", "doc": "<hex>", "text": "t"}
+//!                  {"id": 13, "op": "audit_secrets"}   (test only)
 //! worker -> page   {"ready": true}                       once the hive is open
 //!                  {"id": 1, "doc": "<hex>"}             a founded document's identity
 //!                  {"id": 2, "value": null}              a write; a read answers its value
@@ -25,6 +26,8 @@
 //!                  {"id": 5, "value": "<summary>"}       a race that ended as it should
 //!                  {"id": 6, "endpoint": "<id>", "card": "<hex>"}   this node's identity
 //!                  {"heard": "t", "doc": "<hex>"}        an ephemeral message on a subscribed topic
+//!                  {"id": 13, "seed": "<hex>", "kek": "<hex>"}   the secrets in the clear, for
+//!                                                    the spec that looks for them in OPFS
 //!                  {"id": 3, "error": "..."}             a request that cannot be served
 //! ```
 //!
@@ -100,6 +103,7 @@ struct Request {
 enum Op {
     Storage(StorageOp),
     Network(NetworkOp),
+    Audit(AuditOp),
 }
 
 #[derive(Deserialize)]
@@ -131,6 +135,12 @@ enum NetworkOp {
     Publish { doc: String, text: String },
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum AuditOp {
+    AuditSecrets,
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply {
@@ -157,6 +167,11 @@ enum Reply {
     Heard {
         heard: String,
         doc: String,
+    },
+    Secrets {
+        id: u64,
+        seed: String,
+        kek: String,
     },
     Refused {
         id: u64,
@@ -460,6 +475,7 @@ async fn answer(
     match op {
         Op::Network(op) => net.answer(hive, me, id, op).await,
         Op::Storage(op) => answer_storage(hive, me, id, op).await,
+        Op::Audit(AuditOp::AuditSecrets) => unreachable!("the serve loop answers the audit"),
     }
 }
 
@@ -610,6 +626,18 @@ pub async fn serve() {
 
     while let Ok(text) = requests.recv().await {
         let request: Request = serde_json::from_str(&text).expect("a request the page built");
+        if let Op::Audit(AuditOp::AuditSecrets) = request.op {
+            let [seed, kek] = embedder.cleartext_for_audit().await;
+            post(
+                &scope,
+                &Reply::Secrets {
+                    id: request.id,
+                    seed: to_hex(&*seed),
+                    kek: to_hex(&*kek),
+                },
+            );
+            continue;
+        }
         post(
             &scope,
             &answer(&hive, &net, me, request.id, request.op).await,

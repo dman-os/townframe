@@ -20,6 +20,7 @@ big_automata_rpc_core = { workspace = true }
 big_automata_sqlite = { workspace = true }
 keyhive_sqlite = { workspace = true }
 keyline_sqlite = { workspace = true }
+secret_utils_rs.workspace = true
 sqlite_rs.workspace = true
 
 #
@@ -32,6 +33,8 @@ automerge = "0.12.0"
 # wasm32-unknown-unknown (the endpoint `big_automata_web` binds).
 iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
 getrandom.workspace = true
+send_wrapper = { workspace = true, features = ["futures"] }
+zeroize = "1"
 rand08 = { package = "rand", version = "0.8" }
 ed25519-dalek.workspace = true
 futures.workspace = true
