@@ -74,7 +74,6 @@ use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
 use keyhive_core::principal::group::id::GroupId;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
@@ -139,6 +138,11 @@ impl Reserved {
     /// The drawer the plan will found.
     pub fn drawer(&self) -> DrawerId {
         DrawerId::new(key(self.drawer.id()))
+    }
+
+    /// The descriptor doc the plan will found.
+    pub fn descriptor(&self) -> DocId {
+        crate::hive::doc_id(self.descriptor.id())
     }
 
     /// The founder's realm proxy group the plan will found.
@@ -348,7 +352,7 @@ pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> 
 mod tests {
     use super::*;
     use crate::keyline_drawers::descriptor_doc;
-    use crate::keyline_drawers::test_hive::hive;
+    use crate::keyline_drawers::test_hive::people;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
@@ -358,12 +362,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
-        let (hive, who) = hive(&[1]).await;
-        let founder = who[0];
+        let (hive, who) = people(1).await;
+        let reserved = Reserved::new(&hive);
+        let founder = who[0].founder(&reserved);
         let stated = Mutex::new(None);
         let founded = found_drawer(
             &hive,
-            founder,
+            reserved,
+            &founder,
             NewDrawer {
                 realm_default: true,
                 accepts: DocKind::everything(),
@@ -389,7 +395,8 @@ mod tests {
         let power = async |agent: Identifier, resource: Identifier| {
             hive.agent_access_on(agent, resource).await
         };
-        let me = Identifier::from(founder);
+        // the owner seat is the founder's realm group, never a key of the realm
+        let me = identifier(founder.group);
         let drawer = identifier(founded.reference.drawer.node());
         let descriptor_doc = Identifier::from_bytes(
             founded.reference.descriptor.to_bytes32().unwrap(),
@@ -411,7 +418,7 @@ mod tests {
         assert_eq!(meta_members[&identifier(roles[&RoleKind::Members])], Power::Read);
         assert_eq!(meta_members[&identifier(roles[&RoleKind::Relays])], Power::Read);
 
-        // the founder is an owner: it administers every class below and writes the descriptor
+        // the founder's group is an owner: it administers every class below and writes the descriptor
         for role in [RoleKind::Owners, RoleKind::MemberManagers, RoleKind::Members] {
             assert_eq!(power(me, identifier(roles[&role])).await, Some(Power::Admin), "{role:?}");
         }

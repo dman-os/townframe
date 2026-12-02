@@ -2,8 +2,8 @@
 //! [`KeylineDrawers`], and the capability wiring that decides who may call them.
 //!
 //! No method names an acting individual. A call presents a capability; [`DomainCapabilities`]
-//! resolves it to who presents it, and [`Acting::for_invocation`](crate::hive::Acting) maps the
-//! actor the call signs as to the individual of the hive that acts. Who may do what inside a drawer
+//! resolves it to who presents it. The node acts in a drawer through the realm proxy it holds
+//! there ([`KeylineDrawers`]), so no individual is resolved per call. Who may do what inside a drawer
 //! is the authority graph's to decide, and the operations ask Keyline for the standing they need; a
 //! capability's [`HostScope`] only narrows which drawers a handle may name and whether it may
 //! create. The operator and an actor presenting its own identity are unscoped.
@@ -43,7 +43,6 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
@@ -55,6 +54,7 @@ use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
+use secrets_rs::SecretStore;
 use sqlite_rs::Database;
 
 use super::host::KeylineDrawers;
@@ -64,7 +64,6 @@ use super::members::DrawerError;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
-use crate::hive::Acting;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
@@ -73,7 +72,9 @@ pub struct DrawerHostConfig {
     pub hive: Arc<Hive>,
     /// The node's one database (the hive's own).
     pub db: Database,
-    pub acting: Acting,
+    /// The keyring holding the node's realm keys, and the node's id in it.
+    pub secrets: Arc<SecretStore>,
+    pub node: String,
     pub authority: Client<AuthorityProtocol>,
     /// The namespace this service mints its handles in.
     pub namespace: Namespace,
@@ -86,7 +87,6 @@ pub struct DrawerHostConfig {
 pub struct DrawerHostService {
     drawers: Arc<KeylineDrawers>,
     capabilities: DomainCapabilities,
-    acting: Acting,
 }
 
 pub type DrawerHostHandler = Arc<DrawerHostService>;
@@ -98,19 +98,13 @@ pub struct DrawerHost {
     /// The drawers in process, for an embedder that is the node itself (it needs no capability to
     /// call its own service). Calls through [`Self::client`] go through capabilities.
     pub drawers: Arc<KeylineDrawers>,
-    acting: Acting,
 }
 
 impl DrawerHost {
-    /// The individual that acts for calls the node makes on its own behalf.
-    pub fn node_individual(&self) -> IndividualId {
-        self.acting.for_node()
-    }
-
     /// The default drawer of the node's own realm, created on first use: what node info reports.
     pub async fn node_default_drawer(&self) -> Result<DrawerRef, DrawerHostError> {
         self.drawers
-            .default_drawer(self.acting.for_node())
+            .default_drawer()
             .await
             .map_err(|error| host_error(error, None))
     }
@@ -172,14 +166,19 @@ fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawerHostError {
             }
         }
         HostError::Drawer(DrawerError::NoRole(role)) => DrawerHostError::NoRole(role.clone()),
-        HostError::Drawer(DrawerError::Absent | DrawerError::NotADescriptor) => {
+        HostError::Drawer(
+            DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
+        ) => {
             unknown(drawer, &error)
         }
+        HostError::NoRealm(_) => unknown(drawer, &error),
         HostError::NotADoc(doc) => DrawerHostError::InvalidDoc(doc.clone()),
         HostError::Storage(_)
         | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
+        | HostError::Realm(_)
+        | HostError::Proxy(_)
         | HostError::Doc(_) => DrawerHostError::Failed(error.to_string()),
     }
 }
@@ -192,10 +191,9 @@ fn document(doc: &DocId) -> Result<keyhive_core::principal::document::id::Docume
     crate::hive::document_id(doc).map_err(|_| DrawerHostError::InvalidDoc(doc.clone()))
 }
 
-/// Who calls, and which individual acts for the call.
+/// Who calls.
 struct Caller {
     authority: DomainAuthority<HostScope>,
-    individual: IndividualId,
 }
 
 impl Caller {
@@ -233,7 +231,6 @@ impl DrawerHostService {
         }
         .map_err(authority_error)?;
         Ok(Caller {
-            individual: self.acting.for_invocation(&invocation.signer),
             authority: invocation.authority,
         })
     }
@@ -281,7 +278,6 @@ impl DrawerHostService {
         let reference = self
             .drawers
             .create(
-                caller.individual,
                 params.accepts.unwrap_or_else(DocKind::everything),
                 false,
             )
@@ -299,7 +295,7 @@ impl DrawerHostService {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.may_create()?;
         self.drawers
-            .default_drawer(caller.individual)
+            .default_drawer()
             .await
             .map_err(|error| host_error(error, None))
     }
@@ -313,7 +309,7 @@ impl DrawerHostService {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         let mut drawers = self
             .drawers
-            .list_drawers(caller.individual)
+            .list_drawers()
             .await
             .map_err(|error| host_error(error, None))?;
         if let DomainAuthority::Scoped(scope) = &caller.authority {
@@ -330,10 +326,12 @@ impl DrawerHostService {
     ) -> Result<(), DrawerHostError> {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Write)?;
-        self.drawers
-            .know(caller.individual, params.drawer.clone(), params.realm_default)
-            .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))
+        // Admission is no longer "remember a drawer": the node prepares a realm and hands its
+        // group to the inviter ([`KeylineDrawers::prepare_admission`], which returns the group).
+        // The wire message that carries that exchange is a protocol decision this method waits on.
+        Err(DrawerHostError::Failed(
+            "knowDrawer is replaced by prepare_admission, which has no wire message yet".into(),
+        ))
     }
 
     async fn dismiss(
@@ -345,7 +343,7 @@ impl DrawerHostService {
         let caller = self.caller(context, metadata, params.capability.into()).await?;
         caller.names(params.drawer, DrawerAccess::Write)?;
         self.drawers
-            .dismiss(caller.individual, params.drawer)
+            .dismiss(params.drawer)
             .await
             .map_err(|error| host_error(error, None))
     }
@@ -360,7 +358,7 @@ impl DrawerHostService {
         caller.names(params.request.drawer.drawer, DrawerAccess::Write)?;
         let drawer = params.request.drawer.clone();
         self.drawers
-            .add_doc(caller.individual, params.request)
+            .add_doc(params.request)
             .await
             .map_err(|error| host_error(error, Some(&drawer)))
     }
@@ -375,7 +373,7 @@ impl DrawerHostService {
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(caller.individual, params.drawer.clone())
+            .get(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let outcome = match params.change {
@@ -411,7 +409,7 @@ impl DrawerHostService {
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(caller.individual, params.drawer.clone())
+            .get(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let outcome = match params.change {
@@ -442,7 +440,7 @@ impl DrawerHostService {
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(caller.individual, params.drawer.clone())
+            .get(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let doc = open
@@ -462,7 +460,7 @@ impl DrawerHostService {
         caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
         let open = self
             .drawers
-            .get(caller.individual, params.drawer.clone())
+            .get(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let outcome = match &params.change {
@@ -542,14 +540,13 @@ pub async fn boot_host(
     );
     let namespace_stop = capabilities.stop_token();
     let drawers = Arc::new(
-        KeylineDrawers::open(&config.hive, config.db, config.index)
+        KeylineDrawers::open(&config.hive, config.db, config.index, config.secrets, &config.node)
             .await
             .map_err(|error| host_error(error, None))?,
     );
     let service = Arc::new(DrawerHostService {
         drawers: Arc::clone(&drawers),
         capabilities,
-        acting: config.acting,
     });
     let (host, host_stop) = Host::new(service);
     let client = Client::new(Transport::direct(
@@ -561,7 +558,6 @@ pub async fn boot_host(
             host,
             client,
             drawers,
-            acting: config.acting,
         },
         host_stop.then(namespace_stop),
     ))
@@ -570,7 +566,8 @@ pub async fn boot_host(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyline_drawers::test_hive::hive_with_db;
+    use crate::keyline_drawers::test_hive::NODE;
+    use crate::keyline_drawers::test_hive::node;
     use big_cabinet_core::authority::Authorization;
     use big_cabinet_core::authority::OpenActor;
     use big_cabinet_core::drawer::views::EntryKind;
@@ -582,7 +579,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow() {
-        let (hive, db, who) = hive_with_db(&[1, 2]).await;
+        let test = node(1).await;
+        let (hive, db, people) = (test.hive, test.db, test.people);
         let keyring =
             keyring_core::mock::Store::new().unwrap() as Arc<keyring_core::CredentialStore>;
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
@@ -612,7 +610,8 @@ mod tests {
             hive: Arc::clone(&hive),
             index: crate::keyline_drawers::test_hive::index(&db).await,
             db,
-            acting: Acting::node(who[0]),
+            secrets: test.secrets,
+            node: NODE.into(),
             authority: authority.client.clone(),
             namespace,
         })
@@ -670,7 +669,7 @@ mod tests {
             .unwrap();
         assert_eq!(everything.drawers.len(), 2);
 
-        // a handle narrowed to one drawer names it and sees it; the individual acting is the node's
+        // a handle narrowed to one drawer names it and sees it; the node acts through its realm in it
         let handle = mint(vec![default.drawer], false).await;
         let as_handle = Authorization::identity(handle);
         let listed = client
@@ -681,8 +680,10 @@ mod tests {
         assert_eq!(listed.drawers[0].standing, Standing::Owner);
         assert!(listed.drawers[0].realm_default);
 
-        // the acting individual signs what the call changes, and Keyline decides standing
-        let bob = drawer_key_of(&who[1]);
+        // the node's realm signs what the call changes, and Keyline decides standing; Bob is a
+        // person admitted by his group, never a key
+        let bob_realm = people[0].invitee(&hive, default.drawer).await;
+        let bob = bob_realm.group;
         client
             .call_with(
                 call(),
@@ -697,7 +698,7 @@ mod tests {
             .unwrap();
         let power = hive
             .agent_access_on(
-                Identifier::from(who[1]),
+                Identifier::from_bytes(bob_realm.group.0).unwrap(),
                 Identifier::from_bytes(default.drawer.node().0).unwrap(),
             )
             .await;
@@ -805,9 +806,5 @@ mod tests {
         stop.stop().await;
         authority_stop.stop().await;
         hive.shutdown().await;
-    }
-
-    fn drawer_key_of(who: &IndividualId) -> big_cabinet_core::drawer::GroupKey {
-        big_cabinet_core::drawer::GroupKey(Identifier::from(*who).to_bytes())
     }
 }

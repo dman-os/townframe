@@ -61,7 +61,7 @@ pub struct Realm {
 
 /// A realm with what this node knows of its drawer: the descriptor's doc, whether it is the
 /// realm's default drawer, and whether the group still stands in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealmEntry {
     pub realm: Realm,
     pub descriptor: DocId,
@@ -75,7 +75,7 @@ impl RealmEntry {
     pub fn reference(&self) -> DrawerRef {
         DrawerRef {
             drawer: self.realm.drawer,
-            descriptor: self.descriptor,
+            descriptor: self.descriptor.clone(),
         }
     }
 }
@@ -130,9 +130,10 @@ macro_rules! entry_of_row {
         let row = $row;
         RealmEntry {
             realm: realm_of(&row.drawer, &row.group_id, &row.steward, &row.device),
-            descriptor: DocId::new(
-                row.descriptor.as_slice().try_into().expect("a descriptor id is 32 bytes"),
-            ),
+            descriptor: {
+                let bytes: [u8; 32] = row.descriptor.as_slice().try_into().expect("a descriptor id is 32 bytes");
+                DocId::new(bytes)
+            },
             realm_default: row.realm_default,
             lapsed_at: match row.standing.as_str() {
                 "held" => None,
@@ -281,11 +282,18 @@ impl Realms {
     /// the hive already holds is left as it is.
     pub async fn register_all(&self, hive: &Hive) -> Result<(), RealmError> {
         for realm in self.all().await? {
-            for who in [realm.steward, realm.device] {
-                hive.register_individual(who)
-                    .await
-                    .map_err(|KeyUnavailable| RealmError::Unavailable)?;
-            }
+            Self::register(hive, &realm).await?;
+        }
+        Ok(())
+    }
+
+    /// Register the steward and the device of `realm` with `hive`, which must be able to reach
+    /// their seeds through its embedder: a realm just minted is registered before it signs.
+    pub async fn register(hive: &Hive, realm: &Realm) -> Result<(), RealmError> {
+        for who in [realm.steward, realm.device] {
+            hive.register_individual(who)
+                .await
+                .map_err(|KeyUnavailable| RealmError::Unavailable)?;
         }
         Ok(())
     }
@@ -455,8 +463,8 @@ mod tests {
 
         // the index row carries what the node knows of the drawer, and standing moves on it
         let entry = again.realm_entry(drawer(2)).await.unwrap().unwrap();
-        assert_eq!((entry.descriptor, entry.realm_default, entry.lapsed_at), (DocId::new([22; 32]), true, None));
-        assert_eq!(again.default_entries().await.unwrap(), vec![entry]);
+        assert_eq!((entry.descriptor.clone(), entry.realm_default, entry.lapsed_at), (DocId::new([22; 32]), true, None));
+        assert_eq!(again.default_entries().await.unwrap(), vec![entry.clone()]);
         again.set_standing(drawer(2), Some(7)).await.unwrap();
         assert_eq!(again.realm_entry(drawer(2)).await.unwrap().unwrap().lapsed_at, Some(7));
         assert!(again.default_entries().await.unwrap().is_empty(), "a lapsed realm is no default candidate");

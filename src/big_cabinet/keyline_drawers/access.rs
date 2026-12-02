@@ -100,14 +100,10 @@ impl KeylineAccess {
         Ok(self.hive.standing(node, &[Identifier::from(who)]).await[0])
     }
 
-    async fn in_drawer(
-        &self,
-        who: IndividualId,
-        drawer: DrawerId,
-    ) -> Result<Option<DrawerAccess>, AccessError> {
+    /// What this node's realm in the drawer lets it do: the standing of the realm's group.
+    async fn in_drawer(&self, drawer: DrawerId) -> Result<Option<DrawerAccess>, AccessError> {
         self.drawers
-            .listing()
-            .standing(Identifier::from(who), drawer)
+            .standing_in(drawer)
             .await
             .map(|standing| standing.and_then(access_of))
             .map_err(unavailable)
@@ -138,12 +134,12 @@ impl DocAccess for KeylineAccess {
             for placement in &scope.create {
                 let drawer = placement_drawer(placement)
                     .ok_or_else(|| AccessError::Refused("invalid drawer placement".into()))?;
-                if self.in_drawer(who, drawer).await? < Some(DrawerAccess::Write) {
+                if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
                     return Err(AccessError::Refused("insufficient placement access".into()));
                 }
             }
             for (drawer, reach) in &scope.drawers {
-                if self.in_drawer(who, drawer_of(drawer)?).await? < Some(reach.access) {
+                if self.in_drawer(drawer_of(drawer)?).await? < Some(reach.access) {
                     return Err(AccessError::Refused("insufficient drawer access".into()));
                 }
             }
@@ -163,7 +159,7 @@ impl DocAccess for KeylineAccess {
                 AccessRequest::Read(doc) => self.over_doc(who, doc).await? >= Some(Power::Read),
                 AccessRequest::Write(doc) => self.over_doc(who, doc).await? >= Some(Power::Edit),
                 AccessRequest::Create { placement } => match placement_drawer(placement) {
-                    Some(drawer) => self.in_drawer(who, drawer).await? >= Some(DrawerAccess::Write),
+                    Some(drawer) => self.in_drawer(drawer).await? >= Some(DrawerAccess::Write),
                     None => false,
                 },
             })
@@ -183,13 +179,7 @@ impl DocAccess for KeylineAccess {
             let Some(drawer) = placement_drawer(placement) else {
                 return Err(AccessError::Refused("invalid drawer placement".into()));
             };
-            let who = self.acting.for_doc(document);
-            let reference = self
-                .drawers
-                .reference_of(who, drawer)
-                .await
-                .map_err(unavailable)?
-                .ok_or_else(|| AccessError::Refused("the drawer is not known to this node".into()))?;
+            let reference = self.drawers.reference_of(drawer).await.map_err(unavailable)?;
             let held = self
                 .drawers
                 .listing()
@@ -201,7 +191,6 @@ impl DocAccess for KeylineAccess {
             if !held {
                 self.drawers
                     .add_doc(
-                        who,
                         AddDoc {
                             drawer: reference,
                             doc: Some(document.clone()),
@@ -217,13 +206,12 @@ impl DocAccess for KeylineAccess {
     fn readable_in_drawer<'a>(
         &'a self,
         _context: &'a RequestContext,
-        holder: Holder,
+        _holder: Holder,
         drawer_id: &'a DocId,
     ) -> AccessFuture<'a, Option<BTreeSet<DocId>>> {
         Box::pin(async move {
             let drawer = drawer_of(drawer_id)?;
-            let who = self.individual(&holder);
-            if self.in_drawer(who, drawer).await? < Some(DrawerAccess::Read) {
+            if self.in_drawer(drawer).await? < Some(DrawerAccess::Read) {
                 return Ok(None);
             }
             self.drawers
@@ -269,11 +257,10 @@ impl DocAccess for KeylineAccess {
                 .catch_up()
                 .await
                 .map_err(unavailable)?;
-            let who = self.acting.for_node();
             let mut docs: BTreeMap<DocId, DrawerAccess> = BTreeMap::new();
             for (drawer_id, asked) in drawers {
                 let drawer = drawer_of(drawer_id)?;
-                let Some(held) = self.in_drawer(who, drawer).await? else {
+                let Some(held) = self.in_drawer(drawer).await? else {
                     continue;
                 };
                 let level = held.min(*asked);
@@ -301,24 +288,36 @@ impl DocAccess for KeylineAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyline_drawers::test_hive::hive_with_db;
+    use crate::keyline_drawers::test_hive::NODE;
+    use crate::keyline_drawers::test_hive::node;
     use big_hive::NewDoc;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn standing_in_the_graph_decides_access_and_placement_supplies_into_the_drawer() {
-        let (hive, db, who) = hive_with_db(&[1, 2]).await;
-        let drawers = Arc::new(KeylineDrawers::open(&hive, db.clone(), crate::keyline_drawers::test_hive::index(&db).await)
+        let test = node(1).await;
+        let (hive, db) = (test.hive, test.db);
+        let drawers = Arc::new(
+            KeylineDrawers::open(
+                &hive,
+                db.clone(),
+                crate::keyline_drawers::test_hive::index(&db).await,
+                test.secrets,
+                NODE,
+            )
             .await
-            .unwrap());
-        let access = KeylineAccess::new(Arc::clone(&hive), Acting::node(who[0]), Arc::clone(&drawers));
+            .unwrap(),
+        );
         let reference = drawers
-            .create(who[0], big_cabinet_core::drawer::node::DocKind::everything(), false)
+            .create(big_cabinet_core::drawer::node::DocKind::everything(), false)
             .await
             .unwrap();
+        // the node's docs are founded by its realm's device in the drawer
+        let device = drawers.realm(reference.drawer).await.unwrap().device;
+        let access = KeylineAccess::new(Arc::clone(&hive), Acting::node(device), Arc::clone(&drawers));
         let placement = format!("drawer {}", DocId::new(reference.drawer.node().0));
         let context = RequestContext::root();
 
-        // the acting individual owns the drawer, so it may create in it; a bad placement is refused
+        // the node's realm owns the drawer, so it may create in it; a bad placement is refused
         assert!(access
             .check(&context, Holder::Operator, AccessRequest::Create { placement: &placement })
             .await
@@ -329,7 +328,7 @@ mod tests {
             .unwrap());
 
         // a doc the individual founds is placed by supplying it into the drawer, and then listed
-        let created = hive.create_doc(who[0], NewDoc::default()).await.unwrap();
+        let created = hive.create_doc(device, NewDoc::default()).await.unwrap();
         let doc = crate::hive::doc_id(created);
         assert!(access
             .check(&context, Holder::Operator, AccessRequest::Write(&doc))
@@ -345,7 +344,7 @@ mod tests {
         assert_eq!(readable, BTreeSet::from([doc.clone()]));
 
         // a doc nobody gave the individual is not its to write
-        let other = hive.create_doc(who[1], NewDoc::default()).await.unwrap();
+        let other = hive.create_doc(test.people[0].device, NewDoc::default()).await.unwrap();
         assert!(!access
             .check(&context, Holder::Operator, AccessRequest::Write(&crate::hive::doc_id(other)))
             .await

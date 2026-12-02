@@ -16,20 +16,17 @@ use big_cabinet_core::drawer::views::EntryState;
 use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::listing::ListingError;
-use crate::hive::Acting;
 
 #[derive(Clone)]
 pub struct Placement {
     drawers: Arc<KeylineDrawers>,
-    acting: Acting,
     reference: DrawerRef,
 }
 
 impl Placement {
-    pub fn new(drawers: Arc<KeylineDrawers>, acting: Acting, reference: DrawerRef) -> Self {
+    pub fn new(drawers: Arc<KeylineDrawers>, reference: DrawerRef) -> Self {
         Self {
             drawers,
-            acting,
             reference,
         }
     }
@@ -53,7 +50,6 @@ impl Placement {
         Ok(self
             .drawers
             .add_doc(
-                self.acting.for_node(),
                 AddDoc {
                     drawer: self.reference.clone(),
                     doc: None,
@@ -67,7 +63,6 @@ impl Placement {
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError> {
         self.drawers
             .add_doc(
-                self.acting.for_node(),
                 AddDoc {
                     drawer: self.reference.clone(),
                     doc: Some(doc.clone()),
