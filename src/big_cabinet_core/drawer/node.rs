@@ -72,6 +72,22 @@ impl FromStr for DrawerId {
     }
 }
 
+/// The text form `Display` writes, as for [`GroupKey`].
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for DrawerId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "DrawerId".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::DrawerId").into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string" })
+    }
+}
+
 impl Serialize for DrawerId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.serialize(serializer)
@@ -92,6 +108,7 @@ impl<'de> Deserialize<'de> for DrawerId {
 /// every membership certificate of the drawer. A node that holds a `DrawerRef` goes straight to
 /// the descriptor and verifies from the descriptor that it names this drawer
 /// ([`DrawerDescriptor::drawer`]).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerRef {
@@ -145,16 +162,19 @@ pub enum RoleKind {
 }
 
 impl RoleKind {
-    /// The roles a drawer is created with: the ones every drawer needs to be administered, read
-    /// and listed. Shared, Sensitive, Links and Delisted are added when a drawer first uses them
-    /// (adding a role later is minting a key and a few grants, and changes nothing existing).
-    pub const FOUNDING: [RoleKind; 6] = [
+    /// The roles a drawer is created with: the ones every drawer needs to be administered, read,
+    /// listed and added to. Sensitive and Links are added when a drawer first uses them (adding a
+    /// role later is minting a key and a few grants, and changes nothing existing, but only an
+    /// owner can write the descriptor that names it).
+    pub const FOUNDING: [RoleKind; 8] = [
         Self::Owners,
         Self::MemberManagers,
         Self::Members,
         Self::Curators,
         Self::Relays,
         Self::Meta,
+        Self::Shared,
+        Self::Delisted,
     ];
 }
 

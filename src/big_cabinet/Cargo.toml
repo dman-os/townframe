@@ -72,6 +72,7 @@ tokio = { workspace = true, features = ["rt"] }
 big_sync = { workspace = true, features = ["test-support"] }
 big_hive = { workspace = true, features = ["test-support"] }
 big_repo = { workspace = true, features = ["test-support"] }
+keyhive_sqlite.workspace = true
 service_client_native_rs = { workspace = true, features = ["xrpc"] }
 service_utils_rs = { workspace = true, features = ["net"] }
 
@@ -87,6 +88,5 @@ url.workspace = true
 schemars = "1.2.2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 ed25519-dalek.workspace = true
-keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
