@@ -377,6 +377,13 @@ pub enum LockedOp {
         doc: Option<DocId>,
         spec: Vec<u8>,
     },
+    /// A plan's keyhive steps: the groups to found, the document to found (`doc`, named as for
+    /// [`Found`](Self::Found)), and the membership changes, run as one operation. The machine
+    /// does not look at `spec`; once it commits the founded document is held loaded (law 13).
+    Batch {
+        doc: Option<DocId>,
+        spec: Vec<u8>,
+    },
     /// Replay this instance's waiting events against what the rows hold now, handing in nothing:
     /// the driver asks it of a sibling that holds waiting events when another individual's commit
     /// may have brought what they wait for (local sibling sync), and of an instance that was

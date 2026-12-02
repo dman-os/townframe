@@ -17,6 +17,7 @@ use keyhive_core::error::not_found::NotFound;
 use keyhive_core::event::Event;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::digest::Digest;
@@ -33,9 +34,14 @@ use super::Kh;
 use super::Membership;
 use super::Ref;
 use super::codec;
+use super::codec::Batch;
+use super::codec::BatchStep;
 use super::codec::FoundKind;
 use super::codec::Founded;
 use super::codec::Founding;
+use super::codec::Principal;
+use super::codec::Resource;
+use super::codec::Roots;
 use super::fault;
 use super::hydrate_fault;
 use super::read_fault;
@@ -392,6 +398,12 @@ pub(super) enum Operation {
         kind: FoundKind,
         founding: Founding,
     },
+    /// A plan's keyhive steps ([`LockedOp::Batch`]); `doc` names the document it founds, if it
+    /// does.
+    Batch {
+        doc: Option<DocId>,
+        batch: Batch,
+    },
     /// Replay the waiting events and hand in nothing ([`LockedOp::Retry`]).
     Retry,
 }
@@ -412,6 +424,10 @@ impl Operation {
                     .expect("a card payload is a card the handle encoded"),
             },
             Some(LockedOp::Retry) => Self::Retry,
+            Some(LockedOp::Batch { doc, spec }) => Self::Batch {
+                doc,
+                batch: Batch::decode(&spec),
+            },
             Some(LockedOp::Found { doc, spec }) => {
                 let (kind, founding) = Founding::decode(&spec);
                 Self::Found {
@@ -433,6 +449,8 @@ pub(super) struct Applied {
     pub handed_digests: HashSet<Digest<Event<Ref>>>,
     /// What a founding made.
     pub founded: Option<Founded>,
+    /// The groups a batch's steps founded, by the step's position.
+    pub groups: BTreeMap<usize, GroupId>,
 }
 
 /// Run the operation against keyhive. What keyhive reports of it is the caller's to collect.
@@ -447,6 +465,7 @@ where
         handed: Vec::new(),
         handed_digests: HashSet::new(),
         founded: None,
+        groups: BTreeMap::new(),
     };
     match op {
         Operation::None => {}
@@ -465,11 +484,16 @@ where
         Operation::Found { kind, founding, .. } => {
             applied.founded = Some(found(keyhive, kind, founding).await?);
         }
+        Operation::Batch { batch: steps, .. } => {
+            let Batched { document, groups } = batch(keyhive, steps).await?;
+            applied.founded = document;
+            applied.groups = groups;
+        }
     }
     Ok(applied)
 }
 
-/// Found a document or a group: generate it, with the coparents as admins beside us, then add the
+/// Found a document or a group: generate it with its roots (see [`Roots`]), then add the
 /// initial members. A document with a reserved identity that keyhive already holds is the one an
 /// earlier attempt committed (the whole operation is one transaction, so it is all there), and
 /// nothing more is done for it.
@@ -488,11 +512,15 @@ where
     // A keyhive opened from the store holds neither the coparents' nor the members' prekeys until
     // told to load them.
     let known: Vec<IndividualId> = founding
-        .coparents
-        .iter()
-        .chain(founding.members.iter().map(|(who, _)| who))
-        .map(|who| IndividualId::from(*who))
+        .roots
+        .audiences()
+        .chain(founding.members.iter().map(|(who, _)| *who))
+        .map(IndividualId::from)
         .collect();
+    let roots = match founding.roots {
+        Roots::Admins(coparents) => keyhive.admin_roots(coparents),
+        Roots::Explicit(roots) => roots,
+    };
     keyhive
         .hydrate_individuals(&known)
         .await
@@ -507,12 +535,12 @@ where
                     keyhive
                         .generate_doc_with_reserved_signer(
                             ed25519_dalek::SigningKey::from_bytes(&seed),
-                            founding.coparents,
+                            roots,
                             heads,
                         )
                         .await
                 }
-                None => keyhive.generate_doc(founding.coparents, heads).await,
+                None => keyhive.generate_doc_with_roots(roots, heads).await,
             };
             match made {
                 Ok(id) => Founded::Document { id, created: true },
@@ -521,13 +549,18 @@ where
                 }
                 Err(GenerateDocError::Hydrate(error)) => return Err(hydrate_fault(error)),
                 Err(GenerateDocError::KeylineStorage(error)) => return Err(fault(error)),
+                // Includes `OwnerCannotStartHistory` and `OwnerCannotRead`: explicit roots that
+                // leave the founder unable to start the document's history (it is neither a root
+                // audience nor an `Admin` of one) would store a document its peers deny the
+                // first CGKA operation of, so keyhive refuses it, and that is the founding's
+                // refusal (`CreateError::Refused`, `PlanError::FoundingRefused`), not a fault.
                 Err(error) => {
                     tracing::warn!(?error, "keyhive refused a founding");
                     return Err(Fail::Refused);
                 }
             }
         }
-        FoundKind::Group => match keyhive.generate_group(founding.coparents).await {
+        FoundKind::Group => match keyhive.generate_group_with_roots(roots).await {
             Ok(id) => Founded::Group { id },
             Err(GenerateGroupError::KeylineStorage(error)) => return Err(fault(error)),
             Err(error) => {
@@ -758,4 +791,153 @@ pub(super) async fn epochs<D: SqliteDb>(
         epochs.insert(*doc, session.doc_epoch(*doc).await.map_err(fault)?);
     }
     Ok(epochs)
+}
+
+/// What a [`Batch`] made: the document it founded, and each group a step founded, by the step's
+/// position.
+pub(super) struct Batched {
+    pub document: Option<Founded>,
+    pub groups: BTreeMap<usize, GroupId>,
+}
+
+/// Apply a plan's keyhive steps in one pass: found the groups its steps name, found its
+/// document, then change every membership as ONE keyhive batch. Keyhive reconciles the readers
+/// of every document it holds once per insert, so applying the changes one by one would
+/// reconcile once per change inside this one transaction; the batch is signed against the state
+/// before it and inserted and reconciled once ([`Keyhive::apply_membership_batch`]).
+///
+/// A step keyhive refuses is [`Fail::Membership`], naming the step's position; the caller rolls
+/// the whole run back, which undoes the groups already founded.
+pub(super) async fn batch<D, S, R>(keyhive: &Kh<D, S, R>, batch: Batch) -> Result<Batched, Fail>
+where
+    D: SqliteDb,
+    S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+    R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+{
+    use keyhive_core::principal::document::AddMemberError;
+    use keyhive_core::principal::group::RevokeMemberError;
+    use keyhive_core::update::MembershipBatchError;
+    use keyhive_core::update::MembershipChange;
+    let Batch { document, steps } = batch;
+    let mut groups: BTreeMap<usize, GroupId> = BTreeMap::new();
+    for (at, step) in steps.iter().enumerate() {
+        let BatchStep::FoundGroup(roots) = step else {
+            continue;
+        };
+        let founding = Founding {
+            roots: roots.clone(),
+            members: Vec::new(),
+        };
+        match found(keyhive, FoundKind::Group, founding).await {
+            Ok(Founded::Group { id }) => groups.insert(at, id),
+            Ok(Founded::Document { .. }) => unreachable!("a group founding makes a group"),
+            Err(Fail::Refused) => return Err(Fail::Membership(at)),
+            Err(other) => return Err(other),
+        };
+    }
+    let document = match document {
+        Some((kind, founding)) => Some(found(keyhive, kind, founding).await?),
+        None => None,
+    };
+    let principal = |who: Principal| match who {
+        Principal::Id(id) => id,
+        Principal::Founded(group) => Identifier::from(groups[&group.0]),
+    };
+    let membered = |resource: Resource| match resource {
+        Resource::Doc(doc) => MemberedId::DocumentId(doc),
+        Resource::Group(group) => MemberedId::GroupId(group),
+        Resource::Founded(group) => MemberedId::GroupId(groups[&group.0]),
+    };
+    // A keyhive opened from the store holds neither the prekeys of the individuals it is about
+    // to add nor the documents it changes, until told to load them.
+    let mut individuals = Vec::new();
+    let mut changes = Vec::new();
+    let mut steps_of = Vec::new();
+    for (at, step) in steps.iter().enumerate() {
+        let (who, resource, change) = match *step {
+            BatchStep::FoundGroup(_) => continue,
+            BatchStep::Add { who, resource, can } => (
+                principal(who),
+                membered(resource),
+                MembershipChange::Add {
+                    to_add: principal(who),
+                    resource: membered(resource),
+                    can,
+                },
+            ),
+            BatchStep::Revoke {
+                who,
+                resource,
+                retain_others,
+            } => (
+                principal(who),
+                membered(resource),
+                MembershipChange::Revoke {
+                    to_revoke: principal(who),
+                    resource: membered(resource),
+                    retain_all_other_members: retain_others,
+                },
+            ),
+        };
+        individuals.push(IndividualId::from(who));
+        if let MemberedId::DocumentId(doc) = resource {
+            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
+        }
+        changes.push(change);
+        steps_of.push(at);
+    }
+    keyhive
+        .hydrate_individuals(&individuals)
+        .await
+        .map_err(hydrate_fault)?;
+    keyhive
+        .apply_membership_batch(&changes)
+        .await
+        .map_err(|error| match error {
+            MembershipBatchError::Add {
+                error: AddMemberError::Hydrate(error),
+                ..
+            }
+            | MembershipBatchError::Revoke {
+                error: RevokeMemberError::Hydrate(error),
+                ..
+            }
+            | MembershipBatchError::Hydrate(error) => hydrate_fault(error),
+            MembershipBatchError::Add {
+                error: AddMemberError::KeylineStorage(error),
+                ..
+            } => fault(error),
+            MembershipBatchError::Revoke {
+                error: RevokeMemberError::KeylineStorage(error),
+                ..
+            } => fault(error),
+            MembershipBatchError::KeylineStorage(error) => fault(error),
+            MembershipBatchError::Add { at, .. } | MembershipBatchError::Revoke { at, .. } => {
+                Fail::Membership(steps_of[at])
+            }
+        })?;
+    Ok(Batched { document, groups })
+}
+
+impl Operation {
+    /// The document the operation founds, by the name the machines will know it by.
+    pub(super) fn found_doc(&self) -> Option<DocId> {
+        match self {
+            Operation::Found { doc, .. } | Operation::Batch { doc, .. } => *doc,
+            _ => None,
+        }
+    }
+
+    /// Whether the operation revokes anything, which records the content heads of the documents
+    /// the revoked member may stand over (see `Hive::set_content_heads`).
+    pub(super) fn revokes(&self) -> bool {
+        match self {
+            Operation::Membership(Membership::Revoke { .. }) => true,
+            Operation::Batch { batch, .. } => batch
+                .steps
+                .iter()
+                .any(|step| matches!(step, BatchStep::Revoke { .. })),
+            _ => false,
+        }
+    }
 }

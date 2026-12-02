@@ -68,6 +68,7 @@ use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
 use keyhive_core::principal::document::EncryptError;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
 use keyhive_core::principal::individual::op::add_key::AddKeyOp;
@@ -111,6 +112,7 @@ use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
 use crate::translate::Genesis;
+use crate::translate::Unsealed;
 use crate::translate::Write;
 
 pub(super) mod closure;
@@ -143,6 +145,12 @@ pub(crate) enum Fail {
     Stale(DocId),
     /// The caller's rows ([`crate::executor::Rows`]) refused; nothing was stored.
     RowsAborted,
+    /// Keyhive refused the step of a plan's membership batch at this position (see
+    /// [`Batch`](super::codec::Batch)). Nothing was stored.
+    Membership(usize),
+    /// Keyhive would not encrypt the plan's change of this document (the plan's author may not
+    /// write it once the batch is applied). Nothing was stored.
+    Denied(DocId),
 }
 
 /// A store failure, after checking it is not contention.
@@ -361,21 +369,104 @@ pub struct Attached {
     /// finds its document made (an earlier attempt's whole founding stands) takes none and is
     /// refused.
     pub writes: Vec<Write>,
+    /// The changes of a plan whose run encrypts them (a membership batch's plan), which the run
+    /// encrypts after the batch and then writes as it writes `writes` ([`Attached::seal`]).
+    pub unsealed: Vec<Unsealed>,
     /// The caller's own rows, written in the same transaction after the plan's ([`Rows`]).
     pub rows: Option<Rows>,
 }
 
 impl Attached {
+    /// Encrypt the documents of a membership-batch plan ([`Attached::unsealed`]), after the batch
+    /// is applied in memory and before anything is written, apply each encryption at once (as
+    /// [`Hive::encrypt_genesis`] does; a run that does not commit reopens the instance, which
+    /// forgets them) and add each as a write.
+    ///
+    /// The order is the point. A membership batch moves the key epoch of every document it
+    /// touches (a revocation rotates the CGKA keys), so an encryption made before the run, as the
+    /// shared path does, would be under an epoch the batch has already left and would always be
+    /// stale. Here the keyhive instance already holds the batch's CGKA operations, so each
+    /// document is prepared under the epoch the batch produced, and the exclusive lock the run
+    /// holds means nothing moves it before the commit. A document the batch took the plan's
+    /// author out of is refused ([`Fail::Denied`]) and the whole run rolls back.
+    ///
+    /// Each document is hydrated first (nothing hydrated it: no Document asked for an encryption
+    /// of it), and what the preparation reports is moved into `reported` before and dropped after
+    /// (the rows of the encryption carry it). Answers the events the machine is told of.
+    async fn seal<D, S, R>(
+        &mut self,
+        hive: &Hive<D, S, R>,
+        inst: &Inst<D, S, R>,
+        named: &BTreeMap<DocId, DocumentId>,
+        reported: &mut Vec<Event<Ref>>,
+    ) -> Result<Vec<EventId>, Fail>
+    where
+        D: SqliteDb,
+        S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
+        R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
+    {
+        let mut told = Vec::new();
+        if self.unsealed.is_empty() {
+            return Ok(told);
+        }
+        assert!(
+            hive.founder.is_some(),
+            "a hive with no founder commits no plan"
+        );
+        for entry in std::mem::take(&mut self.unsealed) {
+            let doc = entry.doc;
+            let keyhive_doc = *named
+                .get(&doc)
+                .expect("a plan's document is one the machines know");
+            inst.keyhive
+                .hydrate(keyhive_doc)
+                .await
+                .map_err(hydrate_fault)?;
+            while let Some(event) = inst.capture.pop_earliest().await {
+                reported.push(event);
+            }
+            let (contents, ciphertexts, events, held) =
+                match hive.prepare(inst, keyhive_doc, &entry.plains).await {
+                    Err(Fail::Refused) => return Err(Fail::Denied(doc)),
+                    other => other?,
+                };
+            for content in contents {
+                inst.keyhive
+                    .apply_prepared_encryption(content)
+                    .await
+                    .map_err(|error| match error {
+                        EncryptContentError::Hydrate(error) => hydrate_fault(error),
+                        _ => Fail::Denied(doc),
+                    })?;
+            }
+            inst.capture.clear().await;
+            told.extend(events);
+            self.writes.push(entry.write(crate::cipher::Prepared {
+                // nothing settles it: it is applied above, and no epoch validates it
+                token: 0,
+                epoch: 0,
+                ciphertexts,
+                pcs_update_hashes: held.pcs_update_hashes,
+                rows: held.rows,
+                fragments: held.fragments,
+            }));
+        }
+        Ok(told)
+    }
+
     /// Whether the operation that founded `found_doc` (made `founded`) may carry these.
     /// A founding that finds its document made is an earlier attempt's whole founding, which wrote
     /// its plan with it: this plan's writes cannot be applied to what that left, so it is refused.
     fn check(&self, found_doc: Option<DocId>, founded: Option<Founded>) -> Result<(), Fail> {
+        // (a batch plan's entries are encrypted by its run, so they come with no founding)
         assert!(
-            self.writes.is_empty() && self.genesis.is_none() || found_doc.is_some(),
-            "only a document founding carries writes"
+            self.writes.is_empty() && self.genesis.is_none()
+                || found_doc.is_some()
+                || !self.unsealed.is_empty(),
+            "only a document founding or a batch carries writes"
         );
         if matches!(founded, Some(Founded::Document { created: false, .. }))
-            && !self.writes.is_empty()
+            && !(self.writes.is_empty() && self.unsealed.is_empty())
         {
             return Err(Fail::Refused);
         }
@@ -598,6 +689,8 @@ pub(crate) struct Ran {
     pub moved: Vec<DocId>,
     /// What a founding made.
     pub founded: Option<Founded>,
+    /// The groups a plan's batch founded, in the order of their steps.
+    pub groups: BTreeMap<usize, GroupId>,
     /// The name the founded document is known by, to keep once the commit lands.
     pub naming: Option<(DocId, DocumentId)>,
     /// What the run leaves for the sibling index when its commit lands (local sibling sync).
@@ -1776,10 +1869,7 @@ where
             .map_err(fault)?;
         let op = Operation::decode(op);
         let op = closure::apply(self, who, &inst, op).await?;
-        let found_doc = match &op {
-            Operation::Found { doc, .. } => *doc,
-            _ => None,
-        };
+        let found_doc = op.found_doc();
         // The documents whose readers this operation can change, decided before it runs: the
         // "before" of the diff can only be read now. A delegation or revocation changes who
         // reads a document only if its subject has standing over the document in the positive
@@ -1795,7 +1885,7 @@ where
         // follow content, so the heads each Document applied, which the executor persisted with
         // the frontier that published them, are handed to it here, in the same run, for every
         // document the hive names.
-        if matches!(op, Operation::Membership(Membership::Revoke { .. })) {
+        if op.revokes() {
             // the documents this individual has views of: another's are ones this instance may
             // not have joined, which keyhive could not set heads for
             self.set_content_heads(&inst, named, mine).await?;
@@ -1806,9 +1896,15 @@ where
             handed,
             handed_digests,
             founded,
+            groups,
         } = ops::apply(keyhive, op).await?;
         let mut named = Cow::Borrowed(named);
         let naming = name_founded(&mut named, found_doc, founded, &mut affected);
+        affected.extend(
+            groups
+                .values()
+                .map(|group| DocumentId::from(Identifier::from(*group))),
+        );
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
@@ -1816,9 +1912,11 @@ where
         // what is left of `attached` (the plan's writes and rows) joins the transaction below
         let genesis = attached.genesis.take();
         // A document founded with a first history encrypts it here (see `encrypt_genesis`).
-        let (sealed, genesis_events) = self
+        let (sealed, mut genesis_events) = self
             .encrypt_genesis(&inst, genesis, founded, &mut reported)
             .await?;
+        // A batch plan's documents are encrypted here too, after the batch (see `Attached::seal`).
+        genesis_events.extend(attached.seal(self, &inst, &named, &mut reported).await?);
         if refill {
             keyhive.expand_prekeys().await.map_err(|_| Fail::Refused)?;
         }
@@ -1902,6 +2000,7 @@ where
             },
             moved,
             founded,
+            groups,
             naming,
             landed,
         })
@@ -2113,6 +2212,25 @@ where
                         StaticEvent::PrekeysExpanded(_)
                         | StaticEvent::PrekeyRotated(_)
                         | StaticEvent::CgkaOperation(_) => {}
+                    }
+                }
+            }
+            Operation::Batch { batch, .. } => {
+                // every resource the changes name that exists now; a group the batch founds is
+                // not one before it runs, and its standing is read after
+                for step in &batch.steps {
+                    match step {
+                        super::codec::BatchStep::Add { resource, .. }
+                        | super::codec::BatchStep::Revoke { resource, .. } => match resource {
+                            super::codec::Resource::Doc(doc) => {
+                                subjects.insert((*doc).into());
+                            }
+                            super::codec::Resource::Group(group) => {
+                                subjects.insert((*group).into());
+                            }
+                            super::codec::Resource::Founded(_) => {}
+                        },
+                        super::codec::BatchStep::FoundGroup(_) => {}
                     }
                 }
             }

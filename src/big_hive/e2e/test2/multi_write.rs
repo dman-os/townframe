@@ -267,6 +267,7 @@ async fn a_plan_founds_a_document_with_content_and_parents_beside_an_edit() {
             NewDoc {
                 // grant at birth: b is an admin from the founding's own root edges
                 parents: vec![b.into()],
+                roots: None,
                 content: Some(history),
                 reservation: None,
             },

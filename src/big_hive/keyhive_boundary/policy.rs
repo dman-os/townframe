@@ -202,7 +202,7 @@ impl KeyhiveBoundary {
             _ => None,
         };
         let founds = match &op {
-            Some(LockedOp::Found { doc, .. }) => *doc,
+            Some(LockedOp::Found { doc, .. } | LockedOp::Batch { doc, .. }) => *doc,
             _ => None,
         };
         let call = self.fresh_call();

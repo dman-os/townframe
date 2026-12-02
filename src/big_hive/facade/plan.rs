@@ -38,8 +38,24 @@
 //! plan's entries are prepared and encrypted as for any plan, then the operation takes the
 //! exclusive keyhive lock and writes the plan's rows into its transaction (lock order: keyhive,
 //! then documents). Founding moves no other document's key epoch, so the entries keep their
-//! encryptions. Membership changes on existing principals are not part of a plan; they run as
-//! their own operation.
+//! encryptions.
+//!
+//! # Membership changes in a plan
+//!
+//! [`Plan::memberships`] adds a [`MembershipBatch`]: groups to found, grants and revocations,
+//! all in the plan's one transaction with its document writes, or none of it. A role rotation is
+//! one batch: found the role, grant it into the documents and groups it serves, re-roster its
+//! members, revoke the old role's grants. The steps run as ONE locked keyhive operation in the
+//! order they were written (groups founded first, then the document the plan founds, then the
+//! changes as one keyhive batch, which reconciles the readers of every document it holds once and
+//! not once per change), and a step keyhive refuses undoes the whole plan
+//! ([`PlanError::Membership`], naming the step).
+//!
+//! A batch changes the key epoch of the documents it touches, so the plan's own entries are
+//! encrypted *after* it, by the same locked run, under the epochs it produced; they cannot be
+//! prepared and encrypted beforehand, as every other plan's are, because they would be stale at
+//! the commit every time. The run therefore encrypts them under the exclusive keyhive lock and the
+//! single writer, and the lock is held for that long too (see [`Plan::memberships`]).
 //!
 //! # The caller's rows in a plan
 //!
@@ -71,6 +87,7 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use keyhive_core::principal::document::id::DocumentId;
 use sqlite_rs::SqliteDb;
@@ -82,6 +99,7 @@ use super::DocEdit;
 use super::DocReservation;
 use super::NewDoc;
 use super::Output;
+use crate::cipher::Batched;
 use crate::cipher::Foundation;
 use crate::cipher::PlanOp;
 use crate::coordinator::DocId;
@@ -89,13 +107,20 @@ use crate::coordinator::PlanError;
 use crate::document::Work;
 use crate::executor::Rows;
 use crate::hub::driver::Spawn as _;
+use crate::keyhive_driver::BatchStep;
+use crate::keyhive_driver::GroupRef;
+use crate::keyhive_driver::Principal;
+use crate::keyhive_driver::Resource;
+use crate::keyhive_driver::Roots;
 use crate::translate::Genesis;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::DepthMetric;
+use std::collections::BTreeMap;
 
 /// Where the output of one entry of a plan is, once the plan committed: what the entry's closure
 /// answered with ([`PlanOutputs::take`]).
@@ -116,6 +141,10 @@ pub struct Plan<D: SqliteDb, E = Infallible> {
     documents: Vec<DocumentId>,
     /// The document the plan founds in its transaction, if any.
     founding: Option<Founding>,
+    /// The membership batch the plan commits before its writes, if any.
+    memberships: Option<Memberships>,
+    /// The individual each entry is written as (see [`Plan::memberships`]).
+    writers: Vec<IndividualId>,
     /// The caller's own rows, written in the plan's transaction ([`Plan::with_rows`]).
     rows: Option<PlanRows<D, E>>,
     failure: PhantomData<fn() -> E>,
@@ -138,6 +167,8 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             writes: Vec::new(),
             documents: Vec::new(),
             founding: None,
+            memberships: None,
+            writers: Vec::new(),
             rows: None,
             failure: PhantomData,
         }
@@ -224,6 +255,7 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         );
         let NewDoc {
             parents,
+            roots,
             content,
             reservation,
         } = new;
@@ -238,10 +270,33 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
         self.founding = Some(Founding {
             by,
             reservation,
-            parents,
+            roots: Roots::of(parents, roots),
             genesis,
         });
         Ok(id)
+    }
+
+    /// Also change who holds what in the plan's transaction, as `by`: `batch`'s steps run before
+    /// the plan's document writes, which are encrypted under the epochs the batch produced, and
+    /// everything commits together or nothing does (see the [module docs](self)). At most one
+    /// batch per plan; a second call replaces the first.
+    ///
+    /// **The plan's entries are `by`'s views.** The batch runs in `by`'s keyhive instance and
+    /// encrypts the plan's documents in it, and the hive's other individuals only learn the
+    /// batch after it commits, by local sibling sync, so an entry of another individual would be
+    /// encrypted without knowing it. An entry of another individual is a programming error and
+    /// panics when the plan is written, as does a founding by another individual.
+    ///
+    /// The exclusive keyhive lock is held for the batch and for the encryption of every entry
+    /// of the plan, so a plan with many documents holds it longer than the same plan without a
+    /// batch would.
+    pub fn memberships(&mut self, by: IndividualId, batch: MembershipBatch) {
+        let MembershipBatch { steps } = batch;
+        self.memberships = Some(Memberships {
+            by,
+            steps,
+            groups: Arc::new(OnceLock::new()),
+        });
     }
 
     fn push<R>(&mut self, handle: &BigDocHandle<D>, work: Work<Output>) -> Slot<R> {
@@ -260,6 +315,7 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             "a plan names a document once, whichever individual's view it is"
         );
         self.documents.push(handle.document_id);
+        self.writers.push(handle.individual);
         self.writes.push((target, work));
         Slot {
             at: self.writes.len() - 1,
@@ -280,9 +336,23 @@ enum Target {
 /// What a committed plan's entries answered with.
 pub struct PlanOutputs {
     outputs: Vec<Option<Output>>,
+    groups: Option<Arc<OnceLock<BTreeMap<usize, GroupId>>>>,
 }
 
 impl PlanOutputs {
+    /// The group `group` named, now that the plan committed. A reference of another plan's batch
+    /// is a programming error.
+    pub fn group(&self, group: GroupRef) -> GroupId {
+        *self
+            .groups
+            .as_ref()
+            .expect("the plan carried a membership batch")
+            .get()
+            .expect("a committed batch reports the groups it founded")
+            .get(&group.0)
+            .expect("a reference to a group this plan's batch founded")
+    }
+
     /// The output of the entry `slot` names. Taking it twice is a programming error.
     pub fn take<R: Send + 'static>(&mut self, slot: Slot<R>) -> R {
         let out = self.outputs[slot.at]
@@ -296,8 +366,94 @@ impl PlanOutputs {
 struct Founding {
     by: IndividualId,
     reservation: DocReservation,
-    parents: Vec<Identifier>,
+    roots: Roots,
     genesis: Option<Genesis>,
+}
+
+/// The membership batch a plan carries, and where its run leaves the groups it founded.
+struct Memberships {
+    by: IndividualId,
+    steps: Vec<BatchStep>,
+    groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
+}
+
+/// The membership changes of a plan ([`Plan::memberships`]), in the order they are written. The
+/// steps are one group of operations, not independent calls: see the [module docs](self).
+///
+/// A step may name a group an earlier step of the batch founds, by the [`GroupRef`]
+/// [`found_group`](Self::found_group) answered, which is how a role is minted and used in one
+/// batch. Naming one that does not come earlier is a programming error and panics, and so does
+/// revoking a membership of a group the batch founds: nothing exists to revoke.
+#[derive(Debug, Clone, Default)]
+pub struct MembershipBatch {
+    steps: Vec<BatchStep>,
+}
+
+impl MembershipBatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Found a group with `roots` (as [`NewDoc::roots`] and `parents`: [`Roots::Admins`] is the
+    /// founder and its principals at `Admin`). Answers the group, for later steps to name and
+    /// for [`PlanOutputs::group`] to resolve once the plan committed.
+    pub fn found_group(&mut self, roots: Roots) -> GroupRef {
+        self.steps.push(BatchStep::FoundGroup(roots));
+        GroupRef(self.steps.len() - 1)
+    }
+
+    /// Give `who` the power `can` over `resource`.
+    pub fn add(
+        &mut self,
+        who: impl Into<Principal>,
+        resource: impl Into<Resource>,
+        can: Power,
+    ) -> &mut Self {
+        let (who, resource) = (who.into(), resource.into());
+        self.check_refs(who, resource);
+        self.steps.push(BatchStep::Add { who, resource, can });
+        self
+    }
+
+    /// Take `who`'s membership of `resource` away. `retain_others` re-issues what `who` granted
+    /// to others, so they keep their access.
+    pub fn revoke(
+        &mut self,
+        who: impl Into<Principal>,
+        resource: impl Into<Resource>,
+        retain_others: bool,
+    ) -> &mut Self {
+        let (who, resource) = (who.into(), resource.into());
+        assert!(
+            !matches!(who, Principal::Founded(_)) && !matches!(resource, Resource::Founded(_)),
+            "a group the batch founds has nothing to revoke"
+        );
+        self.steps.push(BatchStep::Revoke {
+            who,
+            resource,
+            retain_others,
+        });
+        self
+    }
+
+    fn check_refs(&self, who: Principal, resource: Resource) {
+        let refs = [
+            match who {
+                Principal::Founded(group) => Some(group),
+                Principal::Id(_) => None,
+            },
+            match resource {
+                Resource::Founded(group) => Some(group),
+                _ => None,
+            },
+        ];
+        for group in refs.into_iter().flatten() {
+            assert!(
+                matches!(self.steps.get(group.0), Some(BatchStep::FoundGroup(_))),
+                "a step names a group an earlier step of the batch founds"
+            );
+        }
+    }
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -315,6 +471,8 @@ impl<D: SqliteDb> BigHive<D> {
             writes,
             documents,
             founding,
+            memberships,
+            writers,
             rows,
             ..
         } = plan;
@@ -323,6 +481,12 @@ impl<D: SqliteDb> BigHive<D> {
             None => (None, None),
         };
         assert!(!writes.is_empty(), "a plan writes something");
+        if let Some(batch) = &memberships {
+            assert!(
+                writers.iter().all(|writer| *writer == batch.by),
+                "a batch plan's entries are views of the individual that runs the batch (see Plan::memberships)"
+            );
+        }
         // before anything is locked or prepared: a document not held is refused, not waited for
         let mut resolved = Vec::with_capacity(writes.len());
         for (target, work) in writes {
@@ -337,31 +501,65 @@ impl<D: SqliteDb> BigHive<D> {
         }
         let writes = resolved;
         let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
-        let answered = match founding {
+        // The keyhive operation the plan carries, if any: a founding, a membership batch, or a
+        // batch that also founds the document.
+        let groups = memberships.as_ref().map(|batch| Arc::clone(&batch.groups));
+        let (op, founded) = match (founding, memberships) {
+            (None, None) => (None, None),
+            (founding, memberships) => {
+                let foundation = match founding {
+                    None => None,
+                    Some(Founding {
+                        by,
+                        reservation,
+                        roots,
+                        genesis,
+                    }) => {
+                        if let Some(batch) = &memberships {
+                            assert_eq!(
+                                by, batch.by,
+                                "a plan's founding and its membership batch run as one individual"
+                            );
+                        }
+                        let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by))
+                        else {
+                            return Err(PlanError::AlreadyFounded);
+                        };
+                        Some(Foundation {
+                            by,
+                            doc,
+                            reserved: reservation.key,
+                            founding: crate::keyhive_driver::Founding {
+                                roots,
+                                members: Vec::new(),
+                            },
+                            genesis,
+                        })
+                    }
+                };
+                let founded = foundation.as_ref().map(|foundation| foundation.doc);
+                let op = match (foundation, memberships) {
+                    (Some(foundation), None) => PlanOp::Found(Box::new(foundation)),
+                    (document, Some(Memberships { by, steps, groups })) => {
+                        PlanOp::Batch(Box::new(Batched {
+                            by,
+                            steps,
+                            document,
+                            groups,
+                        }))
+                    }
+                    (None, None) => unreachable!("matched above"),
+                };
+                (Some(op), founded)
+            }
+        };
+        let answered = match op {
             None => self
                 .hub
                 .submit_with(writes, None, rows)
                 .await
                 .expect("the hive cannot drain while a handle is held"),
-            Some(Founding {
-                by,
-                reservation,
-                parents,
-                genesis,
-            }) => {
-                let Some(doc) = self.directory.reserve(reservation.id(), self.acting(by)) else {
-                    return Err(PlanError::AlreadyFounded);
-                };
-                let op = PlanOp::Found(Box::new(Foundation {
-                    by,
-                    doc,
-                    reserved: reservation.key,
-                    founding: crate::keyhive_driver::Founding {
-                        coparents: parents,
-                        members: Vec::new(),
-                    },
-                    genesis,
-                }));
+            Some(op) => {
                 let (hub, directory) = (self.hub.clone(), self.directory.clone());
                 let (answer, answered) = oneshot::channel();
                 // in the hive's set of spawned loops and not a task of its own, so that a hive
@@ -372,9 +570,11 @@ impl<D: SqliteDb> BigHive<D> {
                         .submit_with(writes, Some(op), rows)
                         .await
                         .expect("the hive cannot drain while a handle is held");
-                    match &answered {
-                        Ok(_) => directory.settle(doc),
-                        Err(_) => directory.release(doc),
+                    if let Some(doc) = founded {
+                        match &answered {
+                            Ok(_) => directory.settle(doc),
+                            Err(_) => directory.release(doc),
+                        }
                     }
                     // the caller may have given up, which the plan does not wait for
                     answer.send(answered).ok();
@@ -409,6 +609,7 @@ impl<D: SqliteDb> BigHive<D> {
         );
         Ok(PlanOutputs {
             outputs: answer.into_iter().map(|(_, out)| out).collect(),
+            groups,
         })
     }
 }
