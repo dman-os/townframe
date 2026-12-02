@@ -172,3 +172,13 @@ Acting resolution replaces section 3's separate doc -> realm index with the exis
 4. several qualify: ledger tie-breaks (context first, then highest standing, then oldest standing, then lowest DrawerId); a background admin
    act found only through a non-context drawer is refused and surfaced.
 A doc rooted in one of our drawers' nodes is the same case (its drawer lists it). No new tables for Acting beyond the existing listing.
+
+## 7. Requirements from the test-port lane (#483), to schedule, not built ahead of sign-off
+
+- **(a) Minting is realm-scoped.** Today any actor can mint docs capabilities as the node individual. In the new model a docs/drawers capability is minted as the
+  acting realm's device D and scoped to that drawer; an actor can only mint within what its own handle reaches (stage 4/6: the mint takes the realm from the
+  handle's drawer scope; refused when the actor's realm does not reach the requested scope).
+- **(b) Grants are attenuated.** A cartridge manager can grant any drawer today. A grant (nodule/cartridge drawer grants included) must be no wider than the
+  grantor's own scope and at no higher level (stage 4: checked at grant time against the grantor's `HostScope`/standing).
+- **(c) Supply into Shared at the supplier's power.** `OpenDrawer::supply` delegates at the supplier's own power over the doc capped at Edit (a Read member's
+  import is refused today because supply is always Edit). Stage 3 (members.rs), test: a Read member supplies a doc at Read; an Edit holder at Edit.
