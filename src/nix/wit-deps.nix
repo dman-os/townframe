@@ -56,7 +56,7 @@ pkgs.runCommand "townframe-wit-deps"
   {
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-LLKdrqHMfYujlbrFcPDl78CTQB74a9Moxe09iSCUBm0=";
+    outputHash = "sha256-flu0pXRn6Q6/IuB5nP/+lPAniE15ZKTimi75RIVfx6E=";
   }
   ''
     export HOME="$TMPDIR"
