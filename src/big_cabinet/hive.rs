@@ -129,6 +129,12 @@ pub(crate) mod test_support {
 
     impl TestHive {
         pub(crate) async fn open(seed: u8) -> Self {
+            Self::open_with_seed([seed; 32]).await
+        }
+
+        /// A hive whose individual is the key `seed` makes: a node's is its authority's node key
+        /// ([`AuthorityService::node_seed`](crate::authority::AuthorityService::node_seed)).
+        pub(crate) async fn open_with_seed(seed: [u8; 32]) -> Self {
             let db = sqlite_rs::test_support::db(&[])
                 .expect("an in-memory database")
                 .clone();
@@ -138,14 +144,14 @@ pub(crate) mod test_support {
                     .expect("the hive's schema applies");
             }
             let who = IndividualId::try_from(
-                ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key(),
+                ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key(),
             )
             .expect("a signing key is a valid key");
             let hive = BigHive::open(
                 Arc::new(Storage {
                     db,
                     who,
-                    seed: [seed; 32],
+                    seed,
                 }),
                 big_hive::Config {
                     actor_base: Some(crate::doc::actor_base()),

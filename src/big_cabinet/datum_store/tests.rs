@@ -179,7 +179,7 @@ impl TestHarness {
                 .await
                 .unwrap(),
         );
-        let hive = TestHive::open(53).await;
+        let hive = TestHive::open_with_seed(authority.service.node_seed()).await;
         let datum_set = Arc::new(
             DatumSetStore::new(
                 sqlite_rs::test_support::db(&[]).unwrap().clone(),
