@@ -485,16 +485,12 @@ struct Preparation {
 /// of it (that it is loaded, that its epoch and readers moved) is not missed; the name is kept once
 /// the commit lands. A founded group has no name to give, but its founder's standing is an access
 /// feed entry, so it joins `affected` too.
-fn name_founded<'a>(
-    named: &'a BTreeMap<DocId, DocumentId>,
+fn name_founded(
+    named: &mut Cow<'_, BTreeMap<DocId, DocumentId>>,
     found_doc: Option<DocId>,
     founded: Option<Founded>,
     affected: &mut BTreeSet<DocumentId>,
-) -> (
-    Cow<'a, BTreeMap<DocId, DocumentId>>,
-    Option<(DocId, DocumentId)>,
-) {
-    let mut named = Cow::Borrowed(named);
+) -> Option<(DocId, DocumentId)> {
     let mut naming = None;
     if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
         named.to_mut().insert(doc, id);
@@ -504,7 +500,7 @@ fn name_founded<'a>(
     if let Some(Founded::Group { id }) = founded {
         affected.insert(DocumentId::from(Identifier::from(id)));
     }
-    (named, naming)
+    naming
 }
 
 /// What a locked run is given ([`Hive::run`]): the op (or only a refill), every view the machines
@@ -1730,7 +1726,8 @@ where
             handed_digests,
             founded,
         } = ops::apply(keyhive, op).await?;
-        let (named, naming) = name_founded(named, found_doc, founded, &mut affected);
+        let mut named = Cow::Borrowed(named);
+        let naming = name_founded(&mut named, found_doc, founded, &mut affected);
         // What keyhive reported, and what was handed in and applied.
         let mut reported: Vec<Event<Ref>> = Vec::new();
 
