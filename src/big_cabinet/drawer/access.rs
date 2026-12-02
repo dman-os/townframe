@@ -308,6 +308,8 @@ impl DrawerAccess {
     /// a drawer this node can project without anyone having remembered it.
     pub async fn open(
         big_repo: SharedBigRepo,
+        hive: Arc<crate::hive::Hive>,
+        acting: crate::hive::Acting,
         authority: Client<AuthorityProtocol>,
         issuer: CapId,
         namespace: Namespace,
@@ -337,6 +339,8 @@ impl DrawerAccess {
         let (commands, receiver) = mpsc::channel(64);
         let core = Arc::new(Projection {
             big_repo,
+            hive,
+            acting,
             capabilities: super::DomainCapabilities::new(
                 authority,
                 namespace,

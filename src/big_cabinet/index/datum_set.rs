@@ -247,7 +247,7 @@ impl DatumSetStore {
     /// leaves its document held, so that refusal is a broken invariant, not a lag.
     pub(crate) async fn settled_through(
         &self,
-        hive: &Hive,
+        hive: &Arc<Hive>,
         acting: &Acting,
         doc_id: &DocId,
         heads: &[ChangeHash],
@@ -1162,7 +1162,7 @@ impl DatumSetStore {
     /// Whether every one of `doc`'s stored routes in `tags` had its edges extracted.
     async fn backfill_doc(
         &self,
-        hive: &Hive,
+        hive: &Arc<Hive>,
         acting: Acting,
         tags: &BTreeSet<String>,
         doc_id: DocId,
@@ -1224,7 +1224,7 @@ impl DatumSetStore {
 
     /// The projection of `work`'s document, ready to settle: `None` when it cannot be made yet
     /// (the hive does not hold the document, or not the heads), which the worker retries.
-    async fn prepare(&self, hive: &Hive, acting: &Acting, work: Work) -> Res<Option<Prepared>> {
+    async fn prepare(&self, hive: &Arc<Hive>, acting: &Acting, work: Work) -> Res<Option<Prepared>> {
         let previous = self.doc_state(&work.doc_id).await?;
         if work.state.heads.is_none() {
             return Ok(Some(Prepared {
@@ -1314,7 +1314,7 @@ impl RevisionedStore for DatumSetStore {
 /// The hive's handle on `doc_id`, if the hive holds the document. The hive answers a handle for
 /// any id, and its waiting reads wait for a document that is not held for ever, which a worker
 /// must not do.
-async fn held(hive: &Hive, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
+async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
     let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
     let handle = hive
         .get_doc(acting.for_doc(doc_id), &document, OpenOptions::default())
