@@ -58,12 +58,14 @@ streams. In the browser the transport is a **MessagePort**:
 - The relay connection (iroh on the web, automata's) opens after the hive is ready; the page can work offline against
   OPFS and sync when the relay is reachable.
 
-## 5. Open questions
+## 5. Decisions (settled 2026-12-02; were open questions)
 
-1. Message framing for byte bodies: one chunk per message with backpressure by ack, or a ReadableStream transferred
-   whole (transferable streams are not universal yet)?
-2. Leader handoff mid-write: does a plan in flight on the old leader commit or abort when its tab closes (OPFS writes
-   are synchronous in the worker; the next leader opens the pool only after the lock passes)?
-3. Bootstrap of the root capability for our own app shell: from a passkey, from the keyring, or from a first-run flow?
-4. Multiple apps on one origin: one node per origin, so separate apps share it; is that acceptable, or does each app get
-   its own OPFS pool (and its own node)?
+1. Byte bodies: one chunk per message with a one-chunk ack window (built in #468). Transferable streams are not used.
+2. Leader handoff mid-write: a plan is one SQLite transaction on the leader; if the leader tab closes before commit, the
+   transaction never commits. Clients see a typed "leader changed" error and retry idempotent commands by `CommandId`;
+   nothing is half-applied.
+3. Root capability bootstrap, v1: our own same-origin app shell runs first-run setup, which creates the node identity
+   locally (node setup is DID- and keyring-agnostic) and hands the shell the root capability over the MessagePort.
+   Passkey (WebAuthn PRF) unlock and keyring-backed bootstrap come later.
+4. One node per origin (operator, 2026-12-02): apps on one origin share it, scoped by per-page capabilities.
+5. Requests from pages carry `Origin::Page` (#468), set only by the port listener and never serialized.
