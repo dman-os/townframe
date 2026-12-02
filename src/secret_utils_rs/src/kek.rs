@@ -218,7 +218,10 @@ impl Envelope {
 /// The futures are not required to be `Send`: a browser backend awaits JS promises, which are
 /// bound to their thread. A native caller that needs `Send` futures uses a concrete backend type,
 /// whose futures are.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "a browser backend awaits JS promises, so the futures cannot be required to be Send"
+)]
 pub trait KekProvider {
     /// The version new wraps are made under: the highest the provider holds.
     fn current_version(&self) -> u32;
