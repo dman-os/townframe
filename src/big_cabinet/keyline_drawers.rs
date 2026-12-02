@@ -6,6 +6,7 @@
 //! ([`DrawerHostProtocol`](big_cabinet_core::drawer::service::DrawerHostProtocol)) through the
 //! capabilities it mints.
 
+pub mod access;
 pub mod descriptor_doc;
 pub mod found;
 pub mod host;

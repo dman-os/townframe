@@ -41,6 +41,12 @@ impl Acting {
         self.node
     }
 
+    /// The individual that acts for a holder of the access policy (the operator, or an actor).
+    /// The same seam as [`Self::for_invocation`]: one individual today.
+    pub fn for_holder(&self, _holder: &crate::authority::Holder) -> IndividualId {
+        self.node
+    }
+
     /// The individual that acts for a call, from the actor its capability signs as. A node has one
     /// individual today; the realm-proxy resolver maps the signing actor (and the drawer the call
     /// names) to the realm's device individual here, and no caller changes.

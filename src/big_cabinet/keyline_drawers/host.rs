@@ -151,6 +151,27 @@ impl KeylineDrawers {
         Ok(())
     }
 
+    /// The listing, for a policy that reads what drawers list.
+    pub fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    /// The reference of a drawer `by` knows, from its id alone (a placement names only the id).
+    pub async fn reference_of(
+        &self,
+        by: IndividualId,
+        drawer: DrawerId,
+    ) -> Result<Option<DrawerRef>, HostError> {
+        Ok(sqlite::known_drawers(&self.db, bytes(by))
+            .await?
+            .into_iter()
+            .find(|row| row.drawer == drawer_bytes(drawer))
+            .map(|row| DrawerRef {
+                drawer,
+                descriptor: doc_of(&row.descriptor),
+            }))
+    }
+
     /// Open a drawer as `by`.
     pub async fn get(
         &self,
