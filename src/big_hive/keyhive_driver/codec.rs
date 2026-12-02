@@ -709,7 +709,10 @@ mod tests {
     #[test]
     fn a_founding_survives_the_byte_form() {
         let founding = Founding {
-            roots: Roots::Explicit(vec![(id(1).into(), Power::Admin), (id(2).into(), Power::Edit)]),
+            roots: Roots::Explicit(vec![
+                (id(1).into(), Power::Admin),
+                (id(2).into(), Power::Edit),
+            ]),
             members: vec![(id(3), Power::Read), (id(4), Power::Edit)],
         };
         for kind in [

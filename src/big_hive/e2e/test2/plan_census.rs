@@ -11,7 +11,6 @@ use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 
-
 use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
@@ -24,11 +23,7 @@ use crate::OpenOptions;
 use crate::Plan;
 use crate::Roots;
 
-async fn open(
-    hive: &Arc<BigHive<Db>>,
-    by: IndividualId,
-    doc: DocumentId,
-) -> BigDocHandle<Db> {
+async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")
