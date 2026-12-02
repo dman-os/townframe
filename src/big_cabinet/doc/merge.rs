@@ -106,7 +106,7 @@ impl DocsService {
         .and_then(|delta| delta);
         let merged = match delta {
             Ok(changes) => match target.ingest(changes).await {
-                Ok(()) => Ok(Self::heads_of(&target).await?),
+                Ok(edited) => Ok(edited.heads),
                 Err(error) => Err(error),
             },
             Err(error) => {
