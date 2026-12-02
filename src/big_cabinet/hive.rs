@@ -196,12 +196,73 @@ pub(crate) mod test_support {
             let before = fork.clone();
             let answer = edit(&mut fork);
             let mut heads = handle
-                .ingest(fork.get_changes_added(&before))
+                .ingest(before.get_changes_added(&fork))
                 .await
                 .unwrap()
                 .heads;
             heads.sort();
+            let mut live = handle.read(|doc| doc.get_heads()).await.unwrap();
+            live.sort();
+            assert_eq!(live, heads, "the ingested changes are the live document's heads");
             (answer, heads)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::TestHive;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+
+    /// The fixture's raw edits reach the hive's live document: its heads are the ingest's, and
+    /// the value is there to read.
+    #[tokio::test]
+    async fn an_amendment_lands_in_the_live_document() {
+        let hive = TestHive::open(3).await;
+        let mut content = automerge::Automerge::new();
+        let mut tx = content.transaction();
+        tx.put(automerge::ROOT, "a", 1).unwrap();
+        tx.commit();
+        let doc = super::doc_id(
+            hive.hive
+                .create_doc(
+                    hive.who,
+                    big_hive::NewDoc {
+                        content: Some(content),
+                        ..big_hive::NewDoc::default()
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+        let (_, heads) = hive
+            .amend(&doc, |doc| {
+                let mut tx = doc.transaction();
+                tx.put(automerge::ROOT, "b", 2).unwrap();
+                tx.commit();
+            })
+            .await;
+        let handle = hive
+            .hive
+            .get_doc(
+                hive.who,
+                &super::document_id(&doc).unwrap(),
+                big_hive::OpenOptions::default(),
+            )
+            .await
+            .unwrap();
+        let (live, has_b) = handle
+            .read(|doc| (doc.get_heads(), doc.get(automerge::ROOT, "b").unwrap().is_some()))
+            .await
+            .unwrap();
+        assert!(has_b);
+        assert_eq!(live, heads);
+        handle
+            .read_at(heads, |tx| assert!(tx.get(automerge::ROOT, "b").unwrap().is_some()))
+            .await
+            .unwrap();
+        drop(handle);
+        hive.shutdown().await;
     }
 }

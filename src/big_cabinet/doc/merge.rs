@@ -100,7 +100,7 @@ impl DocsService {
                 return Err(DocsError::UnrelatedHistory);
             }
             check_delta(doc, &mut fork, &source_kinds, &target_kinds)?;
-            Ok(fork.get_changes_added(doc))
+            Ok(doc.get_changes_added(&fork))
         })
         .await
         .and_then(|delta| delta);

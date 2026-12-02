@@ -552,7 +552,10 @@ async fn settlements_are_atomic_idempotent_and_removals_preserve_tombstone_heads
     store.settle(project(&doc, None)).await.unwrap();
     let (revision, entries) = next_entries(&store, "org.example.note", 0).await;
     assert_eq!((revision, entries.len()), (1, 2));
-    store.settle(project(&doc, None)).await.unwrap();
+    store
+        .settle(project(&doc, Some(&initial)))
+        .await
+        .unwrap();
     assert_eq!(store.latest_revision().await.unwrap(), 1);
     let mut tx = doc.transaction();
     tx.delete(&datums, key("a").to_string()).unwrap();
@@ -612,7 +615,9 @@ async fn replacement_and_physical_removal_remove_all_old_routes_without_regressi
         .settle(project(&doc, Some(&initial)))
         .await
         .unwrap();
-    store.settle(stale).await.unwrap();
+    // the walk runs one job of a document at a time, so a projection prepared before another
+    // settled is a broken invariant: refused, and the state does not regress
+    assert!(store.settle(stale).await.is_err());
     assert_eq!(
         store.doc_state(&DocId::new([1; 32])).await.unwrap(),
         Some(state(&doc))
@@ -634,7 +639,7 @@ async fn hive_with(content: Automerge) -> (TestHive, DocId) {
 }
 
 async fn found(hive: &TestHive, content: Automerge) -> DocId {
-    crate::hive::doc_id(
+    let doc_id = crate::hive::doc_id(
         hive.hive
             .create_doc(
                 hive.who,
@@ -645,7 +650,41 @@ async fn found(hive: &TestHive, content: Automerge) -> DocId {
             )
             .await
             .unwrap(),
-    )
+    );
+    published(hive, &doc_id).await;
+    doc_id
+}
+
+/// Wait until the heads the hive published for the document reflect everything it stored: its
+/// key epoch settles with its founding (the heads are first published at epoch 0, and again at
+/// the founding epoch), and a worker that starts earlier projects the document once for each.
+async fn published(hive: &TestHive, doc_id: &DocId) {
+    let document = crate::hive::document_id(doc_id).unwrap();
+    loop {
+        let state = hive.hive.doc_head_state(&document).await.unwrap();
+        if state.automerge_heads_rev > 0
+            && state.automerge_heads_rev == state.tree_rev
+            && state.automerge_heads_epoch > 0
+        {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Wait until the worker has walked everything the hive published so far: its stored position is
+/// the heads part's head. A document's heads row can move more than once as it settles (its key
+/// epoch follows its founding), and each move is a revision the worker projects.
+async fn walked(store: &DatumSetStore, hive: &TestHive) {
+    use big_automata::rev::RevSource;
+    let parts = hive.hive.automerge_heads_part_store();
+    loop {
+        let head = RevSource::latest_rev(&parts).await.unwrap();
+        if store.source_revision().await.unwrap() >= head {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
 }
 
 /// The worker over `hive`'s heads part, running until the returned token stops it.
@@ -748,9 +787,11 @@ async fn live_projection_needs_no_docs_service_and_resumes_without_duplicate_out
     let (hive, doc_id) = hive_with(document).await;
     let store = DatumSetStore::new(ephemeral(), schemas()).await.unwrap();
     let (worker_stop, worker_tasks) = start_worker(&store, &hive).await;
-    let (revision, entries) = next_entries(&store, "org.example.note", 0).await;
+    let (_, entries) = next_entries(&store, "org.example.note", 0).await;
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.key.doc_id == doc_id));
+    walked(&store, &hive).await;
+    let revision = store.latest_revision().await.unwrap();
     let before = store.doc_state(&doc_id).await.unwrap().unwrap();
     worker_stop.stop().await;
     assert_eq!(worker_tasks.live_tasks(), 0);
@@ -777,8 +818,10 @@ async fn live_projection_needs_no_docs_service_and_resumes_without_duplicate_out
     let (second, _, _, _) = fixture();
     let second_id = found(&hive, second).await;
     let (worker_stop, worker_tasks) = start_worker(&store, &hive).await;
-    let (revision, entries) = next_entries(&store, "org.example.note", revision).await;
-    assert!(entries.iter().all(|entry| entry.key.doc_id == second_id));
+    let (_, entries) = next_entries(&store, "org.example.note", revision).await;
+    assert!(entries.iter().all(|entry| entry.key.doc_id == second_id), "{:?} second={second_id} first={doc_id}", entries.iter().map(|e| (e.key.doc_id.to_string(), e.revision)).collect::<Vec<_>>());
+    walked(&store, &hive).await;
+    let revision = store.latest_revision().await.unwrap();
     let document = crate::hive::document_id(&doc_id).unwrap();
     hive.hive
         .get_doc(hive.who, &document, big_hive::OpenOptions::default())

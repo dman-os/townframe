@@ -41,7 +41,16 @@ impl DocsService {
     /// does not hold has no local content.
     async fn local_usability(hive: &Hive, by: IndividualId, document: DocumentId) -> LocalDocUsability {
         if hive.doc_head_state(&document).await.is_none() {
-            return LocalDocUsability::NoLocalContent;
+            // nothing is held: the hive has been asked for it only if someone holds interest
+            return if hive
+                .interests(by)
+                .borrow()
+                .contains(&Subject::Document(document))
+            {
+                LocalDocUsability::NoLocalContent
+            } else {
+                LocalDocUsability::NotObserved
+            };
         }
         match hive.availability(by, &Subject::Document(document)).await {
             Availability::Missing => LocalDocUsability::NoLocalContent,
