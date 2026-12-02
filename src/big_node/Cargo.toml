@@ -49,6 +49,7 @@ utils_rs.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "rt", "time", "macros"] }
 async-trait.workspace = true
+bytes.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true
 serde.workspace = true
@@ -74,7 +75,6 @@ tracing-subscriber.workspace = true
 
 #
 # misc
-bytes.workspace = true
 keyring-core = { version = "1.0", default-features = false }
 tempfile.workspace = true
 rand.workspace = true

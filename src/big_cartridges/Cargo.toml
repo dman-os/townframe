@@ -13,7 +13,6 @@ path = "lib.rs"
 #
 # internal
 utils_rs.workspace = true
-big_blobs.workspace = true
 big_blobs_core.workspace = true
 big_cabinet.workspace = true
 tracing.workspace = true
@@ -34,6 +33,7 @@ serde_json.workspace = true
 #
 # errors and state
 thiserror.workspace = true
+async-trait.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

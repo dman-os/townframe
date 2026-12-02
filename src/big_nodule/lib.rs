@@ -164,12 +164,9 @@ pub struct NodulesConfig {
     /// nodule service's own actor, whose capability is the `signer`.
     pub cartridges: Client<CartridgesProtocol>,
     pub cartridges_authorization: Authorization,
-    /// The blobs service, and the delegator handle the operator minted the nodule service's actor
-    /// for every method-level blobs flag (`put`), with `DELEGATE`: each routine whose `#method`
-    /// permbind names a method that needs a blobs handle is minted its narrowed handle from it
-    /// (ADR 049 §6.1–6.2).
-    pub blobs: Client<big_blobs_core::BlobsProtocol>,
-    pub blobs_capability: CapId,
+    /// The blobs service, when the node runs one. Without it (the browser's first target) no
+    /// routine is given a blobs handle: one whose `uses` need it is refused with that reason.
+    pub blobs: Option<NoduleBlobs>,
     pub executor: Option<Arc<dyn big_nodule_exec::executor::NoduleExecutor>>,
     pub schemas: Arc<SchemaRepo>,
     /// Whether the dev takeover hook is on (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5).
@@ -208,11 +205,22 @@ pub struct CoreCartridge {
 /// delegator's subject, and `micros` is a sibling of `nodules`, not a descendant: a `nodules`-bound
 /// delegator cannot mint a handle for it. Each has the scope rules of the service's own, `privileged`
 /// included for dispatch.
+/// The blobs service and the delegator handle the operator minted the nodule service's actor
+/// for every method-level blobs flag (`put`), with `DELEGATE`: each routine whose `#method`
+/// permbind names a method that needs a blobs handle is minted its narrowed handle from it
+/// (ADR 049 §6.1–6.2).
+#[derive(Clone)]
+pub struct NoduleBlobs {
+    pub client: Client<big_blobs_core::BlobsProtocol>,
+    pub capability: CapId,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoreDelegators {
     pub dispatch: CapId,
     pub docs: CapId,
-    pub blobs: CapId,
+    /// `None` on a node without a blob service.
+    pub blobs: Option<CapId>,
 }
 
 impl PrivilegedGrants for NoduleService {
@@ -1068,7 +1076,6 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         cartridges: config.cartridges,
         cartridges_authorization: config.cartridges_authorization,
         blobs: config.blobs,
-        blobs_capability: config.blobs_capability,
         placement: config.placement,
         parent: config.actor,
         parent_path: config.actor_path,

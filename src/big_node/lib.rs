@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+mod artifacts;
 mod blob_boot;
 pub mod core_cartridge;
 mod hive;
@@ -9,6 +10,7 @@ mod info;
 mod listeners;
 pub mod peers;
 
+pub use artifacts::BlobArtifacts;
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
 pub use info::NodeInfo;
@@ -268,6 +270,8 @@ pub struct BigNode {
     pub blobs_actor: OpenedActor,
     pub blobs_namespace: Namespace,
     pub blobs: big_blobs::Blobs,
+    /// Where the registry keeps component bytes: the blob service.
+    pub artifacts: Arc<dyn big_cartridges::ArtifactStore>,
     pub blob_workers: big_blobs::workers::BlobWorkers,
     pub nodules_actor: OpenedActor,
     pub cartridges_actor: OpenedActor,
@@ -539,6 +543,7 @@ impl BigNode {
                 drawers_namespace,
                 blobs_actor,
                 blobs_namespace,
+                artifacts: Arc::new(BlobArtifacts(Arc::clone(&blobs.service))),
                 blobs,
                 blob_workers,
                 nodules_actor,
@@ -723,7 +728,7 @@ where
         placement: placement.clone(),
         actor: cartridges_actor.clone(),
         namespace: cartridges_namespace,
-        blobs: Arc::clone(&blobs.service),
+        artifacts: Arc::new(BlobArtifacts(Arc::clone(&blobs.service))),
         node_key: big_cartridges::NodeKey {
             public_key: authority.service.node_public_key(),
             sign: Arc::new({
@@ -820,8 +825,10 @@ where
             authority: cartridges_handle,
             signer: nodules_actor.capability,
         },
-        blobs: blobs.client.clone(),
-        blobs_capability: blobs_delegator,
+        blobs: Some(big_nodule::NoduleBlobs {
+            client: blobs.client.clone(),
+            capability: blobs_delegator,
+        }),
         executor: Some(Arc::clone(&executor)),
         schemas,
         allow_slot_takeover,
@@ -831,7 +838,7 @@ where
             big_nodule::CoreDelegators {
                 dispatch: micros_dispatch_authority,
                 docs: micros_docs_delegator,
-                blobs: micros_blobs_delegator,
+                blobs: Some(micros_blobs_delegator),
             },
         ),
         sql,

@@ -22,7 +22,10 @@ pub mod import;
 mod registry;
 mod store;
 
-use big_blobs::BlobService;
+mod artifact;
+pub use artifact::ArtifactError;
+pub use artifact::ArtifactStore;
+
 use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
@@ -197,7 +200,7 @@ pub type NodeSigner = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
 
 /// What the embedder hands the service: the authority it mints handles from, the docs service it
 /// reads and writes the registry drawer through, the drawer (from [`ensure_registry_drawer`]) and
-/// the actor holding Admin on it, the namespace it mints handles in, the blob service it checks artifact bytes against, the node's
+/// the actor holding Admin on it, the namespace it mints handles in, the artifact store it checks component bytes against, the node's
 /// publisher key, and the database.
 pub struct CartridgesConfig {
     pub authority: Client<AuthorityProtocol>,
@@ -207,7 +210,7 @@ pub struct CartridgesConfig {
     pub placement: Placement,
     pub actor: OpenedActor,
     pub namespace: Namespace,
-    pub blobs: Arc<BlobService>,
+    pub artifacts: Arc<dyn ArtifactStore>,
     pub node_key: NodeKey,
     pub sql: Database,
 }
@@ -605,7 +608,7 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
             config.docs,
             capability,
             config.placement,
-            config.blobs,
+            config.artifacts,
             config.sql,
         )
         .await?,

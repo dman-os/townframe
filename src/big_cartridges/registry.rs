@@ -18,12 +18,11 @@
 //! reader of the drawer will derive, and a write this node made is never believed before the
 //! drawer's own event stream confirms it.
 
+use crate::ArtifactStore;
 use crate::docs_error;
 use crate::store;
 use crate::store::FirstSeen;
-use big_blobs::BlobService;
 use big_blobs_core::Blob;
-use big_blobs_core::BlobId;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::authority::CapId;
@@ -613,7 +612,7 @@ pub(crate) struct Registry {
     gate: Semaphore,
     docs: Client<DocsProtocol>,
     capability: CapId,
-    blobs: Arc<BlobService>,
+    artifacts: Arc<dyn ArtifactStore>,
 }
 
 impl Registry {
@@ -625,7 +624,7 @@ impl Registry {
         docs: Client<DocsProtocol>,
         capability: CapId,
         placement: Placement,
-        blobs: Arc<BlobService>,
+        artifacts: Arc<dyn ArtifactStore>,
         sql: Database,
     ) -> Result<Self, CartridgesError> {
         let first_seen = store::first_seen(&sql)
@@ -687,7 +686,7 @@ impl Registry {
             gate: Semaphore::new(1),
             docs,
             capability,
-            blobs,
+            artifacts,
         })
     }
 
@@ -1034,19 +1033,19 @@ impl Registry {
                     "component `{key}` is not a known publishable component"
                 )));
             };
-            let info = self
-                .blobs
-                .stat(&BlobId::new(wasm.digest.0))
+            let length = self
+                .artifacts
+                .length(&wasm.digest)
                 .await
                 .map_err(|error| CartridgesError::Storage(error.to_string()))?
                 .ok_or_else(|| CartridgesError::ArtifactUnavailable {
                     id: id.clone(),
                     artifact: key.clone(),
                 })?;
-            if info.length_octets != wasm.size {
+            if length != wasm.size {
                 return Err(CartridgesError::Rejected(format!(
-                    "component `{key}` declares {} octets, the stored blob has {}",
-                    wasm.size, info.length_octets
+                    "component `{key}` declares {} octets, the stored artifact has {}",
+                    wasm.size, length
                 )));
             }
         }

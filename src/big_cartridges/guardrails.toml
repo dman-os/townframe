@@ -1,8 +1,7 @@
 version = 1
 role = "runtime"
-dependency_reason = "The cartridge registry service hosts the catalog behind the authority's capability model: it keeps one Cabinet document per cartridge in a grouped registry drawer, checks artifact bytes against the blob store before pinning them as Blob datums, and keeps the node's first-seen record of each published version in SQLite."
+dependency_reason = "The cartridge registry service hosts the catalog behind the authority's capability model: it keeps one Cabinet document per cartridge in a grouped registry drawer, checks component bytes against an artifact store before pinning them as Blob datums, and keeps the node's first-seen record of each published version in SQLite."
 allowed_dependencies = [
-    "big_blobs",
     "big_blobs_core",
     "big_cabinet",
     "big_cabinet_core",

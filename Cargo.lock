@@ -1634,7 +1634,7 @@ dependencies = [
 name = "big_cartridges"
 version = "0.1.0"
 dependencies = [
- "big_blobs",
+ "async-trait",
  "big_blobs_core",
  "big_cabinet",
  "big_cabinet_core",

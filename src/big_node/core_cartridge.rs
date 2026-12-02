@@ -19,7 +19,6 @@
 
 use crate::BigNode;
 use crate::Res;
-use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::authority::AttenuateCapability;
@@ -66,7 +65,6 @@ use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::registry::version_key;
 use big_cartridges_core::registry::version_pin;
 use big_dispatch_core::MintDispatchCapability;
-use method_core::ByteBody;
 use method_core::Method;
 use method_core::XrpcMethod;
 use serde_json::Value;
@@ -452,34 +450,9 @@ impl BigNode {
             .await
             .is_ok();
         if !published {
-            if !blobs.is_empty() {
-                let put = self
-                    .blobs
-                    .client
-                    .call_with(
-                        RequestContext::root(),
-                        operator.metadata(),
-                        MintBlobsCapability {
-                            capability: None,
-                            scope: BlobsScope {
-                                put: true,
-                                ..Default::default()
-                            },
-                            rights: Rights::USE,
-                            subject: None,
-                        },
-                    )
-                    .await?
-                    .capability_id;
-                for bytes in blobs.values() {
-                    self.blobs
-                        .put(
-                            RequestContext::root(),
-                            put,
-                            ByteBody::from_bytes(bytes.clone()),
-                        )
-                        .await?;
-                }
+            for (digest, bytes) in blobs {
+                let stored = self.artifacts.put(bytes::Bytes::from(bytes.clone())).await?;
+                assert_eq!(&stored, digest, "the store keys bytes by their BLAKE3 digest");
             }
             let staged = self
                 .cartridges

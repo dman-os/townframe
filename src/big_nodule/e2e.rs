@@ -688,7 +688,8 @@ async fn boot_nodules(
             .await
             .expect("the operator mints the micros docs delegator")
             .capability_id,
-        blobs: blobs
+        blobs: Some(
+            blobs
             .client
             .call_with(
                 RequestContext::root(),
@@ -706,6 +707,7 @@ async fn boot_nodules(
             .await
             .expect("the operator mints the micros blobs delegator")
             .capability_id,
+        ),
     };
     boot(NodulesConfig {
         authority: authority.client.clone(),
@@ -722,8 +724,10 @@ async fn boot_nodules(
         dispatch_authority,
         cartridges: cartridges.client.clone(),
         cartridges_authorization,
-        blobs: blobs.client.clone(),
-        blobs_capability,
+        blobs: Some(crate::NoduleBlobs {
+            client: blobs.client.clone(),
+            capability: blobs_capability,
+        }),
         executor,
         schemas: Arc::clone(schemas),
         allow_slot_takeover,

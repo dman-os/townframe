@@ -1472,7 +1472,7 @@ async fn micro_pair(
 ) -> Result<PublishedCartridgeVersion, big_cartridges::import::ImportError> {
     big_cartridges::import::micro_pair(
         &node.cartridges.client,
-        &node.blobs.service,
+        &*node.artifacts,
         operator(node),
         component.to_vec(),
         manifest.as_bytes(),
