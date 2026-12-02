@@ -27,8 +27,6 @@ members = [
     "../test_nodule_guest",
     "../micros_nodule_guest",
     "../clay_rt_wcmp_web",
-    "../service_port_rs",
-    "../service_utils_rs",
 ]
 default-members = [".", "../test_wflows", "../test_nodule_guest"]
 
@@ -80,13 +78,6 @@ axum-extra = { version = "0.12.6", default-features = false }
 tower = "0.5"
 tower-http = "0.7"
 http = "1"
-tokio-util = "0.7.17"
-tracing = "0.1"
-service_client_native_rs = { path = "../service_client_native_rs", default-features = false }
-bytes = "1"
-js-sys = "0.3.104"
-web-sys = "0.3.104"
-wasm-bindgen = "=0.2.127"
 getrandom03 = { package = "getrandom", version = "0.3" }
 
 [workspace.lints]

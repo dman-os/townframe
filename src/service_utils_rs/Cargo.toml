@@ -2,7 +2,6 @@
 name = "service_utils_rs"
 version.workspace = true
 edition.workspace = true
-workspace = "../wasm_utils_rs"
 
 [lints]
 workspace = true
@@ -27,7 +26,7 @@ futures.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "rt", "time", "io-util"] }
 tokio-util = { workspace = true, features = ["rt"] }
 # Not `irpc.workspace`: see service_core_rs (the workspace entry keeps the native default features).
-irpc = { version = "0.17.0", default-features = false, features = ["derive"] }
+irpc = { version = "0.17.0", default-features = false, features = ["derive", "rpc", "spans"] }
 
 #
 # http
