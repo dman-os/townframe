@@ -259,22 +259,29 @@ async fn a_document_founded_with_explicit_edit_roots_is_written_by_the_founder_a
     hive.shutdown().await;
 }
 
-/// A founder that reaches the document only through a role at `Edit`, as a member and not an
-/// admin of the role, cannot start its history: keyhive refuses the founding, as a refusal of the
-/// founding, for a document and for a plan.
+/// The founding rule (the keyhive fork's founder claim): a document's root edges name its founder,
+/// and the founder may start its history when, through a root audience, it reaches the document at
+/// `Edit` or above. So a member of a role at `Edit` founds a document rooted in the role, with no
+/// root of its own and no admin of the role signing (ADR 073's realm proxies), and writes to it;
+/// a member at `Read` cannot start the history, and keyhive refuses the founding, as a refusal of
+/// the founding, for a document and for a plan, which then commits nothing.
 #[tokio::test]
-async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
-    let (hive, who) = hive_of(&[1, 2]).await;
-    let [a, b] = [who[0], who[1]];
+async fn a_founder_reaching_a_root_role_at_edit_founds_through_it_and_one_at_read_is_refused() {
+    let (hive, who) = hive_of(&[1, 2, 3]).await;
+    let [a, b, c] = [who[0], who[1], who[2]];
     introduce(&hive, b, a).await;
-    // b administers the role; a is only a member of it
+    introduce(&hive, b, c).await;
+    // b administers the role; a is a member at Edit, c at Read
     let role = hive.create_group_with_parents(b, vec![]).await.unwrap();
     hive.add_member_to_group(b, a.into(), role, Power::Edit)
         .await
         .unwrap();
+    hive.add_member_to_group(b, c.into(), role, Power::Read)
+        .await
+        .unwrap();
     let roots = || Some(vec![(Identifier::from(role).into(), Power::Edit)]);
 
-    let created = hive
+    let founded = hive
         .create_doc(
             a,
             NewDoc {
@@ -282,16 +289,36 @@ async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
                 ..NewDoc::default()
             },
         )
-        .await;
-    assert_eq!(created, Err(CreateError::Refused));
+        .await
+        .expect("an Edit member of the root role founds the document");
+    let held = open(&hive, a, founded).await;
+    held.edit(put("k", "by the founder"))
+        .await
+        .expect("the founder started the history, so it writes");
+    drop(held);
 
-    let anchor = hive.create_doc(a, NewDoc::default()).await.unwrap();
-    let ha = open(&hive, a, anchor).await;
+    let refused = hive
+        .create_doc(
+            c,
+            NewDoc {
+                roots: roots(),
+                ..NewDoc::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        refused,
+        Err(CreateError::Refused),
+        "a Read member cannot start the history"
+    );
+
+    let anchor = hive.create_doc(c, NewDoc::default()).await.unwrap();
+    let hc = open(&hive, c, anchor).await;
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "v"));
+    plan.edit(&hc, put("k", "v"));
     let born = plan
         .found(
-            a,
+            c,
             NewDoc {
                 roots: roots(),
                 ..NewDoc::default()
@@ -304,11 +331,11 @@ async fn a_founder_that_reaches_the_document_only_through_a_role_is_refused() {
     );
     assert!(!hive.doc_ids().contains(&born));
     assert_eq!(
-        read(&hive, a, anchor, "k").await,
+        read(&hive, c, anchor, "k").await,
         None,
         "the edit went with it"
     );
-    drop(ha);
+    drop(hc);
     hive.shutdown().await;
 }
 
