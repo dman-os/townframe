@@ -304,6 +304,21 @@ revoke the old key's certificates); confirm there is nothing more upstream.
   3. A background act that would need Admin and finds it only through a realm other than the context's is refused and
      surfaced, not silently performed through the other realm.
 
+### Protocol review outcomes (operator, 2026-12-02)
+
+- **No realm ids yet: the drawer is the realm.** Placement stays `drawer <id>`. Each realm gets a **default drawer**
+  for loose docs; nothing wrong with that.
+- The node-local drawers that go are exactly those that link things across realms: `present` (every doc on this node),
+  `originated` (every doc this node created), `known-drawers` (every drawer it knows), `config` (node-wide config).
+  Their contents become node-local state outside the graph or move into per-realm default drawers.
+- **Single-document drawers stay** (a drawer holding one doc). Only the "the doc is the drawer" layout goes, so the
+  `layout` field of `CreateDrawer` goes.
+- **Inviting is multi-step and multi-tier** and is rebuilt with the identity work: a new service resolves a DID to the
+  user's realm proxy group; `InvitePrincipal` / `RevokePrincipal` become an advanced, low-level API that apps are not
+  expected to use.
+- Remaining protocol changes (AddDoc split owned/shared, RemoveDoc -> de-list, include/cut for children, DrawerView kinds
+  and lapsed entries, roles management and rotation, hive errors) belong to the drawer layers after the port.
+
 ## 9. Alternatives considered and dropped
 
 | Alternative | Why dropped |

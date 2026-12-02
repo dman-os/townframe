@@ -324,8 +324,12 @@ Recorded so the design does not paint itself into a corner; not built now.
 - big_cabinet's drawer layer is rewritten on big_hive (no back-compat): no roster datum, no groups as ADR 019 defined
   them, no self-doc drawers; the drawer id becomes its own node-key type, and every wire shape and snapshot that carried a
   `DocId` for a drawer breaks. Drawer migrations are re-cut.
-- **Node-local drawers are dropped** (present, originated, known-drawers, config): they would leak node metadata into
-  closures. What they held becomes node-local state outside the graph.
+- **Node-local drawers that span realms are dropped** (present, originated, known-drawers, config): they would link a
+  node's realms in closures. What they held becomes node-local state outside the graph, or moves into a realm's
+  **default drawer** (each realm has one for loose docs; for now the drawer is the realm, so there are no separate realm
+  ids). Single-document drawers stay as drawers holding one doc; only the self-doc layout goes.
+- **Inviting is rebuilt with the identity work**: a service resolves a DID to the user's realm proxy group, and
+  `InvitePrincipal`/`RevokePrincipal` become an advanced, low-level API.
 - **Local actors stay on cabinet capabilities** (ADR 049), bounded by what the node's realm proxy group holds; they are
   not Keyline nodes.
 - Cabinet's drawer machinery moves onto big_automata's kits (schedulers, concurrent delta work) where it has incremental
