@@ -406,7 +406,6 @@ iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "8e077111e91
 #
 # actors
 irpc = { version = "0.17.0", features = ["derive"] }
-irpc-iroh = "0.17.0"
 # Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
 # already depends on it.
 n0-future = "0.3.2"
