@@ -937,7 +937,7 @@ async fn the_operator_stores_and_reads_a_file_over_the_socket_as_raw_bytes() {
     cfg.listeners = super::listeners::unix(&socket);
     let (node, stop) = BigNode::boot(cfg).await.unwrap();
     let client = XrpcClient::unix(&socket, 2 << 20).unwrap();
-    let blobs = Client::new(Transport::<BlobsProtocol>::xrpc(client.clone()));
+    let blobs = Client::new(Transport::<BlobsProtocol>::remote(client.clone()));
     // A capability id is a query parameter's text.
     let mint = async |scope: BlobsScope| {
         let id = blobs

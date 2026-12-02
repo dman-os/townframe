@@ -49,7 +49,7 @@ async fn connection_loss_is_outcome_unknown_only_for_procedures() {
         .expect("reserve a port");
     let address = listener.local_addr().expect("address");
     drop(listener);
-    let client = Client::new(Transport::<SampleProtocol>::xrpc(
+    let client = Client::new(Transport::<SampleProtocol>::remote(
         XrpcClient::new(
             Url::parse(&format!("http://{address}/")).expect("base URL"),
             1024,

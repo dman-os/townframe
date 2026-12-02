@@ -1869,7 +1869,7 @@ async fn websocket_subscription_streams_hosted_events() {
     let (task, shutdown) = serve(listener, router.into_router())
         .await
         .expect("start server");
-    let client = Client::new(Transport::<SampleProtocol>::xrpc(
+    let client = Client::new(Transport::<SampleProtocol>::remote(
         XrpcClient::new(
             Url::parse(&format!("http://{address}")).expect("base url"),
             1024 * 1024,
