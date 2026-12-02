@@ -55,6 +55,7 @@ use keyline::power::Power;
 
 use super::descriptor_doc;
 use super::found::key;
+use super::realm::Realm;
 use crate::hive::Hive;
 
 fn power_of(level: Level) -> Power {
@@ -95,7 +96,9 @@ impl From<PlanError<Infallible, Infallible>> for DrawerError {
 /// operations that change who is in it.
 pub struct OpenDrawer {
     hive: Arc<Hive>,
-    by: IndividualId,
+    /// The realm this node acts through in the drawer: its steward signs admin acts, its device
+    /// the rest (ADR 073 section 7).
+    acting: Realm,
     reference: DrawerRef,
     descriptor: DrawerDescriptor,
 }
@@ -115,13 +118,13 @@ impl OpenDrawer {
     /// somebody else's.
     pub async fn open(
         hive: &Arc<Hive>,
-        by: IndividualId,
+        acting: Realm,
         reference: DrawerRef,
     ) -> Result<Self, DrawerError> {
         let document = crate::hive::document_id(&reference.descriptor)
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = hive
-            .get_doc(by, &document, OpenOptions::default())
+            .get_doc(acting.device, &document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         if !handle.is_held().await {
@@ -136,7 +139,7 @@ impl OpenDrawer {
             .ok_or(DrawerError::NotADescriptor)?;
         Ok(Self {
             hive: Arc::clone(hive),
-            by,
+            acting,
             reference,
             descriptor,
         })
@@ -161,7 +164,7 @@ impl OpenDrawer {
         let node = self.role(role.clone())?;
         let power = self
             .hive
-            .agent_access_on(Identifier::from(self.by), identifier(node))
+            .agent_access_on(Identifier::from(self.acting.steward), identifier(node))
             .await;
         if power >= Some(Power::Admin) {
             Ok(node)
@@ -170,9 +173,14 @@ impl OpenDrawer {
         }
     }
 
-    async fn commit(&self, batch: MembershipBatch) -> Result<big_hive::PlanOutputs, DrawerError> {
+    /// Commit `batch` signed by `signer`: the steward for an admin act, the device otherwise.
+    async fn commit(
+        &self,
+        signer: IndividualId,
+        batch: MembershipBatch,
+    ) -> Result<big_hive::PlanOutputs, DrawerError> {
         let mut plan = Plan::<_, Infallible>::new(&self.hive);
-        plan.memberships(self.by, batch);
+        plan.memberships(signer, batch);
         Ok(self.hive.write_docs(plan).await?)
     }
 
@@ -187,7 +195,7 @@ impl OpenDrawer {
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = self
             .hive
-            .get_doc(self.by, &document, OpenOptions::default())
+            .get_doc(self.acting.steward, &document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         let written = next.clone();
@@ -200,7 +208,7 @@ impl OpenDrawer {
                 Ok(())
             }),
         );
-        plan.memberships(self.by, batch);
+        plan.memberships(self.acting.steward, batch);
         self.hive.write_docs(plan).await?;
         self.descriptor = next;
         Ok(())
@@ -211,7 +219,7 @@ impl OpenDrawer {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(members), power_of(level));
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Add `who` to Curators (an Edit membership of a transit role).
@@ -219,7 +227,7 @@ impl OpenDrawer {
         let curators = self.administered(RoleKind::Curators).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(curators), Power::Edit);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Add `who` to MemberManagers as an Admin member. Needs Admin over MemberManagers.
@@ -227,7 +235,7 @@ impl OpenDrawer {
         let managers = self.administered(RoleKind::MemberManagers).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(managers), Power::Admin);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Remove `who` from Members. One certificate. `retain_others` keeps what `who` themselves
@@ -236,7 +244,7 @@ impl OpenDrawer {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(members), true);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Remove `who` from Curators: they stop signing the listing, and what they signed lapses.
@@ -244,7 +252,7 @@ impl OpenDrawer {
         let curators = self.administered(RoleKind::Curators).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(curators), true);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Add `who` to Relays: it is served the drawer's ciphertext and metadata but cannot read the
@@ -255,7 +263,7 @@ impl OpenDrawer {
         let relays = self.administered(RoleKind::Relays).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(relays), Power::Read);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Remove `who` from Relays.
@@ -263,7 +271,7 @@ impl OpenDrawer {
         let relays = self.administered(RoleKind::Relays).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(relays), true);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// Change `who`'s level in Members: the old membership is revoked (keeping what they admitted)
@@ -274,7 +282,7 @@ impl OpenDrawer {
         batch
             .revoke(who, group(members), true)
             .add(who, group(members), power_of(level));
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// A plain member invites `who` at or below their own level, riding their own standing: Keyline
@@ -287,7 +295,7 @@ impl OpenDrawer {
         let members = self.role(RoleKind::Members)?;
         let own = self
             .hive
-            .agent_access_on(Identifier::from(self.by), identifier(members))
+            .agent_access_on(Identifier::from(self.acting.device), identifier(members))
             .await;
         if own < Some(power_of(level)) {
             return Err(DrawerError::Denied {
@@ -296,7 +304,7 @@ impl OpenDrawer {
         }
         let mut batch = MembershipBatch::new();
         batch.add(who, group(members), power_of(level));
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.device, batch).await.map(drop)
     }
 
     /// Include the drawer `parent` in this one at `level`, riding `by`'s own standing in this
@@ -316,7 +324,7 @@ impl OpenDrawer {
         };
         let mut batch = MembershipBatch::new();
         batch.add(identifier(parent.node()), group(target), power_of(level));
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.device, batch).await.map(drop)
     }
 
     /// Cut an inclusion `by` made, or, for one made through Links, any manager's.
@@ -328,7 +336,7 @@ impl OpenDrawer {
         };
         let mut batch = MembershipBatch::new();
         batch.revoke(identifier(parent.node()), group(target), false);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.device, batch).await.map(drop)
     }
 
     /// Mint the Links role: an Edit member of the Drawer node (transit, so rotating a parent's
@@ -374,7 +382,7 @@ impl OpenDrawer {
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = self
             .hive
-            .get_doc(self.by, &document, OpenOptions::default())
+            .get_doc(self.acting.steward, &document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         let written = next.clone();
@@ -387,7 +395,7 @@ impl OpenDrawer {
             }),
         );
         plan.found(
-            self.by,
+            self.acting.steward,
             big_hive::NewDoc {
                 parents: Vec::new(),
                 roots: Some(vec![
@@ -410,7 +418,7 @@ impl OpenDrawer {
     pub async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
         let mut batch = MembershipBatch::new();
         batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.device, batch).await.map(drop)
     }
 
     /// Supply `doc` into the Shared role, signed by `by` riding their own standing over the doc.
@@ -420,7 +428,7 @@ impl OpenDrawer {
         let shared = self.role(RoleKind::Shared)?;
         let mut batch = MembershipBatch::new();
         batch.add(identifier(shared), doc, Power::Edit);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.device, batch).await.map(drop)
     }
 
     /// Whether `by` currently stands in Curators, the signature the listing counts.
@@ -428,7 +436,7 @@ impl OpenDrawer {
         let curators = self.role(RoleKind::Curators)?;
         Ok(self
             .hive
-            .standing(identifier(curators), &[Identifier::from(self.by)])
+            .standing(identifier(curators), &[Identifier::from(self.acting.device)])
             .await[0]
             .is_some())
     }
@@ -439,7 +447,7 @@ impl OpenDrawer {
         let delisted = self.role(RoleKind::Delisted)?;
         let mut batch = MembershipBatch::new();
         batch.add(identifier(delisted), doc, Power::Read);
-        self.commit(batch).await.map(drop)
+        self.commit(self.acting.steward, batch).await.map(drop)
     }
 
     /// The direct memberships of `role`'s node, by member and level.

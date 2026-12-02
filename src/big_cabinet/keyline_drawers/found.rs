@@ -63,6 +63,8 @@ use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::MAIN_INVENTORY;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_hive::DocReservation;
+use big_hive::GroupReservation;
 use big_hive::Known;
 use big_hive::MembershipBatch;
 use big_hive::NewDoc;
@@ -76,6 +78,7 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
+use super::realm::Realm;
 use crate::hive::Hive;
 
 /// What a new drawer is founded as.
@@ -111,19 +114,64 @@ pub fn key(group: GroupId) -> GroupKey {
     GroupKey(Identifier::from(group).to_bytes())
 }
 
-/// Found a drawer as `by`. `content` builds the descriptor doc's first history from the descriptor
-/// it must state: staging a signed datum is the caller's (the service layer holds the capability
-/// that signs), and this layer only decides what the descriptor says and where it is rooted.
+/// The identities a new drawer is founded under, reserved before its plan: the drawer's id and its
+/// founder's realm proxy group are known first, so the founder's realm (its steward and device
+/// keys, kept in the keyring by drawer id) can be made before the plan that founds the drawer.
+pub struct Reserved {
+    proxy: GroupReservation,
+    drawer: GroupReservation,
+    roles: [GroupReservation; 8],
+    descriptor: DocReservation,
+    main_inventory: DocReservation,
+}
+
+impl Reserved {
+    pub fn new(hive: &Hive) -> Self {
+        Self {
+            proxy: hive.reserve_group(),
+            drawer: hive.reserve_group(),
+            roles: std::array::from_fn(|_| hive.reserve_group()),
+            descriptor: hive.reserve_doc(),
+            main_inventory: hive.reserve_doc(),
+        }
+    }
+
+    /// The drawer the plan will found.
+    pub fn drawer(&self) -> DrawerId {
+        DrawerId::new(key(self.drawer.id()))
+    }
+
+    /// The founder's realm proxy group the plan will found.
+    pub fn proxy(&self) -> GroupKey {
+        key(self.proxy.id())
+    }
+}
+
+/// Found a drawer, with `founder` as its first owner: the founder's realm proxy group `G`
+/// (`founder.group`, founded here under [`Reserved::proxy`], its steward its root Admin and its
+/// device an Edit member) is the root Admin of Owners, so the owner seat names the group, never a
+/// key of a device. The plan is signed by the steward: founding is an admin act.
+///
+/// `content` builds the descriptor doc's first history from the descriptor it must state: staging
+/// a signed datum is the caller's (the service layer holds the capability that signs), and this
+/// layer only decides what the descriptor says and where it is rooted.
 pub async fn found_drawer<E: std::fmt::Debug>(
     hive: &Arc<Hive>,
-    by: IndividualId,
+    reserved: Reserved,
+    founder: &Realm,
     new: NewDrawer,
     content: impl FnOnce(&DrawerDescriptor) -> Result<Automerge, E>,
 ) -> Result<FoundedDrawer, FoundError<E>> {
-    let [owners, meta, member_managers, members, curators, relays, drawer, shared, delisted] =
-        std::array::from_fn(|_| hive.reserve_group());
-    let descriptor_doc = hive.reserve_doc();
-    let main_inventory = hive.reserve_doc();
+    assert_eq!(founder.drawer, reserved.drawer(), "the founder's realm is in the drawer founded");
+    assert_eq!(founder.group, reserved.proxy(), "the founder's realm group is the one reserved");
+    let Reserved {
+        proxy,
+        drawer,
+        roles: [owners, meta, member_managers, members, curators, relays, shared, delisted],
+        descriptor: descriptor_doc,
+        main_inventory,
+    } = reserved;
+    let by = founder.steward;
 
     let roles: Vec<(RoleKind, GroupKey)> = [
         (RoleKind::Owners, &owners),
@@ -166,8 +214,15 @@ pub async fn found_drawer<E: std::fmt::Debug>(
 
     let mut batch = MembershipBatch::new();
     let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
-    // the founder is the root audience of Owners at Admin
-    let owners_ref = batch.found_group(Roots::Admins(Vec::new()), Some(&owners));
+    // the founder's realm proxy group: its steward is its root Admin (and signs this plan), its
+    // device an Edit member, so the device acts alone up to Edit and a lost device revokes nothing
+    let proxy_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Id(founder.steward.into()), Power::Admin)]),
+        Some(&proxy),
+    );
+    batch.add(founder.device, proxy_ref, Power::Edit);
+    // the group, not a key, is the root audience of Owners at Admin: the owner seat
+    let owners_ref = batch.found_group(admins(proxy_ref), Some(&owners));
     let meta_ref = batch.found_group(
         Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
         Some(&meta),
@@ -211,8 +266,9 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             parents: Vec::new(),
             // Meta is the root audience, so every role that reads metadata reads the descriptor.
             // Owners is a root audience too, because keyhive lets a document's history be started
-            // only by an Admin of a root audience (the founder administers Owners, not Meta). It
-            // adds no one: Owners already holds Edit over Meta, and never rotates.
+            // only by an Admin of a root audience (the steward administers Owners through its
+            // group, not Meta). It adds no one: Owners already holds Edit over Meta, and never
+            // rotates.
             roots: Some(vec![
                 (Principal::Founded(meta_ref), Power::Edit),
                 (Principal::Founded(owners_ref), Power::Edit),
@@ -247,6 +303,27 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         },
         roles,
     })
+}
+
+/// Found the realm proxy group of a person admitted to a drawer they did not found: `realm.group`,
+/// under `reservation`, with the steward its root Admin and the device an Edit member, signed by
+/// the steward. Their admission then names this group, never a device. The group stands alone
+/// until a member manager of the drawer admits it.
+pub async fn found_proxy(
+    hive: &Arc<Hive>,
+    reservation: GroupReservation,
+    realm: &Realm,
+) -> Result<(), PlanError<Infallible, Infallible>> {
+    assert_eq!(realm.group, key(reservation.id()), "the realm's group is the one reserved");
+    let mut batch = MembershipBatch::new();
+    let proxy = batch.found_group(
+        Roots::Explicit(vec![(Principal::Id(realm.steward.into()), Power::Admin)]),
+        Some(&reservation),
+    );
+    batch.add(realm.device, proxy, Power::Edit);
+    let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.memberships(realm.steward, batch);
+    hive.write_docs(plan).await.map(drop)
 }
 
 /// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself
