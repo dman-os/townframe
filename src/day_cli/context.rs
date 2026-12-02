@@ -190,7 +190,8 @@ impl DevSettings {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PeerSettings {
     /// Peers dialed as soon as the server starts and redialed with backoff when the connection
-    /// drops, as endpoint tickets (the `address` a node's `getNodeInfo` reports). Which nodes
+    /// drops, as node tickets (the `address` a node's `getNodeInfo` reports: its endpoint address and
+    /// its contact card). Which nodes
     /// belong here is the composition's policy, not the node's: a user node lists its own other
     /// devices and a relay, a relay lists none.
     #[serde(default)]
@@ -209,8 +210,8 @@ pub struct PeerSettings {
 impl PeerSettings {
     /// The id (lowercase hex) of the endpoint a bootstrap ticket names.
     fn ticket_node_id(ticket: &str) -> Res<String> {
-        let addr = big_node::peers::parse_ticket(ticket)?;
-        Ok(data_encoding::HEXLOWER.encode(addr.id.as_bytes()))
+        let ticket = big_node::peers::parse_ticket(ticket)?;
+        Ok(data_encoding::HEXLOWER.encode(ticket.addr.id.as_bytes()))
     }
 
     /// Adds `ticket`, replacing an entry for the same endpoint (so a node that changed its
@@ -228,9 +229,10 @@ impl PeerSettings {
         Ok(true)
     }
 
-    /// The peers config the server boots with: dial the bootstrap list under the default
-    /// mirroring policy, or under the relay policy when the node is a relay.
-    fn peers_config(&self, relay: bool) -> Res<big_node::peers::PeersConfig> {
+    /// The peers config the server boots with: dial the bootstrap list. What a peer is served is
+    /// keyhive standing, so a relay differs from a user node by what it is delegated, not by how
+    /// it connects.
+    fn peers_config(&self) -> Res<big_node::peers::PeersConfig> {
         let dial = self
             .bootstrap
             .iter()
@@ -239,13 +241,7 @@ impl PeerSettings {
         Ok(big_node::peers::PeersConfig {
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
-            policy: if relay {
-                big_node::peers::PolicyChoice::Custom(Arc::new(big_node::peers::RelayPolicy::new(
-                    dial,
-                )))
-            } else {
-                big_node::peers::PolicyChoice::Mirror(big_node::peers::MirrorPolicy { dial })
-            },
+            dial,
             ..default()
         })
     }
@@ -504,7 +500,7 @@ impl NodeDir {
             // Fail on a bad ticket whichever command reads the settings, not when a server
             // happens to boot it.
             peers
-                .peers_config(settings.relay)
+                .peers_config()
                 .wrap_err_with(|| format!("{}: bootstrap list", path.display()))?;
         }
         Ok(settings)
@@ -789,24 +785,17 @@ impl Booted {
             LockRole::Serve => settings
                 .peers
                 .as_ref()
-                .map(|peers| peers.peers_config(settings.relay))
+                .map(|peers| peers.peers_config())
                 .transpose()?,
             LockRole::Command => None,
         };
         let runtime = Arc::new(SqliteRuntime::new(default()));
-        let bindings = big_node::Bindings::in_directory(&runtime, dir.root(), None).await?;
+        let bindings = big_node::Bindings::in_directory(&runtime, dir.root()).await?;
         let secrets = Arc::new(SecretStore::boot().await?);
         let seed = settings.seed(&secrets).await?;
         let config = big_node::Config {
-            repo: big_repo::Config {
-                node_identity_seed: seed,
-                storage: bindings.repo,
-                scope_key: "day".into(),
-                hidden_parts: default(),
-                automerge_frontier_group_scope: default(),
-                causal_checkpoint_group_scope: default(),
-                group_part_group_scope: default(),
-            },
+            identity_seed: seed,
+            hive: default(),
             sql: bindings.sql,
             schemas: Arc::new(big_cabinet::SchemaRepo::open(std::iter::empty())?),
             secrets: Arc::clone(&secrets),
