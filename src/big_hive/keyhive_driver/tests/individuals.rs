@@ -740,3 +740,24 @@ async fn a_second_view_of_one_keyhive_document_by_one_individual_is_refused() {
     .await;
     drop(exit);
 }
+
+/// Opening an instance is not guarded (`Hive::inst` says it happens from one place at a time), and
+/// its key comes from the embedder, which on a real keyring is asynchronous. Two callers asking
+/// for the same closed instance across that wait each open one, and the second to finish replaces
+/// the first in the table: whatever the first one's caller loaded into it (a hydrated document) is
+/// gone, so a call that believed it loaded fails with `NotLoaded`. The driver's loop does ask
+/// twice: it opens an instance it is about to call (`to_open`) while the call, a hydration, opens
+/// it itself. This is the interleaving that
+/// `an_idle_instance_is_closed_and_never_with_a_preparation_outstanding` meets when its 20 ms
+/// idle close lands between the instance's use and the next call ("B writes: Refused": keyhive's
+/// `NotFound(NotLoaded(doc))`).
+#[tokio::test]
+async fn two_openers_of_one_closed_instance_share_the_instance() {
+    let world = World::on(fresh_db().await).await;
+    world.keys.yield_at_signer();
+    let (first, second) = futures::join!(world.hive.inst(world.us), world.hive.inst(world.us));
+    assert!(
+        std::sync::Arc::ptr_eq(&first.unwrap(), &second.unwrap()),
+        "the second opener replaced the instance the first one opened"
+    );
+}

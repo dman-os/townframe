@@ -119,7 +119,18 @@ pub(crate) struct Scene {
 /// key-encryption key all of them share (a test needs the isolation the keys of one individual
 /// give, which the scoped store gives by identity too).
 #[derive(Default)]
-pub(crate) struct Keys(std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>);
+pub(crate) struct Keys(
+    std::sync::Mutex<std::collections::BTreeMap<IndividualId, MemorySigner>>,
+    std::sync::atomic::AtomicBool,
+);
+
+impl Keys {
+    /// From now on a key takes a turn of the executor to fetch, as a keyring's does in production
+    /// (the default is a key that is ready at once, so no other task runs while it is asked for).
+    pub(crate) fn yield_at_signer(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl Individuals<MemorySigner> for Keys {
     fn signer(&self, who: IndividualId) -> BoxFuture<'_, Result<MemorySigner, KeyUnavailable>> {
@@ -129,7 +140,14 @@ impl Individuals<MemorySigner> for Keys {
             .expect("never held across a panic")
             .get(&who)
             .cloned();
-        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        let yields = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if yields {
+                tokio::task::yield_now().await;
+            }
+            found.ok_or(KeyUnavailable)
+        }
+        .boxed()
     }
 
     fn keks(
