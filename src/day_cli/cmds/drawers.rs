@@ -5,6 +5,7 @@ use crate::out::out;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -22,21 +23,18 @@ use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// The node's drawers are the acting individual's: the operator acts as the node's own individual,
 /// so these commands show and change that individual's drawers.
 #[derive(Debug, clap::Subcommand)]
 pub enum DrawersCommands {
-    /// List drawers: the node's default drawer, and any others named
+    /// List every drawer the node's individual stands in
     ///
     /// One drawer per line: its id, how the node's individual stands in it, `default` for the
-    /// realm's default drawer, and how many documents it lists. A handle names the drawers it may
-    /// see (the node has no all-drawers handle for the operator yet), so this shows the default
-    /// drawer and the drawers given as arguments.
+    /// realm's default drawer, and how many documents it lists. A drawer the individual lost
+    /// standing in shows as lapsed until it is dismissed.
     Ls {
-        /// Further drawers to show, by id
-        drawers: Vec<String>,
         /// Print JSON instead of text
         #[arg(long)]
         json: bool,
@@ -120,15 +118,8 @@ pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
     let client = lazy::node().await?;
     let mut out = out();
     match command {
-        DrawersCommands::Ls { drawers, json } => {
-            let named = drawers
-                .iter()
-                .map(|drawer| parse_drawer(drawer))
-                .collect::<Res<BTreeSet<_>>>()?;
-            let default = default_drawer(&client).await?;
-            let mut scope = named;
-            scope.insert(default.drawer);
-            let views = list(&client, scope).await?;
+        DrawersCommands::Ls { json } => {
+            let views = list(&client).await?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&views)?)?;
             } else {
@@ -166,10 +157,9 @@ pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
                         .collect::<Res<Vec<_>>>()
                 })
                 .transpose()?;
-            let capability = mint(&client, BTreeSet::new(), true).await?;
             let created = client
                 .call(CreateDrawer {
-                    capability,
+                    capability: None,
                     accepts,
                 })
                 .await
@@ -178,7 +168,7 @@ pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
         }
         DrawersCommands::Dismiss { drawer } => {
             let drawer_id = parse_drawer(&drawer)?;
-            let capability = mint(&client, [drawer_id].into(), false).await?;
+            let capability = mint(&client, [(drawer_id, DrawerAccess::Write)].into()).await?;
             client
                 .call(DismissDrawer {
                     capability,
@@ -196,7 +186,7 @@ pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
                 })
                 .transpose()?;
             let reference = get(&client, parse_drawer(&drawer)?).await?.drawer;
-            let capability = mint(&client, [reference.drawer].into(), false).await?;
+            let capability = mint(&client, [(reference.drawer, DrawerAccess::Write)].into()).await?;
             let added = client
                 .call(PutDoc {
                     capability,
@@ -241,17 +231,19 @@ pub async fn run(command: DrawersCommands) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Mints a handle for the one call that follows, narrowed to `drawers` (and to creating and
-/// resolving the default drawer when `create`). A handle may only name the drawers its scope lists.
+/// Mints a handle for the one call that follows, narrowed to `drawers`, each at the level the call
+/// needs. A handle may only name the drawers its scope lists.
 pub(super) async fn mint(
     client: &NodeClient,
-    drawers: BTreeSet<DrawerId>,
-    create: bool,
+    drawers: BTreeMap<DrawerId, DrawerAccess>,
 ) -> Res<CapId> {
     Ok(client
         .call(MintHostCapability {
             capability: None,
-            scope: HostScope { drawers, create },
+            scope: HostScope {
+                drawers,
+                create: false,
+            },
             rights: Rights::USE,
             subject: None,
         })
@@ -262,21 +254,16 @@ pub(super) async fn mint(
 
 /// The node's default drawer, created on first use.
 pub(super) async fn default_drawer(client: &NodeClient) -> Res<DrawerRef> {
-    let capability = mint(client, BTreeSet::new(), true).await?;
     client
-        .call(DefaultDrawer { capability })
+        .call(DefaultDrawer { capability: None })
         .await
         .wrap_err("resolving the default drawer failed")
 }
 
-/// The views of `drawers`, through one handle scoped to them.
-pub(super) async fn list(
-    client: &NodeClient,
-    drawers: BTreeSet<DrawerId>,
-) -> Res<Vec<DrawerView>> {
-    let capability = mint(client, drawers, false).await?;
+/// The views of every drawer the node's individual knows, as the operator.
+pub(super) async fn list(client: &NodeClient) -> Res<Vec<DrawerView>> {
     Ok(client
-        .call(ListDrawers { capability })
+        .call(ListDrawers { capability: None })
         .await
         .wrap_err("listing the drawers failed")?
         .drawers)
@@ -285,16 +272,16 @@ pub(super) async fn list(
 /// One drawer's view, which is also how a drawer id becomes the [`DrawerRef`] the changing
 /// methods take.
 pub(super) async fn get(client: &NodeClient, drawer: DrawerId) -> Res<DrawerView> {
-    list(client, [drawer].into())
+    list(client)
         .await?
         .into_iter()
-        .next()
+        .find(|view| view.drawer.drawer == drawer)
         .ok_or_else(|| eyre::eyre!("the node's individual does not know the drawer {drawer}"))
 }
 
 async fn change_members(client: &NodeClient, drawer: &str, change: MemberChange) -> Res<()> {
     let reference = get(client, parse_drawer(drawer)?).await?.drawer;
-    let capability = mint(client, [reference.drawer].into(), false).await?;
+    let capability = mint(client, [(reference.drawer, DrawerAccess::Admin)].into()).await?;
     client
         .call(ChangeMembers {
             capability,

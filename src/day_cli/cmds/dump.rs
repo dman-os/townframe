@@ -22,8 +22,7 @@ use std::collections::BTreeSet;
 ///
 /// Every command reads through the node's existing methods as the operator, minting the
 /// narrowest handle each read needs. What no method exposes is absent from the output, not
-/// guessed at: the operator has no all-drawers handle, so `node` reaches the default drawer
-/// `getNodeInfo` names, and any other drawer is named to `drawer`.
+/// guessed at.
 #[derive(Debug, clap::Subcommand)]
 pub enum DumpCommands {
     /// Everything: node info, the node's default drawer with its documents and their datums, and
@@ -81,15 +80,17 @@ fn parse_doc(doc: &str) -> Res<DocId> {
         .map_err(|error| eyre::eyre!("`{doc}` is not a document or drawer id: {error}"))
 }
 
-/// Everything the operator reaches: the node's info and its default drawer (the drawer the info
-/// names), then the grants and installs. A document that cannot be read is reported in its place,
+/// Everything the operator reaches: the node's info and every drawer its individual knows, then the grants and installs. A document that cannot be read is reported in its place,
 /// so one unsynced document does not hide the rest.
 async fn node(client: &NodeClient) -> Res<serde_json::Value> {
     let info = super::status::node_info(client).await?;
-    let default_drawer = drawer_dump(client, info.default_drawer.drawer).await?;
+    let mut drawers_dumped = Vec::new();
+    for view in drawers::list(client).await? {
+        drawers_dumped.push(drawer_dump(client, view.drawer.drawer).await?);
+    }
     Ok(json!({
         "info": info,
-        "defaultDrawer": default_drawer,
+        "drawers": drawers_dumped,
         "grants": grants(client).await?,
         "carts": carts(client).await?,
     }))

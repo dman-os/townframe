@@ -2,8 +2,7 @@
 
 The node has no node-local drawers and no known-drawers list: a drawer is something the node's
 individual stands in, and `default` is the realm's drawer for loose documents, created on first
-use. `ls` shows the default drawer and any drawer named to it (a handle names the drawers it may
-see, and the operator has no all-drawers handle), `get` shows one drawer, `create` founds another,
+use. `ls` shows every drawer the node's individual stands in, `get` shows one drawer, `create` founds another,
 `add-doc` puts a document into one, and `dismiss` stops showing a drawer the individual lost
 standing in. Ids that are not ids are refused before the node is asked.
 
@@ -23,7 +22,7 @@ owner  0 docs
 $ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" drawers add-doc "$drawer" | grep -o "Owned  listed"'
 Owned  listed
 
-$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" drawers ls "$drawer" --json | grep -c "\"standing\": \"owner\""'
+$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" drawers ls --json | grep -c "\"standing\": \"owner\""'
 2
 
 $ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); [ "$("$DAY" drawers dismiss "$drawer")" = "dismissed $drawer" ] && echo dismissed'

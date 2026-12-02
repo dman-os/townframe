@@ -98,10 +98,10 @@ $ day node status --json
             "provider": "builtin:docs"
           }
         },
-        "org.example.daybook.drawers.mintDrawerCapability": {
-          "contract": "org.example.daybook.drawers.mintDrawerCapability",
+        "org.example.daybook.drawerHost.mintHostCapability": {
+          "contract": "org.example.daybook.drawerHost.mintHostCapability",
           "locked": {
-            "contract": "org.example.daybook.drawers.mintDrawerCapability",
+            "contract": "org.example.daybook.drawerHost.mintHostCapability",
             "provider": "builtin:drawers"
           }
         },

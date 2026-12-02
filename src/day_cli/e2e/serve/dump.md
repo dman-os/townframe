@@ -3,8 +3,7 @@
 `day dump` is a debug view: every subcommand reads through existing node methods as the operator
 and prints pretty JSON. A drawer is itself a document, so `dump doc <descriptor>` shows its
 descriptor datum, and `dump drawer` shows its view and the datums of the documents it lists and of
-its descriptor. `dump node` adds the node's info and its default drawer (the operator has no
-all-drawers handle) next to the grants and installs.
+its descriptor. `dump node` adds the node's info and every drawer it knows next to the grants and installs.
 
 ```console
 $ day node init
@@ -18,7 +17,7 @@ $ sh -c 'created=$("$DAY" drawers create); echo "${created%%/*}" > "$DAY_NODE/dr
 $ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "^  \"drawerId\": \"$drawer\""'
 1
 
-$ sh -c '"$DAY" dump node | grep -c "^  \"defaultDrawer\": {"'
+$ sh -c '"$DAY" dump node | grep -c "^  \"drawers\": \["'
 1
 
 $ sh -c '"$DAY" dump node | grep -o "^  \"\(info\|grants\|carts\)\": " | tr -d " " | sort'
@@ -108,7 +107,7 @@ $ day dump grants
     },
     {
       "cartridgeId": "did:key:[..]/core",
-      "grant": "method:org.example.daybook.drawers.mintDrawerCapability",
+      "grant": "method:org.example.daybook.drawerHost.mintHostCapability",
       "thisBoot": true,
       "value": {}
     }
