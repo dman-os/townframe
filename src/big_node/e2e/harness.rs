@@ -1,50 +1,38 @@
 //! The N-node arena (ADR 033 section 9): several [`BigNode`]s in one process, each on its own
 //! bindings, met only through their peers attachments and driven only through their service
 //! clients. Scenarios are written against [`Cluster`] in user terms (a drawer the nodes share, a
-//! note, a blob) and wait on conditions, not on time.
+//! note) and wait on conditions, not on time.
 //!
-//! Reuse decision: `big_repo`'s `test2` topology helpers (`Pair`, `Topo`, `Node`) boot a bare
-//! `BigRepo` with hand-wired Iroh endpoints, which is exactly the layer the peers attachment
-//! replaced, and they are `pub(crate)` to a crate whose dev-only module would have to be exported
-//! through a feature to be shared. The only piece that is layer-independent is the peer nickname
-//! registry (tens of lines), which is copied here as [`Nicknames`] rather than widening
-//! `big_repo`'s public API. The topology itself is just an edge list ([`Topology`]).
+//! The nodes meet the way two nodes outside a test do: the dialer holds the listener's node ticket
+//! and the listener is introduced to the dialer's contact card ([`network::link`]). Who is served
+//! what is keyhive standing, so a scenario changes standing (a member added to a drawer) and waits
+//! for the other node to read; there is no mirroring to ask for and no keyhive round to drive.
+//!
+//! Blobs are not part of the arena yet: the blob sync is the blobs lane's, and its scenarios
+//! (`add_blob`, `blob_arrives`) return to the arena with it.
 
-use super::blob_discovery::collection;
-use super::blob_discovery::invite;
-use super::blobs::inventory;
-use super::blobs::put_cap;
-use super::blobs::read_cap;
 use super::*;
-use crate::peers::PeersConfig;
-use crate::peers::PolicyChoice;
-use big_blobs::InventorySelection;
-use big_blobs_core::Blob;
-use big_blobs_core::BlobId;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::BranchDoc;
 use big_cabinet_core::doc::MergeDoc;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::DrawerAccess as Access;
-use big_cabinet_core::drawer::MetaRoot;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
-use big_cabinet_core::drawer::protocol::RememberDrawer;
-use big_sync_core::PeerKey;
-use method_core::ByteBody;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::MemberChange;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_sync_core::revisioned_store::RevisionReadLimits;
+use big_sync_core::revisioned_store::RevisionedStoreReader;
+use keyhive_crypto::identifier::Identifier;
 use service_utils_rs::ClientError;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use tokio::sync::broadcast;
-
-/// The inventory name every shared drawer's blobs are published under.
-///
-/// It is the sensitive root's plaintext inventory: what is published and mirrored under it is the
-/// blob itself, addressed by its own digest. The public root's inventory distributes ciphertext
-/// whose digest is not the blob's.
-const BLOBS: &str = "plaintext";
 
 /// Which nodes dial which. Edges are `(dialer, listener)` indexes into the cluster's nodes.
 #[derive(Debug, Clone, Copy)]
@@ -81,8 +69,8 @@ impl Topology {
 struct Nicknames(BTreeMap<[u8; 32], String>);
 
 impl Nicknames {
-    fn register(&mut self, peer: &PeerKey, nickname: &str) {
-        let bytes = peer.to_bytes32().unwrap();
+    fn register(&mut self, peer: &Identifier, nickname: &str) {
+        let bytes = peer.to_bytes();
         let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         tracing::info!(nickname, peer = %hex, "node nickname registered");
         self.0.insert(bytes, nickname.to_owned());
@@ -102,16 +90,27 @@ struct Member {
     seed: u8,
     secrets: Arc<SecretStore>,
     home: PathBuf,
-    /// Kept across restarts, so a restarted node decides about peers as it did before.
-    policy: PolicyChoice,
     running: Option<Running>,
 }
 
-/// A drawer the cluster's nodes share and mirror.
+/// A drawer the cluster's nodes share.
 #[derive(Debug, Clone)]
 pub(super) struct SharedDrawer {
-    pub id: DocId,
-    inventory: DocId,
+    pub reference: DrawerRef,
+    /// The nodes that created it or [`know`](big_cabinet::keyline_drawers::host::KeylineDrawers::know)
+    /// it: a node admitted to a drawer follows it in its listing once the descriptor has reached it.
+    owner: usize,
+}
+
+impl SharedDrawer {
+    pub(super) fn id(&self) -> DrawerId {
+        self.reference.drawer
+    }
+
+    /// The placement a document created in this drawer names.
+    fn placement(&self) -> String {
+        format!("drawer {}", self.reference.drawer)
+    }
 }
 
 /// A document as one node reads it.
@@ -127,6 +126,7 @@ impl Note {
     }
 
     /// The accepted values of the datums tagged `tag`, by key.
+    #[expect(dead_code, reason = "used by the parked blob stories")]
     pub(super) fn accepted(&self, tag: &str) -> BTreeMap<DatumKey, serde_json::Value> {
         self.0
             .datums
@@ -154,6 +154,9 @@ pub(super) struct Cluster {
     /// The edges that are linked now. Stopping a node drops its links, and a restarted node is
     /// linked to no one until [`Cluster::reconnect`], so a restart without one partitions it.
     links: BTreeSet<(usize, usize)>,
+    /// The drawers each node follows in its listing, by node index. A node that stops forgets
+    /// them with its `Running`, and follows again when it next creates in the drawer.
+    followed: std::sync::Mutex<BTreeSet<(usize, DrawerId)>>,
     nicknames: Nicknames,
     commands: AtomicU64,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
@@ -164,14 +167,6 @@ pub(super) struct Cluster {
 impl Cluster {
     /// Boots one durable node per nickname, each in a directory of its own, unconnected.
     pub(super) async fn boot(nicknames: &[&'static str]) -> Self {
-        Self::boot_with(nicknames, |_| PolicyChoice::default()).await
-    }
-
-    /// [`Cluster::boot`] with each node's peer policy chosen by its nickname.
-    pub(super) async fn boot_with(
-        nicknames: &[&'static str],
-        policy: impl Fn(&'static str) -> PolicyChoice,
-    ) -> Self {
         utils_rs::testing::setup_tracing_once();
         let directory = tempfile::tempdir().unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
@@ -179,6 +174,7 @@ impl Cluster {
             members: Vec::new(),
             edges: Vec::new(),
             links: BTreeSet::new(),
+            followed: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
             wake: Arc::default(),
@@ -191,7 +187,6 @@ impl Cluster {
                 seed: 100 + u8::try_from(index).unwrap(),
                 secrets: secrets().await,
                 home: cluster._directory.path().join(nickname),
-                policy: policy(nickname),
                 running: None,
             });
             cluster.start(index).await;
@@ -207,21 +202,16 @@ impl Cluster {
         let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
         cfg.blob_parts = bindings.blob_parts;
         cfg.blob_storage = bindings.blobs;
-        cfg.repo.node_identity_seed = [member.seed; 32];
-        cfg.repo.scope_key = member.nickname.into();
-        cfg.peers = Some(PeersConfig {
-            loopback_only: true,
-            policy: member.policy.clone(),
-            // Only re-reads the dial targets; a peer's parts follow keyhive access changes.
-            sweep_interval: std::time::Duration::from_millis(200),
-            ..Default::default()
-        });
+        cfg.identity_seed = [member.seed; 32];
+        cfg.peers = network::peers();
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
-        self.nicknames
-            .register(&node.repo.local_peer_id(), member.nickname);
-        // Two signals that a condition may have become true: a peers event (a connection, a synced
-        // document), and the node's datum index advancing, which happens after a synced document
-        // is materialized and so readable; the sync event alone arrives before that.
+        self.nicknames.register(
+            &Identifier::from(node.contact_card().await.id()),
+            member.nickname,
+        );
+        // Two signals that a condition may have become true: a peers event (a connection), and the
+        // node's datum index advancing, which happens after a synced document is materialized and
+        // so readable.
         let mut events = node.peers.as_ref().unwrap().subscribe();
         let wake = Arc::clone(&self.wake);
         let events = tokio::spawn(async move {
@@ -262,37 +252,22 @@ impl Cluster {
         &self.members[index].home
     }
 
-    pub(super) fn peer(&self, index: usize) -> PeerKey {
-        self.node(index).repo.local_peer_id()
+    /// Node `index`'s keyhive identity, which is the peer a connection to it reports.
+    pub(super) async fn peer(&self, index: usize) -> Identifier {
+        Identifier::from(self.node(index).contact_card().await.id())
     }
 
-    /// Links the topology's edges through the peers attachments and runs a keyhive round across
-    /// each, so each side holds the other's membership changes.
+    /// Links the topology's edges through the peers attachments.
     pub(super) async fn connect(&mut self, topology: Topology) {
         for (from, to) in topology.edges(self.members.len()) {
             self.edges.push((from, to));
-            tracing::info!(target: "instr", from, to, "INSTR connect link start"); // INSTR
             self.link(from, to).await;
-            tracing::info!(target: "instr", from, to, "INSTR connect link done"); // INSTR
         }
     }
 
     async fn link(&mut self, from: usize, to: usize) {
-        let link = network::link(self.node(from), self.node(to)).await;
-        link.sync_keyhive(self.node(from), self.node(to)).await;
+        network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
-    }
-
-    /// Runs a keyhive round across every live link, so a membership change made on one node is
-    /// held by every node it can reach in one hop.
-    pub(super) async fn sync_keyhive(&self) {
-        for (from, to) in &self.links {
-            let link = network::Link {
-                source: self.peer(*from),
-                puller: self.peer(*to),
-            };
-            link.sync_keyhive(self.node(*from), self.node(*to)).await;
-        }
     }
 
     pub(super) fn is_running(&self, index: usize) -> bool {
@@ -315,6 +290,10 @@ impl Cluster {
     pub(super) async fn stop(&mut self, index: usize) {
         self.links
             .retain(|(from, to)| *from != index && *to != index);
+        self.followed
+            .lock()
+            .unwrap()
+            .retain(|(follower, _)| *follower != index);
         let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
         for pump in pumps {
             pump.abort();
@@ -353,62 +332,93 @@ impl Cluster {
         }
     }
 
-    /// `owner` creates a drawer, with a blob inventory, and gives `members` write access. Every
-    /// node mirrors it. Safe to call before or after [`Cluster::connect`].
+    /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
+    /// presented as the operator.
+    async fn drawer_capability(&self, index: usize, drawer: DrawerId, access: DrawerAccess) -> CapId {
+        let node = self.node(index);
+        node.drawers
+            .mint_capability(
+                &RequestContext::root(),
+                operator(node),
+                HostScope {
+                    drawers: BTreeMap::from([(drawer, access)]),
+                    create: false,
+                },
+                Rights::USE,
+            )
+            .await
+            .unwrap()
+            .capability_id
+    }
+
+    /// `owner` creates a drawer and admits `members` to it at the edit level. Safe to call before
+    /// or after [`Cluster::connect`]: a member follows the drawer once its descriptor has reached
+    /// it, which [`Cluster::try_create_note`] waits for.
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
-        let id = collection(node, "shared").await;
-        let inventory = inventory(node, &id, MetaRoot::Sensitive, BLOBS).await;
-        self.remember(owner, &id).await;
-        for member in members.iter().filter(|member| **member != owner) {
-            invite(node, self.node(*member), &id, Access::Write).await;
-            self.remember(*member, &id).await;
-        }
-        self.sync_keyhive().await;
-        tracing::info!(target: "instr", %id, %inventory, "INSTR share_drawer done"); // INSTR
-        SharedDrawer { id, inventory }
-    }
-
-    /// `owner` gives `member` `access` to `drawer`, which `member` then mirrors. Nodes that are
-    /// not linked to the grant now learn it when they are next linked.
-    pub(super) async fn admit(&self, owner: usize, member: usize, drawer: &DocId, access: Access) {
-        invite(self.node(owner), self.node(member), drawer, access).await;
-        self.remember(member, drawer).await;
-        self.sync_keyhive().await;
-    }
-
-    async fn remember(&self, index: usize, drawer: &DocId) {
-        let node = self.node(index);
-        let capability = node
+        let reference = node
             .drawers
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(node.drawers_actor.capability).metadata(),
-                MintDrawerCapability {
+                operator(node).metadata(),
+                CreateDrawer {
                     capability: None,
-                    scope: DrawerScope {
-                        drawers: BTreeMap::from([(
-                            node.drawers.local().known_drawers_id,
-                            Access::Admin,
-                        )]),
-                        create: false,
-                    },
-                    rights: Rights::USE,
-                    subject: None,
+                    accepts: None,
                 },
             )
             .await
-            .unwrap()
-            .capability_id;
+            .unwrap();
+        let drawer = SharedDrawer { reference, owner };
+        for member in members.iter().filter(|member| **member != owner) {
+            self.admit(owner, *member, &drawer, MemberLevel::Edit).await;
+        }
+        drawer
+    }
+
+    /// `owner` admits `member` to `drawer` at `level`. The owner takes the member's contact card
+    /// first, which the connection would otherwise carry, so a drawer can be shared before the
+    /// nodes meet.
+    pub(super) async fn admit(
+        &self,
+        owner: usize,
+        member: usize,
+        drawer: &SharedDrawer,
+        level: MemberLevel,
+    ) {
+        self.change_members(owner, member, drawer, |who| MemberChange::AddMember { who, level })
+            .await;
+    }
+
+    /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
+    /// read it.
+    pub(super) async fn admit_relay(&self, owner: usize, relay: usize, drawer: &SharedDrawer) {
+        self.change_members(owner, relay, drawer, |who| MemberChange::AddRelay { who })
+            .await;
+    }
+
+    async fn change_members(
+        &self,
+        owner: usize,
+        member: usize,
+        drawer: &SharedDrawer,
+        change: impl FnOnce(GroupKey) -> MemberChange,
+    ) {
+        let node = self.node(owner);
+        let card = self.node(member).contact_card().await;
+        node.receive_contact_card(&card).await.unwrap();
+        let capability = self
+            .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
+            .await;
         node.drawers
             .client
-            .call(
+            .call_with(
                 RequestContext::root(),
-                RememberDrawer {
+                operator(node).metadata(),
+                ChangeMembers {
                     capability,
-                    drawer_id: drawer.clone(),
-                    mirror: true,
+                    drawer: drawer.reference.clone(),
+                    change: change(GroupKey(card.id().to_bytes())),
                 },
             )
             .await
@@ -418,6 +428,44 @@ impl Cluster {
     fn command(&self, what: &str) -> CommandId {
         let ordinal = self.commands.fetch_add(1, Ordering::Relaxed);
         CommandId::try_from(format!("{what}-{ordinal}")).unwrap()
+    }
+
+    /// Whether node `index` follows `drawer` in its listing, following it now when its descriptor
+    /// has reached the node: only a followed drawer can be created in. `false` while the
+    /// descriptor has not arrived.
+    async fn follows(&self, index: usize, drawer: &SharedDrawer) -> bool {
+        if index == drawer.owner
+            || self
+                .followed
+                .lock()
+                .unwrap()
+                .contains(&(index, drawer.id()))
+        {
+            return true;
+        }
+        let node = self.node(index);
+        match node
+            .drawers
+            .drawers
+            .know(node.drawers.node_individual(), drawer.reference.clone(), false)
+            .await
+        {
+            Ok(()) => {
+                self.followed.lock().unwrap().insert((index, drawer.id()));
+                true
+            }
+            // The descriptor, or the standing that opens it, has not arrived yet.
+            Err(big_cabinet::keyline_drawers::host::HostError::Drawer(
+                big_cabinet::keyline_drawers::members::DrawerError::Absent
+                | big_cabinet::keyline_drawers::members::DrawerError::NotADescriptor
+                | big_cabinet::keyline_drawers::members::DrawerError::Denied { .. },
+            )) => false,
+            Err(error) => panic!(
+                "{} following {}: {error:?}",
+                self.members[index].nickname,
+                drawer.id()
+            ),
+        }
     }
 
     /// A note in `drawer`, created by node `index`, with `text` in its `main` field.
@@ -432,7 +480,8 @@ impl Cluster {
             .unwrap_or_else(|| {
                 panic!(
                     "{} was refused a note in {}",
-                    self.members[index].nickname, drawer.id
+                    self.members[index].nickname,
+                    drawer.id()
                 )
             })
     }
@@ -445,8 +494,11 @@ impl Cluster {
         drawer: &SharedDrawer,
         text: &str,
     ) -> Option<DocId> {
+        if !self.follows(index, drawer).await {
+            return None;
+        }
         let node = self.node(index);
-        let placement = format!("drawer {}", drawer.id);
+        let placement = drawer.placement();
         let capability = capability(
             node,
             DocScope {
@@ -520,6 +572,7 @@ impl Cluster {
         }
     }
 
+
     /// Writes `field` on top of what node `index` currently has.
     pub(super) async fn update_note(&self, index: usize, doc: &DocId, field: &str, text: &str) {
         self.write(index, doc, WriteMode::AtCurrent, field, text)
@@ -584,7 +637,7 @@ impl Cluster {
         path: &str,
     ) -> DocId {
         let node = self.node(index);
-        let placement = format!("drawer {}", drawer.id);
+        let placement = drawer.placement();
         let capability = capability(
             node,
             DocScope {
@@ -649,144 +702,6 @@ impl Cluster {
             .unwrap();
     }
 
-    /// Stores `bytes` on node `index` and publishes them in `drawer`'s blob inventory; answers
-    /// once the node's workers have published them.
-    pub(super) async fn add_blob(
-        &self,
-        index: usize,
-        drawer: &SharedDrawer,
-        bytes: &[u8],
-    ) -> (DocId, BlobId) {
-        let node = self.node(index);
-        let put = put_cap(node).await;
-        let info = node
-            .blobs
-            .put(
-                RequestContext::root(),
-                put,
-                ByteBody::from_bytes(bytes.to_vec()),
-            )
-            .await
-            .unwrap();
-        let placement = format!("drawer {}", drawer.id);
-        let receipt = node
-            .docs
-            .client
-            .call(
-                RequestContext::root(),
-                CreateDoc {
-                    capability: capability(
-                        node,
-                        DocScope {
-                            create: BTreeSet::from([placement.clone()]),
-                            ..DocScope::default()
-                        },
-                    )
-                    .await,
-                    command: self.command("add-blob"),
-                    placement,
-                    datums: BTreeMap::from([(
-                        DatumKey::from_text(Blob::ID, "main").unwrap(),
-                        json!({
-                            "mime": "application/octet-stream",
-                            "digest": info.blob_id.digest_str(),
-                            "lengthOctets": info.length_octets,
-                        }),
-                    )]),
-                },
-            )
-            .await
-            .unwrap();
-        self.wait_blob_published(index, drawer, info.blob_id).await;
-        (receipt.doc_id, info.blob_id)
-    }
-
-    /// Waits until node `index` holds `blob`'s inventory part, which is when the bytes are
-    /// published by the node that has them and mirrored by the nodes that selected them.
-    async fn wait_blob_published(&self, index: usize, drawer: &SharedDrawer, blob: BlobId) {
-        let node = self.node(index);
-        let mut changes = node
-            .blob_workers
-            .parts
-            .open_revision_reader_all(0)
-            .await
-            .unwrap()
-            .unwrap();
-        tracing::info!(target: "instr", node = self.members[index].nickname, drawer = %drawer.id, inventory = %drawer.inventory, %blob, "INSTR wait_blob_published start"); // INSTR
-        while !node
-            .blob_workers
-            .parts
-            .obj_parts(blob.into())
-            .await
-            .unwrap()
-            .contains(&big_blobs::workers::inventory_part(&drawer.inventory))
-        {
-            let parts = node
-                .blob_workers
-                .parts
-                .obj_parts(blob.into())
-                .await
-                .unwrap(); // INSTR
-            tracing::info!(target: "instr", node = self.members[index].nickname, %blob, parts = parts.len(), "INSTR wait_blob_published not yet"); // INSTR
-            loop {
-                // INSTR
-                tokio::select! { // INSTR
-                    next = changes.next(RevisionReadLimits::default()) => { next.unwrap(); break; } // INSTR
-                    () = tokio::time::sleep(std::time::Duration::from_secs(15)) => { // INSTR
-                        let parts = node.blob_workers.parts.obj_parts(blob.into()).await.unwrap(); // INSTR
-                        tracing::info!(target: "instr", node = self.members[index].nickname, %blob, parts = ?parts, peers = ?node.peers.as_ref().unwrap().connected().await.unwrap(), "INSTR wait_blob_published still waiting"); // INSTR
-                    } // INSTR
-                } // INSTR
-            } // INSTR
-        }
-        tracing::info!(target: "instr", node = self.members[index].nickname, %blob, "INSTR wait_blob_published done"); // INSTR
-    }
-
-    /// Node `index` takes part in the drawer's blob inventory: it asks to mirror it.
-    pub(super) async fn mirror_blobs(&self, index: usize, drawer: &DocId) {
-        self.node(index)
-            .blob_workers
-            .mirrors
-            .select_drawer(
-                drawer.clone(),
-                Some(InventorySelection {
-                    root: MetaRoot::Sensitive,
-                    name: BLOBS.into(),
-                }),
-            )
-            .await
-            .unwrap();
-    }
-
-    /// Reads all of `blob` from node `index` through its blob client. `None` while it is not
-    /// stored there.
-    pub(super) async fn read_blob(&self, index: usize, blob: BlobId) -> Option<Vec<u8>> {
-        let node = self.node(index);
-        let read = read_cap(node, &blob).await;
-        let stat = node
-            .blobs
-            .client
-            .call(
-                RequestContext::root(),
-                big_blobs_core::StatBlob {
-                    capability: read,
-                    blob_id: blob,
-                },
-            )
-            .await;
-        let length = match stat {
-            Ok(stat) => stat.info.expect("stored blob has info").length_octets,
-            Err(ClientError::Method(big_blobs_core::BlobsError::NotFound)) => return None,
-            Err(error) => panic!("stat {blob} on {}: {error:?}", self.members[index].nickname),
-        };
-        let body = node
-            .blobs
-            .read(RequestContext::root(), read, blob, None)
-            .await
-            .unwrap();
-        Some(body.collect(length).await.unwrap().to_vec())
-    }
-
     /// Waits until `condition` holds, re-checking it whenever a node reports a peers event or
     /// its datum index advances. It is checked first, so a condition that already holds returns
     /// at once. There are no sleeps: a condition nothing will ever satisfy runs into nextest's
@@ -839,36 +754,4 @@ impl Cluster {
         .await;
     }
 
-    /// Waits until node `index` has mirrored `blob` and serves it, and returns its bytes.
-    pub(super) async fn blob_arrives(
-        &self,
-        index: usize,
-        drawer: &SharedDrawer,
-        blob: BlobId,
-    ) -> Vec<u8> {
-        tracing::info!(node = self.members[index].nickname, %blob, "STEP awaiting blob");
-        self.mirror_blobs(index, &drawer.id).await;
-        self.wait_blob_published(index, drawer, blob).await;
-        tracing::info!(node = self.members[index].nickname, %blob, "STEP blob part present; awaiting coverage");
-        let mirrors = &self.node(index).blob_workers.mirrors;
-        let mut changes = mirrors.subscribe_changes();
-        loop {
-            changes.borrow_and_update();
-            let coverage = mirrors.coverage(&drawer.id).await.unwrap();
-            if coverage.is_complete() {
-                break;
-            }
-            tracing::info!(target: "instr", node = self.members[index].nickname, gaps = ?coverage.gaps, "INSTR blob_arrives coverage gaps"); // INSTR
-            loop {
-                // INSTR
-                tokio::select! { // INSTR
-                    changed = changes.changed() => { changed.unwrap(); tracing::info!(target: "instr", node = self.members[index].nickname, "INSTR blob_arrives coverage woke"); break; } // INSTR
-                    () = tokio::time::sleep(std::time::Duration::from_secs(15)) => tracing::info!(target: "instr", node = self.members[index].nickname, "INSTR blob_arrives still waiting for coverage change"), // INSTR
-                } // INSTR
-            } // INSTR
-        }
-        self.read_blob(index, blob)
-            .await
-            .expect("a complete mirror stores the blob")
-    }
 }

@@ -1926,6 +1926,7 @@ dependencies = [
  "big_nodule",
  "big_nodule_core",
  "big_nodule_wasm",
+ "big_sync_core",
  "bytes",
  "data-encoding",
  "ed25519-dalek 2.2.0",
