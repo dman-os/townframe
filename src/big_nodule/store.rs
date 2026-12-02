@@ -38,7 +38,6 @@ pub(crate) struct AppliedGrantRow {
     pub(crate) cartridge_id: CartridgeId,
     pub(crate) drawer_id: DrawerId,
     pub(crate) access: DrawerAccess,
-    pub(crate) capability_id: CapId,
 }
 
 #[derive(Debug, Clone)]
@@ -54,24 +53,6 @@ pub(crate) struct AppliedSettingsRow {
     pub(crate) doc_id: DocId,
     pub(crate) kinds: big_cabinet_core::doc::DatumKinds,
     pub(crate) capability_id: CapId,
-}
-
-/// How the service's actor came to hold a drawer for a cartridge: a person's drawer a grant handed
-/// it, which the service gives back when no grant needs it, or one the cartridge's routine had it
-/// create, which it owns for good.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DrawerOrigin {
-    Granted,
-    Created,
-}
-
-impl DrawerOrigin {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Granted => "granted",
-            Self::Created => "created",
-        }
-    }
 }
 
 fn storage(error: impl std::fmt::Display) -> NodulesError {
@@ -150,19 +131,10 @@ pub(crate) async fn applied_grants(
                     row.access, row.cartridge_id
                 ))
             })?;
-            let capability_bytes: [u8; 16] =
-                row.capability_id.try_into().map_err(|bytes: Vec<u8>| {
-                    storage(format!(
-                        "applied grant capability_id for `{}` has length {}, expected 16",
-                        row.cartridge_id,
-                        bytes.len()
-                    ))
-                })?;
             Ok(AppliedGrantRow {
                 cartridge_id,
                 drawer_id,
                 access,
-                capability_id: CapId::from_bytes(capability_bytes),
             })
         })
         .collect()
@@ -173,7 +145,6 @@ pub(crate) async fn upsert_applied_grant(
     cartridge_id: &CartridgeId,
     drawer_id: &DrawerId,
     access: DrawerAccess,
-    capability_id: CapId,
 ) -> Result<(), NodulesError> {
     let transaction = database.begin_write().await.map_err(storage)?;
     sqlite::upsert_applied_grant(
@@ -181,7 +152,6 @@ pub(crate) async fn upsert_applied_grant(
         cartridge_id.to_string(),
         drawer_id.to_string(),
         access.as_str().to_owned(),
-        capability_id.as_bytes().to_vec(),
     )
     .await
     .map_err(storage)?;
@@ -444,26 +414,20 @@ pub(crate) async fn replace_resolution_locks(
     transaction.commit().await.map_err(storage)
 }
 
-pub(crate) async fn shared_config_drawer(
-    database: &Database,
-) -> Result<Option<DrawerId>, NodulesError> {
+/// The node's own config document, the one the nodule service keeps its settings and cartridge
+/// list in. It is made on the first boot and found here on every later one.
+pub(crate) async fn config_doc(database: &Database) -> Result<Option<DocId>, NodulesError> {
     let transaction = database.begin_read().await.map_err(storage)?;
-    let drawer = sqlite::shared_config_drawer(&transaction)
-        .await
-        .map_err(storage)?;
-    Ok(drawer.map(|drawer| {
-        drawer
-            .parse()
-            .expect("the shared config drawer id this node stored is a doc id")
+    let doc = sqlite::config_doc(&transaction).await.map_err(storage)?;
+    Ok(doc.map(|doc| {
+        doc.parse()
+            .expect("the config doc id this node stored is a doc id")
     }))
 }
 
-pub(crate) async fn set_shared_config_drawer(
-    database: &Database,
-    drawer: &DrawerId,
-) -> Result<(), NodulesError> {
+pub(crate) async fn set_config_doc(database: &Database, doc: &DocId) -> Result<(), NodulesError> {
     let transaction = database.begin_write().await.map_err(storage)?;
-    sqlite::set_shared_config_drawer(&transaction, drawer.to_string())
+    sqlite::set_config_doc(&transaction, doc.to_string())
         .await
         .map_err(storage)?;
     transaction.commit().await.map_err(storage)
@@ -509,71 +473,3 @@ pub(crate) async fn upsert_config_doc(
     transaction.commit().await.map_err(storage)
 }
 
-/// The drawers the service's actor holds durably, each for the cartridge whose grant or creation
-/// it is, with how it came to.
-pub(crate) async fn service_drawers(
-    database: &Database,
-) -> Result<BTreeMap<(DrawerId, CartridgeId), DrawerOrigin>, NodulesError> {
-    let transaction = database.begin_read().await.map_err(storage)?;
-    sqlite::service_drawers(&transaction)
-        .await
-        .map_err(storage)?
-        .into_iter()
-        .map(|row| {
-            let drawer_id: DrawerId = row.drawer_id.parse().map_err(|error| {
-                storage(format!(
-                    "service drawer `{}` is invalid: {error}",
-                    row.drawer_id
-                ))
-            })?;
-            let cartridge_id: CartridgeId = row.cartridge_id.parse().map_err(|error| {
-                storage(format!(
-                    "service drawer cartridge_id `{}` is invalid: {error}",
-                    row.cartridge_id
-                ))
-            })?;
-            let origin = match row.origin.as_str() {
-                "granted" => DrawerOrigin::Granted,
-                "created" => DrawerOrigin::Created,
-                other => return Err(storage(format!("service drawer origin `{other}`"))),
-            };
-            Ok(((drawer_id, cartridge_id), origin))
-        })
-        .collect()
-}
-
-/// Records that the service's actor holds `drawer_id` for `cartridge_id`. A pair recorded as
-/// `Created` stays so however it is recorded afterwards: ownership is not a hold anyone gives back.
-pub(crate) async fn upsert_service_drawer(
-    database: &Database,
-    drawer_id: &DrawerId,
-    cartridge_id: &CartridgeId,
-    origin: DrawerOrigin,
-) -> Result<(), NodulesError> {
-    let transaction = database.begin_write().await.map_err(storage)?;
-    sqlite::upsert_service_drawer(
-        &transaction,
-        drawer_id.to_string(),
-        cartridge_id.to_string(),
-        origin.as_str().to_owned(),
-    )
-    .await
-    .map_err(storage)?;
-    transaction.commit().await.map_err(storage)
-}
-
-pub(crate) async fn delete_service_drawer(
-    database: &Database,
-    drawer_id: &DrawerId,
-    cartridge_id: &CartridgeId,
-) -> Result<(), NodulesError> {
-    let transaction = database.begin_write().await.map_err(storage)?;
-    sqlite::delete_service_drawer(
-        &transaction,
-        drawer_id.to_string(),
-        cartridge_id.to_string(),
-    )
-    .await
-    .map_err(storage)?;
-    transaction.commit().await.map_err(storage)
-}

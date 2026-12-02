@@ -22,7 +22,6 @@ use crate::requests::NetUse;
 use crate::requests::Requests;
 use crate::requests::RoutineUses;
 use crate::store;
-use crate::store::DrawerOrigin;
 use big_cabinet::DatumStore;
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::SchemaRegistration;
@@ -49,13 +48,14 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::doc::StoreSnapshot;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::node::DrawerId as HostDrawerId;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::DrawersError;
-use big_cabinet_core::drawer::protocol::DrawersProtocol;
-use big_cabinet_core::drawer::protocol::GrantDrawer;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
-use big_cabinet_core::drawer::protocol::RevokeDrawer;
+use big_cabinet_core::drawer::service::DrawerHostError;
+use big_cabinet_core::drawer::service::DrawerHostProtocol;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::Revision;
@@ -130,7 +130,7 @@ type Reply<T> = oneshot::Sender<Res<T>>;
 pub(crate) struct Stores {
     pub(crate) sql: Database,
     pub(crate) authority: Client<AuthorityProtocol>,
-    pub(crate) drawers: Client<DrawersProtocol>,
+    pub(crate) drawers: Client<DrawerHostProtocol>,
     pub(crate) datum_store: DatumStoreHandle<NoduleConfig>,
     /// The docs service and the handle the service reads the registry with and reads, writes and
     /// creates cartridge config documents in the shared config drawer with.
@@ -143,7 +143,8 @@ pub(crate) struct Stores {
     /// The blobs service and the delegator handle routine blobs handles are minted from.
     pub(crate) blobs: Client<big_blobs_core::BlobsProtocol>,
     pub(crate) blobs_capability: CapId,
-    pub(crate) shared_config_drawer: DrawerId,
+    /// The default drawer the cartridge config documents live in.
+    pub(crate) placement: Placement,
     pub(crate) parent: OpenedActor,
     pub(crate) parent_path: String,
     pub(crate) dispatch: Arc<Router>,
@@ -236,9 +237,6 @@ pub(crate) enum Command {
     },
     SetGrant {
         context: RequestContext,
-        /// The caller's authority, which must reach the drawer a drawer grant names: it is what
-        /// grants the drawer to the service's own actor (see `State::hold_drawer`).
-        authorization: Authorization,
         cartridge_id: CartridgeId,
         grant: GrantKey,
         value: Option<GrantBody>,
@@ -299,19 +297,15 @@ pub(crate) enum Command {
         reply: Reply<FiledGrantRequest>,
     },
     /// A routine of the cartridge created `drawer` through its own call (see
-    /// [`MissingAuthorityLookup::drawer_created`]); `access` is what its `#drawers` permbind
-    /// declares for what it creates.
+    /// [`MissingAuthorityLookup::drawer_created`]); the cartridge is granted it at Admin.
     DrawerCreated {
         context: RequestContext,
         cartridge_id: CartridgeId,
         drawer: DrawerId,
-        access: Option<DrawerAccess>,
         reply: Reply<()>,
     },
     AnswerGrantRequest {
         context: RequestContext,
-        /// The operator's authority, as for [`Command::SetGrant`].
-        authorization: Authorization,
         request: Uuid7,
         answer: GrantAnswer,
         drawer: Option<DrawerId>,
@@ -391,13 +385,9 @@ pub(crate) struct State {
     stores: Stores,
     persisted_actors: BTreeMap<CartridgeId, Uuid7>,
     actors: BTreeMap<CartridgeId, OpenedActor>,
-    applied_grants: BTreeMap<CartridgeId, BTreeMap<DrawerId, (DrawerAccess, CapId)>>,
-    /// The drawers the service's own actor holds durably, each for the cartridge whose grant it
-    /// serves, mirrored from SQLite: a cartridge's grant is handed down from the service's hold
-    /// (`apply_grant`), so a drawer a cartridge is granted is held here for it until its config
-    /// document no longer names the drawer (`release_idle_drawers`). A drawer a routine had the
-    /// service create is `Created` and never given back.
-    service_drawers: BTreeMap<(DrawerId, CartridgeId), DrawerOrigin>,
+    /// The drawer grants applied for each cartridge: recorded policy, reflected in the scopes of its
+    /// routines' handles, with no capability of their own.
+    applied_grants: BTreeMap<CartridgeId, BTreeMap<DrawerId, DrawerAccess>>,
     /// The dispatch handle minted for each nodule from its method grants, with the scope it
     /// was minted for.
     applied_operations: BTreeMap<CartridgeId, (DispatchScope, CapId)>,
@@ -501,7 +491,6 @@ async fn answer<T>(mut reply: oneshot::Sender<T>, operation: impl Future<Output 
 
 async fn collect_apply_errors(
     state: &mut State,
-    context: &RequestContext,
     cartridge_id: &CartridgeId,
     desired_grants: &BTreeMap<DrawerId, DrawerAccess>,
     operations_error: &Option<String>,
@@ -517,7 +506,7 @@ async fn collect_apply_errors(
         )
         .collect::<Vec<_>>();
     if let Err(error) = state
-        .revoke_grants_for_cartridge(context, cartridge_id, desired_grants)
+        .revoke_grants_for_cartridge(cartridge_id, desired_grants)
         .await
     {
         errors.push(error.to_string());
@@ -548,14 +537,14 @@ async fn serve_nodule(
 
 async fn load_applied_grants(
     sql: &Database,
-) -> Res<BTreeMap<CartridgeId, BTreeMap<DrawerId, (DrawerAccess, CapId)>>> {
-    let mut applied_grants: BTreeMap<CartridgeId, BTreeMap<DrawerId, (DrawerAccess, CapId)>> =
+) -> Res<BTreeMap<CartridgeId, BTreeMap<DrawerId, DrawerAccess>>> {
+    let mut applied_grants: BTreeMap<CartridgeId, BTreeMap<DrawerId, DrawerAccess>> =
         BTreeMap::new();
     for row in store::applied_grants(sql).await? {
         applied_grants
             .entry(row.cartridge_id)
             .or_default()
-            .insert(row.drawer_id, (row.access, row.capability_id));
+            .insert(row.drawer_id, row.access);
     }
     Ok(applied_grants)
 }
@@ -604,8 +593,7 @@ impl AppliedRoutine {
 /// Per routine, what its `uses` leave refused for want of a grant someone may still give (ADR 049
 /// §4.3): the methods its method permbinds declare that `effective_operations` (the
 /// cartridge's grants) do not cover, with the permbind of each, and every `#net` permbind it
-/// takes with whether `desired_nets` covers it, and the access a drawer the routine creates is
-/// granted it at (`RoutineUses::create_access`). Drawer and docs calls are not here: they pass the
+/// takes with whether `desired_nets` covers it. Drawer and docs calls are not here: they pass the
 /// handle and are refused by their own service, which cannot be traced to one permbind from the
 /// call alone.
 fn routine_uses(
@@ -619,7 +607,7 @@ fn routine_uses(
         .iter()
         .map(|(routine_key, routine)| {
             let mut uses = RoutineUses::default();
-            for (binding, usage) in &routine.uses {
+            for binding in routine.uses.keys() {
                 match installed
                     .resolved
                     .cartridge
@@ -645,18 +633,6 @@ fn routine_uses(
                             granted: desired_nets.iter().any(|grant| grant.covers(&target)),
                             target,
                         });
-                    }
-                    Permbind::Drawers(drawer) if usage.create && drawer.create.is_some() => {
-                        // The access `InstalledNodule::routine_scopes` reaches existing drawers at.
-                        let access = [
-                            (usage.read && drawer.read.is_some(), DrawerAccess::Read),
-                            (usage.write && drawer.write.is_some(), DrawerAccess::Write),
-                            (usage.delete && drawer.delete.is_some(), DrawerAccess::Write),
-                        ]
-                        .into_iter()
-                        .filter_map(|(used, access)| used.then_some(access))
-                        .max();
-                        uses.create_access = uses.create_access.max(access);
                     }
                     _ => {}
                 }
@@ -746,9 +722,15 @@ async fn mint_missing_handles(
                 .call_with(
                     context.child(),
                     Authorization::identity(delegators.signer).metadata(),
-                    MintDrawerCapability {
+                    MintHostCapability {
                         capability: None,
-                        scope: scope.clone(),
+                        scope: match host_scope(scope) {
+                            Ok(scope) => scope,
+                            Err(reason) => {
+                                error = Some(reason);
+                                continue;
+                            }
+                        },
                         rights: handle_rights(),
                         subject: Some(actor.actor.actor_id),
                     },
@@ -1060,7 +1042,6 @@ impl State {
             persisted_actors.insert(row.cartridge_id, row.actor_id);
         }
         let applied_grants = load_applied_grants(&stores.sql).await?;
-        let service_drawers = store::service_drawers(&stores.sql).await?;
         let applied_settings = load_applied_settings(&stores.sql).await?;
         let applied_operations = load_applied_operations(&stores.sql).await?;
         let init_done = store::init_done(&stores.sql).await?;
@@ -1082,7 +1063,7 @@ impl State {
             stores.docs_capability,
             stores.cartridges.clone(),
             stores.cartridges_authorization,
-            stores.shared_config_drawer.clone(),
+            stores.placement.clone(),
             stores.sql.clone(),
             Arc::clone(&docs_changed),
             tasks.clone(),
@@ -1096,7 +1077,6 @@ impl State {
             persisted_actors,
             actors: BTreeMap::new(),
             applied_grants,
-            service_drawers,
             applied_operations,
             routine_capabilities: BTreeMap::new(),
             applied_settings,
@@ -1284,7 +1264,6 @@ impl State {
             }
             Command::SetGrant {
                 context,
-                authorization,
                 cartridge_id,
                 grant,
                 value,
@@ -1292,7 +1271,7 @@ impl State {
             } => {
                 answer(
                     reply,
-                    self.set_grant(&context, authorization, &cartridge_id, grant, value),
+                    self.set_grant(&context, &cartridge_id, grant, value),
                 )
                 .await
             }
@@ -1367,18 +1346,16 @@ impl State {
                 context,
                 cartridge_id,
                 drawer,
-                access,
                 reply,
             } => {
                 answer(
                     reply,
-                    self.drawer_created(&context, &cartridge_id, drawer, access),
+                    self.drawer_created(&context, &cartridge_id, drawer),
                 )
                 .await
             }
             Command::AnswerGrantRequest {
                 context,
-                authorization,
                 request,
                 answer: given,
                 drawer,
@@ -1386,7 +1363,7 @@ impl State {
             } => {
                 answer(
                     reply,
-                    self.answer_grant_request(&context, authorization, request, given, drawer),
+                    self.answer_grant_request(&context, request, given, drawer),
                 )
                 .await
             }
@@ -1537,40 +1514,27 @@ impl State {
     /// Sets or revokes one grant datum in the cartridge's config document. A grant is the
     /// cartridge's, not a component's (ADR 049 §4.1), so any install may be granted.
     ///
-    /// A drawer grant first grants the drawer to the service's own actor on the caller's authority
-    /// (`hold_drawer`), so a caller with no authority over the drawer cannot grant it.
+    /// A drawer grant is a recorded policy: what the cartridge's routines may reach is the handle
+    /// scopes the reconcile mints from it, and no standing is handed to anyone (ADR 073). Who may
+    /// make the grant is the caller check of the hosted method.
     async fn set_grant(
         &mut self,
         context: &RequestContext,
-        authorization: Authorization,
         cartridge_id: &CartridgeId,
         grant: GrantKey,
         value: Option<GrantBody>,
     ) -> Res<()> {
         self.install_record(cartridge_id)?;
-        let holds = match (&grant, &value) {
-            (GrantKey::Drawer(drawer), Some(_)) => {
-                self.hold_drawer(context, authorization, cartridge_id, drawer)
-                    .await?;
-                true
-            }
-            _ => false,
-        };
         if value.is_none() {
             // A revoke takes back an "only this time" answer too; the reconcile the edit runs
             // below re-mints without it.
             self.grant_requests
                 .revoke_boot_grants(cartridge_id, Some(&grant));
         }
-        let edited = self
-            .edit_cartridge_config(context, cartridge_id, move |config| {
-                config.set_grant(grant, value)
-            })
-            .await;
-        if holds && edited.is_err() {
-            self.release_after_failed_grant(context).await?;
-        }
-        edited
+        self.edit_cartridge_config(context, cartridge_id, move |config| {
+            config.set_grant(grant, value)
+        })
+        .await
     }
 
     /// Deletes the settings and every grant of the cartridge, installed or not: the config
@@ -1586,17 +1550,7 @@ impl State {
             Ok(())
         })
         .await?;
-        // The document is empty now, which the reconcile above saw only if the cartridge is
-        // installed: an uninstalled cartridge's document is not loaded there.
-        let held: Vec<(DrawerId, CartridgeId)> = self
-            .service_drawers
-            .iter()
-            .filter(|((_, holder), origin)| {
-                holder == cartridge_id && **origin == DrawerOrigin::Granted
-            })
-            .map(|(pair, _)| pair.clone())
-            .collect();
-        self.end_holds(context, held).await
+        Ok(())
     }
 
     /// Edits `cartridge_id`'s config document, the one its install names or else the one an
@@ -1629,7 +1583,6 @@ impl State {
     async fn answer_grant_request(
         &mut self,
         context: &RequestContext,
-        authorization: Authorization,
         request: Uuid7,
         answer: GrantAnswer,
         drawer: Option<DrawerId>,
@@ -1643,15 +1596,7 @@ impl State {
             }
             GrantAnswer::Allow => {
                 let (grant, body) = GrantRequests::grant_for(&record, drawer)?;
-                let holds = match &grant {
-                    GrantKey::Drawer(drawer) => {
-                        self.hold_drawer(context, authorization, &cartridge_id, drawer)
-                            .await?;
-                        true
-                    }
-                    _ => false,
-                };
-                let edited = self
+                self
                     .edit_cartridge_config(context, &cartridge_id, move |config| {
                         // An answer never narrows: a wider grant of the same thing stays.
                         let access = |body: &GrantBody| body.access.as_ref().and_then(|a| a.known());
@@ -1664,19 +1609,11 @@ impl State {
                         }
                         config.set_grant(grant, Some(body))
                     })
-                    .await;
-                if holds && edited.is_err() {
-                    self.release_after_failed_grant(context).await?;
-                }
-                edited?;
+                    .await?;
                 GrantRequestState::Allowed
             }
             GrantAnswer::OnlyThisBoot => {
                 let (grant, body) = GrantRequests::grant_for(&record, drawer)?;
-                if let GrantKey::Drawer(drawer) = &grant {
-                    self.hold_drawer(context, authorization, &cartridge_id, drawer)
-                        .await?;
-                }
                 self.grant_requests
                     .grant_this_boot(cartridge_id, grant, body);
                 let snapshot = self.config().await?;
@@ -1868,11 +1805,6 @@ impl State {
     }
 
     async fn any_applied_grant_dead(&self, context: &RequestContext) -> Res<bool> {
-        let grant_caps = self
-            .applied_grants
-            .values()
-            .flat_map(BTreeMap::values)
-            .map(|(_, cap_id)| cap_id);
         let operation_caps = self.applied_operations.values().map(|(_, cap_id)| cap_id);
         let routine_caps = self
             .routine_capabilities
@@ -1880,11 +1812,7 @@ impl State {
             .flat_map(BTreeMap::values)
             .flat_map(AppliedRoutine::handles)
             .collect::<Vec<_>>();
-        for cap_id in grant_caps
-            .copied()
-            .chain(operation_caps.copied())
-            .chain(routine_caps)
-        {
+        for cap_id in operation_caps.copied().chain(routine_caps) {
             if !self.stores.is_cap_live(context, cap_id).await? {
                 return Ok(true);
             }
@@ -1948,7 +1876,7 @@ impl State {
                 // Both revocations run whatever the first reports; the first failure is the one
                 // the cartridge's record carries.
                 let drawers = self
-                    .revoke_grants_for_cartridge(context, &cartridge_id, &BTreeMap::new())
+                    .revoke_grants_for_cartridge(&cartridge_id, &BTreeMap::new())
                     .await;
                 let operations = self
                     .revoke_operations_for_cartridge(
@@ -2075,10 +2003,6 @@ impl State {
             .publish_grants(snapshot.value.cartridge_docs());
         self.observed_heads = snapshot.heads;
         self.records = new_records;
-        // A revoked grant ends the service's hold on a drawer its cartridge's document no longer
-        // names (a clear does so in `clear_config`; an uninstall leaves the document and so the
-        // hold). Last, so the cartridges' own grants of it are retracted first.
-        self.release_idle_drawers(context, &snapshot.value).await?;
         Ok(revoke_errors)
     }
 
@@ -2760,9 +2684,8 @@ impl State {
             trigger,
         )
         .await;
-        let mut apply_errors = collect_apply_errors(
+        let apply_errors = collect_apply_errors(
             self,
-            context,
             &cartridge_id,
             &desired_grants,
             &operations_error,
@@ -2775,79 +2698,28 @@ impl State {
             granted: true,
             error: None,
         };
+        // A drawer grant is a recorded policy: the scopes of the cartridge's routine handles carry
+        // it (minted above), and nothing is handed to the nodule actor.
         for (drawer_id, desired_access) in &desired_grants {
-            let existing = self
+            let applied = self
                 .applied_grants
                 .get(&cartridge_id)
                 .and_then(|grants| grants.get(drawer_id))
                 .copied();
-            if let Some((applied_access, cap_id)) = existing
-                && applied_access == *desired_access
-            {
-                let live = self.stores.is_cap_live(context, cap_id).await?;
-                if live {
-                    if trigger == Trigger::Boot {
-                        if self
-                            .stores
-                            .grant_with_cap(
-                                context,
-                                cap_id,
-                                drawer_id,
-                                actor.actor.actor_id,
-                                *desired_access,
-                                false,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            drawer_statuses.insert(drawer_id.clone(), granted(*desired_access));
-                            continue;
-                        }
-                        drop(self.stores.retract_grant_cap(context, cap_id).await);
-                    } else {
-                        drawer_statuses.insert(drawer_id.clone(), granted(*desired_access));
-                        continue;
-                    }
-                }
-                store::delete_applied_grant(&self.stores.sql, &cartridge_id, drawer_id).await?;
-                if let Some(grants) = self.applied_grants.get_mut(&cartridge_id) {
-                    grants.remove(drawer_id);
-                }
-            }
-
-            match self
-                .stores
-                .apply_grant(
+            if applied != Some(*desired_access) {
+                store::upsert_applied_grant(
                     &self.stores.sql,
-                    context,
                     &cartridge_id,
                     drawer_id,
-                    actor.actor.actor_id,
                     *desired_access,
                 )
-                .await
-            {
-                Ok(cap_id) => {
-                    self.applied_grants
-                        .entry(cartridge_id.clone())
-                        .or_default()
-                        .insert(drawer_id.clone(), (*desired_access, cap_id));
-                    drawer_statuses.insert(drawer_id.clone(), granted(*desired_access));
-                }
-                Err(NodulesError::Storage(err)) => return Err(NodulesError::Storage(err)),
-                Err(err) => {
-                    let msg = err.to_string();
-                    apply_errors.push(format!("drawer `{drawer_id}`: {msg}"));
-                    drawer_statuses.insert(
-                        drawer_id.clone(),
-                        NoduleGrantStatus {
-                            desired: *desired_access,
-                            granted: false,
-                            error: Some(msg),
-                        },
-                    );
-                }
+                .await?;
+                self.applied_grants
+                    .entry(cartridge_id.clone())
+                    .or_default()
+                    .insert(drawer_id.clone(), *desired_access);
             }
+            drawer_statuses.insert(drawer_id.clone(), granted(*desired_access));
         }
 
         let error = if apply_errors.is_empty() {
@@ -2923,30 +2795,19 @@ impl State {
 
     async fn revoke_grants_for_cartridge(
         &mut self,
-        context: &RequestContext,
         cartridge_id: &CartridgeId,
         keep: &BTreeMap<DrawerId, DrawerAccess>,
     ) -> Res<()> {
         let Some(existing) = self.applied_grants.get(cartridge_id).cloned() else {
             return Ok(());
         };
-        let mut first_err: Option<NodulesError> = None;
-        for (drawer_id, (applied_access, cap_id)) in existing {
+        for (drawer_id, applied_access) in existing {
             if keep.get(&drawer_id) == Some(&applied_access) {
                 continue;
             }
-            match self.stores.retract_grant_cap(context, cap_id).await {
-                Ok(()) => {
-                    store::delete_applied_grant(&self.stores.sql, cartridge_id, &drawer_id).await?;
-                    if let Some(grants) = self.applied_grants.get_mut(cartridge_id) {
-                        grants.remove(&drawer_id);
-                    }
-                }
-                Err(err) => {
-                    if first_err.is_none() {
-                        first_err = Some(err);
-                    }
-                }
+            store::delete_applied_grant(&self.stores.sql, cartridge_id, &drawer_id).await?;
+            if let Some(grants) = self.applied_grants.get_mut(cartridge_id) {
+                grants.remove(&drawer_id);
             }
         }
         if self
@@ -2956,10 +2817,7 @@ impl State {
         {
             self.applied_grants.remove(cartridge_id);
         }
-        match first_err {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -3078,155 +2936,6 @@ impl Stores {
             .map(|capability| capability.capability_id)
             .map_err(dispatch_error)
     }
-
-    async fn grant_with_cap(
-        &self,
-        context: &RequestContext,
-        capability: CapId,
-        drawer_id: &DrawerId,
-        subject_id: Uuid7,
-        access: DrawerAccess,
-        durable: bool,
-    ) -> Res<()> {
-        self.drawers
-            .call(
-                context.child(),
-                GrantDrawer {
-                    capability,
-                    drawer_id: drawer_id.clone(),
-                    subject_id,
-                    access,
-                    durable,
-                },
-            )
-            .await
-            .map_err(drawers_error)
-    }
-
-    /// Grants `drawer_id` to `subject`, a subsystem actor of this node (the service's own, or
-    /// `micros`), at Admin, durably, with a capability minted on `authorization`'s authority: the
-    /// capability only proves the granter's right to delegate and is retracted at once, as the
-    /// grant is a standing one that does not depend on it.
-    async fn grant_to_actor(
-        &self,
-        context: &RequestContext,
-        authorization: Authorization,
-        drawer_id: &DrawerId,
-        subject: Uuid7,
-    ) -> Res<()> {
-        let capability = self
-            .drawers
-            .call_with(
-                context.child(),
-                authorization.metadata(),
-                MintDrawerCapability {
-                    capability: None,
-                    scope: DrawerScope {
-                        drawers: BTreeMap::from([(drawer_id.clone(), DrawerAccess::Admin)]),
-                        create: false,
-                    },
-                    rights: Rights::USE | Rights::DELEGATE,
-                    subject: None,
-                },
-            )
-            .await
-            .map_err(drawers_error)?
-            .capability_id;
-        let granted = self
-            .grant_with_cap(
-                context,
-                capability,
-                drawer_id,
-                subject,
-                DrawerAccess::Admin,
-                true,
-            )
-            .await;
-        self.retract_grant_cap(context, capability).await?;
-        granted
-    }
-
-    /// Withdraws `actor`'s standing grant on `drawer_id`, which a capability minted from the
-    /// actor's own authority (it holds Admin there) is enough for. `actor` is the service's own
-    /// actor or `micros`, with the identity capability `capability`.
-    async fn revoke_from_actor(
-        &self,
-        context: &RequestContext,
-        drawer_id: &DrawerId,
-        actor: &OpenedActor,
-    ) -> Res<()> {
-        let capability = self
-            .drawers
-            .call_with(
-                context.child(),
-                Authorization::identity(actor.capability).metadata(),
-                MintDrawerCapability {
-                    capability: None,
-                    scope: DrawerScope {
-                        drawers: BTreeMap::from([(drawer_id.clone(), DrawerAccess::Admin)]),
-                        create: false,
-                    },
-                    rights: Rights::USE,
-                    subject: None,
-                },
-            )
-            .await
-            .map_err(drawers_error)?
-            .capability_id;
-        let revoked = self
-            .drawers
-            .call(
-                context.child(),
-                RevokeDrawer {
-                    capability,
-                    drawer_id: drawer_id.clone(),
-                    subject_id: actor.actor.actor_id,
-                },
-            )
-            .await
-            .map_err(drawers_error);
-        self.retract_grant_cap(context, capability).await?;
-        revoked
-    }
-
-    async fn apply_grant(
-        &self,
-        sql: &Database,
-        context: &RequestContext,
-        cartridge_id: &CartridgeId,
-        drawer_id: &DrawerId,
-        subject_id: Uuid7,
-        access: DrawerAccess,
-    ) -> Res<CapId> {
-        let cap = self
-            .drawers
-            .call_with(
-                context.child(),
-                Authorization::identity(self.parent.capability).metadata(),
-                MintDrawerCapability {
-                    capability: None,
-                    scope: DrawerScope {
-                        drawers: BTreeMap::from([(drawer_id.clone(), DrawerAccess::Admin)]),
-                        create: false,
-                    },
-                    rights: Rights::USE | Rights::DELEGATE,
-                    subject: None,
-                },
-            )
-            .await
-            .map_err(drawers_error)?;
-        let cap_id = cap.capability_id;
-        store::upsert_applied_grant(sql, cartridge_id, drawer_id, access, cap_id).await?;
-        if let Err(err) = self
-            .grant_with_cap(context, cap_id, drawer_id, subject_id, access, false)
-            .await
-        {
-            drop(self.retract_grant_cap(context, cap_id).await);
-            drop(store::delete_applied_grant(sql, cartridge_id, drawer_id).await);
-            return Err(err);
-        }
-        Ok(cap_id)
-    }
 }
 
 /// The operations a provider claims, with no Lexicon: for a provider that is not called.
@@ -3299,11 +3008,27 @@ fn dispatch_error(error: ClientError<DispatchError>) -> NodulesError {
     }
 }
 
-fn drawers_error(error: ClientError<DrawersError>) -> NodulesError {
+/// A routine's drawers scope as the drawer host's: the same drawers at the same levels, named by their
+/// keys. A grant that names something that is not a drawer id is refused with that as the reason.
+fn host_scope(scope: &DrawerScope) -> Result<HostScope, String> {
+    let mut drawers = BTreeMap::new();
+    for (drawer, access) in &scope.drawers {
+        let key = drawer
+            .to_bytes32()
+            .map_err(|_| format!("`{drawer}` is not a drawer id"))?;
+        drawers.insert(HostDrawerId::new(big_cabinet_core::drawer::GroupKey(key)), *access);
+    }
+    Ok(HostScope {
+        drawers,
+        create: scope.create,
+    })
+}
+
+fn drawers_error(error: ClientError<DrawerHostError>) -> NodulesError {
     match error {
-        ClientError::Method(DrawersError::Context(error)) => error.into(),
-        ClientError::Method(DrawersError::Authority(error)) => NodulesError::Authority(error),
-        ClientError::Method(DrawersError::AuthorityUnavailable(msg)) => {
+        ClientError::Method(DrawerHostError::Context(error)) => error.into(),
+        ClientError::Method(DrawerHostError::Authority(error)) => NodulesError::Authority(error),
+        ClientError::Method(DrawerHostError::AuthorityUnavailable(msg)) => {
             NodulesError::AuthorityUnavailable(msg)
         }
         ClientError::Method(other) => NodulesError::Rejected(other.to_string()),
