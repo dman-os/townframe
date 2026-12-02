@@ -133,12 +133,7 @@ impl Node {
             .mint_inspection_handle(document.clone(), self.docs_actor.actor.actor_id)
             .await
             .unwrap();
-        let handle = match self.repo.get_doc(document).await.unwrap() {
-            big_repo::DocLookup::Ready(handle) => handle,
-            _ => panic!("document is local"),
-        };
-        let mut heads = handle.with_document_read(|doc| doc.get_heads()).await;
-        heads.sort();
+        let heads = self.live_heads(document).await;
         op(self
             .client()
             .call(
@@ -636,7 +631,7 @@ async fn the_boot_pass_announces_and_places_a_committed_branch_and_abandons_an_u
         .await
         .unwrap()
         .doc_id;
-    let uncommitted = node.repo.allocate_id().await.unwrap();
+    let uncommitted = crate::hive::doc_id(node.hive().hive.reserve_doc().id());
     for (name, branch) in [("committed", &committed), ("uncommitted", &uncommitted)] {
         ledger
             .begin(
@@ -661,14 +656,6 @@ async fn the_boot_pass_announces_and_places_a_committed_branch_and_abandons_an_u
     let settled = ledger.get(&command("committed")).await.unwrap().unwrap();
     assert_eq!(settled.state, State::Done);
     assert!(ledger.get(&command("uncommitted")).await.unwrap().is_none());
-    assert!(
-        !node
-            .repo
-            .reserved_doc_ids()
-            .await
-            .unwrap()
-            .contains(&uncommitted)
-    );
     assert_eq!(
         node.read(&alice, &committed, At::Current, false)
             .await

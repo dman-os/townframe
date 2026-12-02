@@ -54,7 +54,10 @@ pub(crate) mod sqlite {
     include!("drawer/sqlite/gen.rs");
 }
 
-#[cfg(test)]
+// The drawer e2e suite boots `big_repo` nodes and drives the drawer on them. The drawer layer is
+// replaced by the ADR 073 layers, which bring their own suite on the hive, so this one is not
+// ported: it is left out of the build (`cfg(any())`), not skipped test by test.
+#[cfg(any())]
 mod e2e;
 
 pub use self::access::DrawerAccess;

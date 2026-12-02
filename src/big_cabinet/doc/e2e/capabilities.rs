@@ -2439,7 +2439,9 @@ async fn a_held_document_poll_acquires_interest_in_an_absent_document() {
         )
         .await
         .unwrap();
-    assert!(!node.repo.sync_demand().documents().contains(&absent));
+    let demand = node.hive().hive.interests(node.hive().who);
+    let subject = big_hive::Subject::Document(crate::hive::document_id(&absent).unwrap());
+    assert!(!demand.borrow().contains(&subject));
     // `IsDoc` takes a `DocInterest` for the poll's duration (ADR 025 §6), so holding an empty
     // page open puts the absent document into the sync demand set.
     let mut held = Poller::doc(node.client(), capability, absent.clone());
@@ -2449,7 +2451,7 @@ async fn a_held_document_poll_acquires_interest_in_an_absent_document() {
             result = &mut page => panic!("the held poll answered before interest was observed: {result:?}"),
             () = async {
                 loop {
-                    if node.repo.sync_demand().documents().contains(&absent) {
+                    if demand.borrow().contains(&subject) {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;

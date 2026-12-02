@@ -12,7 +12,6 @@ mod gate;
 mod list_costs;
 mod model;
 mod observe;
-mod peer;
 mod text_profile;
 mod wire;
 mod write_costs;
@@ -36,11 +35,7 @@ use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::Config;
-use big_repo::SharedBigRepo;
-use big_repo::Storage;
+use crate::hive::test_support::TestHive;
 use secrets_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -120,8 +115,7 @@ struct Node {
     docs_actor: OpenedActor,
     docs_namespace: Namespace,
     access: Arc<LedgerAccess>,
-    repo: SharedBigRepo,
-    repo_stop: Option<BigRepoStopToken>,
+    hive: Option<TestHive>,
     sql: Database,
     docs: Option<DocsRepo>,
     docs_stop: Option<StopToken>,
@@ -168,17 +162,7 @@ impl Node {
                 .await
                 .unwrap(),
         );
-        let (repo, repo_stop) = BigRepo::boot(Config {
-            node_identity_seed: [seed; 32],
-            storage: Storage::memory(&sqlite_rs::SqliteRuntime::new(Default::default())).unwrap(),
-            scope_key: "documents-e2e".into(),
-            hidden_parts: Default::default(),
-            automerge_frontier_group_scope: Default::default(),
-            causal_checkpoint_group_scope: Default::default(),
-            group_part_group_scope: Default::default(),
-        })
-        .await
-        .unwrap();
+        let hive = TestHive::open(seed).await;
         let datum_set = Arc::new(
             DatumSetStore::new(sqlite_rs::test_support::db(&[]).unwrap().clone(), schemas())
                 .await
@@ -187,13 +171,14 @@ impl Node {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let repo = Arc::clone(&repo);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
                     store
                         .run_until(
-                            repo,
+                            hive,
+                            acting,
                             std::num::NonZeroUsize::new(4).unwrap(),
                             owner.cancelled(),
                             &mut None,
@@ -209,8 +194,7 @@ impl Node {
             docs_actor,
             docs_namespace,
             access,
-            repo,
-            repo_stop: Some(repo_stop),
+            hive: Some(hive),
             sql,
             docs: None,
             docs_stop: None,
@@ -234,12 +218,12 @@ impl Node {
         datum_ref: Option<Arc<crate::index::DatumRefStore>>,
     ) -> Result<(), DocsError> {
         let (docs, stop) = boot(DocsConfig {
-            big_repo: Arc::clone(&self.repo),
+            hive: Arc::clone(&self.hive().hive),
+            acting: self.hive().acting,
             schema_repo: schemas(),
             authority: self.authority.client.clone(),
             issuer: self.docs_actor.capability,
             namespace: self.docs_namespace,
-            node_issuer: self.authority.node_issuer.clone(),
             access,
             sql: self.sql.clone(),
             datum_set: Some(Arc::clone(&self.datum_set)),
@@ -280,6 +264,27 @@ impl Node {
     async fn restart(&mut self) -> Result<(), DocsError> {
         self.crash_docs().await;
         self.start().await
+    }
+
+    fn hive(&self) -> &TestHive {
+        self.hive.as_ref().expect("the node's hive runs")
+    }
+
+    /// The heads the hive's live copy of `document` has.
+    async fn live_heads(&self, document: &DocId) -> Vec<ChangeHash> {
+        let hive = self.hive();
+        let handle = hive
+            .hive
+            .get_doc(
+                hive.who,
+                &crate::hive::document_id(document).unwrap(),
+                big_hive::OpenOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut heads = handle.read(|doc| doc.get_heads()).await.unwrap();
+        heads.sort();
+        heads
     }
 
     fn client(&self) -> &service_client_native_rs::Client<DocsProtocol> {
@@ -471,19 +476,7 @@ impl Node {
         document: &DocId,
         edit: impl FnOnce(&mut Automerge),
     ) -> Vec<ChangeHash> {
-        let handle = match self.repo.get_doc(document).await.unwrap() {
-            big_repo::DocLookup::Ready(handle) => handle,
-            _ => panic!("document is local"),
-        };
-        handle
-            .with_document(|doc| {
-                edit(doc);
-                let mut heads = doc.get_heads();
-                heads.sort();
-                heads
-            })
-            .await
-            .unwrap()
+        self.hive().sabotage(document, edit).await
     }
 
     async fn stop(mut self) {
@@ -494,8 +487,8 @@ impl Node {
         if let Some(stop) = self.datum_stop.take() {
             stop.stop().await;
         }
-        if let Some(stop) = self.repo_stop.take() {
-            stop.stop().await.unwrap();
+        if let Some(hive) = self.hive.take() {
+            hive.shutdown().await;
         }
         self.authority_stop.take().unwrap().stop().await;
     }

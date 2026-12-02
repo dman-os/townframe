@@ -166,5 +166,42 @@ pub(crate) mod test_support {
         pub(crate) async fn shutdown(self) {
             self.hive.shutdown().await;
         }
+
+        /// Apply a raw Automerge edit, bypassing the cabinet: built on a copy of the live
+        /// document and ingested as an external author's changes. Returns the heads after it.
+        pub(crate) async fn sabotage(
+            &self,
+            doc_id: &big_cabinet_core::DocId,
+            edit: impl FnOnce(&mut automerge::Automerge),
+        ) -> Vec<automerge::ChangeHash> {
+            self.amend(doc_id, edit).await.1
+        }
+
+        /// [`sabotage`](Self::sabotage) that also hands back what `edit` answered.
+        pub(crate) async fn amend<R>(
+            &self,
+            doc_id: &big_cabinet_core::DocId,
+            edit: impl FnOnce(&mut automerge::Automerge) -> R,
+        ) -> (R, Vec<automerge::ChangeHash>) {
+            let handle = self
+                .hive
+                .get_doc(
+                    self.who,
+                    &crate::hive::document_id(doc_id).unwrap(),
+                    big_hive::OpenOptions::default(),
+                )
+                .await
+                .unwrap();
+            let mut fork = handle.read(|doc| doc.fork()).await.unwrap();
+            let before = fork.clone();
+            let answer = edit(&mut fork);
+            let mut heads = handle
+                .ingest(fork.get_changes_added(&before))
+                .await
+                .unwrap()
+                .heads;
+            heads.sort();
+            (answer, heads)
+        }
     }
 }
