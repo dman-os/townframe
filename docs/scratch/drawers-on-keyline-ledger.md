@@ -369,3 +369,17 @@ tickets, `getNodeInfo` and ADR 056 drawer anchors.
 7. big_hive: can a rotation commit as one transaction (operator requirement: whoever revokes does the whole rotation)?
    Ask automata (C41 facade).
 8. Scenario suite on big_hive (every row of sections 2, 4, 6, 7, 8 as a test) and the ADR amending 019, 022, 005, 026.
+
+## Settled by the manager, 2026-12-02 (operator away; operator answers in brackets)
+
+- [operator] mbx mount stays manual on alpha; mbx stays 48 GiB; wasm_rt starts now stacked on #467; nothing merges until
+  the operator reviews.
+- Port order stays 2a → 2c (2b skipped). ADR 073 layers start on top of the port branch, not on main.
+- Layer 3 (types) starts now in parallel with 2c: `DrawerId` is the drawer's node key (a keyhive group id), the descriptor
+  carries the role map (Owners, Members, Relays, Shared, Meta/Sensitive, Links, Delisted) and the doc-kind policy; one
+  default drawer per realm, no realm ids (the drawer is the realm).
+- Open item 2 (admin class names in UI): "Owners", "Member managers", "Members". Revisit with design.
+- Open items 1, 6, 7: the listing worker (layer 5) waits on automata's facade reads (`standing`, `delegations_about`,
+  `supplies_into`, `certificates_after`), the census and the ingest gate; asked again 2026-12-02. Layers 3, 4, 6, 7 do not
+  wait on them.
+- Open items 3, 4, 5, 8, 9 stay deferred (identity/keyring/compaction work), not on the critical path.
