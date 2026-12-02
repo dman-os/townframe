@@ -35,7 +35,8 @@ env:
   # conditional writes, so mbx falls back to plain puts and warns. Credentials are per job.
   MBX_REMOTE_URL: s3://dman-os-build-cache-20261201
   MBX_REMOTE_NAMESPACE: dman-os/townframe
-  MBX_REMOTE_MODE: read-write
+  # Experiment: only the tests job writes; every other job only reads.
+  MBX_REMOTE_MODE: read-only
   MBX_REMOTE_TRUST_WRITES: "true"
   MBX_REMOTE_S3_ENDPOINT: https://s3.eu-central-003.backblazeb2.com
   MBX_REMOTE_S3_REGION: eu-central-003
@@ -171,6 +172,7 @@ jobs:
     # nextest starts, and the suite itself about 40; 90 cut the run off at the last test.
     timeout-minutes: 120
     env:
+      MBX_REMOTE_MODE: read-write
       # B2 application key scoped to the `dman-os/townframe/` prefix of the build cache bucket;
       # mbx's S3 backend reads the standard AWS variable names.
       AWS_ACCESS_KEY_ID: ${{ secrets.B2_CI_CACHE_APPLICATION_KEY_ID }}
