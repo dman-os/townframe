@@ -16,3 +16,5 @@ pub mod members;
 pub mod placement;
 #[cfg(test)]
 mod test_hive;
+#[cfg(test)]
+mod cross_node;
