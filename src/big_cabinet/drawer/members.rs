@@ -157,6 +157,10 @@ impl OpenDrawer {
         &self.descriptor
     }
 
+    pub(crate) fn reference(&self) -> &DrawerRef {
+        &self.reference
+    }
+
     fn role(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
         self.descriptor
             .role(&role)
@@ -238,6 +242,14 @@ impl OpenDrawer {
         let members = self.administered(RoleKind::Members).await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(members), true);
+        self.commit(batch).await.map(drop)
+    }
+
+    /// Remove `who` from Curators: they stop signing the listing, and what they signed lapses.
+    pub(crate) async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
+        let curators = self.administered(RoleKind::Curators).await?;
+        let mut batch = MembershipBatch::new();
+        batch.revoke(who, group(curators), true);
         self.commit(batch).await.map(drop)
     }
 
@@ -327,6 +339,61 @@ impl OpenDrawer {
             })
         })
         .await
+    }
+
+    /// Mint a role node the drawer did not found with, rooted in `roots`, and record it in the
+    /// descriptor (second plan, as for Links). A role that exists is left alone.
+    async fn mint_role(&mut self, role: RoleKind, roots: Roots) -> Result<(), DrawerError> {
+        if self.descriptor.role(&role).is_some() {
+            return Ok(());
+        }
+        let mut batch = MembershipBatch::new();
+        let node = batch.found_group(roots);
+        let outputs = self.commit(batch).await?;
+        let found = key(outputs.group(node));
+        self.rewrite(move |descriptor| {
+            descriptor.roles.push(RoleEntry {
+                role,
+                node: found,
+                extra: Default::default(),
+            })
+        })
+        .await
+    }
+
+    /// Found the Shared node on first use: the Drawer node is its root audience at Edit, so
+    /// everyone in the drawer reaches what is supplied into it. Nobody holds Admin over it and it
+    /// never rotates.
+    pub(crate) async fn ensure_shared(&mut self) -> Result<(), DrawerError> {
+        let drawer = Principal::Id(identifier(self.reference.drawer.node()));
+        self.mint_role(RoleKind::Shared, Roots::Explicit(vec![(drawer, Power::Edit)]))
+            .await
+    }
+
+    /// Found the Delisted node on first use: a node a curator delegates a doc to in order to hide
+    /// it from the listing. Nobody administers it.
+    pub(crate) async fn ensure_delisted(&mut self) -> Result<(), DrawerError> {
+        let drawer = Principal::Id(identifier(self.reference.drawer.node()));
+        self.mint_role(RoleKind::Delisted, Roots::Explicit(vec![(drawer, Power::Read)]))
+            .await
+    }
+
+    /// A curator attests a doc the Drawer node reaches (an owned doc, or one supplied from
+    /// elsewhere): a delegation of the doc to the Drawer node signed by `by`, which the listing
+    /// counts while `by` stands in Curators.
+    pub(crate) async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(self.reference.drawer.node()), doc, Power::Read);
+        self.commit(batch).await.map(drop)
+    }
+
+    /// A curator hides a doc from the listing: a delegation of it to the Delisted node. It does not
+    /// remove anyone's access.
+    pub(crate) async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
+        let delisted = self.role(RoleKind::Delisted)?;
+        let mut batch = MembershipBatch::new();
+        batch.add(identifier(delisted), doc, Power::Read);
+        self.commit(batch).await.map(drop)
     }
 
     /// The direct memberships of `role`'s node, by member and level.

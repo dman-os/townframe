@@ -44,6 +44,8 @@ mod list_doc_drawers;
 mod list_docs;
 #[allow(dead_code)]
 mod members;
+#[allow(dead_code)]
+mod listing;
 mod mirror;
 #[cfg(test)]
 mod test_hive;
