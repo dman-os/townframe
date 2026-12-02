@@ -263,15 +263,6 @@ jobs:
           path: nextest-run.zip
           retention-days: 14
           if-no-files-found: ignore
-      # Measurement only (never uploaded): how large an archive of the workspace test binaries is,
-      # to judge splitting the run across jobs with `nextest --partition`. Everything is already
-      # built, so this only packs.
-      - name: measure nextest archive size
-        run: |
-          nix develop .#ci-desktop --command cargo nextest archive --color=always --workspace --all-targets --exclude day_cli --archive-file "$RUNNER_TEMP/tests.tar.zst"
-          ls -l "$RUNNER_TEMP/tests.tar.zst"
-          du -shL target/debug
-
       - name: Publish Test Summary
         uses: test-summary/action@v2
         if: always()
