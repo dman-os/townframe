@@ -124,6 +124,10 @@ struct Fixture {
 /// The owner's hive and the two ends of its iroh link with the receiver's.
 struct Linked {
     owner: crate::test_hive::TestHive,
+    /// The owner's blob part store and the node database that records its inventories: what the
+    /// owner serves to a peer that asks for an inventory's part.
+    owner_parts: crate::parts::Parts,
+    owner_sql: sqlite_rs::Database,
     owner_end: Link<sqlite_rs::Database>,
     receiver_end: Link<sqlite_rs::Database>,
     _connection: IrohConnection,
@@ -185,9 +189,19 @@ impl Fixture {
                 212,
             )
             .await;
+            let owner_sql = runtime.ephemeral(&[])?;
+            owner_sql
+                .apply_migrations(
+                    "big_blobs_admission_migrations",
+                    crate::admission::sqlite::queries::MIGRATIONS,
+                )
+                .await?;
+            let owner_parts = owner.parts(&runtime, owner_sql.clone()).await;
             let connection = receiver_end.link(&owner_end).await;
             Some(Linked {
                 owner,
+                owner_parts,
+                owner_sql,
                 owner_end,
                 receiver_end,
                 _connection: connection,
@@ -293,6 +307,44 @@ impl Fixture {
             )
             .await?;
         Ok(())
+    }
+
+    /// Have the owner's part store hold `inventory`'s part with one object in it, as a node that
+    /// published the inventory does.
+    async fn owner_publishes(&self, inventory: &DocId, digest: BlobId) -> Res<()> {
+        let linked = self.linked.as_ref().expect("the owner serves from its own hive");
+        crate::admission::sqlite::queries::register_inventory(
+            &linked.owner_sql,
+            inventory.to_string(),
+            crate::workers::inventory_part(inventory).as_bytes().to_vec(),
+        )
+        .await?;
+        linked
+            .owner_parts
+            .publish(
+                digest.into(),
+                serde_json::json!({"lengthOctets": 0}),
+                crate::workers::inventory_part(inventory),
+            )
+            .await
+    }
+
+    /// Whether the owner answers the receiver's part-store summary call for `inventory`'s part: the
+    /// call a peer's driver opens a sync with, which the owner's store refuses (by leaving the part
+    /// out, so the refusal never confirms the part exists) to a peer without standing.
+    async fn owner_serves_receiver(&self, inventory: &DocId) -> Res<bool> {
+        let linked = self.linked.as_ref().expect("the owner serves from its own hive");
+        let part = crate::workers::inventory_part(inventory);
+        let answer = big_automata::sync::rpc::responder::RpcResponder::new(linked.owner_parts.store().clone())
+            .part_summaries(
+                &PeerKey::new(self.hive.who.as_bytes()),
+                big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest {
+                    parts: [(part.clone(), 0)].into_iter().collect(),
+                },
+            )
+            .await?
+            .expect("the request is within the cap");
+        Ok(answer.summaries.contains_key(&part))
     }
 
     /// Wait for the receiver's standing over `inventory` to be `expected`: at once when the owner
@@ -409,6 +461,11 @@ async fn in_flight_revocation<Boot: AsyncFnOnce(&[u8]) -> Res<Fixture>>(boot: Bo
         fixture
             .receiver_standing(&inventory, Some(Power::Read))
             .await?;
+        if fixture.linked.is_some() {
+            // the owner serves the inventory's part to the receiver while it stands
+            fixture.owner_publishes(&inventory, digest).await?;
+            assert!(fixture.owner_serves_receiver(&inventory).await?);
+        }
         fixture
             .mirrors
             .select_inventory(inventory.clone(), "revocation-root".into())
@@ -456,6 +513,10 @@ async fn in_flight_revocation<Boot: AsyncFnOnce(&[u8]) -> Res<Fixture>>(boot: Bo
         );
         fixture.revoke_receiver(&inventory).await?;
         fixture.receiver_standing(&inventory, None).await?;
+        if fixture.linked.is_some() {
+            // and refuses the revoked receiver the same call
+            assert!(!fixture.owner_serves_receiver(&inventory).await?);
+        }
         assert!(!fixture.mirrors.projection.readable(&inventory).await?);
         assert!(
             fixture
