@@ -1021,10 +1021,8 @@ where
 
     /// `who`'s instance, opened if it is not: its keyhive over its own scoped stores and the
     /// keyhive of any instance that is open as a sibling, so they share one Keyline store and its
-    /// insert lock. Opening is not guarded here: it happens from one place at a time (the loop
-    /// opens an instance before it issues the first call that needs it, and a locked operation
-    /// opens its own before its transaction, with no other call out), so an instance is never
-    /// opened twice.
+    /// insert lock. Two callers asking for the same closed instance share one: both may build it,
+    /// since the key and the stores are awaited, and the insert keeps the first (below).
     ///
     /// An individual the embedder cannot give a key or key-encryption keys for is
     /// [`Fail::Keys`]: it is not usable now, which is no fault of the store.
@@ -1089,15 +1087,6 @@ where
         .map_err(fault)?;
         let persisted_pending: HashSet<_> =
             keyhive.pending_event_hashes().await.into_iter().collect();
-        // an instance opened with waiting events replays them once (nothing else would until its
-        // next ingest, and what they wait for may have landed through a sibling meanwhile)
-        if !persisted_pending.is_empty() {
-            self.state
-                .lock()
-                .expect("never held across a panic")
-                .reopened_pending
-                .push(who);
-        }
         let inst = Arc::new(Inst {
             keyhive,
             capture,
@@ -1105,11 +1094,29 @@ where
             persisted_pending: Mutex::new(persisted_pending),
             listed: Mutex::default(),
         });
-        self.state
+        let mut state = self.state.lock().expect("never held across a panic");
+        // Two openers of one closed instance can be here at once (the loop opens an instance it
+        // is about to call while the call, a hydration, opens it itself), both having found none
+        // before awaiting the key and the stores. The first to insert keeps its instance and the
+        // late one is dropped, its opener taking the first's: a replaced instance would strand the
+        // caller that loaded a document into the first (the second knows nothing of it, and keyhive
+        // refuses an encryption with `NotLoaded`). Every instance is opened here, so this is the
+        // one place that needs the check.
+        if let Some(first) = state.instances.get(&who) {
+            return Ok(Arc::clone(first));
+        }
+        // an instance opened with waiting events replays them once (nothing else would until its
+        // next ingest, and what they wait for may have landed through a sibling meanwhile)
+        if !inst
+            .persisted_pending
             .lock()
             .expect("never held across a panic")
-            .instances
-            .insert(who, Arc::clone(&inst));
+            .is_empty()
+        {
+            state.reopened_pending.push(who);
+        }
+        state.instances.insert(who, Arc::clone(&inst));
+        drop(state);
         #[cfg(test)]
         INSTANCES_OPENED.fetch_add(1, Ordering::Relaxed); // INSTR
         Ok(inst)
