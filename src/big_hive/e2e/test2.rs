@@ -24,6 +24,7 @@ mod mesh;
 mod multi_write;
 mod notifications;
 mod plan_atomic;
+mod plan_census;
 mod plan_memberships;
 mod restart;
 mod revocation;
