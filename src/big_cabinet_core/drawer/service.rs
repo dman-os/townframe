@@ -146,16 +146,25 @@ pub struct DrawerViews {
     pub drawers: Vec<DrawerView>,
 }
 
-/// Remember a drawer the acting individual was admitted to (from an invite or a link) and follow
-/// it in the listing.
+/// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
+/// 7) and answers the realm's group, the principal the inviter admits. The drawer is followed once
+/// the admission arrives.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct KnowDrawer {
-    pub capability: CapId,
+pub struct PrepareAdmission {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
     pub drawer: DrawerRef,
-    #[serde(default)]
-    pub realm_default: bool,
+}
+
+/// The realm group a node prepared for an admission.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedAdmission {
+    pub group: GroupKey,
 }
 
 /// Stop showing a drawer the acting individual lost standing in.
@@ -299,7 +308,7 @@ method_core::methods! {
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
-    KnowDrawer => (), procedure, "knowDrawer";
+    PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
     ChangeMembers => (), procedure, "changeMembers";
@@ -315,7 +324,7 @@ declare_service_protocol! {
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
-            KnowDrawer(KnowDrawer),
+            PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),

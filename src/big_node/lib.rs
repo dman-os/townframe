@@ -12,6 +12,7 @@ pub mod peers;
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
 pub use info::NodeInfo;
+pub use info::RealmInfo;
 pub use info::NodeInfoError;
 #[cfg(unix)]
 pub use listeners::FdClients;
@@ -441,7 +442,8 @@ impl BigNode {
                 big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
                     hive: Arc::clone(&hive),
                     db: config.sql.clone(),
-                    acting,
+                    secrets: Arc::clone(&config.secrets),
+                    node: node_id.clone(),
                     authority: authority.client.clone(),
                     namespace: drawers_namespace,
                     index: Arc::clone(&indexes.datum_set),
@@ -480,7 +482,6 @@ impl BigNode {
                     big_cabinet::keyline_drawers::follow::follow(
                         follow_drawers,
                         follow_hive,
-                        acting,
                         cancel.cancelled(),
                     )
                     .await
@@ -597,6 +598,7 @@ impl BigNode {
             "builtin:node",
             self.node_id.clone(),
             default_drawer,
+            Arc::clone(&self.drawers.drawers),
             self.peers.clone(),
         );
         Stage::BuiltIns {
@@ -714,7 +716,6 @@ where
 {
     let placement = Placement::new(
         Arc::clone(&drawers.drawers),
-        acting,
         drawers.node_default_drawer().await?,
     );
     let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {

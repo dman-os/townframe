@@ -11,9 +11,9 @@
 //! resource must be a Group or a Document, so the Steward of ADR 073 is this G plus S.
 //!
 //! The seeds live in the keyring ([`SecretStore`]), never in the database, under service
-//! [`SERVICE`]: `steward.<node>.<drawer hex>` and `device.<node>.<drawer hex>`, and each
+//! [`SERVICE`]: `steward.<name>` and `device.<name>`, where `<name>` is the hash of the node id and the drawer id (a keyring name is short), and each
 //! individual has a key-encryption key of its own, `kek.steward...` and `kek.device...` (ADR 067
-//! section 2: a leaked realm does not open another). `node` is the node id, so nodes that share
+//! section 2: a leaked realm does not open another). The node id is in the name, so nodes that share
 //! one keyring stay apart. The database holds only the public ids: the realm index, which is how
 //! the hive's [`Embedder`](big_hive::Embedder) finds the entry of an individual it is asked for.
 //!
@@ -166,7 +166,11 @@ impl Realms {
 
     fn keyring_entry(&self, kind: &str, role: &str, drawer: &[u8]) -> (&'static str, String) {
         let prefix = if kind == "seed" { role.to_owned() } else { format!("kek.{role}") };
-        (SERVICE, format!("{prefix}.{}.{}", self.node, hex(drawer)))
+        // a keyring name is at most 120 characters, and a node id and a drawer id are 64 hex
+        // characters each, so the pair is named by its hash
+        let mut named = blake3::Hasher::new();
+        named.update(self.node.as_bytes()).update(&[0]).update(drawer);
+        (SERVICE, format!("{prefix}.{}", hex(named.finalize().as_bytes())))
     }
 
     /// Make the realm proxy of `drawer`: seeds and key-encryption keys for its steward and its

@@ -278,9 +278,8 @@ impl Follower {
     }
 
     async fn pass(&mut self) -> Res<()> {
-        let by = self.acting.for_node();
         let mut held = BTreeMap::new();
-        for view in self.drawers.list_drawers(by).await? {
+        for view in self.drawers.list_drawers().await? {
             if let Some(access) = reach_of(view.standing) {
                 held.insert(drawer_doc(&view), (view, access));
             }
@@ -315,6 +314,8 @@ impl Follower {
         for (drawer, (view, _)) in held {
             if !self.followed.contains_key(&drawer) {
                 let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
+                // the descriptor is read as the steward that writes it, through the node's realm in the drawer
+                let by = self.drawers.realm(view.drawer.drawer).await?.steward;
                 let interest = self
                     .hive
                     .interest(by, Subject::Document(document))

@@ -305,7 +305,7 @@ fn builtin_list() -> &'static [Builtin] {
             drawer_host::CreateDrawer,
             drawer_host::DefaultDrawer,
             drawer_host::ListDrawers,
-            drawer_host::KnowDrawer,
+            drawer_host::PrepareAdmission,
             drawer_host::DismissDrawer,
             drawer_host::PutDoc,
             drawer_host::ChangeMembers,

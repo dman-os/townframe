@@ -49,11 +49,10 @@ async fn a_node_boots_its_blob_workers_over_its_default_drawer() {
 async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot() {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, sql) = boot(&runtime).await;
-    let by = node.acting.for_node();
     let reference = node
         .drawers
         .drawers
-        .create(by, DocKind::everything(), false)
+        .create(DocKind::everything(), false)
         .await
         .unwrap();
     let drawer = DocId::new(reference.drawer.node().0);
@@ -62,7 +61,7 @@ async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot(
     }
     node.drawers
         .drawers
-        .get(by, reference)
+        .get(reference)
         .await
         .unwrap()
         .add_inventory("backup")
@@ -99,12 +98,11 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     const NOTE: &str = "org.example.note";
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, _sql) = boot(&runtime).await;
-    let by = node.acting.for_node();
     let followed = node.drawers.node_default_drawer().await.unwrap();
     let other = node
         .drawers
         .drawers
-        .create(by, DocKind::everything(), false)
+        .create(DocKind::everything(), false)
         .await
         .unwrap();
     let (followed_id, other_id) = (
@@ -227,7 +225,6 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     node.drawers
         .drawers
         .add_doc(
-            by,
             AddDoc {
                 drawer: followed,
                 doc: Some(created.doc_id.clone()),

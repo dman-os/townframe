@@ -43,8 +43,10 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Standing;
+use big_hive::Interest;
 use big_hive::NewDoc;
 use big_hive::Principal;
+use big_hive::Subject;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use secrets_rs::SecretStore;
@@ -92,6 +94,10 @@ pub enum HostError {
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
     listing: Listing,
+    /// The interest each pending admission holds in its descriptor, through the realm's device:
+    /// it is how the hive pulls the descriptor once the inviter admits the group, so the admission
+    /// is noticed without another path. Dropped when the drawer is followed ([`Self::judge`]).
+    pending: std::sync::Mutex<std::collections::BTreeMap<DrawerId, Interest<Database>>>,
     realms: Realms,
 }
 
@@ -119,11 +125,19 @@ impl KeylineDrawers {
         let listing = Listing::open(hive, db.clone(), index).await?;
         let realms = Realms::open(db, secrets, node).await?;
         realms.register_all(hive).await?;
-        Ok(Self {
+        let this = Self {
             hive: Arc::clone(hive),
             listing,
+            pending: Default::default(),
             realms,
-        })
+        };
+        // admissions prepared before a restart are still awaited
+        for entry in this.realms.realm_entries().await? {
+            if entry.lapsed_at.is_none() && !this.listing.is_tracked(entry.realm.drawer).await? {
+                this.await_admission(&entry).await;
+            }
+        }
+        Ok(this)
     }
 
     /// Found a drawer through a new realm of this node and remember it. The realm's keys are made
@@ -191,7 +205,25 @@ impl KeylineDrawers {
             self.realms.forget(reference.drawer).await?;
             return Err(error);
         }
+        let entry = self.entry(reference.drawer).await?;
+        self.await_admission(&entry).await;
         Ok(group)
+    }
+
+    /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
+    /// followed.
+    async fn await_admission(&self, entry: &RealmEntry) {
+        let document = crate::hive::document_id(&entry.descriptor)
+            .expect("a descriptor id is a document id");
+        let interest = self
+            .hive
+            .interest(entry.realm.device, Subject::Document(document))
+            .await
+            .expect("the hive outlives the drawer service");
+        self.pending
+            .lock()
+            .expect("never held across a panic")
+            .insert(entry.realm.drawer, interest);
     }
 
     /// The listing, for a policy that reads what drawers list.
@@ -204,6 +236,11 @@ impl KeylineDrawers {
             .realm_entry(drawer)
             .await?
             .ok_or(HostError::NoRealm(drawer))
+    }
+
+    /// The realms this node holds, with what it knows of each drawer, in drawer order.
+    pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, HostError> {
+        Ok(self.realms.realm_entries().await?)
     }
 
     /// This node's realm in `drawer`.
@@ -257,6 +294,8 @@ impl KeylineDrawers {
         match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
             Ok(open) => {
                 self.listing.track(&open).await?;
+                // followed from here on: the follower holds the descriptor's interest
+                self.pending.lock().expect("never held across a panic").remove(&drawer);
                 Ok(match self.listing.standing(group, drawer).await? {
                     Some(standing) => Judged::Stands(standing),
                     None => Judged::Lost,
@@ -348,6 +387,7 @@ impl KeylineDrawers {
             && entry.lapsed_at.is_some()
         {
             self.realms.forget(drawer).await?;
+            self.pending.lock().expect("never held across a panic").remove(&drawer);
         }
         Ok(())
     }

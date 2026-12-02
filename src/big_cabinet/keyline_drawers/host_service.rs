@@ -34,12 +34,13 @@ use big_cabinet_core::drawer::service::DrawerHostMessage;
 use big_cabinet_core::drawer::service::DrawerHostProtocol;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::HostScope;
-use big_cabinet_core::drawer::service::KnowDrawer;
 use big_cabinet_core::drawer::service::LinkChange;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListingChange;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::PrepareAdmission;
+use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
@@ -318,20 +319,20 @@ impl DrawerHostService {
         Ok(DrawerViews { drawers })
     }
 
-    async fn know(
+    async fn prepare_admission(
         &self,
         context: &RequestContext,
         metadata: &HttpMetadata,
-        params: KnowDrawer,
-    ) -> Result<(), DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        params: PrepareAdmission,
+    ) -> Result<PreparedAdmission, DrawerHostError> {
+        let caller = self.caller(context, metadata, params.capability).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Write)?;
-        // Admission is no longer "remember a drawer": the node prepares a realm and hands its
-        // group to the inviter ([`KeylineDrawers::prepare_admission`], which returns the group).
-        // The wire message that carries that exchange is a protocol decision this method waits on.
-        Err(DrawerHostError::Failed(
-            "knowDrawer is replaced by prepare_admission, which has no wire message yet".into(),
-        ))
+        let group = self
+            .drawers
+            .prepare_admission(params.drawer.clone())
+            .await
+            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        Ok(PreparedAdmission { group })
     }
 
     async fn dismiss(
@@ -499,7 +500,7 @@ handle! {
     CreateDrawer => DrawerRef, create;
     DefaultDrawer => DrawerRef, default_drawer;
     ListDrawers => DrawerViews, list;
-    KnowDrawer => (), know;
+    PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
     ChangeMembers => (), change_members;
@@ -515,7 +516,7 @@ service_utils_rs::bind_service_protocol! {
             CreateDrawer(CreateDrawer),
             DefaultDrawer(DefaultDrawer),
             ListDrawers(ListDrawers),
-            KnowDrawer(KnowDrawer),
+            PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
