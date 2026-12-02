@@ -1777,6 +1777,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "method_core",
+ "rustls",
  "serde",
  "serde_json",
  "service_client_native_rs",
@@ -1791,6 +1792,7 @@ dependencies = [
  "wasm_rt_wcmp",
  "wcmp",
  "wcmp-wasm-core-wasmi",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]
