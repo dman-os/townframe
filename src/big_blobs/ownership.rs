@@ -40,7 +40,6 @@ struct State {
     sql: Database,
     store: Store,
     provider: Arc<CipherBlobProvider>,
-    roots: PairRoots,
     tags: Vec<TempTag>,
 }
 
@@ -356,7 +355,8 @@ impl ByteOwnership {
 
 impl State {
     async fn new(sql: Database, store: Store, provider: Arc<CipherBlobProvider>) -> Res<Self> {
-        let roots = PairRoots::boot(sql.clone()).await?;
+        // boots the pair roots tables; nothing here reads them through a handle (see `is_claimed`)
+        PairRoots::boot(sql.clone()).await?;
         sql.apply_migrations(
             "big_blobs_byte_ownership_migrations",
             sqlite::queries::MIGRATIONS,
@@ -367,7 +367,6 @@ impl State {
             store,
             provider,
             tags: Vec::new(),
-            roots,
         };
         ownership.recover().await?;
         Ok(ownership)
