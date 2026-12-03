@@ -159,7 +159,9 @@ impl NodeHive {
     /// something still holds them: the network attachment stops before this, and everything else
     /// that holds the hive (the node's own handles) must have been dropped.
     pub(crate) async fn stop(self) {
-        let Self { hive, serving, .. } = self;
+        let Self { hive, serving, acting } = self;
+        // the realms bound to the acting individual hold the hive
+        acting.unbind();
         Arc::into_inner(serving)
             .expect("the network attachment stopped before the serving node")
             .shutdown()

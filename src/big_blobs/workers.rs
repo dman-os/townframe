@@ -209,7 +209,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         Arc::clone(&config.service),
         config.parts.clone(),
         Arc::clone(&config.hive),
-        config.acting,
+        config.acting.clone(),
         queue.clone(),
     )
     .await?;
@@ -225,7 +225,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         config.sql.clone(),
         Arc::clone(&config.drawers),
         Arc::clone(&config.hive),
-        config.acting,
+        config.acting.clone(),
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),

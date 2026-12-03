@@ -27,7 +27,6 @@ use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_utils_rs::RequestContext;
@@ -52,7 +51,7 @@ fn unavailable(error: impl std::fmt::Display) -> AccessError {
 }
 
 /// The drawer a placement names: `drawer <id>`.
-fn placement_drawer(placement: &str) -> Option<DrawerId> {
+pub(super) fn placement_drawer(placement: &str) -> Option<DrawerId> {
     let id: DocId = placement.strip_prefix("drawer ")?.parse().ok()?;
     Some(DrawerId::new(GroupKey(id.to_bytes32().ok()?)))
 }
@@ -86,12 +85,10 @@ impl KeylineAccess {
         }
     }
 
-    fn individual(&self, holder: &Holder) -> IndividualId {
-        self.acting.for_holder(holder)
-    }
-
-    /// The power `who` holds over a document now.
-    async fn over_doc(&self, who: IndividualId, doc: &DocId) -> Result<Option<Power>, AccessError> {
+    /// The power the individual that acts on a document (the realm device of the drawer that lists
+    /// it) holds over it now.
+    async fn over_doc(&self, doc: &DocId) -> Result<Option<Power>, AccessError> {
+        let who = self.acting.for_doc(doc).await;
         let node = Identifier::from_bytes(
             doc.to_bytes32()
                 .map_err(|_| AccessError::Refused("not a document id".into()))?,
@@ -116,18 +113,17 @@ impl DocAccess for KeylineAccess {
     fn prove<'a>(
         &'a self,
         _context: &'a RequestContext,
-        holder: Holder,
+        _holder: Holder,
         scope: &'a DocScope,
     ) -> AccessFuture<'a, Vec<CapId>> {
         Box::pin(async move {
-            let who = self.individual(&holder);
             for (doc, needed) in scope
                 .read
                 .keys()
                 .map(|doc| (doc, Power::Read))
                 .chain(scope.write.keys().map(|doc| (doc, Power::Edit)))
             {
-                if self.over_doc(who, doc).await? < Some(needed) {
+                if self.over_doc(doc).await? < Some(needed) {
                     return Err(AccessError::Refused("insufficient document access".into()));
                 }
             }
@@ -150,14 +146,13 @@ impl DocAccess for KeylineAccess {
     fn check<'a>(
         &'a self,
         _context: &'a RequestContext,
-        holder: Holder,
+        _holder: Holder,
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool> {
         Box::pin(async move {
-            let who = self.individual(&holder);
             Ok(match request {
-                AccessRequest::Read(doc) => self.over_doc(who, doc).await? >= Some(Power::Read),
-                AccessRequest::Write(doc) => self.over_doc(who, doc).await? >= Some(Power::Edit),
+                AccessRequest::Read(doc) => self.over_doc(doc).await? >= Some(Power::Read),
+                AccessRequest::Write(doc) => self.over_doc(doc).await? >= Some(Power::Edit),
                 AccessRequest::Create { placement } => match placement_drawer(placement) {
                     Some(drawer) => self.in_drawer(drawer).await? >= Some(DrawerAccess::Write),
                     None => false,

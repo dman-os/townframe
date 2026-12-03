@@ -63,10 +63,11 @@ impl DocsService {
                 )
                 .await?;
         }
+        let individual = self.acting.for_doc(&params.doc_id).await;
         let plan = Plan {
             document: params.doc_id.clone(),
             doc_uuid: Uuid7::new(),
-            actor: actor.clone(),
+            actor: self.attributed(actor, individual).await?,
             set,
             remove: params.remove,
             now: jiff::Timestamp::now(),

@@ -25,20 +25,97 @@ use sqlite_rs::Database;
 pub type Hive = BigHive<Database>;
 pub type DocHandle = BigDocHandle<Database>;
 
+/// The node's realm proxies as the docs layers see them: which of the node's individuals acts on
+/// a document, and signing as one of them. Implemented by the drawer service
+/// ([`KeylineDrawers`](crate::keyline_drawers::host::KeylineDrawers)) and bound to [`Acting`] once
+/// it is booted.
+pub trait DocRealms: Send + Sync {
+    /// The realm device of the drawer that lists `doc`, if a drawer this node holds a realm in
+    /// lists it.
+    fn for_doc<'a>(&'a self, doc: &'a DocId) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
+
+    /// The realm device of the drawer a placement names, for a doc that is being created in it and
+    /// is listed nowhere yet.
+    fn for_placement<'a>(
+        &'a self,
+        placement: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
+
+    /// Sign `message` with the seed of one of the node's realm individuals.
+    fn sign<'a>(
+        &'a self,
+        who: IndividualId,
+        message: &'a [u8],
+    ) -> futures::future::BoxFuture<'a, Result<[u8; 64], big_hive::KeyUnavailable>>;
+}
+
 /// Which individual of the hive acts on a document ([module docs](self)).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct Acting {
     node: IndividualId,
+    realms: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn DocRealms>>>>,
+}
+
+impl std::fmt::Debug for Acting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Acting").field("node", &self.node).finish_non_exhaustive()
+    }
 }
 
 impl Acting {
-    /// A node whose every document is acted on by its one individual.
+    /// A node whose documents are acted on by its identity individual until its realms are bound
+    /// ([`Self::bind`]); then by the realm device of the drawer a document is in.
     pub fn node(individual: IndividualId) -> Self {
-        Self { node: individual }
+        Self {
+            node: individual,
+            realms: Default::default(),
+        }
     }
 
-    pub fn for_doc(&self, _doc: &DocId) -> IndividualId {
-        self.node
+    /// Bind the node's realms, once, when the drawer service is up. Every clone of this
+    /// `Acting` sees them.
+    pub fn bind(&self, realms: std::sync::Arc<dyn DocRealms>) {
+        let previous = self.realms.lock().expect("never held across a panic").replace(realms);
+        assert!(previous.is_none(), "the node's realms are bound once");
+    }
+
+    /// Release the node's realms, which hold the hive: the node does this before it shuts the hive
+    /// down, and every clone of this `Acting` acts as the node's individual from then on.
+    pub fn unbind(&self) {
+        self.realms.lock().expect("never held across a panic").take();
+    }
+
+    fn bound(&self) -> Option<std::sync::Arc<dyn DocRealms>> {
+        self.realms.lock().expect("never held across a panic").clone()
+    }
+
+    /// The individual that acts on `doc`: the realm device of the drawer that lists it, the
+    /// node's identity individual when no drawer does.
+    pub async fn for_doc(&self, doc: &DocId) -> IndividualId {
+        match self.bound() {
+            Some(realms) => realms.for_doc(doc).await.unwrap_or(self.node),
+            None => self.node,
+        }
+    }
+
+    /// The individual that acts on a doc created in `placement`, which no drawer lists yet.
+    pub async fn for_placement(&self, placement: &str) -> IndividualId {
+        match self.bound() {
+            Some(realms) => realms.for_placement(placement).await.unwrap_or(self.node),
+            None => self.node,
+        }
+    }
+
+    /// Sign `message` as `who`, a realm individual of the node.
+    pub async fn sign_as(
+        &self,
+        who: IndividualId,
+        message: &[u8],
+    ) -> Result<[u8; 64], big_hive::KeyUnavailable> {
+        self.bound()
+            .expect("realm individuals exist only once the node's realms are bound")
+            .sign(who, message)
+            .await
     }
 
     /// The individual that acts for a holder of the access policy (the operator, or an actor).

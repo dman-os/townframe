@@ -430,14 +430,15 @@ impl OpenDrawer {
         self.commit(self.acting.device, batch).await.map(drop)
     }
 
-    /// Supply `doc` into the Shared role, signed by `by` riding their own standing over the doc.
-    /// The doc stays rooted where it is and its owner can pull the supply. The role must exist
-    /// (founded with the drawer).
-    pub async fn supply(&self, doc: DocumentId) -> Result<(), DrawerError> {
+    /// Supply `doc` into the Shared role, signed by `by` (an individual of the hive) riding their
+    /// own standing over the doc: the individual that acts on the doc, which is this realm's device
+    /// only for a doc of this drawer's realm. The doc stays rooted where it is and its owner can
+    /// pull the supply. The role must exist (founded with the drawer).
+    pub async fn supply(&self, doc: DocumentId, by: IndividualId) -> Result<(), DrawerError> {
         let shared = self.role(RoleKind::Shared)?;
         let mut batch = MembershipBatch::new();
         batch.add(identifier(shared), doc, Power::Edit);
-        self.commit(self.acting.device, batch).await.map(drop)
+        self.commit(by, batch).await.map(drop)
     }
 
     /// Whether `by` currently stands in Curators, the signature the listing counts.

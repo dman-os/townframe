@@ -47,6 +47,7 @@ use big_hive::Interest;
 use big_hive::NewDoc;
 use big_hive::Principal;
 use big_hive::Subject;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use secrets_rs::SecretStore;
@@ -99,6 +100,48 @@ pub struct KeylineDrawers {
     /// is noticed without another path. Dropped when the drawer is followed ([`Self::judge`]).
     pending: std::sync::Mutex<std::collections::BTreeMap<DrawerId, Interest<Database>>>,
     realms: Realms,
+}
+
+impl crate::hive::DocRealms for KeylineDrawers {
+    fn for_doc<'a>(&'a self, doc: &'a DocId) -> futures::future::BoxFuture<'a, Option<IndividualId>> {
+        Box::pin(async move {
+            // the first drawer that lists the doc and that this node holds a realm in; the
+            // listing's order is every node's the same
+            for drawer in self
+                .listing
+                .drawers_listing(doc)
+                .await
+                .expect("the listing reads")
+            {
+                if let Some(realm) = self.realms.get(drawer).await.expect("the realm index reads") {
+                    return Some(realm.device);
+                }
+            }
+            None
+        })
+    }
+
+    fn for_placement<'a>(
+        &'a self,
+        placement: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<IndividualId>> {
+        Box::pin(async move {
+            let drawer = super::access::placement_drawer(placement)?;
+            self.realms
+                .get(drawer)
+                .await
+                .expect("the realm index reads")
+                .map(|realm| realm.device)
+        })
+    }
+
+    fn sign<'a>(
+        &'a self,
+        who: IndividualId,
+        message: &'a [u8],
+    ) -> futures::future::BoxFuture<'a, Result<[u8; 64], big_hive::KeyUnavailable>> {
+        Box::pin(self.realms.sign(who, message))
+    }
 }
 
 /// How the graph judges the group of a realm in its drawer.
@@ -452,7 +495,15 @@ impl KeylineDrawers {
             Some(existing) => {
                 let document = crate::hive::document_id(&existing)
                     .map_err(|_| HostError::NotADoc(existing.clone()))?;
-                open.supply(document).await?;
+                // the doc's own individual signs the supply (it holds the standing over the doc); a
+                // doc of another realm of this node is listed here by this realm's curator attesting it
+                let by = crate::hive::DocRealms::for_doc(self, &existing)
+                    .await
+                    .unwrap_or(realm.device);
+                open.supply(document, by).await?;
+                if curator && by != realm.device {
+                    open.attest(document).await?;
+                }
                 (document, EntryKind::Shared)
             }
         };

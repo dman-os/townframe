@@ -646,7 +646,7 @@ impl DocsService {
         let handle = self
             .hive
             .get_doc(
-                self.acting.for_doc(doc_id),
+                self.acting.for_doc(doc_id).await,
                 &document,
                 big_hive::OpenOptions::default(),
             )

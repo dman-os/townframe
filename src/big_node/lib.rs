@@ -420,7 +420,7 @@ impl BigNode {
             )
             .await?;
             let hive = Arc::clone(&node_hive.hive);
-            let acting = node_hive.acting;
+            let acting = node_hive.acting.clone();
             let attachments = Attachments {
                 listeners: config.listeners.clone(),
                 peers: config.peers.clone(),
@@ -443,7 +443,7 @@ impl BigNode {
             stop.stages.push(Stage::Service(blobs_stop));
             let (indexes, index_stop) = Indexes::boot(
                 Arc::clone(&hive),
-                acting,
+                acting.clone(),
                 Arc::clone(&schemas),
                 config.sql.clone(),
                 config.index_concurrency,
@@ -463,16 +463,19 @@ impl BigNode {
             )
             .await?;
             stop.stages.push(Stage::Service(drawers_stop));
+            // From here on a document is acted on by the realm device of the drawer that lists it
+            // (or is being placed in), through the node's realms.
+            acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
-                acting,
+                acting: acting.clone(),
                 schema_repo: Arc::clone(&schemas),
                 authority: authority.client.clone(),
                 issuer: docs_actor.capability,
                 namespace: docs_namespace,
                 access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
                     Arc::clone(&hive),
-                    acting,
+                    acting.clone(),
                     Arc::clone(&drawers.drawers),
                 )) as Arc<dyn DocAccess>,
                 sql: config.sql.clone(),
@@ -507,7 +510,7 @@ impl BigNode {
                     sql: config.sql.clone(),
                     parts: config.blob_parts.clone(),
                     hive: &hive,
-                    acting,
+                    acting: acting.clone(),
                     blobs: &blobs,
                     docs: &docs,
                     drawers: &drawers,
@@ -528,7 +531,6 @@ impl BigNode {
                 &authority,
                 &docs,
                 &drawers,
-                acting,
                 &blobs,
                 &dispatch,
                 dispatch_authorities,
@@ -710,7 +712,6 @@ async fn boot_consumers<Host, Hosting>(
     authority: &Authority,
     docs: &DocsRepo,
     drawers: &DrawerHost,
-    acting: Acting,
     blobs: &big_blobs::Blobs,
     dispatch: &Dispatch,
     (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),

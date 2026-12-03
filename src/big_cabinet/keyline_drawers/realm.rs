@@ -358,6 +358,17 @@ impl Realms {
         Ok(Seed::new(seed))
     }
 
+    /// Sign `message` with the seed of one of this node's realm individuals (ed25519).
+    pub async fn sign(&self, who: IndividualId, message: &[u8]) -> Result<[u8; 64], KeyUnavailable> {
+        use ed25519_dalek::Signer as _;
+        let seed: [u8; 32] = self
+            .secret(who, "seed")
+            .await?
+            .try_into()
+            .expect("a realm seed is 32 bytes");
+        Ok(ed25519_dalek::SigningKey::from_bytes(&seed).sign(message).to_bytes())
+    }
+
     /// The key-encryption key of one realm individual: [`Embedder::keks`](big_hive::Embedder::keks).
     pub async fn kek(&self, who: IndividualId) -> Result<Kek, KeyUnavailable> {
         let kek: [u8; 32] = self
