@@ -1659,12 +1659,6 @@ impl ObservedStore for SqlitePartStore {
 mod tests {
     use super::*;
 
-    async fn collect_to_boundary(
-        stream: &mut host_contract::TestEventStream,
-    ) -> Res<Vec<PartEvent>> {
-        host_contract::collect_sub_events(stream).await
-    }
-
     fn verdict(page: &ReplayPage) -> &TargetVerdict {
         assert_eq!(page.targets.len(), 1, "test page names one target");
         &page.targets[0].1
@@ -2669,7 +2663,7 @@ mod tests {
         // the rule with the request's own cursor, asserted at this level first and then through
         // the responder below.
         let mut before = sub(0).await??;
-        let before_events = collect_to_boundary(&mut before).await?;
+        let before_events = host_contract::collect_sub_events(&mut before).await?;
         assert!(
             !before_events
                 .iter()
