@@ -17,12 +17,15 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
-use big_dispatch_core::DispatchProtocol;
-use big_dispatch_core::Invoke;
-use big_node_core::GET_NODE_INFO;
+use big_node_core::GetNodeInfo;
 use big_node_core::NodeInfo;
+use method_core::Method;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
+use service_client_core_rs::xrpc::HttpTransport as _;
+use service_client_core_rs::xrpc::XrpcBody;
+use service_client_core_rs::xrpc::encode_request;
+use service_core_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use wasm_bindgen::JsError;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -41,18 +44,34 @@ pub async fn page_scenario(port: web_sys::MessagePort) -> Result<String, JsError
     let (sink, stream) = service_port_rs::web::page_end(port);
     let (transport, driver) = service_port_rs::client(sink, stream);
     wasm_bindgen_futures::spawn_local(driver);
-    let dispatch = Client::<DispatchProtocol>::new(Transport::remote(transport.clone()));
-    let docs = Client::<DocsProtocol>::new(Transport::remote(transport));
+    let docs = Client::<DocsProtocol>::new(Transport::remote(transport.clone()));
     let mut steps = Vec::new();
 
-    let output = dispatch
-        .call(
-            RequestContext::root(),
-            Invoke::json(GET_NODE_INFO, serde_json::json!({}), Default::default()),
+    // The node's facts are a query with no protocol behind them (see `big_node_core::info`), so the
+    // page asks it as raw XRPC, which is what every client does for it.
+    let response = transport
+        .send(
+            encode_request(
+                <GetNodeInfo as Method>::XRPC,
+                &RequestContext::root(),
+                &HttpMetadata::default(),
+                &GetNodeInfo {},
+            )
+            .map_err(failure)?,
         )
         .await
         .map_err(failure)?;
-    let info: NodeInfo = serde_json::from_value(output.body.into_json()).map_err(failure)?;
+    let XrpcBody::Json(body) = response.body else {
+        return Err(failure("node info answered with a byte body"));
+    };
+    if !response.status.is_success() {
+        return Err(failure(format!(
+            "node info answered {}: {}",
+            response.status,
+            String::from_utf8_lossy(&body)
+        )));
+    }
+    let info: NodeInfo = serde_json::from_slice(&body).map_err(failure)?;
     steps.push(format!(
         "the page asked node info over the port: node {}",
         info.node_id
