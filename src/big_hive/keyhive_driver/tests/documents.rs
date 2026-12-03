@@ -24,6 +24,7 @@ use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
 use crate::backend::Backend;
+use crate::coordinator::DocId;
 use crate::document::Origin;
 use crate::e2e::Faulty;
 use crate::e2e::Out;
@@ -48,14 +49,12 @@ const SOURCE: u64 = 7;
 
 /// The Document and coordinator loops over `db`, with `handle` their cipher and `scene`'s
 /// document their keyhive document.
-async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hive<Handle> {
+pub(super) async fn hive_on(db: &Database, handle: &Handle, scene: &Scene) -> Hive<Handle> {
     Hive::with(
         db.clone(),
         Arc::new(Rig::on(db.clone()).await),
         Arc::new(handle.clone()),
-        TestDirectory {
-            keyhive: Some(scene.doc),
-        },
+        TestDirectory::of([(DOC as u8, scene.doc)]),
     )
     .await
 }
@@ -243,40 +242,59 @@ fn a_burst_with_a_membership_change_landing_among_its_changes_reads_back() {
     local(burst_beside_a_membership_change(true));
 }
 
-/// A change a founder made and encrypted on its own keyhive, committed to our tree the way a
-/// remote commit arrives. Answers the tree's revision after it.
-pub(crate) async fn remote_commit(
-    backend: &Faulty,
+/// A change a founder made and encrypted on its own keyhive, as the write of document `doc` that
+/// commits it to our tree. The encryption is the founder's now: the keyhive events it leaves for
+/// us (a rotation, say) exist from here on, whenever the commit lands.
+pub(crate) async fn remote_write(
+    doc: DocId,
     scene: &Scene,
-    key: &'static str,
-    val: &'static str,
-) -> Rev {
-    let change = made_change(key, val);
+    change: &automerge::Change,
+) -> Write {
     let encrypted = scene
         .founder
-        .try_encrypt_content(scene.doc, &change.hash().0, &[], change.raw_bytes())
+        .try_encrypt_content(scene.doc, &change.hash().0, &[], &change.clone().bytes())
         .await
         .expect("the founder encrypts");
     let content = encrypted.encrypted_content();
     let extras = Extras {
         head: CommitId::new(change.hash().0),
-        parents: BTreeSet::new(),
+        parents: change
+            .deps()
+            .iter()
+            .map(|dep| CommitId::new(dep.0))
+            .collect(),
         pcs_update_hash: *content.group_secret_origin_hash.raw.as_bytes(),
         // the keys of a remote commit are the founder's to give: we have none to store
         rows: KeyhiveRows::default(),
     };
+    Write {
+        doc,
+        change: Some((content.encode().into_bytes(), Box::new(extras))),
+        frontier: None,
+        if_epoch: None,
+    }
+}
+
+/// Commit a [`remote_write`] to our tree, the way a remote commit arrives. Answers the tree's
+/// revision after it.
+pub(crate) async fn commit_remote(backend: &Faulty, write: Write) -> Rev {
     let verdict = backend
-        .commit(vec![Write {
-            doc: DOC,
-            change: Some((content.encode().into_bytes(), Box::new(extras))),
-            frontier: None,
-            if_epoch: None,
-        }])
+        .commit(vec![write])
         .await
         .expect("the backend runs it");
     committed(verdict)
         .tree_rev
         .expect("a new commit moved the tree")
+}
+
+/// [`remote_write`] and [`commit_remote`] at once.
+pub(crate) async fn remote_commit(
+    backend: &Faulty,
+    doc: DocId,
+    scene: &Scene,
+    change: &automerge::Change,
+) -> Rev {
+    commit_remote(backend, remote_write(doc, scene, change).await).await
 }
 
 #[test]
@@ -306,7 +324,13 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
             // must hear of it whichever it is.
 
             // the founder writes, which leaves keyhive events we have not been sent
-            let rev = remote_commit(&hive.backend, &scene, "remote", "1").await;
+            let rev = remote_commit(
+                &hive.backend,
+                DOC,
+                &scene,
+                &made_change("remote", "1"),
+            )
+            .await;
             doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
                 tree: Some(rev),
                 ..Default::default()

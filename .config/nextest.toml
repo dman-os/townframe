@@ -20,6 +20,15 @@ filter = 'package(big_node) and test(/blob_discovery::/)'
 test-group = 'big-node-blob-discovery'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# The ignored heavy stress run (6 nodes, 3000 objects, 60 rounds) does one seed per run. Measured
+# on mothership-alpha in a debug build, with other agent lanes loading the machine: a seed
+# takes 27-30 minutes (1653 s passing, 1580-1764 s when it failed late), almost all of it in
+# the 60 write rounds. 45 periods of 60 s is a 45 minute kill, about 1.6x that. Sweep seeds
+# with several runs over AUTOMATA_SQLITE_STRESS_SEED / _SEEDS, not by raising the default count.
+[[profile.default.overrides]]
+filter = 'package(big_automata_sqlite) and test(/stress_heavy/)'
+slow-timeout = { period = "60s", terminate-after = 45 }
+
 [profile.ci]
 fail-fast = false
 retries = { backoff = "exponential", count = 3, delay = "2s", max-delay = "10s", jitter = true }

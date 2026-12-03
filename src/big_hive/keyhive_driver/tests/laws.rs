@@ -49,7 +49,7 @@ async fn the_hub_is_told_only_what_a_session_may_see_and_never_its_own_events() 
         handle.session_opened(SOURCE, founder.id().into());
         handle.session_opened(1, third.id().into());
         handle.session_opened(2, stranger.id().into());
-        handle.name_doc(DOC, doc);
+        handle.name_doc(DOC, doc).await;
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro3).await.unwrap();
         handle.ingest(SOURCE, &intro4).await.unwrap();
@@ -114,7 +114,7 @@ async fn every_transaction_ends_once_and_a_refusal_always_reopens() {
         can: Power::Read,
     };
     let trace = driven(&world, quick(), async |handle, _| {
-        handle.name_doc(DOC, scene.doc);
+        handle.name_doc(DOC, scene.doc).await;
         handle.ingest(SOURCE, &scene.events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
         for refuse in [false, true, false, true, true, false] {
@@ -153,7 +153,7 @@ async fn keyhive_calls_and_locked_operations_never_overlap_under_load() {
     let intro = introduction(&third).await;
     let resource = MemberedId::DocumentId(scene.doc);
     let (answers, exit) = driven(&world, quick(), async |handle, _| {
-        handle.name_doc(DOC, scene.doc);
+        handle.name_doc(DOC, scene.doc).await;
         handle.ingest(SOURCE, &scene.events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
         // The hive panics if a keyhive call starts under the exclusive lock or the lock is taken

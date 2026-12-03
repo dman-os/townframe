@@ -108,7 +108,7 @@ async fn a_write_on_a_remote_commit_encrypts_now_and_after_a_restart() {
     // A restart: a new instance holds nothing the store does not.
     world.restart().await;
     driven(&world, quick(), async |handle, _| {
-        handle.name_doc(DOC, scene.doc);
+        handle.name_doc(DOC, scene.doc).await;
         let prepared = handle
             .prepare_encrypt(DOC, child_of(&[a.head], 4))
             .await

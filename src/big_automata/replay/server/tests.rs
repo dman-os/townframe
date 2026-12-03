@@ -413,21 +413,44 @@ fn law_14_target_and_session_caps_refuse_whole() {
         updated(1, &[])
     );
 
+    // A client at the session cap opening one more evicts its least recently touched session,
+    // so the sessions it abandoned never lock it out until the TTL.
     let mut server = ReplayServer::default();
     for index in 0..MAX_SESSIONS_PER_CLIENT as u128 {
         server
             .update(
                 &principal(0),
                 &update(session(index), 0, &[], &[]),
-                at(0),
+                at(index as u64),
                 admit_all,
             )
             .unwrap();
     }
+    // session 0 was opened first but is touched last: session 1 is now the idlest
+    server
+        .update(
+            &principal(0),
+            &update(session(0), 0, &[], &[]),
+            at(100),
+            admit_all,
+        )
+        .unwrap();
     let extra = update(session(u128::MAX), 0, &[], &[]);
+    server
+        .update(&principal(0), &extra, at(101), admit_all)
+        .unwrap();
+    assert!(server.session(&principal(0), &session(1)).is_none());
+    assert!(server.session(&principal(0), &session(0)).is_some());
+    assert!(server.session(&principal(0), &session(u128::MAX)).is_some());
+    // the evicted session's client is told to start over
     assert_eq!(
-        server.update(&principal(0), &extra, at(0), never_asked),
-        Err(SessionError::Limit)
+        server.update(
+            &principal(0),
+            &update(session(1), 1, &[], &[]),
+            at(102),
+            never_asked
+        ),
+        Err(SessionError::UnknownSession)
     );
     // Another principal has caps of its own.
     server

@@ -42,9 +42,9 @@ use crate::sedimentree::SedimentreeStore;
 
 const SOURCE: u64 = 7;
 
-type Exec = Executor<Database, CountLeadingZeroBytes, Ref, ContentHeads<Ref>>;
+pub(super) type Exec = Executor<Database, CountLeadingZeroBytes, Ref, ContentHeads<Ref>>;
 
-fn executor(world: &World<Database>) -> Exec {
+pub(super) fn executor(world: &World<Database>) -> Exec {
     Executor::new(
         SedimentreeStore::new(world.db.clone(), CountLeadingZeroBytes),
         SqliteKeyline::new(world.db.clone()),
@@ -54,7 +54,7 @@ fn executor(world: &World<Database>) -> Exec {
 }
 
 /// The plan that commits `change` of `doc`, carrying the rows the encryption made.
-fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>> {
+pub(super) fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>> {
     CommitPlan {
         docs: vec![DocCommit {
             doc: DOC,
@@ -74,7 +74,7 @@ fn plan(doc: DocumentId, change: &Prepared) -> CommitPlan<Ref, ContentHeads<Ref>
 /// Ingest what the founder sent and name the document.
 pub(crate) async fn joined(handle: &Handle, scene: &Scene) {
     handle.ingest(SOURCE, &scene.events).await.unwrap();
-    handle.name_doc(DOC, scene.doc);
+    handle.name_doc(DOC, scene.doc).await;
 }
 
 #[tokio::test]
@@ -239,7 +239,7 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
 
     world.restart().await;
     let (opened, garbage, trace) = driven(&world, quick(), async |handle, _| {
-        handle.name_doc(DOC, scene.doc);
+        handle.name_doc(DOC, scene.doc).await;
         // a batch is answered in order
         let opened = handle
             .decrypt(DOC, vec![second_sealed.clone(), first_sealed.clone()])

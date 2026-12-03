@@ -2,8 +2,10 @@
 //! founds a document, makes us an admin of it and sends us the events. Each module below is one
 //! of the driver's promises, checked through the [`Handle`](super::Handle) a hub would use.
 
+mod conformance;
 mod costs;
 pub(crate) mod documents;
+mod generative;
 pub(crate) mod keys;
 mod laws;
 mod locked;

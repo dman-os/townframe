@@ -191,8 +191,9 @@ restated) and its `liveCatchesUp` run are still to do.
   the model already varies freely.
 * Law 13 (hold): timing only, and "waiting never changes what a round may
   carry" is a statement about real time that a state graph does not see.
-* Law 14 (caps): no caps are modelled. The `UpdateSession` that opens and the
-  orphan sessions below would count against the sessions-per-client cap.
+* Law 14 (caps): no caps are modelled. `Limit` covers only the target cap now, and the
+  sessions-per-client cap evicts the client's idlest session when an opening `UpdateSession`
+  would pass it, so the orphan sessions below never refuse a new one.
 * Rounds over several targets in one snapshot (law 7's "one snapshot"): rounds
   name one target.
 * `CloseSession` as a message: forgetting is a server step, which law 5 says
