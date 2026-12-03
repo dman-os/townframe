@@ -58,6 +58,7 @@ use super::Executor;
 use super::Frontier;
 use super::FrontierWrite;
 use super::Verdict;
+use crate::HiveNamespaces as _;
 use crate::coordinator::DocId;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
@@ -244,6 +245,7 @@ impl<D: SqliteDb> Rig<D> {
     pub(crate) async fn frontier(&self, doc: u8) -> Option<(Frontier, BTreeSet<PartKey>)> {
         let state = self
             .parts
+            .heads()
             .obj_states(&[frontier_obj(doc)])
             .await
             .unwrap()

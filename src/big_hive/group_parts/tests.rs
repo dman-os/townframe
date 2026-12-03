@@ -47,6 +47,7 @@ use tokio::task::JoinHandle;
 mod costs;
 
 use super::*;
+use crate::declared::HiveNamespaces as _;
 use crate::executor::suite::file_db;
 use crate::facade::directory::object_key;
 use crate::heads::key as automerge_heads_key;
@@ -270,13 +271,16 @@ impl<D: SqliteDb> World<D> {
             .collect()
     }
 
-    /// The memberships a frontier object holds that are pending: written, but with no payload yet.
+    /// The memberships a frontier object holds in the heads namespace that are pending: written, but with no payload yet.
     async fn pending(&self, part: &PartKey) -> BTreeSet<ObjKey> {
         let x = self.db.begin_read().await.unwrap();
-        let rows =
-            crate::sqlite::queries::pending_obj_keys(&x, self.parts.namespace_id(), part.blob())
-                .await
-                .unwrap();
+        let rows = crate::sqlite::queries::pending_obj_keys(
+            &x,
+            self.parts.heads().namespace_id(),
+            part.blob(),
+        )
+        .await
+        .unwrap();
         D::end_read(x).await.unwrap();
         rows.iter().map(|row| ObjKey::from_blob(row)).collect()
     }
@@ -293,10 +297,10 @@ impl<D: SqliteDb> World<D> {
     }
 
     /// How many log rows (members live or removed) the part has.
-    async fn rows(&self, part: &PartKey) -> usize {
+    async fn rows(&self, namespace: &HivePartStore<D>, part: &PartKey) -> usize {
         let x = self.db.begin_read().await.unwrap();
         let rows =
-            crate::sqlite::queries::part_member_count(&x, self.parts.namespace_id(), part.blob())
+            crate::sqlite::queries::part_member_count(&x, namespace.namespace_id(), part.blob())
                 .await
                 .unwrap();
         D::end_read(x).await.unwrap();
@@ -597,7 +601,11 @@ async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_generatio
     assert!(world.members(&part).await.is_empty());
     assert_eq!(world.generation(&part).await, None, "its life is over");
     // no row of the part is left, tombstones included
-    assert_eq!(world.rows(&part).await, 0, "the part keeps no log row");
+    assert_eq!(
+        world.rows(&world.parts, &part).await,
+        0,
+        "the part keeps no log row"
+    );
     assert!(
         world.pending(&frontier_part(&part)).await.is_empty(),
         "the frontier family is dropped with it"
@@ -723,6 +731,7 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
     let mut tx = world.parts.begin().await.unwrap();
     world
         .parts
+        .heads()
         .set_payloads(
             &mut tx,
             vec![(
@@ -735,6 +744,7 @@ async fn the_frontier_membership_the_worker_precreates_is_what_the_payload_makes
     tx.commit().await.unwrap();
     let live = world
         .parts
+        .heads()
         .obj_states(&[automerge_heads_key(document)])
         .await
         .unwrap()

@@ -1,6 +1,6 @@
 //! The keyhive access feed: a durable, local-only log of how each keyhive subject's access set
-//! changed, kept as a separate scope of the hive's part store and written in the very transaction
-//! that admits the change.
+//! changed, kept in its own local-only namespace of the hive's part store ([`HIVE_ACCESS`](crate::HIVE_ACCESS))
+//! and written in the very transaction that admits the change.
 //!
 //! It replaces `big_repo`'s `KeyhiveAccessRevisionStore` (ADR 013), which mapped an admission log
 //! to deltas at read time. Here there is no admission log to map: the keyhive driver already
@@ -8,11 +8,12 @@
 //! diff for the group-part rows), so it writes the *result* next to them. There is no broadcast
 //! and no worker; a consumer depends only on the feed's durability.
 //!
-//! # The scope
+//! # The namespace
 //!
-//! One part, [`access_part`], and one object per subject, [`access_key`]. The part store has one
-//! namespace of parts, so the scope is made by key, as the frontier scope is
-//! ([`frontier_part`](crate::executor::frontier_part)). The part is **hive-wide, not per
+//! One part, [`access_part`], and one object per subject, [`access_key`] (the subject's 32 id bytes),
+//! in [`HIVE_ACCESS`](crate::HIVE_ACCESS). The namespace is local-only: the part store refuses
+//! every remote's request naming it before any policy runs, so no peer is served the feed
+//! and no key of another family can collide with a subject's. The part is **hive-wide, not per
 //! individual**: Keyline, which answers who stands over a subject, is one store shared by every
 //! individual the hive acts as, so there is one answer per subject and a per-individual feed
 //! would be N copies of it. A consumer that only cares about one individual filters
@@ -131,27 +132,22 @@ use crate::keyhive_driver::Ref;
 use keyline::power::Power;
 
 const ACCESS_SCOPE: &[u8] = b"access-scope";
-const ACCESS_PREFIX: &[u8] = b"access/";
 
-/// The one part of the access scope, in
+/// The one part of the access namespace, in
 /// [`access_part_store`](crate::BigHive::access_part_store): every subject's entry is a member.
-/// Nobody is ever granted it, so no peer is served the feed (executor law 6).
+/// The namespace is local-only, so no peer is served the feed (executor law 6).
 pub fn access_part() -> PartKey {
     PartKey::new(ACCESS_SCOPE)
 }
 
 /// The object that holds `subject`'s entry. Its payload is the subject's [`AccessDelta`].
 pub fn access_key(subject: Identifier) -> ObjKey {
-    ObjKey::new(&[ACCESS_PREFIX, &subject.to_bytes()].concat())
+    ObjKey::new(&subject.to_bytes())
 }
 
-/// The subject an entry's object names, or `None` for an object of another scope.
+/// The subject an entry's object names, or `None` for a key that is not a subject's id.
 pub fn access_subject(obj: &ObjKey) -> Option<Identifier> {
-    let bytes: [u8; Identifier::LEN] = obj
-        .as_bytes()
-        .strip_prefix(ACCESS_PREFIX)?
-        .try_into()
-        .ok()?;
+    let bytes: [u8; Identifier::LEN] = obj.as_bytes().try_into().ok()?;
     Some(Identifier::from_bytes(bytes).expect("the feed is only written with identifiers"))
 }
 
@@ -282,7 +278,7 @@ fn changed<'a>(
 /// (its first CGKA operation arrived after its delegations) is rewritten as a document with the
 /// set the entry already holds.
 pub(crate) async fn write<D: SqliteDb>(
-    parts: &HivePartStore<D>,
+    access: &HivePartStore<D>,
     tx: &mut SqlitePartTx<D>,
     partitions: &Partitions,
     [before, after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
@@ -312,7 +308,7 @@ pub(crate) async fn write<D: SqliteDb>(
         .map(|doc| (*doc, (partitions.access)(Identifier::from(*doc))))
         .collect();
     let keys: Vec<ObjKey> = flips.iter().map(|(_, key)| key.clone()).collect();
-    let stored = parts.obj_states_in(tx, &keys).await?;
+    let stored = access.obj_states_in(tx, &keys).await?;
     for ((doc, key), state) in flips.into_iter().zip(stored) {
         let Some((payload, _)) = state.and_then(|state| state.content) else {
             continue;
@@ -331,8 +327,8 @@ pub(crate) async fn write<D: SqliteDb>(
         .iter()
         .map(|(object, _)| (object.clone(), part.clone()))
         .collect();
-    parts.set_payloads(tx, payloads).await?;
-    parts.add_members(tx, &members).await
+    access.set_payloads(tx, payloads).await?;
+    access.add_members(tx, &members).await
 }
 
 fn power_name(power: Power) -> &'static str {

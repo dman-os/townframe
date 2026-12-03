@@ -141,8 +141,8 @@ impl Rig {
 const READ: Verdict = Verdict::Granted(big_automata::part_store::AccessLevel::Read);
 
 /// The verdict follows the declaration and the Keyline's effective standing: not declared and
-/// declared-but-not-ready are `UnknownPart` whatever the standing, a frontier part is never
-/// served, standing is `Granted`, none is `Denied`, and a revoked route stops being standing
+/// declared-but-not-ready are `UnknownPart` whatever the standing, standing is `Granted`, none is
+/// `Denied`, and a revoked route stops being standing
 /// though raw reach still holds it.
 #[tokio::test]
 async fn verdicts_follow_the_declaration_and_the_effective_standing() {
@@ -182,18 +182,6 @@ async fn verdicts_follow_the_declaration_and_the_effective_standing() {
         rig.verdict(&part, principal).await,
         READ,
         "a principal holds its own part"
-    );
-    assert_eq!(
-        rig.verdict(&crate::executor::frontier_part(&part), peer)
-            .await,
-        Verdict::UnknownPart,
-        "a frontier part is local: nobody is granted it, whoever holds the principal's"
-    );
-    assert_eq!(
-        rig.verdict(&crate::executor::frontier_all_part(), peer)
-            .await,
-        Verdict::UnknownPart,
-        "nor the hive-wide frontier part"
     );
     assert_eq!(
         rig.verdict(&PartKey::new(b"not an identifier"), peer).await,
@@ -447,4 +435,88 @@ async fn declaring_and_undeclaring_wake_the_polls_over_the_part() {
         rig.read(&part, peer, 0).await.parts,
         [ReadVerdict::UnknownPart]
     );
+}
+
+/// The heads, frontier and access namespaces are local-only: the store refuses every remote's
+/// request naming one (a replay read, a summary, a bucket listing, an object read) like an
+/// unknown part, before any policy runs, even for a principal with full standing over the
+/// document whose frontier it lists. The same rows in the served docs namespace are read, so the
+/// refusal is the namespace's and not the peer's.
+#[tokio::test]
+async fn a_local_only_namespace_is_refused_to_a_remote_with_full_standing() {
+    use big_automata::part_store::PartStoreHost;
+
+    let rig = Rig::open().await;
+    let (principal, peer) = (id(70), id(71));
+    let part = group_part(principal);
+    rig.declare(principal).await;
+    rig.delegate(principal, peer, Power::Admin).await;
+    let who = PeerKey::new(&peer.to_bytes());
+
+    let doc = big_automata_rpc_core::ObjKey::new(&principal.to_bytes());
+    for namespace in [&*HIVE_DOCS, &*HIVE_HEADS, &*HIVE_ACCESS] {
+        let mut tx = rig.parts.begin().await.unwrap();
+        let held = rig.parts.store().ns(namespace);
+        held.set_payloads(&mut tx, vec![(doc.clone(), serde_json::json!(1))])
+            .await
+            .unwrap();
+        held.add_members(&mut tx, &[(doc.clone(), part.clone())])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    for (namespace, served) in [
+        (&*HIVE_DOCS, true),
+        (&*HIVE_HEADS, false),
+        (&*HIVE_ACCESS, false),
+    ] {
+        let remote = rig.parts.store().serve(namespace);
+        let head = PartStoreServe::latest_rev(&remote).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        remote
+            .read_authorized(
+                &who,
+                &LogRoutes {
+                    parts: [(part.clone(), Cursor::whole(0))].into(),
+                    objects: [(doc.clone(), Cursor::whole(0))].into(),
+                },
+                &Cursor::whole(0),
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        let summary = remote
+            .part_summaries(&who, &[(part.clone(), 0)])
+            .await
+            .unwrap()
+            .remove(0);
+        let buckets = remote
+            .bucket_list(&who, &part, big_automata_rpc_core::BuckId::ROOT, 1, 0, 16)
+            .await
+            .unwrap();
+        let objects = remote
+            .readable_obj_states(&who, std::slice::from_ref(&doc))
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            page.parts == [ReadVerdict::Permitted],
+            served,
+            "{namespace}: replay"
+        );
+        assert_eq!(page.rows.entries.is_empty(), !served, "{namespace}: rows");
+        assert_eq!(page.payloads.is_empty(), !served, "{namespace}: payloads");
+        assert_eq!(summary.is_some(), served, "{namespace}: summary");
+        assert_eq!(buckets.is_some(), served, "{namespace}: buckets");
+        assert_eq!(objects.is_some(), served, "{namespace}: object read");
+        if !served {
+            assert_eq!(page.parts, [ReadVerdict::UnknownPart], "{namespace}");
+        }
+    }
 }

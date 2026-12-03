@@ -27,6 +27,7 @@ use keyhive_core::principal::individual::id::IndividualId;
 use super::hub_keyhive::TestEmbedder;
 use super::nodes::Node;
 use crate::BigHive;
+use crate::HiveNamespaces as _;
 
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator;
@@ -636,17 +637,18 @@ async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
         .expect("the individual writes");
 }
 
-/// Rows the part store has restamped (their rev is above `rev`), and the store's rev.
+/// Rows the part store has restamped (their rev is above `rev`) in any of the hive's namespaces, and
+/// the store's rev.
 async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
     let db = site.db();
     let x = db.begin_read().await.unwrap();
-    let rows = crate::sqlite::queries::members_restamped_since(
-        &x,
-        site.hive.automerge_heads_part_store().namespace_id(),
-        rev,
-    )
-    .await
-    .unwrap();
+    let heads = site.hive.automerge_heads_part_store();
+    let mut rows = 0;
+    for namespace in [heads.docs(), heads.clone(), heads.access()] {
+        rows += crate::sqlite::queries::members_restamped_since(&x, namespace.namespace_id(), rev)
+            .await
+            .unwrap();
+    }
     let head = crate::sqlite::queries::automata_meta_rev(&x).await.unwrap();
     <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
         .await

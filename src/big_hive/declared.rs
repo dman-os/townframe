@@ -12,8 +12,9 @@
 //!   the next read, never from raw positive reach.
 //! - `Denied` otherwise.
 //!
-//! Frontier-scope parts (and the access feed's) are keyed by no declared principal, so they are
-//! never granted: they stay local.
+//! The heads, frontier-scope and access-feed families are not parts of this namespace: they live
+//! in local-only namespaces ([`HIVE_HEADS`], [`HIVE_ACCESS`]), which the store refuses to every
+//! remote before any policy runs, so this policy is never asked about them.
 //!
 //! **An object route is judged on the object, not its parts**
 //! ([`object_verdict`](AccessPolicy::object_verdict)): a peer may read the tree object of a
@@ -47,18 +48,59 @@ use crate::scope::group_part;
 use crate::sqlite::queries;
 use crate::sync::serves;
 
-/// The one served namespace of a hive's part store: its documents' parts, their memberships and
-/// the heads, frontier and access-feed families that still ride beside them under key prefixes.
+/// The hive's served namespace: its documents' parts (the group parts and the object lane), their
+/// memberships and the arrival markers. A peer is served from this namespace alone.
 pub static HIVE_DOCS: std::sync::LazyLock<Namespace> =
     std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.docs"));
 
-/// The hive's part store as the hive reads and writes it: its [`HIVE_DOCS`] namespace, asked by
-/// [`GroupPartPolicy`]. The store a peer is served from is the [`SqlitePartStore`] under it
-/// ([`NamespacedStore::store`]).
+/// The local-only namespace of the automerge heads: one object per document (keyed by the
+/// document's id, [`heads::key`](crate::heads::key)) whose payload is the heads of its
+/// materialized copy, and the parts that list them (the frontier scope:
+/// [`heads::part`](crate::heads::part) of each group part, and
+/// [`heads::all_part`](crate::heads::all_part)). Objects and the parts that list them share a
+/// namespace because membership is per namespace: a consumer lists a part to learn which
+/// documents moved and reads their rows in the same snapshot.
+pub static HIVE_HEADS: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.heads"));
+
+/// The local-only namespace of the keyhive access feed ([`crate::access_feed`]): one part, one
+/// object per subject.
+pub static HIVE_ACCESS: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.access"));
+
+/// The hive's part store as the hive reads and writes it: one namespace's handle, asked by
+/// [`GroupPartPolicy`] when the namespace is served. The store a peer is served from is the
+/// [`SqlitePartStore`] under it ([`NamespacedStore::store`]).
 pub type HivePartStore<D> = NamespacedStore<D, GroupPartPolicy>;
 
-/// Open `db`'s part store holding [`HIVE_DOCS`], served under the hive's policy, and hand back
-/// the namespace's handle.
+/// The handles of the hive's namespaces, from the handle of any one of them: the same store, so
+/// one transaction is passed to several handles and commits them at one rev.
+pub trait HiveNamespaces<D: SqliteDb> {
+    /// The handle on [`HIVE_DOCS`].
+    fn docs(&self) -> HivePartStore<D>;
+    /// The handle on [`HIVE_HEADS`], which the store refuses to every remote.
+    fn heads(&self) -> HivePartStore<D>;
+    /// The handle on [`HIVE_ACCESS`], which the store refuses to every remote.
+    fn access(&self) -> HivePartStore<D>;
+}
+
+impl<D: SqliteDb> HiveNamespaces<D> for HivePartStore<D> {
+    fn docs(&self) -> HivePartStore<D> {
+        self.store().ns(&HIVE_DOCS)
+    }
+
+    fn heads(&self) -> HivePartStore<D> {
+        self.store().ns(&HIVE_HEADS)
+    }
+
+    fn access(&self) -> HivePartStore<D> {
+        self.store().ns(&HIVE_ACCESS)
+    }
+}
+
+/// Open `db`'s part store holding the hive's three namespaces, [`HIVE_DOCS`] served under the
+/// hive's policy and [`HIVE_HEADS`] and [`HIVE_ACCESS`] local-only, and hand back the handle on
+/// [`HIVE_DOCS`] (the others are [`HiveNamespaces`] of it).
 pub async fn open_parts<D: SqliteDb>(
     db: D,
     clock: big_automata::kit::Clock,
@@ -68,10 +110,14 @@ pub async fn open_parts<D: SqliteDb>(
         db,
         clock,
         rng,
-        [(
-            HIVE_DOCS.clone(),
-            Holding::Served(GroupPartPolicy::default()),
-        )],
+        [
+            (
+                HIVE_DOCS.clone(),
+                Holding::Served(GroupPartPolicy::default()),
+            ),
+            (HIVE_HEADS.clone(), Holding::LocalOnly),
+            (HIVE_ACCESS.clone(), Holding::LocalOnly),
+        ],
     )
     .await?;
     Ok(store.ns(&HIVE_DOCS))
@@ -154,8 +200,7 @@ fn identifier(bytes: &[u8]) -> Option<Identifier> {
 
 impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
     async fn verdict(&self, tx: &X, part: &PartKey, principal: &PeerKey) -> Res<Verdict> {
-        // A part key that is no 32-byte identifier (a frontier-scope part, the access feed's) is
-        // no declared principal's.
+        // A part key that is no 32-byte identifier is no declared principal's.
         let Some(subject) = identifier(part.as_bytes()) else {
             return Ok(Verdict::UnknownPart);
         };
@@ -250,6 +295,7 @@ pub(crate) async fn write<D: SqliteDb>(
                         .await
                         .expect("the retiring part is dropped");
                     parts
+                        .heads()
                         .drop_part(&mut tx, &frontier_part(&part))
                         .await
                         .expect("the retiring frontier family is dropped");
