@@ -21,7 +21,7 @@ use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Revision;
 use big_cartridges_core::Version;

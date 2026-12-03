@@ -44,7 +44,7 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::EntryAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerScope;
 use big_cabinet_core::drawer::protocol::GrantDrawer;
 use big_cabinet_core::drawer::protocol::MintDrawerCapability;

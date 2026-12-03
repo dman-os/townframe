@@ -17,7 +17,7 @@ use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cartridges_core::CartridgeError;
 use big_cartridges_core::CartridgeId;

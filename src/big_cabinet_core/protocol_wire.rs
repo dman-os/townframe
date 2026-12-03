@@ -21,8 +21,6 @@ use crate::doc::LocalDocUsability;
 use crate::doc::ObserveDocAvailability;
 use crate::doc::PollDatums;
 use crate::doc::ReadDatums;
-use crate::drawer::protocol::DrawersProtocol;
-use crate::drawer::protocol::GetDrawer;
 use crate::query::DatumSelection;
 use crate::query::Predicate;
 use method_core::HttpInput;
@@ -52,7 +50,6 @@ fn core_protocol_metadata_wire() {
     for (operations, namespace) in [
         (AuthorityProtocol::METHODS, "org.example.daybook.authority."),
         (DocsProtocol::METHODS, "org.example.daybook.docs."),
-        (DrawersProtocol::METHODS, "org.example.daybook.drawers."),
     ] {
         assert!(!operations.unary.is_empty());
         let mut nsids = std::collections::BTreeSet::new();
@@ -86,7 +83,6 @@ fn core_protocol_metadata_wire() {
     );
     assert!(DocsProtocol::METHODS.unary.contains(&ReadDatums::XRPC));
     assert!(DocsProtocol::METHODS.unary.contains(&PollDatums::XRPC));
-    assert!(DrawersProtocol::METHODS.unary.contains(&GetDrawer::XRPC));
     assert_eq!(PollDatums::XRPC.output_schema, "DatumPage");
     assert_eq!(PollDatums::XRPC.nsid, "org.example.daybook.docs.pollDatums");
     assert!(
@@ -133,7 +129,6 @@ fn core_protocol_channels_wire() {
     unary::<ResolveAuthority, AuthorityProtocol>();
     unary::<ReadDatums, DocsProtocol>();
     unary::<GetDocAvailability, DocsProtocol>();
-    unary::<GetDrawer, DrawersProtocol>();
     unary::<PollDatums, DocsProtocol>();
     stream::<ObserveDocAvailability, DocsProtocol>();
 }
@@ -457,23 +452,6 @@ fn core_protocol_envelopes_wire() {
                 ]},
                 "datums": {"selection": "of", "tags": ["entry"], "keys": []},
                 "after": 12, "limit": 64, "holdMs": 500,
-            }),
-        ),
-    );
-    let drawers = DrawersProtocol::from(Envelope::new(
-        context.clone(),
-        GetDrawer {
-            capability,
-            drawer_id: doc_id.clone(),
-        },
-    ));
-    wire(
-        &drawers,
-        expected(
-            "GetDrawer",
-            json!({
-                "capability": capability,
-                "drawerId": doc_id,
             }),
         ),
     );

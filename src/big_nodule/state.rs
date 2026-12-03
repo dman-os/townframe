@@ -48,7 +48,7 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::StoreError;
 use big_cabinet_core::doc::StoreSnapshot;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use big_cabinet_core::drawer::service::DrawerHostError;
 use big_cabinet_core::drawer::service::DrawerHostProtocol;
 use big_cabinet_core::drawer::service::MintHostCapability;

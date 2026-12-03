@@ -252,7 +252,6 @@ fn builtin_list() -> &'static [Builtin] {
         use big_blobs_core::protocol as blobs;
         use big_cabinet_core::authority;
         use big_cabinet_core::doc as docs;
-        use big_cabinet_core::drawer::protocol as drawers;
         use big_cabinet_core::drawer::service as drawer_host;
         use big_cartridges_core::protocol as cartridges;
         use big_dispatch_core as dispatch;
@@ -280,27 +279,6 @@ fn builtin_list() -> &'static [Builtin] {
             docs::InspectDatumClaims,
             docs::GetDocAvailability,
             docs::ObserveDocAvailability,
-            drawers::MintDrawerCapability,
-            drawers::CreateDrawer,
-            drawers::AddDoc,
-            drawers::CreateMetaDoc,
-            drawers::RemoveDoc,
-            drawers::AddChild,
-            drawers::RemoveChild,
-            drawers::GetDrawer,
-            drawers::ListDocs,
-            drawers::RememberDrawer,
-            drawers::ForgetDrawer,
-            drawers::ListKnownDrawers,
-            drawers::SetDrawerPolicy,
-            drawers::SetDrawerSuccessor,
-            drawers::ResolveDrawerSuccessor,
-            drawers::ListDrawers,
-            drawers::ListDocDrawers,
-            drawers::GrantDrawer,
-            drawers::RevokeDrawer,
-            drawers::InvitePrincipal,
-            drawers::RevokePrincipal,
             drawer_host::MintHostCapability,
             drawer_host::CreateDrawer,
             drawer_host::DefaultDrawer,
