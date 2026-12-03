@@ -293,7 +293,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
                 (Principal::Founded(meta_ref), Power::Edit),
                 (Principal::Founded(owners_ref), Power::Edit),
             ]),
-            content: None,
+            content: Some(super::seeded_history()),
             reservation: Some(&main_inventory),
         },
     )
