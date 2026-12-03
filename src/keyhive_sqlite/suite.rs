@@ -29,6 +29,7 @@ use crate::KekSource;
 use crate::MIGRATIONS;
 use crate::SqliteKeyhiveStore;
 
+mod conflicts;
 mod differential;
 mod individuals;
 mod other_store;

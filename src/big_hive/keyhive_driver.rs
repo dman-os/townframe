@@ -1814,7 +1814,7 @@ where
         );
         self.lane(who);
         if reply.send(()).is_err() {
-            tracing::debug!(doc, "the namer dropped its wait");
+            tracing::debug!("the namer dropped its wait");
         }
     }
 
@@ -1891,7 +1891,7 @@ where
                 // asks as soon as the directory lists a view, which can be before the hub reads it
                 let Some(&(keyhive_doc, who)) = self.names.by_id.get(&doc) else {
                     if reply.send(None).is_err() {
-                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                        tracing::debug!("the asker dropped its epoch-key read");
                     }
                     return;
                 };
@@ -1903,7 +1903,7 @@ where
                 if hit.is_some() {
                     // a key the loop already holds is no keyhive call
                     if reply.send(hit).is_err() {
-                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                        tracing::debug!("the asker dropped its epoch-key read");
                     }
                     return;
                 }
@@ -1934,8 +1934,13 @@ where
                     .get(&token)
                     .expect("a preparation settled was made by a machine");
                 if !applied {
+                    // A dropped preparation may be of a commit that landed (its outcome was lost):
+                    // its rows then hold the rotation, which the writer's machine reads again from
+                    // (cipher law 9) and so must every sibling that holds the document at the epoch
+                    // before. One whose commit did not land costs the siblings a reload.
                     for doc in self.rotating.remove(&token).unwrap_or_default() {
                         self.keys.forget_everywhere(doc);
+                        self.rotated(who, doc);
                     }
                 }
                 self.lane(who).machine.settle_encrypt(token, applied);
@@ -2035,10 +2040,10 @@ where
                 for doc in &rotated {
                     self.keys.forget_everywhere(*doc);
                 }
-                if result.is_ok() {
-                    for doc in rotated {
-                        self.rotated(who, doc);
-                    }
+                // the commit landed before the apply, so its rows hold the rotation and the
+                // siblings read it, whatever the apply's outcome
+                for doc in rotated {
+                    self.rotated(who, doc);
                 }
                 let ended = self.ended(result);
                 self.lane(who).machine.applied(call, ended);

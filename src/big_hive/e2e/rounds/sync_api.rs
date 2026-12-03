@@ -186,8 +186,11 @@ async fn dial(pair: &Pair) -> (crate::Connection, crate::Connection) {
             Client::to(b.node(), a.local_peer_id()),
             b.local_peer_id()
         ),
-        b.node()
-            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
+        b.node().accept(
+            b.node().admit().unwrap(),
+            theirs,
+            Client::to(a.node(), b.local_peer_id())
+        )
     );
     (dialed.expect("a dials b"), accepted.expect("b accepts"))
 }
@@ -224,8 +227,11 @@ async fn a_connect_dropped_while_the_node_makes_it_leaves_no_connection() {
     });
     let ((), accepted) = tokio::join!(
         dropped,
-        b.node()
-            .accept(theirs, Client::to(a.node(), b.local_peer_id()))
+        b.node().accept(
+            b.node().admit().unwrap(),
+            theirs,
+            Client::to(a.node(), b.local_peer_id())
+        )
     );
     accepted.expect("b accepts the peer that dialed");
     // every command sent before this is applied, the connect's among them

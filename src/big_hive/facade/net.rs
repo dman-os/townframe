@@ -32,6 +32,10 @@
 //! erased there ([`Link`]) so the hive, its handler stack and its handles stay one type whatever
 //! the embedder connects over (iroh, a websocket, an in-process channel in tests).
 //!
+//! The embedder also asks the node before it reads an arriving connection ([`ServingNode::admit`]),
+//! which bounds the connections a node accepts ([`AcceptLimits`](super::AcceptLimits), see the
+//! `admission` module): the total before the handshake, each remote node after it.
+//!
 //! # One handler stack
 //!
 //! The hive's own node is `SubductionBuilder::build_composed` over the hive's sedimentree store, served by
@@ -239,6 +243,10 @@ pub enum NetError {
     /// The node refused the connection (its policy does not accept the peer).
     #[error("the connection was refused: {0}")]
     Refused(String),
+    /// The node accepts no more connections: its total, or this peer's, is held ([`AcceptLimits`](super::AcceptLimits)).
+    /// The peer is turned away, and the connections already standing are untouched.
+    #[error("the connection was refused, the node is at its limit: {0}")]
+    AcceptLimit(String),
 }
 
 /// Why [`ServingNode::replace`] changed nothing: a connection it names is over already, which is
@@ -332,6 +340,8 @@ pub(super) enum Command {
 /// A connection to make a session, and where its caller waits for the result.
 pub(super) struct Establish {
     authenticated: Authenticated<Conn, Sendable>,
+    /// The place under the node's accept limits the connection holds, if the node accepted it.
+    admission: Option<super::Admission>,
     rpc: Arc<dyn PeerRpc>,
     end: Arc<ConnEnd>,
     done: oneshot::Sender<Result<Connection, NetError>>,
@@ -762,11 +772,11 @@ impl NetRounds {
         match self.access.is_known_agent(id).await {
             Ok(true) => {}
             Ok(false) => {
-                tracing::warn!(%peer, "no keyhive round: we hold no contact card of the peer");
+                tracing::warn!("no keyhive round: we hold no contact card of the peer");
                 return Err(RoundFailure::NoContactCard);
             }
             Err(error) => {
-                tracing::warn!(%peer, %error, "no keyhive round: keyhive could not be asked");
+                tracing::warn!(%error, "no keyhive round: keyhive could not be asked");
                 return Err(RoundFailure::Unavailable);
             }
         }
@@ -777,7 +787,7 @@ impl NetRounds {
             .sync_with_peer(&KeyhivePeerId::from_bytes(*peer.as_bytes()), SyncMode::Full)
             .await
         {
-            tracing::warn!(%peer, %error, "a keyhive round could not be started");
+            tracing::warn!(%error, "a keyhive round could not be started");
             return Err(RoundFailure::NotStarted);
         }
         match pending.settled().await {
@@ -1337,11 +1347,13 @@ impl<D: SqliteDb> Peers<D> {
         authenticated: Authenticated<Conn, Sendable>,
         rpc: Arc<dyn PeerRpc>,
         end: Arc<ConnEnd>,
+        admission: Option<super::Admission>,
     ) -> Result<Connection, NetError> {
         let (done, answer) = oneshot::channel();
         self.commands
             .send(Command::Establish(Box::new(Establish {
                 authenticated,
+                admission,
                 rpc,
                 end,
                 done,
@@ -1554,6 +1566,9 @@ struct Lifecycle<D: SqliteDb> {
     /// The node's connections by id, for [`ServingNode::close_connection`]: the handle subduction
     /// disconnects exactly this one by.
     links: BTreeMap<SessionId, (Authenticated<Conn, Sendable>, Arc<ConnEnd>)>,
+    /// The places the accepted connections hold under the accept limits, until their end is
+    /// applied.
+    admissions: BTreeMap<SessionId, super::Admission>,
 }
 
 impl<D: SqliteDb> Lifecycle<D> {
@@ -1577,6 +1592,7 @@ impl<D: SqliteDb> Lifecycle<D> {
         authenticated: Authenticated<Conn, Sendable>,
         rpc: Arc<dyn PeerRpc>,
         end: Arc<ConnEnd>,
+        admission: Option<super::Admission>,
     ) -> Result<Connection, NetError> {
         let peers = &self.peers;
         let peer = authenticated.peer_id();
@@ -1594,6 +1610,9 @@ impl<D: SqliteDb> Lifecycle<D> {
             return Err(NetError::Refused(format!("{error:?}")));
         }
         self.links.insert(id, (authenticated, Arc::clone(&end)));
+        if let Some(admission) = admission {
+            self.admissions.insert(id, admission);
+        }
         #[cfg(test)]
         if let Some(gate) = crate::e2e::registration_gate(&ours) {
             gate.notified().await;
@@ -1648,6 +1667,7 @@ impl<D: SqliteDb> Lifecycle<D> {
             .links
             .remove(&id)
             .expect("an open session has its link");
+        self.admissions.remove(&id);
         self.drivers.detach(peer, id).await;
         self.hub.peering(Peering::Disconnected {
             peer,
@@ -1742,6 +1762,7 @@ impl<D: SqliteDb> Lifecycle<D> {
         for (_, end) in std::mem::take(&mut self.links).into_values() {
             end.finish(Ended::Shutdown);
         }
+        self.admissions.clear();
     }
 }
 
@@ -1892,6 +1913,7 @@ impl<D: SqliteDb> BigHive<D> {
         Ok(ServingNode {
             hive: Arc::clone(self),
             peers,
+            gate: super::admission::Gate::new(self.accept),
             card,
             tasks,
             stop_pump,
@@ -1914,6 +1936,7 @@ async fn node_pump<D: SqliteDb>(
         peers,
         hub,
         links: BTreeMap::new(),
+        admissions: BTreeMap::new(),
     };
     let mut stopped = stopped.fuse();
     let mut facts = node.peers.content.facts().subscribe();
@@ -1954,8 +1977,8 @@ async fn node_pump<D: SqliteDb>(
                 Command::PeerLost(session) => node.lost(session).await,
                 Command::Ingested => node.peers.standing_subjects(&node.hub).await,
                 Command::Establish(establish) => {
-                    let Establish { authenticated, rpc, end, done } = *establish;
-                    let made = node.established(authenticated, rpc, end).await;
+                    let Establish { authenticated, admission, rpc, end, done } = *establish;
+                    let made = node.established(authenticated, rpc, end, admission).await;
                     // a caller that dropped its connect left nobody to hold the connection:
                     // it is closed, as it would be had the caller never asked
                     if let Err(Ok(connection)) = done.send(made) {
@@ -2110,19 +2133,19 @@ impl<D: SqliteDb> NodeSubscription<D> {
                 return Some(event);
             };
             let Some(doc) = self.directory.lookup(keyhive, self.me) else {
-                tracing::debug!(topic = %event.topic, "dropped a payload of a document this individual holds no view of");
+                tracing::debug!("dropped a payload of a document this individual holds no view of");
                 continue;
             };
             let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
-                tracing::debug!(topic = %event.topic, "dropped an unsealed payload on a document topic");
+                tracing::debug!("dropped an unsealed payload on a document topic");
                 continue;
             };
             let Some(key) = self.keyhive.epoch_key_for(doc, epoch).await else {
-                tracing::debug!(topic = %event.topic, "dropped a payload of an epoch with no key here");
+                tracing::debug!("dropped a payload of an epoch with no key here");
                 continue;
             };
             let Some(payload) = ephemeral::open(event.topic, epoch, &key, &event.payload) else {
-                tracing::debug!(topic = %event.topic, "dropped a payload that does not open");
+                tracing::debug!("dropped a payload that does not open");
                 continue;
             };
             event.payload = payload;
@@ -2137,6 +2160,8 @@ impl<D: SqliteDb> NodeSubscription<D> {
 /// [`shutdown`](Self::shutdown) before the hive.
 pub struct ServingNode<D: SqliteDb> {
     hive: Arc<BigHive<D>>,
+    /// What the node has admitted of the connections it accepts.
+    gate: Arc<super::admission::Gate>,
     peers: Peers<D>,
     /// The identity's contact card, which a principal takes to know it as an agent.
     card: ContactCard,
@@ -2214,13 +2239,31 @@ impl<D: SqliteDb> ServingNode<D> {
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
         self.peers
-            .establish(authenticated, Arc::new(rpc), end)
+            .establish(authenticated, Arc::new(rpc), end, None)
             .await
     }
 
+    /// Take a place under the node's [`AcceptLimits`](super::AcceptLimits) for a connection that has
+    /// just arrived, before reading anything of it: the first of the two points a connection is
+    /// refused. `Err` is the node at its total; the embedder turns the peer away (iroh closes the QUIC
+    /// connection with an application code) having spent nothing on it, and the connections
+    /// standing are untouched. Hand the [`Admission`](super::Admission) to [`accept`](Self::accept).
+    pub fn admit(&self) -> Result<super::Admission, NetError> {
+        self.gate.admit()
+    }
+
     /// Accept a peer that dialed over `transport`: verify its signed handshake and make the
-    /// connection a session. Returns the connection, whose peer is whoever signed.
-    pub async fn accept<T>(&self, transport: T, rpc: impl PeerRpc) -> Result<Connection, NetError>
+    /// connection a session. Returns the connection, whose peer is whoever signed. The second point
+    /// a connection is refused is here: the handshake names the peer, and one that already holds its
+    /// [`per_peer`](super::AcceptLimits::per_peer) connections is [`NetError::AcceptLimit`], with no
+    /// session made, so the ones it holds stand. `admission` is from [`admit`](Self::admit) and goes
+    /// with the connection until it ends.
+    pub async fn accept<T>(
+        &self,
+        mut admission: super::Admission,
+        transport: T,
+        rpc: impl PeerRpc,
+    ) -> Result<Connection, NetError>
     where
         T: Transport<Sendable> + Send + Sync + 'static,
     {
@@ -2239,8 +2282,9 @@ impl<D: SqliteDb> ServingNode<D> {
         )
         .await
         .map_err(|error| NetError::Handshake(format!("{error:?}")))?;
+        admission.bind(*authenticated.peer_id().as_bytes())?;
         self.peers
-            .establish(authenticated, Arc::new(rpc), end)
+            .establish(authenticated, Arc::new(rpc), end, Some(admission))
             .await
     }
 
@@ -2366,5 +2410,52 @@ impl<D: SqliteDb> ServingNode<D> {
     #[cfg(test)]
     pub(crate) fn has_session(&self, peer: Identifier) -> bool {
         self.peers.sessions.of(&peer.to_bytes()).is_some()
+    }
+
+    /// Every keyhive event this node's individual holds, in keyhive's encoding: what a peer would
+    /// copy to replay this node's history.
+    #[cfg(test)]
+    pub(crate) async fn keyhive_events(&self) -> Vec<Vec<u8>> {
+        self.peers
+            .access
+            .all_agent_events(&Default::default())
+            .await
+            .expect("keyhive serves")
+            .events
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect()
+    }
+
+    /// A signed keyhive frame handed to this node's protocol the way a received one is (the keyhive
+    /// handler calls `handle_message` with the verified sender), as if `from` sent it. The reply a handled message earns is sent over a connection the test does
+    /// not hold, so an `Err` that is only that is not a refusal: the caller reads what the node
+    /// holds.
+    #[cfg(test)]
+    pub(crate) async fn handle_keyhive_frame(
+        &self,
+        from: &KeyhivePeerId,
+        signed: Vec<u8>,
+    ) -> String {
+        match self
+            .peers
+            .handler
+            .primary()
+            .handle_message(from, subduction_keyhive::SignedMessage::new(signed), None)
+            .await
+        {
+            Ok(outcome) => format!("handled: {outcome:?}"),
+            Err(error) => format!("{error:?}"),
+        }
+    }
+
+    /// `payload` signed by this node's individual, as the keyhive protocol signs its messages.
+    #[cfg(test)]
+    pub(crate) async fn sign_keyhive(&self, payload: Vec<u8>) -> Vec<u8> {
+        self.peers
+            .access
+            .sign_bytes(payload)
+            .await
+            .expect("keyhive signs")
     }
 }

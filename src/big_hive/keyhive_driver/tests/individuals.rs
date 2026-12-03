@@ -229,6 +229,162 @@ async fn a_locked_operation_of_one_individual_makes_the_others_reload() {
             .expect("B loads the document again from the rows");
         assert_eq!(again.epoch, super::locked::epoch(&world, doc).await);
         b_handle.settle(again.token, false);
+        // the dropped preparation read the document again for B and told A's instance, which
+        // the notices' receiver (dropped with this body) must outlive
+        until(async || !world.holds(b, doc).await && !world.holds(world.us, doc).await).await;
+    })
+    .await;
+}
+
+/// F4 of the multi-individual audit: a write of one individual that rotates the document's key
+/// lands (its rows hold the rotation and its leaf secret), and its preparation is then settled as
+/// dropped (the outcome of the commit was lost). The writer reads the document again, and so must
+/// every sibling that holds it loaded at the old epoch: nothing else moves them, since the rows
+/// are the same ones they would read and the epoch they hold is the one before.
+#[tokio::test]
+async fn a_landed_rotation_settled_as_dropped_makes_the_siblings_reload_too() {
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    driven(&world, quick(), async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        let doc = shared_by(&a_handle, b).await;
+        b_handle.name_doc(DOC + 1, doc).await;
+        a_handle.ingest(SOURCE, &intro).await.unwrap();
+        // a membership change, so that the next encryption rotates the key
+        a_handle
+            .membership(Membership::Add {
+                who: third.id().into(),
+                resource: MemberedId::DocumentId(doc),
+                can: Power::Read,
+            })
+            .await
+            .unwrap();
+        // B holds the document loaded, at the epoch before the rotation
+        b_handle.epoch_key(DOC + 1).await;
+        until(async || world.holds(b, doc).await).await;
+
+        let made = a_handle
+            .prepare_encrypt(DOC, vec![Author::new().change("rotates")])
+            .await
+            .expect("A writes the document");
+        assert!(
+            !made.rows.cgka_ops.is_empty(),
+            "the first write after a membership change rotates"
+        );
+        let mut commit = super::keys::plan(world.us, doc, &made);
+        commit.keyhive = std::collections::BTreeMap::from([(world.us, made.rows.clone())]);
+        let verdict = super::keys::executor_of_all(&world)
+            .execute(commit)
+            .await
+            .unwrap();
+        assert!(matches!(verdict, crate::executor::Verdict::Committed(_)));
+        // the commit landed and its outcome was lost: dropped, never applied
+        a_handle.settle(made.token, false);
+
+        let reloaded = tokio::time::timeout(Duration::from_secs(5), async {
+            until(async || !world.holds(b, doc).await).await;
+        })
+        .await;
+        assert!(
+            reloaded.is_ok(),
+            "B still holds the document at the epoch before A's landed rotation"
+        );
+    })
+    .await;
+}
+
+/// F7 of the multi-individual audit: a revocation records, for each document, the heads the
+/// revoker's hive has applied (its watermark: the author's changes before them stay, the rest are
+/// withheld, and a document the revocation does not name fails closed, withholding all of the
+/// author's changes). The frontier rows are the hive's, shared by its individuals, so the revoker
+/// names every document that a revoked member stood over and a frontier was published for, not
+/// only those it holds a view of. B founds a document under a group of A's and publishes a
+/// frontier of it; A, with no view of the document, revokes a member of the group.
+#[tokio::test]
+async fn a_revocation_names_a_document_whose_frontier_the_hive_published_through_a_sibling() {
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let third = peer().await;
+    let intro = introduction(&third).await;
+    driven(&world, quick(), async |a_handle, _| {
+        let b_handle = a_handle.as_(b);
+        a_handle.ingest(SOURCE, &intro).await.unwrap();
+        let group = a_handle
+            .found_group(&Founding {
+                coparents: vec![],
+                members: vec![(Identifier::from(third.id()), Power::Edit)],
+            })
+            .await
+            .expect("A founds a group with the third party in it");
+        let doc = match b_handle
+            .found_document(
+                DOC + 1,
+                None,
+                &Founding {
+                    coparents: vec![group.into()],
+                    members: vec![],
+                },
+            )
+            .await
+            .expect("the founding commits")
+        {
+            Founded::Document { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        // B's view published a frontier of the document: its heads are the hive's
+        let prepared = b_handle
+            .prepare_encrypt(DOC + 1, vec![Author::new().change("a")])
+            .await
+            .unwrap();
+        let mut commit = super::keys::plan(b, doc, &prepared);
+        commit.docs[0].doc = DOC + 1;
+        commit.keyhive_of(b).content_heads = vec![(doc, vec![[1; 32]])];
+        let verdict = super::keys::executor_of_all(&world)
+            .execute(commit)
+            .await
+            .unwrap();
+        assert!(matches!(verdict, crate::executor::Verdict::Committed(_)));
+        b_handle.settle(prepared.token, true);
+
+        // A holds no view of the document: it revokes through the group
+        a_handle
+            .membership(Membership::Revoke {
+                who: third.id().into(),
+                resource: MemberedId::GroupId(group),
+                retain_others: false,
+            })
+            .await
+            .expect("A is an admin of its group");
+
+        let tx = world.db.begin_read().await.unwrap();
+        let closure = keyline_sqlite::SqliteKeyline::<
+            keyhive_core::content::heads::ContentHeads<crate::keyhive_driver::Ref>,
+            Database,
+        >::closure_in(&tx, group.into())
+        .await
+        .unwrap();
+        <Database as sqlite_rs::SqliteDb>::end_read(tx)
+            .await
+            .unwrap();
+        let named: Vec<bool> = closure
+            .into_iter()
+            .filter_map(|certificate| match certificate {
+                keyline::certificate::Certificate::Revocation(signed) => {
+                    let revocation: keyline::revocation::Revocation<
+                        keyhive_core::content::heads::ContentHeads<crate::keyhive_driver::Ref>,
+                    > = signed.encoded().decode().unwrap();
+                    Some(revocation.retain.contains_key(&Identifier::from(doc)))
+                }
+                keyline::certificate::Certificate::Delegation(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            named,
+            vec![true],
+            "the revocation names the document the hive published a frontier of"
+        );
     })
     .await;
 }
@@ -267,6 +423,9 @@ async fn an_idle_instance_is_closed_and_never_with_a_preparation_outstanding() {
             .expect("B's instance opens again");
         assert_eq!(again.epoch, super::locked::epoch(&world, doc).await);
         b_handle.settle(again.token, false);
+        // the dropped preparation tells the hub its siblings' view moved: the notices' receiver
+        // is dropped with this body, so wait for it
+        until(async || !world.holds(b, doc).await).await;
     })
     .await;
 }
@@ -324,6 +483,9 @@ async fn a_refused_locked_operation_reopens_every_instance() {
             assert_eq!(made.epoch, before);
             handle.settle(made.token, false);
         }
+        // each dropped preparation read the document again, for its writer and for the sibling,
+        // before the notices' receiver is dropped with this body
+        until(async || !world.holds(b, doc).await && !world.holds(world.us, doc).await).await;
     })
     .await;
 }
