@@ -428,3 +428,15 @@ Flip (F, T):
   as" (`NodeDocs::register`). With one row per document the registering node's individual is irrelevant, but
   `Documents::by_object` still answers names for a document no registered individual stands over yet (a pull by an
   individual before its grant). Confirm the Unreadable machine for such a document is intended (it is what a view with no standing is today).
+
+## Answers to Q1–Q9 (automata, 2026-12-03, from the operator's settled design)
+
+- **Q1 (actor per writer):** the base actor stays the embedder's pure `ActorBase(individual, doc)`. The derived-actor mechanism of law 12 (the `NewActor` round trip after an undecided commit) stays as it is, keyed by (document, individual), and is taken only when that writer needs a derivation. No extra edge on the ordinary path.
+- **Q2:** `edit(by, DocEdit)`: an explicit parameter. The operator prefers explicit to builder state.
+- **Q3:** in a plan with a membership batch and entries by other individuals, the runner `by` signs and is judged for the membership steps; each entry is encrypted, signed and judged (`Denied`) for its own writer. Sealing uses the document's current epoch secret, which every authorized sibling shares; an update operation a write issues is signed by that write's writer.
+- **Q4 ("most senior"):** callers that act outbound name the individual (Interest `as_`, writes `by`); the hive never picks for them. The one internal choice is checkpoint/cover authorship: the hive picks, deterministically, the registered individual with a CGKA leaf that has the highest standing over the document, ties broken by the lowest individual id. Flagged to the operator as the one observable internal choice.
+- **Q5:** `epoch_key(doc, by)` consults authorized siblings (perfect connection); the ephemeral message is still sent and signed as `by`.
+- **Q6:** `readable` is fed by one Keyline `members_of` snapshot over the registered individuals (the source of truth the Hub already reads), recomputed on every access move and on `register_individual` (the re-read the risk list names).
+- **Q7:** confirmed. A write by an individual below Edit is `Denied`; there is no fall-through to a sibling, since the writer is explicit.
+- **Q8:** agreed. Existing Quint configurations stay at one writer; add one small two-writer configuration.
+- **Q9:** a tree that arrives before any grant is stored and unreadable (no local individual stands), and becomes readable when a grant lands (re-read on the access move), as today.
