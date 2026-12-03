@@ -1,5 +1,9 @@
 # big_hive: one Document machine per document
 
+Owner: the automata lane (lead).
+Scope: the per-document Document machine and what it changes in big_hive, keyhive_driver and the facade.
+Updated: 2026-12-03
+
 Status: decided (operator, 2026-12-02/03), design for review by the operator and nodules before code.
 Supersedes the "per view" recommendation of `big-hive-multi-identity.md` §3 ("One Document machine
 per (identity, document)") and amends ADR 066 §3. Cabinet-side settlement: nodules' drawer ledger
