@@ -63,7 +63,8 @@ futures.workspace = true
 async-channel.workspace = true
 # errors and durable authority state
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
+n0-future.workspace = true
 
 [dev-dependencies]
 #

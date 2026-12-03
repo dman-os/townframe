@@ -343,7 +343,9 @@ impl Realms {
         match self.secrets.get_secret(service, &name).await {
             Ok(Some(secret)) => Ok(secret),
             // a locked or absent keyring is a condition of the world
-            Ok(None) | Err(SecretsError::Keyring(_)) => Err(KeyUnavailable),
+            Ok(None) => Err(KeyUnavailable),
+            #[cfg(not(target_arch = "wasm32"))]
+            Err(SecretsError::Keyring(_)) => Err(KeyUnavailable),
             Err(other) => panic!("a realm's secret is unreadable: {other}"),
         }
     }

@@ -19,7 +19,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: WriteDatums,
     ) -> Result<WriteReceipt, DocsError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let caller = self
             .invocation(context, metadata, params.capability)
             .await?;
@@ -129,7 +129,7 @@ impl DocsService {
         mut plan: Plan,
         command: Option<&CommandId>,
     ) -> Result<Vec<ChangeHash>, Failure> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let doc_id = plan.document.clone();
         let document = self.handle_as(&doc_id, plan.individual).await?;
         let instr_handle = instr_start.elapsed(); // INSTR
