@@ -40,10 +40,9 @@ mod plans;
 mod rev;
 mod writers;
 
-/// The browser backend's exclusion rules over the native database: a store call that opens a snapshot
-/// under its own writer (or the reverse) panics naming both, as it would hang on the browser
-/// ([`crate::executor::suite::exclusive`]).
-pub(crate) type TestDb = crate::executor::suite::exclusive::Exclusive<Database>;
+/// The native database. Under `SQLITE_RS_WEB_RULES=1` (`sqlite_rs::RuntimeConfig::web_rules`) a store call that
+/// opens a snapshot under its own writer (or the reverse) panics naming both, as it would hang on the browser.
+pub(crate) type TestDb = Database;
 
 pub(crate) type Store = SedimentreeStore<TestDb, CountLeadingZeroBytes>;
 
@@ -56,11 +55,9 @@ pub(crate) static RUNTIME: LazyLock<SqliteRuntime> = LazyLock::new(|| {
 
 /// A new, empty database on its own ephemeral file, migrated.
 pub(crate) fn fresh_db() -> TestDb {
-    TestDb::new(
-        RUNTIME
-            .ephemeral(MIGRATIONS)
-            .expect("an ephemeral database opens"),
-    )
+    RUNTIME
+        .ephemeral(MIGRATIONS)
+        .expect("an ephemeral database opens")
 }
 
 pub(crate) fn store_on(db: &TestDb) -> Store {

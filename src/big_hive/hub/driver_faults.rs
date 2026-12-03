@@ -16,6 +16,7 @@ use crate::e2e::Out;
 use crate::e2e::hub_driver::HubWorld;
 use crate::e2e::local;
 use crate::e2e::put;
+use crate::executor::suite::fixture_individual;
 
 fn base(doc: u64) -> ActorId {
     let mut bytes = vec![0x4e; 32];
@@ -49,21 +50,27 @@ fn after_a_commit_of_unknown_outcome_the_document_writes_under_a_derived_actor_t
     local(async {
         let mut config = Config::default();
         config.document.machine.idle_ttl = Duration::from_millis(30);
-        config.hub.actor_base = Some(ActorBase::new(base));
+        config.hub.actor_base = Some(ActorBase::new(|doc, _by| base(doc)));
         let world = HubWorld::real(config, &[0]).await;
         world.enroll(0).await;
 
         let held = world.hub.open(0).await.unwrap();
         let document = held.document();
         let handle = document.open().await;
-        document.write(handle, put("a", "1")).await.unwrap();
+        document
+            .write(handle, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
         // this one lands, and the backend reports a failure: nobody learns that it landed
         world.backend.fail_next(Fail::After);
         document
-            .write(handle, put("b", "2"))
+            .write(handle, fixture_individual(), put("b", "2"))
             .await
             .expect_err("reported failed");
-        document.write(handle, put("c", "3")).await.unwrap();
+        document
+            .write(handle, fixture_individual(), put("c", "3"))
+            .await
+            .unwrap();
         let seen = parse(document.read(handle, actors()).await.unwrap());
         let [first, undecided, after] = &seen[..] else {
             panic!("three changes: {seen:?}")
@@ -88,7 +95,10 @@ fn after_a_commit_of_unknown_outcome_the_document_writes_under_a_derived_actor_t
         let held = world.hub.open(0).await.unwrap();
         let document = held.document();
         let handle = document.open().await;
-        document.write(handle, put("d", "4")).await.unwrap();
+        document
+            .write(handle, fixture_individual(), put("d", "4"))
+            .await
+            .unwrap();
         let seen = parse(document.read(handle, actors()).await.unwrap());
         assert_eq!(seen.len(), 4);
         assert_eq!(&seen[3], after);

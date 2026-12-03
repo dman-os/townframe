@@ -165,6 +165,9 @@ pub(in crate::document) fn op() -> impl Strategy<Value = Op> {
 /// Run `ops`, drain, check, then crash, restart and drain again.
 pub(in crate::document) fn run(ops: Vec<Op>, seed: u64, plant: Option<Plant>) {
     let mut sim = Sim::new(seed, plant);
+    // the generative runs have every writer write, so an actor request, a plan and a commit that
+    // failed are met by more than one
+    sim.writers = WRITERS;
     for op in ops {
         sim.step(op);
     }
