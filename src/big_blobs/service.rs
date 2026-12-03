@@ -809,10 +809,38 @@ impl Handler<ReadBlob> for BlobService {
                 )
             }
         };
-        let mut reader = self
-            .store
-            .blobs()
-            .reader(Hash::from(params.blob_id.to_bytes32()));
+        let hash = Hash::from(params.blob_id.to_bytes32());
+        use iroh_blobs::store::virtual_blob::Provider as _;
+        // A virtual blob (the ciphertext of a document's blob, computed from its plaintext on demand)
+        // has no bytes in the store: the store's async reader fails on it with an I/O error, so it is
+        // read through its provider's source, the same random-access view the store exports it from.
+        if self.store.blobs().sync_reader(hash).await.map_err(storage_error)?.is_none()
+            && let Some(source) = self.provider.reader_for(&hash)
+        {
+            use bao_tree::io::mixed::ReadBytesAt as _;
+            let chunks = futures::stream::try_unfold((source, start, length), |(source, offset, remaining)| async move {
+                if remaining == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                let size = remaining.min(READ_CHUNK_OCTETS as u64) as usize;
+                let window = Arc::clone(&source);
+                let chunk = tokio::task::spawn_blocking(move || window.read_bytes_at(offset, size))
+                    .await
+                    .map_err(std::io::Error::other)??;
+                let read = chunk.len() as u64;
+                if read == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(Some((chunk, (source, offset + read, remaining - read))))
+            });
+            let body = ByteBody::new(chunks).with_length(length);
+            return Ok(match span {
+                Some(span) => body.with_span(span),
+                None => body,
+            }
+            .into());
+        }
+        let mut reader = self.store.blobs().reader(hash);
         reader
             .seek(std::io::SeekFrom::Start(start))
             .await
