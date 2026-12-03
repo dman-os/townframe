@@ -38,14 +38,16 @@ big_nodule_core.workspace = true
 method_core.workspace = true
 secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
-service_utils_rs = { workspace = true, features = ["net"] }
+service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs.workspace = true
 
 #
 # misc
 futures.workspace = true
-tokio = { workspace = true, features = ["net", "sync", "rt", "time", "macros"] }
+# Channels and `select!`: a browser has no sockets, and timers and spawning are n0-future's.
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+n0-future.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 iroh.workspace = true
