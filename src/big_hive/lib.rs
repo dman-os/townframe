@@ -17,6 +17,7 @@
 //! than the revisions `big_repo` is pinned to; the two coexist in one workspace until `big_repo`
 //! is retired.
 
+pub mod access_feed;
 pub mod backend;
 pub mod cipher;
 pub mod coordinator;
@@ -48,15 +49,21 @@ pub use facade::BigDocHandle;
 pub use facade::BigHive;
 pub use facade::Config;
 pub use facade::Connection;
+pub use facade::CreateError;
 pub use facade::DocEdit;
 pub use facade::DocHeadState;
 pub use facade::DocLookup;
+pub use facade::DocReservation;
 pub use facade::Embedder;
+pub use facade::Interest;
+pub use facade::NewDoc;
 pub use facade::NodeEphemeral;
 pub use facade::NodeSubscription;
+pub use facade::OpenOptions;
 pub use facade::PeerRpc;
 pub use facade::Seed;
 pub use facade::ServingNode;
+pub use facade::Subject;
 pub use facade::SyncDocError;
 pub use facade::SyncDocReceipt;
 pub use facade::SyncKeyhiveError;

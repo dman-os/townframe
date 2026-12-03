@@ -125,6 +125,14 @@ impl<D: SqliteDb> SqlitePartStore<D> {
         read::obj_states(&tx.tx, None, objs).await
     }
 
+    /// The member count of `part` as `tx` sees it: its own earlier writes included, the writer held.
+    /// A caller that holds the writer must read through it: a snapshot of its own (the trait's
+    /// `member_count`) waits for the writer, and on a database with one connection that wait never
+    /// ends.
+    pub async fn member_count_in(&self, tx: &SqlitePartTx<D>, part: &PartKey) -> Res<u64> {
+        read::member_count(&tx.tx, part).await
+    }
+
     /// One read snapshot for the duration of `D::end_read`.
     async fn snapshot(&self) -> Res<D::Read> {
         Ok(self.db.begin_read().await?)

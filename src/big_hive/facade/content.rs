@@ -292,6 +292,12 @@ pub(super) struct Content<D: SqliteDb> {
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
+    /// What every driver of the node says of each (peer, part): synced to the peer's head or not.
+    facts: Facts,
+    /// The (peer, part) pairs being confirmed again ([`Drivers::verify`]): whatever the facts
+    /// say of them is older than the confirmation, so they are not synced yet. A `std` mutex,
+    /// held for an insert, a remove or a lookup.
+    verifying: Mutex<BTreeSet<(PeerKey, PartKey)>>,
 }
 
 /// The drivers pulling from a node's peers, which the node's own loop owns (the old runtime
@@ -301,6 +307,10 @@ pub(super) struct Content<D: SqliteDb> {
 pub(super) struct Drivers<D: SqliteDb> {
     content: Arc<Content<D>>,
     peers: BTreeMap<[u8; 32], PeerLinks>,
+    /// The parts besides our own that are wanted from each peer (an interest in a
+    /// [`Subject::Part`](crate::hub::Subject)), kept apart from the connections so that a peer
+    /// that reconnects is asked for them again.
+    extra: BTreeMap<[u8; 32], BTreeSet<PartKey>>,
     /// The loops, to be joined at shutdown: a panic in one is reported there.
     loops: JoinSet<()>,
 }
@@ -344,7 +354,39 @@ impl<D: SqliteDb> Content<D> {
             clock,
             ours,
             backoff,
+            facts: Facts::new(),
+            verifying: Mutex::default(),
         }
+    }
+
+    /// The facts of the node's drivers: which (peer, part) pairs are caught up.
+    pub(super) fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
+    /// Whether `part` is caught up with `peer`'s head, by a fact made since the last time it was
+    /// asked to be confirmed.
+    pub(super) fn synced(&self, peer: &PeerKey, part: &PartKey) -> bool {
+        !self
+            .verifying
+            .lock()
+            .expect("never held across a panic")
+            .contains(&(peer.clone(), part.clone()))
+            && self.facts.synced(peer, part) == Some(true)
+    }
+
+    /// Say `part` is being confirmed again with `peer`: it is not synced until [`Drivers::verify`]
+    /// has made its driver go through it.
+    pub(super) fn verifying(&self, peer: &PeerKey, part: &PartKey) {
+        self.verifying
+            .lock()
+            .expect("never held across a panic")
+            .insert((peer.clone(), part.clone()));
+    }
+
+    /// Our own principal's part, which every peer is asked for.
+    pub(super) fn ours(&self) -> &PartKey {
+        &self.ours
     }
 
     /// Pull the tree of `names` from `provider` on a caller's behalf, registering the document
@@ -366,8 +408,71 @@ impl<D: SqliteDb> Drivers<D> {
         Self {
             content,
             peers: BTreeMap::new(),
+            extra: BTreeMap::new(),
             loops: JoinSet::new(),
         }
+    }
+
+    /// Make `peer`'s driver confirm `part` against the peer's head again: the part is removed and
+    /// added in one update (removals apply first), so the driver restarts it from its persisted
+    /// cursor, which publishes `Unsynced` and then `Synced` once it has read to the head the peer
+    /// has **now**. The update is answered when it is applied, after the `Unsynced` fact, so the
+    /// stale `Synced` is gone when the mark ends. A peer with no driver has nothing to confirm.
+    pub(super) async fn verify(&self, peer: PeerId, part: PartKey) {
+        if let Some((_, driver)) = self
+            .peers
+            .get(peer.as_bytes())
+            .and_then(|links| links.driver.as_ref())
+        {
+            driver
+                .update_routes(RouteUpdate {
+                    added_parts: vec![part.clone()],
+                    removed_parts: vec![part.clone()],
+                    ..RouteUpdate::default()
+                })
+                .await;
+        }
+        self.content
+            .verifying
+            .lock()
+            .expect("never held across a panic")
+            .remove(&(PeerKey::new(peer.as_bytes()), part));
+    }
+
+    /// Ask `peer` for `part` besides our own, or stop asking. Applied to the driver now if the
+    /// peer has one, and to each driver the peer gets after.
+    pub(super) async fn route(&mut self, peer: PeerId, part: PartKey, wanted: bool) {
+        let parts = self.extra.entry(*peer.as_bytes()).or_default();
+        let changed = if wanted {
+            parts.insert(part.clone())
+        } else {
+            parts.remove(&part)
+        };
+        if parts.is_empty() {
+            self.extra.remove(peer.as_bytes());
+        }
+        if !changed {
+            return;
+        }
+        let Some((_, driver)) = self
+            .peers
+            .get(peer.as_bytes())
+            .and_then(|links| links.driver.as_ref())
+        else {
+            return;
+        };
+        let (added_parts, removed_parts) = if wanted {
+            (vec![part], Vec::new())
+        } else {
+            (Vec::new(), vec![part])
+        };
+        driver
+            .update_routes(RouteUpdate {
+                added_parts,
+                removed_parts,
+                ..RouteUpdate::default()
+            })
+            .await;
     }
 
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
@@ -381,16 +486,24 @@ impl<D: SqliteDb> Drivers<D> {
         let (driver, run) = PeerDriver::start(
             config,
             Arc::clone(&content.clock),
-            Facts::new(),
+            content.facts.clone(),
             content.sync.peer(key.clone()),
             SqlitePeerCursors::new(content.db.clone()),
             content.parts.clone(),
         );
         self.loops.spawn(run);
         driver.connect(Rpc(rpc));
+        let mut added_parts = vec![content.ours.clone()];
+        added_parts.extend(
+            self.extra
+                .get(peer.as_bytes())
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         driver
             .update_routes(RouteUpdate {
-                added_parts: vec![content.ours.clone()],
+                added_parts,
                 ..RouteUpdate::default()
             })
             .await;
