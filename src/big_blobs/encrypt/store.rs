@@ -242,7 +242,6 @@ pub(super) async fn prepare_virtual_encrypted(
     encoding: EncodingParams,
 ) -> Res<PreparedCiphertext> {
     use bao_tree::io::mixed::EncodedItem;
-    use bao_tree::io::sync::outboard as bao_sync_outboard;
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
 
@@ -301,24 +300,25 @@ pub(super) async fn prepare_virtual_encrypted(
         Ok::<(), eyre::Report>(())
     };
 
-    // Consumer: incremental bao hashing over the ciphertext stream. Purely
-    // synchronous (bao_tree's streaming outboard); bridged off the async
-    // producer through the duplex pipe - its EOF is the producer's drop of
-    // `c_tx`, never this scope's. Peak memory: chunk-group buffer +
-    // the outboard bytes (~1/512 of the ciphertext).
-    let consumer = tokio::task::spawn_blocking(move || {
-        let mut reader = tokio_util::io::SyncIoBridge::new(c_rx);
+    // Consumer: incremental bao hashing over the ciphertext stream, on the same task as the
+    // producer (a browser has no blocking pool, and the async outboard yields between reads).
+    // It reads the duplex pipe the producer writes; the pipe's EOF is the producer's drop of
+    // `c_tx`, never this scope's. Peak memory: chunk-group buffer + the outboard bytes (~1/512
+    // of the ciphertext).
+    let consumer = async move {
         let mut ob = bao_tree::io::outboard::PreOrderMemOutboard::<Vec<u8>> {
             root: blake3::hash(&[]), // placeholder, set below
             tree,
             data: vec![0u8; outboard_len],
         };
-        bao_sync_outboard(&mut reader, tree, &mut ob).map(|root| (root, ob))
-    });
+        bao_tree::io::fsm::outboard(iroh_io::TokioStreamReader::new(c_rx), tree, &mut ob)
+            .await
+            .map(|root| (root, ob))
+    };
 
     let (producer_res, consumer_res) = tokio::join!(producer, consumer);
     producer_res?;
-    let (c_root, ob) = consumer_res.expect("outboard task panicked")?;
+    let (c_root, ob) = consumer_res?;
     let rebuilt = rebuilt_rx
         .await
         .expect("encrypt producer completed without sending the digest");

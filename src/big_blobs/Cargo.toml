@@ -47,6 +47,8 @@ tracing.workspace = true
 iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
 iroh-blobs.workspace = true
 bao-tree.workspace = true
+iroh-io = "0.6.2"
+web-time.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true
 sha2.workspace = true
@@ -61,7 +63,6 @@ iroh-blobs = { workspace = true, features = ["fs-store"] }
 tempfile.workspace = true
 keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
-web-time.workspace = true
 subduction_iroh.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread"] }

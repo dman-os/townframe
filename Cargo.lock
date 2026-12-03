@@ -1484,6 +1484,7 @@ dependencies = [
  "hkdf 0.12.4",
  "iroh",
  "iroh-blobs",
+ "iroh-io",
  "irpc",
  "keyed_frontier_sqlite",
  "keyhive_core",

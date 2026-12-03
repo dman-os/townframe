@@ -811,12 +811,9 @@ impl DocumentBlobs {
                     if offset == reader.plaintext_len() {
                         return Ok(None);
                     }
-                    let (reader, chunk) = tokio::task::spawn_blocking(move || {
-                        let chunk = reader.read_plaintext_at(offset, 64 * 1024);
-                        (reader, chunk)
-                    })
-                    .await
-                    .expect("plaintext decoding task panicked");
+                    // Decoding one 64 KiB window reads what the store already holds and decrypts it:
+                    // done inline, because a browser has no blocking pool to hand it to.
+                    let chunk = reader.read_plaintext_at(offset, 64 * 1024);
                     let chunk = chunk.map_err(std::io::Error::other)?;
                     let next = offset + chunk.len() as u64;
                     Ok(Some((chunk, (reader, next))))

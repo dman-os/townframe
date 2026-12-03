@@ -20,10 +20,11 @@ use utils_rs::prelude::eyre;
 
 type Operation = Box<dyn for<'a> FnOnce(&'a mut State) -> BoxFuture<'a, ()> + Send>;
 
-/// Unix seconds now.
+/// Unix seconds now. `web_time`'s clock, because `std::time::SystemTime::now()` panics in a
+/// browser.
 pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
         .as_secs()
         .try_into()
