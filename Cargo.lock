@@ -2068,6 +2068,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_node_web"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "big_blobs",
+ "big_blobs_web",
+ "big_cabinet",
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "big_dispatch_core",
+ "big_hive",
+ "big_node_core",
+ "big_nodule_exec",
+ "console_error_panic_hook",
+ "getrandom 0.4.3",
+ "js-sys",
+ "secret_utils_rs",
+ "send_wrapper",
+ "serde_json",
+ "service_utils_rs",
+ "sqlite_rs",
+ "utils_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "big_nodule"
 version = "0.1.0"
 dependencies = [

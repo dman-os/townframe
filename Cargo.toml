@@ -54,6 +54,7 @@ members = [
   "./src/sqlite_rs/",
   "./src/iroh_blobs_opfs/",
   "./src/iroh_blobs_opfs_web/",
+  "./src/big_node_web/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
   "./src/wash_plugin_wflow/",
