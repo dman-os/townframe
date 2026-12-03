@@ -7982,13 +7982,37 @@ dependencies = [
  "bao-tree",
  "bytes",
  "iroh-blobs",
+ "js-sys",
  "n0-future",
  "postcard",
+ "send_wrapper",
  "sqlite_rs",
  "tempfile",
  "testresult",
  "tokio",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "iroh_blobs_opfs_web"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "bao-tree",
+ "bytes",
+ "console_error_panic_hook",
+ "iroh-blobs",
+ "iroh_blobs_opfs",
+ "js-sys",
+ "n0-future",
+ "serde_json",
+ "sqlite_rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

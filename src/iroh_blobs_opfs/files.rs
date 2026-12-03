@@ -25,6 +25,28 @@ pub enum FileKind {
     Outboard,
 }
 
+impl FileKind {
+    /// The name of the file `id` of this kind: `<id>.data` or `<id>.obao`.
+    pub(crate) fn file_name(self, id: u64) -> String {
+        let extension = match self {
+            FileKind::Data => "data",
+            FileKind::Outboard => "obao",
+        };
+        format!("{id}.{extension}")
+    }
+
+    /// The inverse of [`Self::file_name`]; `None` for a name this crate did not make.
+    pub(crate) fn parse(name: &str) -> Option<(u64, FileKind)> {
+        let (id, extension) = name.split_once('.')?;
+        let kind = match extension {
+            "data" => FileKind::Data,
+            "obao" => FileKind::Outboard,
+            _ => return None,
+        };
+        Some((id.parse().ok()?, kind))
+    }
+}
+
 /// A namespace of files, named by `(id, kind)`.
 ///
 /// Opening is async because not every platform can open synchronously (browser OPFS); the files
@@ -110,11 +132,7 @@ mod dir {
         }
 
         fn path(&self, id: u64, kind: FileKind) -> PathBuf {
-            let extension = match kind {
-                FileKind::Data => "data",
-                FileKind::Outboard => "obao",
-            };
-            self.0.join(format!("{id}.{extension}"))
+            self.0.join(kind.file_name(id))
         }
     }
 
@@ -171,17 +189,8 @@ mod dir {
                 let mut found = Vec::new();
                 for entry in std::fs::read_dir(&self.0)? {
                     let name = entry?.file_name();
-                    let name = name.to_string_lossy();
-                    let Some((id, extension)) = name.split_once('.') else {
-                        continue;
-                    };
-                    let kind = match extension {
-                        "data" => FileKind::Data,
-                        "obao" => FileKind::Outboard,
-                        _ => continue,
-                    };
-                    if let Ok(id) = id.parse() {
-                        found.push((id, kind));
+                    if let Some(file) = FileKind::parse(&name.to_string_lossy()) {
+                        found.push(file);
                     }
                 }
                 Ok(found)

@@ -29,8 +29,10 @@ mod sqlite {
 }
 
 mod files;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod opfs;
 mod persistence;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use files::BlobFiles;
@@ -40,6 +42,8 @@ pub use files::CrashFiles;
 pub use files::DirFiles;
 pub use files::FileKind;
 pub use files::MemFiles;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use opfs::OpfsFiles;
 pub use persistence::FilePersistence;
 
 use std::io;

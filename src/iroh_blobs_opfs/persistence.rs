@@ -104,8 +104,11 @@ impl<F: BlobFiles> FilePersistence<F> {
             .await
             .map_err(sql_error)?;
         let files = Arc::new(files);
-        let rows = queries::all_entries(&db).await.map_err(sql_error)?;
-        let tags = queries::all_tags(&db).await.map_err(sql_error)?;
+        // One snapshot: the entries and the tags are read as of the same moment.
+        let snapshot = db.begin_read().await.map_err(sql_error)?;
+        let rows = queries::all_entries(&snapshot).await.map_err(sql_error)?;
+        let tags = queries::all_tags(&snapshot).await.map_err(sql_error)?;
+        Db::end_read(snapshot).await.map_err(sql_error)?;
         let present: HashSet<(u64, FileKind)> = files.list().await?.into_iter().collect();
 
         let mut entries = Vec::with_capacity(rows.len());
