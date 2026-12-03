@@ -191,7 +191,7 @@ impl TestHarness {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
@@ -210,7 +210,7 @@ impl TestHarness {
         }
         let (docs, docs_stop) = boot_docs(DocsConfig {
             hive: Arc::clone(&hive.hive),
-            acting: hive.acting,
+            acting: hive.acting.clone(),
             schema_repo: test_schemas(),
             authority: authority.client.clone(),
             issuer: docs_actor.capability,

@@ -171,7 +171,7 @@ impl Node {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
@@ -219,7 +219,7 @@ impl Node {
     ) -> Result<(), DocsError> {
         let (docs, stop) = boot(DocsConfig {
             hive: Arc::clone(&self.hive().hive),
-            acting: self.hive().acting,
+            acting: self.hive().acting.clone(),
             schema_repo: schemas(),
             authority: self.authority.client.clone(),
             issuer: self.docs_actor.capability,

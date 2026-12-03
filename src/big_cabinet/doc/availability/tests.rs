@@ -112,7 +112,7 @@ impl Node {
         });
         let (docs, docs_stop) = super::super::boot(DocsConfig {
             hive: Arc::clone(&hive.hive),
-            acting: hive.acting,
+            acting: hive.acting.clone(),
             schema_repo: Arc::new(SchemaRepo::open([]).unwrap()),
             authority: authority.client.clone(),
             issuer: authority.root,
