@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::document::tests::writer;
 use big_automata::sessions::interest::Tier;
 
 use super::*;
@@ -921,11 +922,22 @@ fn law_16_a_group_or_a_part_is_a_subject_without_a_machine_owned_by_one_individu
     );
 }
 
-/// A base actor of the shape big_cabinet uses: a 32-byte node key, then a 16-byte tag of the document.
-fn cabinet_base(doc: DocId) -> automerge::ActorId {
+/// A base actor of the shape big_cabinet uses: a 32-byte node key, then a 16-byte tag of the
+/// document and the individual that writes it.
+fn cabinet_base(doc: DocId, by: IndividualId) -> automerge::ActorId {
     let mut bytes = vec![0x4e; 32];
-    bytes.extend([doc as u8; crate::hub::ACTOR_TAG]);
+    bytes.extend(doc.to_be_bytes());
+    bytes.extend(&by.as_bytes()[..crate::hub::ACTOR_TAG - 8]);
     automerge::ActorId::from(bytes)
+}
+
+/// The two individuals that write the documents of these tests.
+fn alice() -> IndividualId {
+    writer(0)
+}
+
+fn bruno() -> IndividualId {
+    writer(1)
 }
 
 fn assigned(commands: Vec<Command<u8, u8>>) -> Vec<automerge::ActorId> {
@@ -941,11 +953,19 @@ fn assigned(commands: Vec<Command<u8, u8>>) -> Vec<automerge::ActorId> {
         .collect()
 }
 
-fn started(commands: &[Command<u8, u8>]) -> Vec<automerge::ActorId> {
+/// The actor each started machine takes `by` under.
+/// The one actor the Hub assigned in `commands`.
+fn assigned_once(commands: Vec<Command<u8, u8>>) -> automerge::ActorId {
+    let mut actors = assigned(commands);
+    assert_eq!(actors.len(), 1, "one request, one actor");
+    actors.pop().expect("one actor")
+}
+
+fn started(commands: &[Command<u8, u8>], by: IndividualId) -> Vec<automerge::ActorId> {
     commands
         .iter()
         .filter_map(|command| match command {
-            Command::StartDocument { actor, .. } => Some(actor.clone()),
+            Command::StartDocument { actors, .. } => Some(actors.of(by)),
             _ => None,
         })
         .collect()
@@ -970,14 +990,25 @@ fn law_12_a_machine_starts_under_the_embedders_base_actor_every_time() {
     });
     h.demand(1).unwrap();
     h.demand(2).unwrap();
-    let first = started(&flush(&mut h, now));
-    assert_eq!(first, vec![cabinet_base(1), cabinet_base(2)]);
+    let first = flush(&mut h, now);
+    assert_eq!(
+        started(&first, alice()),
+        vec![cabinet_base(1, alice()), cabinet_base(2, alice())]
+    );
+    assert_eq!(
+        started(&first, bruno()),
+        vec![cabinet_base(1, bruno()), cabinet_base(2, bruno())],
+        "every writer of a document has a base of its own"
+    );
 
     // document 1 stops and is demanded again: the same actor, not a new one
     let g1 = h.doc(1).generation.unwrap();
     evict(&mut h, 1, g1, 0, now);
     h.demand(1).unwrap();
-    assert_eq!(started(&flush(&mut h, now)), vec![cabinet_base(1)]);
+    assert_eq!(
+        started(&flush(&mut h, now), alice()),
+        vec![cabinet_base(1, alice())]
+    );
 }
 
 #[test]
@@ -993,11 +1024,11 @@ fn law_12_an_undecided_commit_derives_a_new_actor_that_keeps_the_claim_and_later
     let g1 = h.doc(1).generation.unwrap();
     let mut derived = vec![];
     for call in [9, 10] {
-        h.reported(1, g1, Report::NeedsActor { call });
+        h.reported(1, g1, Report::NeedsActor { call, by: alice() });
         derived.extend(assigned(flush(&mut h, now)));
     }
     assert_eq!(derived.len(), 2);
-    let base = cabinet_base(1);
+    let base = cabinet_base(1, alice());
     for actor in &derived {
         assert_ne!(actor, &base);
         let (actor, base) = (actor.to_bytes(), base.to_bytes());
@@ -1010,11 +1041,17 @@ fn law_12_an_undecided_commit_derives_a_new_actor_that_keeps_the_claim_and_later
     // the undecided commit may still land under the base: the next machine does not use it
     evict(&mut h, 1, g1, 2, now);
     h.demand(1).unwrap();
-    assert_eq!(started(&flush(&mut h, now)), vec![derived[1].clone()]);
+    assert_eq!(
+        started(&flush(&mut h, now), alice()),
+        vec![derived[1].clone()]
+    );
 
     // another document is untouched, and a restarted Hub (another nonce) derives other actors
     h.demand(2).unwrap();
-    assert_eq!(started(&flush(&mut h, now)), vec![cabinet_base(2)]);
+    assert_eq!(
+        started(&flush(&mut h, now), alice()),
+        vec![cabinet_base(2, alice())]
+    );
     let mut other = Hub::<u8, u8>::new(
         Config {
             actor_base: Some(crate::hub::ActorBase::new(cabinet_base)),
@@ -1026,10 +1063,104 @@ fn law_12_an_undecided_commit_derives_a_new_actor_that_keeps_the_claim_and_later
         },
     );
     other.demand(1).unwrap();
-    assert_eq!(started(&flush(&mut other, now)), vec![cabinet_base(1)]);
+    assert_eq!(
+        started(&flush(&mut other, now), alice()),
+        vec![cabinet_base(1, alice())]
+    );
     let g = other.doc(1).generation.unwrap();
-    other.reported(1, g, Report::NeedsActor { call: 9 });
+    other.reported(
+        1,
+        g,
+        Report::NeedsActor {
+            call: 9,
+            by: alice(),
+        },
+    );
     assert!(!derived.contains(&assigned(flush(&mut other, now))[0]));
+}
+
+/// Law 12 is per (document, individual): an undecided commit by one writer derives an actor for
+/// that writer alone. The other writer's base is untouched, and so is the first's on another
+/// document; a machine started afterwards keeps the derived actor of the first and the base of the
+/// other.
+#[test]
+fn law_12_actors_are_per_writer() {
+    let now = Instant::now();
+    let config = || Config {
+        actor_base: Some(crate::hub::ActorBase::new(cabinet_base)),
+        ..Config::default()
+    };
+    let mut h = hub_with(config());
+    h.demand(1).unwrap();
+    h.demand(2).unwrap();
+    flush(&mut h, now);
+    let g1 = h.doc(1).generation.unwrap();
+
+    h.reported(
+        1,
+        g1,
+        Report::NeedsActor {
+            call: 9,
+            by: alice(),
+        },
+    );
+    let derived_alice = assigned_once(flush(&mut h, now));
+    assert_ne!(derived_alice, cabinet_base(1, alice()));
+    assert_ne!(
+        derived_alice,
+        cabinet_base(1, bruno()),
+        "an actor derived for one writer is no other writer's"
+    );
+    h.reported(
+        1,
+        g1,
+        Report::NeedsActor {
+            call: 10,
+            by: bruno(),
+        },
+    );
+    let derived_bruno = assigned_once(flush(&mut h, now));
+    assert_ne!(derived_bruno, derived_alice);
+    assert_ne!(derived_bruno, cabinet_base(1, bruno()));
+
+    // the next machine of the document keeps both derivations
+    evict(&mut h, 1, g1, 2, now);
+    h.demand(1).unwrap();
+    let restarted = flush(&mut h, now);
+    assert_eq!(started(&restarted, alice()), vec![derived_alice.clone()]);
+    assert_eq!(started(&restarted, bruno()), vec![derived_bruno.clone()]);
+
+    // one writer's derivation moves no other document's actors
+    let g2 = h.doc(2).generation.unwrap();
+    evict(&mut h, 2, g2, 0, now);
+    h.demand(2).unwrap();
+    let other = flush(&mut h, now);
+    assert_eq!(started(&other, alice()), vec![cabinet_base(2, alice())]);
+    assert_eq!(started(&other, bruno()), vec![cabinet_base(2, bruno())]);
+
+    // a derivation for one writer alone leaves the other's base in place
+    let mut h = hub_with(config());
+    h.demand(1).unwrap();
+    flush(&mut h, now);
+    let g = h.doc(1).generation.unwrap();
+    h.reported(
+        1,
+        g,
+        Report::NeedsActor {
+            call: 9,
+            by: alice(),
+        },
+    );
+    let derived = assigned_once(flush(&mut h, now));
+    evict(&mut h, 1, g, 1, now);
+    h.demand(1).unwrap();
+    let again = flush(&mut h, now);
+    assert_eq!(started(&again, alice()), vec![derived]);
+    assert_eq!(
+        started(&again, bruno()),
+        vec![cabinet_base(1, bruno())],
+        "the other writer starts under its base"
+    );
 }
 
 #[test]
@@ -1038,7 +1169,7 @@ fn law_12_without_a_base_every_document_has_an_actor_of_this_process() {
     let mut h = hub();
     h.demand(1).unwrap();
     h.demand(2).unwrap();
-    let here = started(&flush(&mut h, now));
+    let here = started(&flush(&mut h, now), alice());
     assert_ne!(here[0], here[1]);
     let mut other = Hub::<u8, u8>::new(
         Config::default(),
@@ -1048,7 +1179,7 @@ fn law_12_without_a_base_every_document_has_an_actor_of_this_process() {
         },
     );
     other.demand(1).unwrap();
-    let there = started(&flush(&mut other, now));
+    let there = started(&flush(&mut other, now), alice());
     assert_ne!(
         there[0], here[0],
         "a restarted Hub writes under another actor"

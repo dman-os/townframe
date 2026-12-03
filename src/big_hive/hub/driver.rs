@@ -125,6 +125,7 @@ use big_automata::sessions::interest::Tier;
 use big_automata_rpc_core::Rev;
 use futures::channel::oneshot;
 use futures::future::Either;
+use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::id::SedimentreeId;
 
 use super::Availability;
@@ -147,9 +148,11 @@ use crate::cipher::Cipher;
 use crate::cipher::PlanOp;
 use crate::coordinator::Answer;
 use crate::coordinator::DocId;
+use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::coordinator::driver::Documents;
+use crate::document::ActorOf;
 use crate::document::CallId;
 use crate::document::Rejected;
 use crate::document::Start;
@@ -187,11 +190,11 @@ pub trait Catalog: Directory {
     /// are of the same moment as nearly as the stores allow.
     fn heads(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
 
-    /// Whether the individual each document is a view of may write it now, in the order asked:
-    /// its **current** effective power is `Edit` or more. This is the standing of our own write
-    /// at this moment, not "ever held `Edit`" (the Document's author filter over what others
-    /// wrote), so a downgrade or revocation refuses the next write.
-    fn writable(&self, docs: &[DocId]) -> impl Future<Output = Vec<bool>>;
+    /// Whether each individual may write its document now, in the order asked: its
+    /// **current** effective power over the document is `Edit` or more. This is the standing of
+    /// our own write at this moment, not "ever held `Edit`" (the Document's author filter over
+    /// what others wrote), so a downgrade or revocation refuses the next write.
+    fn writable(&self, asks: &[(DocId, IndividualId)]) -> impl Future<Output = Vec<bool>>;
 
     /// Whether each `(who, principal)` holds any standing over the principal (a group, say), in
     /// the order asked: the Keyline's effective power of `who` over it is at least `Relay`. It is
@@ -368,9 +371,9 @@ enum Input<O, P, L> {
         subject: Subject,
         reply: oneshot::Sender<Availability>,
     },
-    /// Which of `docs` the node may write now ([`Catalog::writable`]).
+    /// Which of the writes the node may make now ([`Catalog::writable`]).
     Writable {
-        docs: Vec<DocId>,
+        asks: Vec<(DocId, IndividualId)>,
         reply: oneshot::Sender<Vec<bool>>,
     },
     Ready {
@@ -711,10 +714,10 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// SQLite regardless). The answer is the same either way
     /// ([`PlanError`] names what the Document's [`Rejected`] meant).
     ///
-    /// Before either route runs, every document is checked for write standing
-    /// ([`Catalog::writable`]): one the acting individual may not write refuses the whole plan
-    /// with [`PlanError::Denied`], with nothing prepared or stored.
-    pub async fn submit(&self, writes: Vec<(DocId, Work<O>)>) -> Result<Answer<O>, Draining> {
+    /// Before either route runs, every entry is checked for write standing
+    /// ([`Catalog::writable`]): one whose writer may not write its document refuses the whole
+    /// plan with [`PlanError::Denied`], with nothing prepared or stored.
+    pub async fn submit(&self, writes: Vec<Entry<O>>) -> Result<Answer<O>, Draining> {
         self.submit_with(writes, None, None).await
     }
 
@@ -726,7 +729,7 @@ impl<O, P, L> HubHandle<O, P, L> {
     /// answered.
     pub async fn submit_with(
         &self,
-        mut writes: Vec<(DocId, Work<O>)>,
+        mut writes: Vec<Entry<O>>,
         op: Option<PlanOp>,
         rows: Option<Rows>,
     ) -> Result<Answer<O>, Draining> {
@@ -736,23 +739,25 @@ impl<O, P, L> HubHandle<O, P, L> {
         #[cfg(not(test))]
         let delegate = writes.len() == 1 && op.is_none() && rows.is_none();
         if delegate {
-            let (doc, work) = writes.pop().expect("one write");
+            let Entry { doc, by, work } = writes.pop().expect("one write");
             let held = self.open(doc).await?;
-            if let Some(doc) = self.unwritable(&[doc]).await {
+            if let Some(doc) = self.unwritable(&[(doc, by)]).await {
                 return Ok(Err(PlanError::Denied { doc }));
             }
             let document = held.document();
             let handle = document.open().await;
             let outcome = match work {
-                Work::Op(op) => document
-                    .write(handle, op)
-                    .await
-                    .map(|Written { out, heads }| Written {
-                        out: Some(out),
-                        heads,
-                    }),
+                Work::Op(op) => {
+                    document
+                        .write(handle, by, op)
+                        .await
+                        .map(|Written { out, heads }| Written {
+                            out: Some(out),
+                            heads,
+                        })
+                }
                 Work::Changes(changes) => document
-                    .ingest(changes)
+                    .ingest(by, changes)
                     .await
                     .map(|heads| Written { out: None, heads }),
             };
@@ -768,13 +773,13 @@ impl<O, P, L> HubHandle<O, P, L> {
         }
         // (not iterating `&writes`: a work closure is `Send` but not `Sync`, and a borrow held
         // across the await would make this future `!Send`)
-        let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
-        let mut held = Vec::with_capacity(docs.len());
-        for doc in docs {
-            held.push(self.open(doc).await?);
+        let asks: Vec<(DocId, IndividualId)> =
+            writes.iter().map(|entry| (entry.doc, entry.by)).collect();
+        let mut held = Vec::with_capacity(asks.len());
+        for (doc, _) in &asks {
+            held.push(self.open(*doc).await?);
         }
-        let docs: Vec<DocId> = held.iter().map(|held| held.doc).collect();
-        if let Some(doc) = self.unwritable(&docs).await {
+        if let Some(doc) = self.unwritable(&asks).await {
             return Ok(Err(PlanError::Denied { doc }));
         }
         let answer = self.plans.submit(writes, op, rows).await;
@@ -782,22 +787,22 @@ impl<O, P, L> HubHandle<O, P, L> {
         Ok(answer)
     }
 
-    /// The first of `docs` this node may not write now, if any: the write gate of
+    /// The first of the `asks` (a document and its writer) this node may not write now, if any: the write gate of
     /// [`submit`](Self::submit), run once every document of the plan is demanded and before any
     /// of them prepares, encrypts or stores anything, so a refusal leaves no trace. Old
     /// `big_repo` refused the same way on the local commit path (`has_doc_write_access`,
     /// `runtime2/native.rs:740`, gating `doc_worker.rs:1077`: "local access is not writable").
     /// keyhive itself lets a reader encrypt, so nothing below this gate would refuse.
-    async fn unwritable(&self, docs: &[DocId]) -> Option<DocId> {
+    async fn unwritable(&self, asks: &[(DocId, IndividualId)]) -> Option<DocId> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Writable {
-            docs: docs.to_vec(),
+            asks: asks.to_vec(),
             reply,
         });
         let writable = answer.await.expect("the loop answers every write standing");
-        docs.iter()
+        asks.iter()
             .zip(writable)
-            .find_map(|(doc, writable)| (!writable).then_some(*doc))
+            .find_map(|((doc, _), writable)| (!writable).then_some(*doc))
     }
 
     /// Whether the subject can be used now. A document: missing (no content this node can read),
@@ -1019,7 +1024,7 @@ impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, 
             Input::Epoch(docs) => write!(formatter, "Epoch({docs:?})"),
             Input::Scope => formatter.write_str("Scope"),
             Input::Availability { subject, .. } => write!(formatter, "Availability({subject:?})"),
-            Input::Writable { docs, .. } => write!(formatter, "Writable({docs:?})"),
+            Input::Writable { asks, .. } => write!(formatter, "Writable({asks:?})"),
             Input::Ready { doc, .. } => write!(formatter, "Ready({doc})"),
             Input::Settled { doc, .. } => write!(formatter, "Settled({doc})"),
             Input::Peering(peering) => write!(formatter, "{peering:?}"),
@@ -1315,8 +1320,17 @@ where
                     tracing::debug!(?subject, "the caller stopped waiting for an availability");
                 }
             }
-            Input::Writable { docs, reply } => {
-                let writable = self.catalog.writable(&docs).await;
+            Input::Writable { asks, reply } => {
+                // A document is still a view of one individual, which is who writes it: the
+                // directory has no view for another writer yet.
+                for (doc, by) in &asks {
+                    assert_eq!(
+                        self.catalog.names(*doc).individual,
+                        *by,
+                        "a write names the individual its document is a view of"
+                    );
+                }
+                let writable = self.catalog.writable(&asks).await;
                 // a caller that gave up needs no answer
                 if reply.send(writable).is_err() {
                     tracing::debug!("the caller stopped waiting for a write standing");
@@ -1739,7 +1753,7 @@ where
                 Command::StartDocument {
                     doc,
                     generation,
-                    actor,
+                    actors,
                 } => {
                     // the frontier before the tree, so it can only be older than the tree
                     let published = self.backend.frontiers(&[doc]).await.remove(0);
@@ -1753,7 +1767,7 @@ where
                         doc,
                         Start {
                             generation,
-                            actor,
+                            actors: ActorOf::new(move |by| actors.of(by)),
                             readable,
                             heads,
                             known_rev,

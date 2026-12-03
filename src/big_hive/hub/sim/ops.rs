@@ -298,7 +298,16 @@ impl Sim {
         for ticket in ready {
             self.deferred.retain(|t| *t != ticket);
             let docs = self.plans[&ticket].clone();
-            let writes = docs.iter().map(|&d| (d as u64, self.plan_work())).collect();
+            // the entries of a plan are by the two writers in turn, so one document is written by
+            // both over time
+            let writes = docs
+                .iter()
+                .map(|&d| coordinator::Entry {
+                    doc: d as u64,
+                    by: writer(((ticket + d as u64) % u64::from(WRITERS)) as u8),
+                    work: self.plan_work(),
+                })
+                .collect();
             self.coordinator.submit(ticket, writes, PlanKind::Documents);
             self.pump_coordinator();
         }

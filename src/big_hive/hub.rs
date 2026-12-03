@@ -169,31 +169,37 @@
 //!     principal the caller named eligible for the document (the laws of `Interest`, through
 //!     the wiring).
 //! 12. **A safe actor.** Automerge must never see two different changes with the same
-//!     (actor, sequence number), and the Hub's part in that is three rules:
-//!     - a machine is started under the document's *base actor* ([`Config::actor_base`]), the
-//!       same one every time. Reusing it is safe because a change is persisted before it is
-//!       applied, so a document that is hydrated again holds its own last change and continues
-//!       its sequence, **provided it holds it**. A change of the actor that the document is given
-//!       and does not apply (it waits behind a change the backend withholds, as when its author
-//!       is revoked after it wrote on top of that author's change, or behind one whose key has not
-//!       arrived) leaves the document without its own last change, and the next write would
-//!       repeat that change's sequence number: automerge cannot apply the second and panics at
-//!       any reader that reads both. A machine whose read gives it such a change therefore moves
-//!       to a derived actor (`NeedsActor`, as after an undecided commit) before it writes, and
-//!       hydrates again under it;
-//!     - after a commit that may or may not have landed ([`Report::NeedsActor`]) the machine gets
-//!       a *derived* actor that differs from the base and from every other actor the Hub has
-//!       derived, across restarts of the Hub too (the driver supplies a nonce per process): the
-//!       undecided commit may still land under the old actor, and the next change must not
-//!       repeat its sequence number. Machines the Hub starts for that document afterwards keep
-//!       the derived actor, for as long as this Hub runs, because the undecided commit may land
-//!       after the machine that made it is gone;
+//!     (actor, sequence number), and the Hub's part in that is three rules. A document is
+//!     written by several individuals, so every rule is per **(document, individual)**: the
+//!     actors are keyed by the writer, and one writer's undecided commit moves that writer alone.
+//!     - a machine takes each writer's *base actor* ([`Config::actor_base`], a function of the
+//!       document and the writer), the same one every time. Reusing it is safe because a change is
+//!       persisted before it is applied, so a document that is hydrated again holds the writer's
+//!       own last change and continues its sequence, **provided it holds it**. A change of the
+//!       writer's actor that the document is given and does not apply (it waits behind a change
+//!       the backend withholds, as when its author is revoked after it wrote on top of that
+//!       author's change, or behind one whose key has not arrived) leaves the document without
+//!       the writer's last change, and the writer's next write would repeat that change's
+//!       sequence number: automerge cannot apply the second and panics at any reader that reads
+//!       both. A machine whose read gives it such a change therefore moves that writer to a
+//!       derived actor (`NeedsActor`, as after an undecided commit) before it writes, and hydrates
+//!       again under it;
+//!     - after a commit by a writer that may or may not have landed ([`Report::NeedsActor`]) the
+//!       machine gets a *derived* actor for that writer that differs from its base and from every
+//!       other actor the Hub has derived, across restarts of the Hub too (the driver supplies a
+//!       nonce per process): the undecided commit may still land under the old actor, and the
+//!       writer's next change must not repeat its sequence number. Machines the Hub starts for
+//!       that document afterwards keep the derived actor for that writer (and the bases of the
+//!       others), for as long as this Hub runs, because the undecided commit may land after the
+//!       machine that made it is gone;
 //!     - a restart of the Hub, which is a process restart, forgets the derived actors and starts
-//!       from the base again. This assumes that a commit left undecided when a process died is
+//!       from the bases again. This assumes that a commit left undecided when a process died is
 //!       decided by the time the next process reads storage (SQLite's transaction either landed
 //!       or did not), so the document it hydrates holds every change under the base;
-//!     - no document has two machines at once, so no two live writers of a document share an
-//!       actor (law 1).
+//!     - one machine per document, one actor per (document, individual): no two live writers of
+//!       a document share an actor because the map is keyed by the writer, and a document has
+//!       no two machines at once (law 1). The machine makes each change on the one live
+//!       document under its writer's actor, set before the change.
 //!
 //!     The derivation keeps the base's bytes and replaces its last [`ACTOR_TAG`] bytes with the
 //!     first [`ACTOR_TAG`] bytes of `blake3(base ++ nonce ++ counter)`, so the embedder's claim
@@ -270,6 +276,7 @@ use big_automata::sessions::interest::Interest;
 use big_automata::sessions::session;
 use big_automata::sessions::session::Sessions;
 use big_automata_rpc_core::Rev;
+use keyhive_core::principal::individual::id::IndividualId;
 
 use crate::coordinator::DocId;
 use crate::document::CallId;
@@ -331,18 +338,19 @@ pub struct Config {
 /// (law 12). A base is at least this long.
 pub const ACTOR_TAG: usize = 16;
 
-/// The embedder's choice of base actor for a document (law 12).
+/// The embedder's choice of base actor for a writer of a document (law 12).
 ///
-/// The base must be the same every time it is asked for one document, and no two nodes may hand
-/// the same base to writers of one document: two different changes with one actor and sequence
-/// number are refused by automerge when they meet. Naming the node in it is how that is kept. It
-/// is at least [`ACTOR_TAG`] bytes long, and its last [`ACTOR_TAG`] bytes are the part the Hub
-/// replaces when it derives a fresh actor from it.
+/// The base must be the same every time it is asked for one (document, individual), and no two
+/// nodes may hand the same base to writers of one document, nor may one node hand the same base
+/// to two of its individuals: two different changes with one actor and sequence number are
+/// refused by automerge when they meet. Naming the node and the individual in it is how that is
+/// kept. It is at least [`ACTOR_TAG`] bytes long, and its last [`ACTOR_TAG`] bytes are the part
+/// the Hub replaces when it derives a fresh actor.
 #[derive(Clone)]
-pub struct ActorBase(Arc<dyn Fn(DocId) -> ActorId + Send + Sync>);
+pub struct ActorBase(Arc<dyn Fn(DocId, IndividualId) -> ActorId + Send + Sync>);
 
 impl ActorBase {
-    pub fn new(base: impl Fn(DocId) -> ActorId + Send + Sync + 'static) -> Self {
+    pub fn new(base: impl Fn(DocId, IndividualId) -> ActorId + Send + Sync + 'static) -> Self {
         Self(Arc::new(base))
     }
 }
@@ -353,25 +361,69 @@ impl Debug for ActorBase {
     }
 }
 
-impl Config {
-    /// The embedder's base actor for `doc` (law 12), the same every time; without one, an actor
-    /// of this process (`nonce` is the Hub's).
-    fn base_actor(&self, nonce: &[u8; 16], doc: DocId) -> ActorId {
-        match &self.actor_base {
-            Some(base) => {
-                let actor = (base.0)(doc);
-                assert!(
-                    actor.to_bytes().len() >= ACTOR_TAG,
-                    "a base actor ends in a tag of {ACTOR_TAG} bytes that the Hub replaces"
-                );
-                actor
+/// The actors a machine of one document writes its writers under when it starts (law 12): the
+/// base of each writer, or the actor the Hub derived for it after an undecided commit. A pure
+/// lookup the machine takes ([`Start::actors`](crate::document::Start::actors)), so the Hub's
+/// command carries it as data.
+#[derive(Clone)]
+pub struct WriterActors {
+    base: Option<ActorBase>,
+    nonce: [u8; 16],
+    doc: DocId,
+    derived: BTreeMap<IndividualId, ActorId>,
+}
+
+impl WriterActors {
+    /// The actor `by`'s changes are made under: the one derived for it, else the embedder's base
+    /// for `(doc, by)` (the same every time); without a base, an actor of this process.
+    pub fn of(&self, by: IndividualId) -> ActorId {
+        if let Some(derived) = self.derived.get(&by) {
+            return derived.clone();
+        }
+        base_actor(self.base.as_ref(), &self.nonce, self.doc, by)
+    }
+}
+
+impl PartialEq for WriterActors {
+    fn eq(&self, other: &Self) -> bool {
+        self.nonce == other.nonce
+            && self.doc == other.doc
+            && self.derived == other.derived
+            && match (&self.base, &other.base) {
+                (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
+                (None, None) => true,
+                _ => false,
             }
-            None => {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(nonce);
-                hasher.update(&doc.to_be_bytes());
-                ActorId::from(&hasher.finalize().as_bytes()[..ACTOR_TAG])
-            }
+    }
+}
+
+impl Debug for WriterActors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriterActors")
+            .field("doc", &self.doc)
+            .field("derived", &self.derived)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The embedder's base actor for `by` writing `doc` (law 12), the same every time; without one,
+/// an actor of this process (`nonce` is the Hub's).
+fn base_actor(base: Option<&ActorBase>, nonce: &[u8; 16], doc: DocId, by: IndividualId) -> ActorId {
+    match base {
+        Some(base) => {
+            let actor = (base.0)(doc, by);
+            assert!(
+                actor.to_bytes().len() >= ACTOR_TAG,
+                "a base actor ends in a tag of {ACTOR_TAG} bytes that the Hub replaces"
+            );
+            actor
+        }
+        None => {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(nonce);
+            hasher.update(&doc.to_be_bytes());
+            hasher.update(by.as_bytes());
+            ActorId::from(&hasher.finalize().as_bytes()[..ACTOR_TAG])
         }
     }
 }
@@ -469,9 +521,11 @@ pub enum Report {
     Status(Status),
     /// [`Command::Evictable`](crate::document::Command::Evictable): idle for its TTL.
     Evictable,
-    /// [`Command::NewActor`](crate::document::Command::NewActor).
+    /// [`Command::NewActor`](crate::document::Command::NewActor): the machine needs another actor
+    /// for the writer `by`.
     NeedsActor {
         call: CallId,
+        by: IndividualId,
     },
     /// The answer to [`Command::StopDocument`]: the machine was evictable and is gone.
     Stopped,
@@ -515,14 +569,14 @@ pub enum ToDoc {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command<P, L> {
-    /// Start the document's machine under `generation` and `actor`. The driver builds the
-    /// Document's `Start` from storage when it executes this: reading storage then, after every
-    /// feed row the Hub has already seen and before every notice it will send, is what keeps a
-    /// machine from missing a row.
+    /// Start the document's machine under `generation`, with `actors` for its writers. The
+    /// driver builds the Document's `Start` from storage when it executes this: reading storage
+    /// then, after every feed row the Hub has already seen and before every notice it will send,
+    /// is what keeps a machine from missing a row.
     StartDocument {
         doc: DocId,
         generation: u64,
-        actor: ActorId,
+        actors: WriterActors,
     },
     /// Stop the machine if it is evictable *now* and its mailbox is empty; answer
     /// [`Report::Stopped`] or [`Report::StopRefused`]. Nothing is started for the document
@@ -764,10 +818,11 @@ pub struct Hub<P, L> {
     config: Config,
     nonce: [u8; 16],
     next_actor: u64,
-    /// The actor a document was last given after an undecided commit (law 12). Machines of the
-    /// document start under it from then on, for as long as this Hub runs: the undecided commit
-    /// may still land under the base actor after the machine that made it is gone.
-    derived: BTreeMap<DocId, ActorId>,
+    /// The actor a writer of a document was last given after an undecided commit by it
+    /// (law 12). Machines of the document start that writer under it from then on, for as long
+    /// as this Hub runs: the undecided commit may still land under the base actor after the
+    /// machine that made it is gone.
+    derived: BTreeMap<DocId, BTreeMap<IndividualId, ActorId>>,
     next_generation: u64,
     next_call: CallId,
     life: Life,
@@ -931,8 +986,8 @@ where
                 self.check_pursuit(doc);
             }
             Report::Evictable => run.ttl_reported = true,
-            Report::NeedsActor { call } => {
-                let actor = self.derive_actor(doc);
+            Report::NeedsActor { call, by } => {
+                let actor = self.derive_actor(doc, by);
                 self.send(doc, ToDoc::ActorAssigned { call, actor });
             }
             Report::Stopped | Report::StopRefused => unreachable!("answered above"),
@@ -1210,13 +1265,13 @@ where
         }
     }
 
-    /// The actor for a machine of `doc` whose last commit is undecided (law 12): the base with
-    /// its last [`ACTOR_TAG`] bytes replaced by a hash of the base, this process's nonce and a
-    /// counter. It has the base's length and leading bytes, so a reader of the embedder's claim
+    /// The actor for the writer `by` of `doc`, whose last commit is undecided (law 12): its base
+    /// with its last [`ACTOR_TAG`] bytes replaced by a hash of the base, this process's nonce and
+    /// a counter. It has the base's length and leading bytes, so a reader of the embedder's claim
     /// (big_cabinet's node key) still finds it, and it repeats no actor derived before.
-    fn derive_actor(&mut self, doc: DocId) -> ActorId {
+    fn derive_actor(&mut self, doc: DocId, by: IndividualId) -> ActorId {
         self.next_actor += 1;
-        let base = self.config.base_actor(&self.nonce, doc);
+        let base = base_actor(self.config.actor_base.as_ref(), &self.nonce, doc, by);
         let actor = if self.planted(Plant::SameActor) {
             base
         } else {
@@ -1229,7 +1284,10 @@ where
             bytes[tag_at..].copy_from_slice(&hasher.finalize().as_bytes()[..ACTOR_TAG]);
             ActorId::from(bytes)
         };
-        self.derived.insert(doc, actor.clone());
+        self.derived
+            .entry(doc)
+            .or_default()
+            .insert(by, actor.clone());
         actor
     }
 
@@ -1248,11 +1306,13 @@ where
     }
 
     fn start(&mut self, doc: DocId, generation: u64) {
-        // the base, unless a commit of the document was left undecided since this Hub started,
+        // each writer's base, unless a commit by it was left undecided since this Hub started,
         // which the actor derived then replaces (law 12)
-        let actor = match self.derived.get(&doc) {
-            Some(derived) => derived.clone(),
-            None => self.config.base_actor(&self.nonce, doc),
+        let actors = WriterActors {
+            base: self.config.actor_base.clone(),
+            nonce: self.nonce,
+            doc,
+            derived: self.derived.get(&doc).cloned().unwrap_or_default(),
         };
         let entry = self.docs_mut(doc);
         entry.run = Run::Running(Box::new(Running {
@@ -1269,7 +1329,7 @@ where
         self.pending.push(Command::StartDocument {
             doc,
             generation,
-            actor,
+            actors,
         });
         self.release_held(doc);
     }

@@ -644,6 +644,8 @@ enum Input {
     },
     PrepareEncrypt {
         doc: DocId,
+        /// The individual that wrote the changes: still the one `doc` is a view of.
+        by: IndividualId,
         plains: Vec<Plain>,
         reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
     },
@@ -1233,10 +1235,16 @@ impl Handle {
     async fn prepare(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.ask(|reply| Input::PrepareEncrypt { doc, plains, reply })
-            .await
+        self.ask(|reply| Input::PrepareEncrypt {
+            doc,
+            by,
+            plains,
+            reply,
+        })
+        .await
     }
 
     /// Open `sealed`, in order, as one request to the loop: keyhive opens an item through the
@@ -1328,9 +1336,10 @@ impl Cipher for Handle {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.prepare(doc, plains).await
+        self.prepare(doc, by, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -1350,7 +1359,7 @@ impl Cipher for Handle {
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, crate::cipher::Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, crate::cipher::Refused> {
         let payload = codec::encode_request(codec::Request::Cover(heads));
         self.ask(|reply| Input::Decrypt {
             doc,
@@ -1670,7 +1679,7 @@ where
                         hive::ops::checkpoint(keyhive, doc, &heads).await
                     })
                     .await
-                    .map(codec::encode_cover_answer),
+                    .map(|due| codec::encode_cover_answer(who, due)),
             })
         }
         Call::EpochKey { who, doc, epoch } => Answer::EpochKey(
@@ -2084,6 +2093,30 @@ where
         }
     }
 
+    /// Start encrypting `plains` of `doc` as `by`, answered through `reply`.
+    fn prepare_encrypt(
+        &mut self,
+        doc: DocId,
+        by: IndividualId,
+        plains: Vec<Plain>,
+        reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
+    ) {
+        let call = self.ask();
+        self.waiters.insert(call, Waiter::Encrypt(reply));
+        // a document is still a view of one individual, and it is the one that writes it
+        assert_eq!(
+            self.names.who(doc),
+            by,
+            "a write is by the individual its document is a view of"
+        );
+        // the machine carries the requests as the opaque bytes it is told to encrypt
+        self.lane(by).machine.prepare_encrypt(
+            call,
+            doc,
+            plains.into_iter().map(codec::encode_plain).collect(),
+        );
+    }
+
     fn input(&mut self, input: Input) {
         self.observer.record("keyhive.input", &input);
         match input {
@@ -2099,17 +2132,12 @@ where
                     self.name(doc, keyhive_doc, who, reply);
                 }
             }
-            Input::PrepareEncrypt { doc, plains, reply } => {
-                let call = self.ask();
-                self.waiters.insert(call, Waiter::Encrypt(reply));
-                let who = self.names.who(doc);
-                // the machine carries the requests as the opaque bytes it is told to encrypt
-                self.lane(who).machine.prepare_encrypt(
-                    call,
-                    doc,
-                    plains.into_iter().map(codec::encode_plain).collect(),
-                );
-            }
+            Input::PrepareEncrypt {
+                doc,
+                by,
+                plains,
+                reply,
+            } => self.prepare_encrypt(doc, by, plains, reply),
             Input::Decrypt {
                 doc,
                 payload,

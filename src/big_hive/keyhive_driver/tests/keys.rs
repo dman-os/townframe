@@ -389,7 +389,7 @@ async fn a_head_under_a_concurrent_epoch_opens_once_an_editor_who_holds_both_wri
     .0;
     // the cipher answers the same from our own graph: a checkpoint covering the head, a commit
     // whose id says so and whose parent is the head (we are a reader and cannot write it)
-    let due = due.unwrap().expect("a checkpoint is due");
+    let (_, due) = due.unwrap().expect("a checkpoint is due");
     assert_eq!(due.parents, BTreeSet::from([a.head]));
     assert!(due.head.as_bytes().starts_with(b"ckpt"));
     assert_eq!(due.bytes, crate::cipher::CHECKPOINT);
@@ -1026,7 +1026,7 @@ async fn checkpoint_for_a_reader_admitted_early(how: Admitted) -> (bool, bool) {
             Ok(vec![Opened::Plain(change.bytes.clone())])
         );
         let due = handle.checkpoint(DOC, heads.clone()).await.unwrap();
-        let Some(checkpoint) = due else {
+        let Some((_, checkpoint)) = due else {
             return (false, false);
         };
         // the write that carries the checkpoint adds the reader first

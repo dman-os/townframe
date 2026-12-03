@@ -76,9 +76,11 @@ impl Catalog for TestCatalog {
         vec![true; docs.len()]
     }
 
-    async fn writable(&self, docs: &[DocId]) -> Vec<bool> {
+    async fn writable(&self, asks: &[(DocId, IndividualId)]) -> Vec<bool> {
         let unwritable = self.unwritable.lock().unwrap();
-        docs.iter().map(|doc| !unwritable.contains(doc)).collect()
+        asks.iter()
+            .map(|(doc, _)| !unwritable.contains(doc))
+            .collect()
     }
 
     async fn standing_over(&self, asks: &[(Name, Name)]) -> Vec<bool> {
@@ -816,8 +818,8 @@ fn a_plan_across_two_documents_lands_through_the_router() {
         let answer = world
             .hub
             .submit(vec![
-                (0, Work::Op(put("a", "1"))),
-                (1, Work::Op(put("b", "2"))),
+                entry(0, Work::Op(put("a", "1"))),
+                entry(1, Work::Op(put("b", "2"))),
             ])
             .await
             .expect("the Hub is open")
@@ -1391,8 +1393,8 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
         let hub = hub.clone();
         tokio::spawn(async move {
             hub.submit(vec![
-                (DocId::from(a), Work::Op(put("k", "v"))),
-                (DocId::from(b), Work::Op(put("k", "w"))),
+                entry(DocId::from(a), Work::Op(put("k", "v"))),
+                entry(DocId::from(b), Work::Op(put("k", "w"))),
             ])
             .await
             .expect("the Hub is open")
@@ -1422,4 +1424,14 @@ async fn the_hub_runs_on_a_multi_thread_runtime_with_tokio_spawn() {
     }
     assert!(faults.try_recv().is_err(), "a storage fault was trapped");
     cipher.assert_settled();
+}
+
+/// An entry of a plan on test document `doc`, written by the individual its [`TestDirectory`]
+/// documents are views of.
+pub(crate) fn entry<O>(doc: DocId, work: crate::document::Work<O>) -> coordinator::Entry<O> {
+    coordinator::Entry {
+        doc,
+        by: fixture_individual(),
+        work,
+    }
 }

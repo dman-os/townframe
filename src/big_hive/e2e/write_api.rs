@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 
 use super::hub_driver::HubWorld;
 use super::hub_driver::TestCatalog;
+use super::hub_driver::entry;
 use super::*;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
@@ -172,19 +173,22 @@ fn a_write_keyhive_refuses_is_denied_alone_and_in_a_plan_and_leaves_nothing() {
         let held = hub.open(DOC).await.unwrap();
         let document = held.document();
         let handle = document.open().await;
-        document.write(handle, put("before", "1")).await.unwrap();
+        document
+            .write(handle, fixture_individual(), put("before", "1"))
+            .await
+            .unwrap();
 
         real.founder_revokes_us().await;
 
         let denied = document
-            .write(handle, put("k", "v"))
+            .write(handle, fixture_individual(), put("k", "v"))
             .await
             .expect_err("keyhive refuses the writer");
         assert_eq!(denied, Rejected::Denied);
         assert!(document.read(handle, get("k")).await.unwrap().is_none());
 
         let answer = hub
-            .submit(vec![(DOC, Work::Op(put("p", "v")))])
+            .submit(vec![entry(DOC, Work::Op(put("p", "v")))])
             .await
             .unwrap();
         assert_eq!(answer, Err(PlanError::Denied { doc: DOC }));
@@ -230,7 +234,10 @@ fn availability_follows_a_document_from_missing_to_ready() {
         });
         let held = hub.open(DOC).await.unwrap();
         let handle = held.document().open().await;
-        held.document().write(handle, put("a", "1")).await.unwrap();
+        held.document()
+            .write(handle, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
         waiting.await.unwrap().expect("the Hub is not draining");
         assert_eq!(
             hub.availability(crate::hub::Subject::Doc(DOC)).await,
