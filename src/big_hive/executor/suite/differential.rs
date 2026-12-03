@@ -293,15 +293,13 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
 
     for doc in 0..DOCS {
         let wanted = model.frontier.get(&doc).map(|(heads, rev)| {
-            // the frontier follows the document's object into the frontier scope (law 6), plus
-            // what a plan says
-            let mut parts = BTreeSet::from([
+            // the frontier follows the document's object into the frontier scope (law 6). What a
+            // plan says of an object keyed like it (`extra`) is said of the docs namespace's object,
+            // which is another object: it does not move the frontier's parts.
+            let parts = BTreeSet::from([
                 frontier_part(&group()),
                 crate::executor::frontier_all_part(),
             ]);
-            if model.extra.contains(&doc) {
-                parts.insert(extra_part());
-            }
             (
                 Frontier {
                     heads: heads.iter().copied().map(head).collect(),

@@ -6,6 +6,7 @@ use crate::keyhive_driver::Roots;
 use std::collections::BTreeMap;
 
 use big_automata::part_store::LogKey;
+use big_automata::part_store::PartStoreHost;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
 use big_automata::rev::Cursor;
@@ -26,6 +27,7 @@ use super::world::introduction;
 use super::world::peer;
 use super::world::quick;
 use super::world::started;
+use crate::HiveNamespaces as _;
 use crate::access_feed::AccessDelta;
 use crate::access_feed::SubjectKind;
 use crate::access_feed::access_key;
@@ -43,7 +45,8 @@ const SOURCE: u64 = 7;
 /// What a consumer does with the feed: read the member rows past its own cursor and decode the
 /// payloads. Returns the deltas in revision order and the cursor to persist (`through`).
 pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<AccessDelta>, Rev) {
-    let until = RevSource::latest_rev(&world.parts).await.unwrap();
+    let feed = world.parts.access();
+    let until = RevSource::latest_rev(&feed).await.unwrap();
     if until <= after {
         return (Vec::new(), after);
     }
@@ -52,17 +55,15 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
         max_entries: std::num::NonZeroUsize::new(64).unwrap(),
         max_bytes: None,
     };
-    world
-        .parts
-        .read(
-            &access_selector(),
-            &Cursor::whole(after),
-            until,
-            limits,
-            &mut page,
-        )
-        .await
-        .unwrap();
+    feed.read(
+        &access_selector(),
+        &Cursor::whole(after),
+        until,
+        limits,
+        &mut page,
+    )
+    .await
+    .unwrap();
     let objects: Vec<_> = page
         .entries
         .iter()
@@ -72,7 +73,7 @@ pub(super) async fn walk<D: SqliteDb>(world: &World<D>, after: Rev) -> (Vec<Acce
             obj.clone()
         })
         .collect();
-    let states = world.parts.obj_states(&objects).await.unwrap();
+    let states = feed.obj_states(&objects).await.unwrap();
     let deltas = objects
         .iter()
         .zip(states)
@@ -225,7 +226,7 @@ async fn a_refused_admission_leaves_no_entry_and_a_committed_one_leaves_it() {
 }
 
 /// Nobody is served the feed: not its part, not an entry's object, whoever asks (the keyhive
-/// principal that stands over the subject included), because nobody is granted the part.
+/// principal that stands over the subject included), because the namespace is local-only and the store refuses it itself.
 #[tokio::test]
 async fn no_principal_is_served_the_feed() {
     let world = World::on(fresh_db().await).await;
@@ -239,22 +240,22 @@ async fn no_principal_is_served_the_feed() {
     assert!(
         world
             .parts
+            .access()
             .obj_states(std::slice::from_ref(&entry))
             .await
             .unwrap()[0]
             .is_some(),
         "the control: the feed has an entry"
     );
+    let remote = world.parts.store().serve(&crate::HIVE_ACCESS);
     for who in [world.identifier(), Identifier::from(doc)] {
         let asker = PeerKey::new(&who.to_bytes());
-        let summaries = world
-            .parts
+        let summaries = remote
             .part_summaries(&asker, &[(access_part(), 0)])
             .await
             .unwrap();
         assert_eq!(summaries, [None], "the part is unknown to {who}");
-        let states = world
-            .parts
+        let states = remote
             .readable_obj_states(&asker, std::slice::from_ref(&entry))
             .await
             .unwrap();

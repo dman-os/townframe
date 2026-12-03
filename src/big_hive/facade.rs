@@ -142,6 +142,7 @@ use crate::coordinator::DocId;
 use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
+use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::document::Epoch;
@@ -1188,11 +1189,13 @@ impl<D: SqliteDb> BigHive<D> {
     /// `frontier_part_store`): a document's automerge-heads object (the heads of its materialized
     /// copy, with the tree revision they reflect) is a member of the
     /// [`heads::part`](crate::heads::part) of every group part the document's object is in, so
-    /// the consumer knows which group parts a document comes from. The parts are local: nobody is
-    /// ever granted them, so no peer is served or replays an automerge-heads object (executor law 6). Read it, do
-    /// not write it.
+    /// the consumer knows which group parts a document comes from. This is the handle on the
+    /// local-only [`HIVE_HEADS`](crate::HIVE_HEADS) namespace, where a row is keyed by the bare
+    /// document id ([`heads::key`](crate::heads::key)): the store refuses every remote's request
+    /// naming it, so no peer is served or replays an automerge-heads object (executor law 6). Read
+    /// it, do not write it.
     pub fn automerge_heads_part_store(&self) -> HivePartStore<D> {
-        self.parts.clone()
+        self.parts.heads()
     }
 
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
@@ -1200,10 +1203,11 @@ impl<D: SqliteDb> BigHive<D> {
     /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
     /// [`access_selector`](crate::access_feed::access_selector) and decode payloads with
     /// [`AccessDelta::from_payload`](crate::access_feed::AccessDelta::from_payload); see the
-    /// [`access_feed`](crate::access_feed) module. The part is local: nobody is ever granted it, so
-    /// no peer is served the feed. Read it, do not write it.
+    /// [`access_feed`](crate::access_feed) module. This is the handle on the local-only
+    /// [`HIVE_ACCESS`](crate::HIVE_ACCESS) namespace: the store refuses every remote's request naming
+    /// it, so no peer is served the feed. Read it, do not write it.
     pub fn access_part_store(&self) -> HivePartStore<D> {
-        self.parts.clone()
+        self.parts.access()
     }
 
     /// Index and serve the group part of each of these principals: the part keyed by its 32

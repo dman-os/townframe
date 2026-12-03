@@ -34,6 +34,7 @@ use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
+use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::frontier_part;
@@ -53,12 +54,16 @@ pub(crate) enum Source {
     Trees,
 }
 
-/// What a job holds until its batch commits: the rows to add and remove, in both payload
-/// families (the tree's object, which peers replay, and the frontier's, which stays local).
+/// What a job holds until its batch commits: the rows to add and remove, in both namespaces (the
+/// tree's object in the served docs namespace, which peers replay, and the frontier's in the
+/// local-only heads namespace).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Intent {
     pub add: Vec<(ObjKey, PartKey)>,
     pub remove: Vec<(ObjKey, PartKey)>,
+    /// The same, for the frontier objects in the heads namespace.
+    pub heads_add: Vec<(ObjKey, PartKey)>,
+    pub heads_remove: Vec<(ObjKey, PartKey)>,
     /// A change large enough to rescan: the part is `Rescanning` until its Keyline position
     /// reaches this.
     pub rescan_to: Option<Pos>,
@@ -66,7 +71,7 @@ pub(crate) struct Intent {
 
 impl Intent {
     pub(crate) fn rows(&self) -> usize {
-        self.add.len() + self.remove.len()
+        self.add.len() + self.remove.len() + self.heads_add.len() + self.heads_remove.len()
     }
 }
 
@@ -235,11 +240,11 @@ pub(crate) async fn judge(
         if member {
             intent.add.push((tree, part.clone()));
             if admitted {
-                intent.add.push((frontier, frontier_part(&part)));
+                intent.heads_add.push((frontier, frontier_part(&part)));
             }
         } else {
             intent.remove.push((tree, part.clone()));
-            intent.remove.push((frontier, frontier_part(&part)));
+            intent.heads_remove.push((frontier, frontier_part(&part)));
         }
     }
     intent
@@ -314,8 +319,8 @@ pub(crate) async fn write<D: SqliteDb>(
         }
     }
     let mut touched = BTreeSet::new();
-    let mut add = Vec::new();
-    let mut remove = Vec::new();
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    let (mut heads_add, mut heads_remove) = (Vec::new(), Vec::new());
     for job in &jobs {
         let live = queries::declared_state(tx.executor(), job.principal.to_bytes().to_vec())
             .await?
@@ -325,6 +330,8 @@ pub(crate) async fn write<D: SqliteDb>(
         }
         add.extend(job.intent.add.iter().cloned());
         remove.extend(job.intent.remove.iter().cloned());
+        heads_add.extend(job.intent.heads_add.iter().cloned());
+        heads_remove.extend(job.intent.heads_remove.iter().cloned());
         if let Some(to) = job.intent.rescan_to {
             queries::declared_raise_keyline_head(
                 tx.executor(),
@@ -340,6 +347,13 @@ pub(crate) async fn write<D: SqliteDb>(
     }
     if !remove.is_empty() {
         parts.remove_members(&mut tx, &remove).await?;
+    }
+    let heads = parts.heads();
+    if !heads_add.is_empty() {
+        heads.add_members(&mut tx, &heads_add).await?;
+    }
+    if !heads_remove.is_empty() {
+        heads.remove_members(&mut tx, &heads_remove).await?;
     }
     let positions = jobs
         .iter()

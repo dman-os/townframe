@@ -371,12 +371,17 @@ pub static INSTR_SQL: [std::sync::atomic::AtomicU64; 5] =
 pub static INSTR_WRITE_HOLD: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3]; // INSTR
 /// INSTR: every 16th lease's caller (first frames outside sqlite_rs, tokio, std and futures), counted by (write, frames).
+/// Off (`None`) until a test sets it to `Some(HashMap::new())`: capturing and symbolizing a backtrace
+/// is slow, and the symbol cache it fills stays live for the process, so nothing samples unless asked.
 pub static INSTR_SQL_CALLERS: StdMutex<Option<std::collections::HashMap<String, u64>>> =
     StdMutex::new(None); // INSTR
 fn instr_sample_caller(write: bool) {
     // INSTR
     static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); // INSTR
     if !TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(16) {
+        return;
+    } // INSTR
+    if INSTR_SQL_CALLERS.lock().unwrap().is_none() {
         return;
     } // INSTR
     let trace = std::backtrace::Backtrace::force_capture().to_string(); // INSTR
@@ -399,12 +404,10 @@ fn instr_sample_caller(write: bool) {
         .take(3)
         .collect(); // INSTR
     let key = format!("{} {}", if write { "W" } else { "R" }, frames.join(" <- ")); // INSTR
-    *INSTR_SQL_CALLERS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(std::collections::HashMap::new)
-        .entry(key)
-        .or_default() += 1; // INSTR
+    // switched off since the check above: the sample is dropped
+    if let Some(callers) = INSTR_SQL_CALLERS.lock().unwrap().as_mut() {
+        *callers.entry(key).or_default() += 1;
+    } // INSTR
 } // INSTR
 
 struct RuntimeInner {
@@ -1334,12 +1337,23 @@ pub mod test_support {
         db_on(execution(), migrations)
     }
 
+    /// A test database on `execution`, with the browser rules as `SQLITE_RS_WEB_RULES` says (so a
+    /// suite run with it set runs under them).
     pub fn db_on(execution: Execution, migrations: &[Migration<'static>]) -> Res<TestDb> {
-        let runtime = SqliteRuntime::new(RuntimeConfig {
-            execution,
-            workers: 2,
-            ..Default::default()
-        });
+        db_with(
+            RuntimeConfig {
+                execution,
+                workers: 2,
+                ..Default::default()
+            },
+            migrations,
+        )
+    }
+
+    /// A test database on a runtime the test configures itself: a test of native behaviour that
+    /// the browser rules change pins `web_rules: false` here, whatever the environment says.
+    pub fn db_with(config: RuntimeConfig, migrations: &[Migration<'static>]) -> Res<TestDb> {
+        let runtime = SqliteRuntime::new(config);
         let database = runtime.ephemeral(migrations)?;
         Ok(TestDb {
             database,

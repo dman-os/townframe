@@ -257,25 +257,24 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
     .await;
     let object = automerge_heads_key(doc);
     let local = owner.automerge_heads_part_store();
-    assert!(
-        local
-            .obj_states(std::slice::from_ref(&object))
-            .await
-            .unwrap()
-            .remove(0)
-            .and_then(|state| state.content)
-            .is_some(),
-        "the owner holds a frontier row for the peers to be refused"
-    );
+    let frontier = local
+        .obj_states(std::slice::from_ref(&object))
+        .await
+        .unwrap()
+        .remove(0)
+        .and_then(|state| state.content)
+        .expect("the owner holds a frontier row for the peers to be refused")
+        .0;
 
-    let parts = big_automata::part_store::PartStoreHost::serve(
-        &owner.node().part_store(),
-        &crate::HIVE_DOCS,
-    );
+    let store = owner.node().part_store();
+    let served = |namespace: &big_automata_rpc_core::Namespace| {
+        big_automata::part_store::PartStoreHost::serve(&store, namespace)
+    };
     for peer in [&reader, &admin] {
         let own = group_part(peer.local_peer_id());
         let reader_key = PeerKey::new(&peer.local_peer_id().to_bytes());
-        let read = async |routes: LogRoutes| {
+        let read = async |namespace: &big_automata_rpc_core::Namespace, routes: LogRoutes| {
+            let parts = served(namespace);
             // the head at the time of the read: a replay is judged against what the store holds now
             let head = PartStoreServe::latest_rev(&parts).await.unwrap();
             let mut page = AuthorizedPage::default();
@@ -298,13 +297,16 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
 
         // every frontier route is refused and reads nothing
         let frontier_parts = [crate::heads::part(&own), crate::heads::all_part()];
-        let page = read(LogRoutes {
-            parts: frontier_parts
-                .iter()
-                .map(|part| (part.clone(), Cursor::whole(0)))
-                .collect(),
-            objects: [(object.clone(), Cursor::whole(0))].into(),
-        })
+        let page = read(
+            &crate::HIVE_HEADS,
+            LogRoutes {
+                parts: frontier_parts
+                    .iter()
+                    .map(|part| (part.clone(), Cursor::whole(0)))
+                    .collect(),
+                objects: [(object.clone(), Cursor::whole(0))].into(),
+            },
+        )
         .await;
         assert!(
             page.parts
@@ -328,13 +330,18 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             objects: Default::default(),
         };
         until("the peer's part lists the tree object", async || {
-            read(own_routes()).await.rows.entries.iter().any(|entry| {
-                let LogKey::Member { obj, .. } = &entry.key;
-                *obj == object_key(doc)
-            })
+            read(&crate::HIVE_DOCS, own_routes())
+                .await
+                .rows
+                .entries
+                .iter()
+                .any(|entry| {
+                    let LogKey::Member { obj, .. } = &entry.key;
+                    *obj == object_key(doc)
+                })
         })
         .await;
-        let page = read(own_routes()).await;
+        let page = read(&crate::HIVE_DOCS, own_routes()).await;
         assert_eq!(page.parts, vec![ReadVerdict::Permitted]);
         let named: Vec<_> = page
             .rows
@@ -349,12 +356,12 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             named.contains(&object_key(doc)),
             "the control: the peer's part replays the document's tree object"
         );
+        // the frontier of a document is keyed by the document's id, as its tree object is, but in
+        // another namespace: the key is replayed (it is the tree's), the frontier's payload is not
         assert!(
-            !named.contains(&object),
-            "a peer's own part replays a frontier object"
-        );
-        assert!(
-            page.payloads.iter().all(|(obj, _)| *obj != object),
+            page.payloads
+                .iter()
+                .all(|(_, payload)| *payload != frontier),
             "a replay carried a frontier payload"
         );
     }
