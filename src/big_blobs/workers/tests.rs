@@ -583,7 +583,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::clone(&blobs.service),
         parts.clone(),
         Arc::clone(&hive.hive),
-        hive.acting,
+        hive.acting.clone(),
         queue.clone(),
     )
     .await?;

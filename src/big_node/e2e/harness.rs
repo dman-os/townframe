@@ -132,6 +132,17 @@ struct Admission {
     group: Option<GroupKey>,
 }
 
+/// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
+/// node holds a realm in.
+async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
+    for drawer in node.drawers.drawers.listing().drawers_listing(doc).await.unwrap() {
+        if node.drawers.drawers.realm(drawer).await.is_ok() {
+            return drawer;
+        }
+    }
+    panic!("no drawer this node holds a realm in lists {doc}")
+}
+
 /// A document as one node reads it.
 pub(super) struct Note(DatumsRead);
 
@@ -703,6 +714,7 @@ impl Cluster {
                 WriteDatums {
                     capability,
                     command: Some(self.command("update-note")),
+                    drawer: written_drawer(node, doc).await,
                     doc_id: doc.clone(),
                     mode,
                     set: BTreeMap::from([(
@@ -781,6 +793,7 @@ impl Cluster {
                 MergeDoc {
                     capability,
                     command: Some(self.command("merge-note")),
+                    drawer: written_drawer(node, target).await,
                     source_id: source.clone(),
                     at: At::Current,
                     target_id: target.clone(),

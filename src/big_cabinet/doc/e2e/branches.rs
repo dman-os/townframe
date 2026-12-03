@@ -104,6 +104,7 @@ impl Node {
             .call(
                 RequestContext::root(),
                 MergeDoc {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability: self
                         .capability(
                             actor,

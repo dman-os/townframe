@@ -289,6 +289,8 @@ pub struct BigNode {
     pub docs: DocsRepo,
     /// The drawer service on Keyline, with the acting individual's default drawer.
     pub drawers: DrawerHost,
+    /// The default drawer of the node's own realm, which its own docs are written through.
+    pub default_drawer: DrawerRef,
     pub dispatch: Dispatch,
     /// Hosts the nodules' handlers: the wasm executor on a production node, or whatever
     /// [`BigNode::boot_with`] was given.
@@ -543,10 +545,12 @@ impl BigNode {
                 &mut stop,
             )
             .await?;
+            let default_drawer = drawers.node_default_drawer().await?;
             let mut node = Self {
                 node_id,
                 hive,
                 acting,
+                default_drawer,
                 authority,
                 docs_actor,
                 docs_namespace,

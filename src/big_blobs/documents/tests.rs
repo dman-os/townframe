@@ -1626,6 +1626,7 @@ fn key_references_keep_identity_and_reject_pins_fragments_and_foreign_spellings(
 #[test]
 fn command_identity_is_stable_for_exact_requests_and_changes_with_guard_or_payload() -> Res<()> {
     let mut request = WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
         capability: CapId::from_bytes([1; 16]),
         command: None,
         doc_id: DocId::new([2; 32]),

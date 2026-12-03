@@ -132,6 +132,7 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
         (3, bound.capability_id, None, &owner),
     ] {
         let write = WriteDatums {
+            drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
             capability,
             command: None,
             doc_id: created.doc_id.clone(),
@@ -258,6 +259,7 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability: narrowed.capability_id,
                     command: None,
                     doc_id: created.doc_id,
@@ -299,6 +301,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
@@ -317,6 +320,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
@@ -334,6 +338,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
             .call(
                 RequestContext::root(),
                 WriteDatums {
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                     capability,
                     command: None,
                     doc_id: created.doc_id,
@@ -609,6 +614,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
                     }
                     .metadata(),
                     WriteDatums {
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                         capability: delegate.capability_id,
                         command: None,
                         doc_id: created.doc_id.clone(),
@@ -625,6 +631,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                 capability: delegate.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
@@ -664,6 +671,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                 capability: introduced.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
@@ -823,6 +831,7 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
                 .call(
                     RequestContext::root(),
                     WriteDatums {
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                         capability,
                         command: None,
                         doc_id: created.doc_id.clone(),
@@ -873,6 +882,7 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
                 .call(
                     RequestContext::root(),
                     MergeDoc {
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                         capability,
                         command: None,
                         source_id: created.doc_id.clone(),

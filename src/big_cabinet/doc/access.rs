@@ -80,6 +80,16 @@ pub trait DocAccess: Send + Sync + 'static {
         placement: &'a str,
     ) -> AccessFuture<'a, ()>;
 
+    /// Whether a write through `drawer` may change `doc`: this node's realm in the drawer stands there
+    /// at write level and the drawer lists the doc. A policy with no drawers has nothing to refuse.
+    fn writes_in<'a>(
+        &'a self,
+        _doc: &'a DocId,
+        _drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> AccessFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Every document in `drawer_id` that `holder` may read (`Read` or stronger) through that
     /// drawer, or `Ok(None)` when `holder` does not hold at least `Read` on `drawer_id`.
     fn readable_in_drawer<'a>(
@@ -263,6 +273,19 @@ impl DocAccess for LedgerAccess {
 }
 
 impl DocsService {
+    /// Refuse a write through `drawer` that the policy does not allow ([`DocAccess::writes_in`]).
+    pub(super) async fn authorize_drawer_write(
+        &self,
+        doc: &DocId,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> Result<(), DocsError> {
+        if self.access.writes_in(doc, drawer).await.map_err(super::access_error)? {
+            Ok(())
+        } else {
+            Err(DocsError::Denied)
+        }
+    }
+
     async fn mint_capability(
         &self,
         context: &RequestContext,

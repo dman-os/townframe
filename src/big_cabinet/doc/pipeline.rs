@@ -22,6 +22,9 @@ pub(super) struct Plan {
     /// The `docUuid` bound to the document if it has none yet; see [`Dmeta::doc_uuid`].
     pub(super) doc_uuid: Uuid7,
     pub(super) actor: Actor,
+    /// The individual of the hive the change is made as: the node's realm device in the drawer the
+    /// write names (or is created in).
+    pub(super) individual: keyhive_core::principal::individual::id::IndividualId,
     pub(super) set: BTreeMap<DatumKey, (SchemaHandle, Json)>,
     pub(super) remove: BTreeSet<DatumKey>,
     pub(super) now: jiff::Timestamp,

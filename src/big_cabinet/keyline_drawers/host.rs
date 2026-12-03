@@ -121,6 +121,16 @@ impl crate::hive::DocRealms for KeylineDrawers {
         })
     }
 
+    fn for_drawer(&self, drawer: DrawerId) -> futures::future::BoxFuture<'_, Option<IndividualId>> {
+        Box::pin(async move {
+            self.realms
+                .get(drawer)
+                .await
+                .expect("the realm index reads")
+                .map(|realm| realm.device)
+        })
+    }
+
     fn for_placement<'a>(
         &'a self,
         placement: &'a str,

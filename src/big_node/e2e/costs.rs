@@ -694,6 +694,7 @@ async fn dispatch_costs(table: &mut Table) {
     .unwrap();
     for ordinal in 0..20 {
         let write = serde_json::to_value(WriteDatums {
+            drawer: node.default_drawer.drawer,
             capability: write_capability,
             command: None,
             doc_id: note.doc_id.clone(),

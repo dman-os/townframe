@@ -36,6 +36,8 @@ use big_hive::Subject;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use sqlite_rs::Database;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -459,4 +461,22 @@ mod tests {
         assert!(sqlite::queries::drawers(&sql).await?.is_empty());
         Ok(())
     }
+}
+
+/// The drawer a write to `doc` is made through: the first drawer of the mirror that lists it (an
+/// inventory when `inventory`, a document otherwise), which this node holds a realm in. A write names
+/// its drawer, and the workers get theirs from what they mirror.
+pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId, inventory: bool) -> Res<DrawerId> {
+    let doc_id = doc.to_string();
+    let found = if inventory {
+        sqlite::queries::inventory_drawers(sql, doc_id).await?
+    } else {
+        sqlite::queries::doc_drawers(sql, doc_id).await?
+    };
+    let drawer: DocId = found
+        .into_iter()
+        .next()
+        .ok_or_else(|| eyre::eyre!("no mirrored drawer lists {doc}"))?
+        .parse()?;
+    Ok(DrawerId::new(GroupKey(drawer.to_bytes32()?)))
 }

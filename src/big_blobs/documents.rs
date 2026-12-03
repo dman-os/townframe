@@ -413,6 +413,7 @@ impl DocumentBlobs {
         let mut request = WriteDatums {
             capability,
             command: None,
+            drawer: crate::drawers::writing_drawer(self.roots.database(), doc_id, false).await?,
             doc_id: doc_id.clone(),
             mode: WriteMode::IfDocUnchanged { heads: expected },
             set,

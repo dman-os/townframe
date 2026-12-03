@@ -34,6 +34,12 @@ pub trait DocRealms: Send + Sync {
     /// lists it.
     fn for_doc<'a>(&'a self, doc: &'a DocId) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
 
+    /// The realm device of `drawer`, which a write names explicitly.
+    fn for_drawer(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> futures::future::BoxFuture<'_, Option<IndividualId>>;
+
     /// The realm device of the drawer a placement names, for a doc that is being created in it and
     /// is listed nowhere yet.
     fn for_placement<'a>(
@@ -94,6 +100,14 @@ impl Acting {
     pub async fn for_doc(&self, doc: &DocId) -> IndividualId {
         match self.bound() {
             Some(realms) => realms.for_doc(doc).await.unwrap_or(self.node),
+            None => self.node,
+        }
+    }
+
+    /// The individual a write through `drawer` is made as: this node's realm device there.
+    pub async fn for_drawer(&self, drawer: big_cabinet_core::drawer::node::DrawerId) -> IndividualId {
+        match self.bound() {
+            Some(realms) => realms.for_drawer(drawer).await.unwrap_or(self.node),
             None => self.node,
         }
     }

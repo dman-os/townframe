@@ -1057,6 +1057,7 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         config.docs.clone(),
         doc_cap.capability_id,
         config_doc,
+        config.placement.reference().drawer,
     )
     .await
     .map_err(store_error)?;

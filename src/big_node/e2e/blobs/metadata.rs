@@ -191,6 +191,7 @@ async fn metadata_issuer_mints_only_requested_documents_without_root_or_content_
         node.docs.client.call(
             RequestContext::root(),
             WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability,
                 command: None,
                 doc_id: public.clone(),
@@ -212,6 +213,7 @@ async fn metadata_issuer_mints_only_requested_documents_without_root_or_content_
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: capability(
                     &node,
                     DocScope {

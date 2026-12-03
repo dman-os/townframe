@@ -198,6 +198,25 @@ impl DocAccess for KeylineAccess {
         })
     }
 
+    fn writes_in<'a>(
+        &'a self,
+        doc: &'a DocId,
+        drawer: DrawerId,
+    ) -> AccessFuture<'a, bool> {
+        Box::pin(async move {
+            if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
+                return Ok(false);
+            }
+            Ok(self
+                .drawers
+                .listing()
+                .drawers_listing(doc)
+                .await
+                .map_err(unavailable)?
+                .contains(&drawer))
+        })
+    }
+
     fn readable_in_drawer<'a>(
         &'a self,
         _context: &'a RequestContext,

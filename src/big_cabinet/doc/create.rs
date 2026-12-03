@@ -76,6 +76,7 @@ impl DocsService {
             document: doc_id.clone(),
             doc_uuid: Uuid7::new(),
             actor: attributed,
+            individual,
             set,
             remove: BTreeSet::new(),
             now: jiff::Timestamp::now(),

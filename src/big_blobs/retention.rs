@@ -480,6 +480,7 @@ impl Retention {
                 None => (BTreeMap::new(), BTreeSet::from([key])),
             }
         };
+        let drawer = crate::drawers::writing_drawer(&self.sql, inventory, true).await?;
         match self
             .metadata
             .call(inventory, true, |capability| {
@@ -488,6 +489,7 @@ impl Retention {
                     WriteDatums {
                         capability,
                         command: None,
+                        drawer,
                         doc_id: inventory.clone(),
                         mode: WriteMode::IfDocUnchanged { heads: read.heads },
                         set,

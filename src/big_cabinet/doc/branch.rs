@@ -117,6 +117,7 @@ impl DocsService {
             document: branch.clone(),
             doc_uuid: Uuid7::new(),
             actor: self.attributed(&self.system_actor, individual).await?,
+            individual,
             set: BTreeMap::from([(
                 branch_key(&branch),
                 (self.codec.branch.clone(), branch_value),
@@ -217,6 +218,7 @@ impl DocsService {
                     document: origin.clone(),
                     doc_uuid: Uuid7::new(),
                     actor: self.attributed(&self.system_actor, individual).await?,
+                    individual,
                     set: BTreeMap::from([(branch_datum, (self.codec.branch.clone(), value))]),
                     remove: BTreeSet::new(),
                     now: jiff::Timestamp::now(),

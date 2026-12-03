@@ -48,7 +48,7 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
             blobs.service,
             parts.clone(),
             Arc::clone(&hive.hive),
-            hive.acting,
+            hive.acting.clone(),
             queue,
         )
         .await?;

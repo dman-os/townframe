@@ -332,6 +332,7 @@ async fn a_body_capability_presented_by_an_actor_it_is_not_bound_to_is_refused()
             caller,
             write_op,
             serde_json::to_value(big_cabinet_core::doc::WriteDatums {
+                drawer: node.default_drawer.drawer,
                 capability: doc_write,
                 command: None,
                 doc_id: stored.doc_id.clone(),

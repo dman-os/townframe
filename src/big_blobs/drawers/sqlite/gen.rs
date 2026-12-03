@@ -33,6 +33,12 @@ pub async fn delete_drawer_inventory(db: &impl crate::sqlite_rs_alias::Executor,
     db.execute(DELETE_DRAWER_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(name)]).await
 }
 
+pub const DOC_DRAWERS_SQL: &str = include_str!("queries/doc_drawers.sql");
+pub async fn doc_drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<String>> {
+    let set = db.query(DOC_DRAWERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
+    set.all()
+}
+
 pub const DRAWER_DOCS_SQL: &str = include_str!("queries/drawer_docs.sql");
 pub async fn drawer_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer_id: String) -> SqlResult<Vec<String>> {
     let set = db.query(DRAWER_DOCS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await?;
@@ -77,6 +83,12 @@ pub async fn insert_drawer(db: &impl crate::sqlite_rs_alias::Executor, drawer_id
 pub const INSERT_DRAWER_DOC_SQL: &str = include_str!("queries/insert_drawer_doc.sql");
 pub async fn insert_drawer_doc(db: &impl crate::sqlite_rs_alias::Executor, drawer_id: String, doc_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_DRAWER_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id), crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await
+}
+
+pub const INVENTORY_DRAWERS_SQL: &str = include_str!("queries/inventory_drawers.sql");
+pub async fn inventory_drawers(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: String) -> SqlResult<Vec<String>> {
+    let set = db.query(INVENTORY_DRAWERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id)]).await?;
+    set.all()
 }
 
 pub const UPSERT_DRAWER_INVENTORY_SQL: &str = include_str!("queries/upsert_drawer_inventory.sql");
