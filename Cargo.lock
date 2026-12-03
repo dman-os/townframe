@@ -1909,6 +1909,7 @@ dependencies = [
  "async-trait",
  "axum",
  "big_blobs",
+ "big_blobs_native",
  "big_cabinet",
  "big_cabinet_core",
  "big_cartridges_core",

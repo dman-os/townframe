@@ -1,6 +1,6 @@
 //! The blob service as the nodule executor's working mounts.
 //!
-//! [`BlobMounts`] makes each workload a [`WorkingMount`](big_blobs::service::mount::WorkingMount)
+//! [`BlobMounts`] makes each workload a [`WorkingMount`](big_blobs_native::WorkingMount)
 //! of the blob service and answers `materialize` with the service's own
 //! (`BlobService::materialize`): the authority is the blobs handle the guest presents, under the
 //! workload's actor, and a blob the node does not hold yet is waited for until the call's
@@ -8,7 +8,7 @@
 //! lives, which is how a retracted handle unlinks its files.
 //!
 //! The directory a mount is made in is the one the runtime must be told it may preopen: boot the
-//! wasmtime backend with `BlobService::working_mounts().root()` as its mount root.
+//! wasmtime backend with `WorkingMounts::root()` as its mount root.
 
 use async_trait::async_trait;
 use big_blobs::BlobService;
