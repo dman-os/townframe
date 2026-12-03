@@ -21,7 +21,6 @@ use big_sync_core::revisioned_store::RevisionedStoreReader as _;
 use bytes::Bytes;
 use futures::Stream;
 use futures::StreamExt;
-use futures::stream;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::TempTag;

@@ -131,7 +131,6 @@ fn methods() -> [(XrpcMethod, Necessity, bool); 12] {
 /// declares a permbind on, `privileged` for the reads, which the service holds for the boot and
 /// never writes to the cartridge's config document (a person could not have granted them, and
 /// `setCartridgeGrant` refuses the core cartridge).
-
 pub(crate) fn pin(
     publisher: &str,
     micros: OpenedActor,

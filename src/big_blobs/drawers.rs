@@ -197,7 +197,6 @@ pub(crate) struct Follower {
     pub mirrors: InventoryMirrors,
     pub mint: MintCapability,
     pub content: watch::Sender<CapId>,
-    pub policy: watch::Receiver<u64>,
     reaches: BTreeMap<DocId, DrawerAccess>,
     followed: HashMap<DocId, Followed>,
 }
@@ -217,7 +216,6 @@ impl Follower {
         migrate(&sql).await?;
         let initial = mint(DocScope::default()).await?;
         let (content, receiver) = watch::channel(initial);
-        let policy = drawers.listing().subscribe();
         let mut follower = Self {
             sql,
             drawers,
@@ -227,7 +225,6 @@ impl Follower {
             mirrors,
             mint,
             content,
-            policy,
             reaches: BTreeMap::new(),
             followed: HashMap::new(),
         };
