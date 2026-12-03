@@ -1700,7 +1700,7 @@ mod tests {
         SqliteCore::init_schema(&sql, BuckId::MAX_LEVEL).await?;
         SqliteCore::init_schema(&sql, BuckId::MAX_LEVEL).await?;
         let status = sql
-            .migration_status_for(queries::MIGRATION_TABLE, queries::MIGRATIONS)
+            .migration_status(queries::MIGRATION_TABLE, queries::MIGRATIONS)
             .await?;
         assert_eq!(
             status
