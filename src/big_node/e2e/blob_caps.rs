@@ -24,7 +24,7 @@ pub(super) async fn put_bytes(node: &BigNode, bytes: &[u8]) -> BlobInfo {
 
 /// A blobs handle the node operator mints over the wire, from its identity credential alone,
 /// bound to `subject` or, when `None`, to the operator.
-async fn blob_cap(
+pub(super) async fn blob_cap(
     node: &BigNode,
     scope: BlobsScope,
     subject: Option<big_cabinet_core::dmeta::Uuid7>,

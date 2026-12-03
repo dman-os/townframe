@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 mod blob_caps;
+mod blobs;
 mod boot;
 mod cartridges;
 mod costs;
