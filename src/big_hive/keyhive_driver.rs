@@ -919,9 +919,10 @@ impl Handle {
         &self,
         by: IndividualId,
         group: Identifier,
+        device: Identifier,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
-        if !hive::closure::establishes(group, events) {
+        if !hive::closure::establishes(group, device, events) {
             return Err(MembershipError::NotAProof);
         }
         self.locked_plain(

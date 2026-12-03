@@ -513,15 +513,16 @@ async fn a_welcome_proof_may_only_establish_its_group() {
     let proof = history(&invitee).await;
     let foreign = history(&stranger).await;
     let group = Identifier::from(group);
+    let device = Identifier::from(invitee.id());
     let (taken, _) = driven(&world, quick(), async |handle, _| {
         let mixed: Vec<_> = proof.iter().chain(&foreign).cloned().collect();
         assert_eq!(
-            handle.welcome(group, &mixed).await,
+            handle.welcome(group, device, &mixed).await,
             Err(crate::keyhive_driver::MembershipError::NotAProof),
             "a proof with another group's events is refused whole"
         );
         assert_eq!(
-            handle.welcome(group, &foreign).await,
+            handle.welcome(group, device, &foreign).await,
             Err(crate::keyhive_driver::MembershipError::NotAProof),
             "the proof of another group is no proof of this one"
         );
@@ -532,7 +533,7 @@ async fn a_welcome_proof_may_only_establish_its_group() {
             .cloned()
             .collect();
         assert_eq!(
-            handle.welcome(group, &flood).await,
+            handle.welcome(group, device, &flood).await,
             Err(crate::keyhive_driver::MembershipError::NotAProof),
             "a proof past the bound is refused"
         );
@@ -542,7 +543,7 @@ async fn a_welcome_proof_may_only_establish_its_group() {
             (0, 0),
             "a refused proof leaves no trace"
         );
-        handle.welcome(group, &proof).await
+        handle.welcome(group, device, &proof).await
     })
     .await;
     taken.expect("the group's own establishment is taken");

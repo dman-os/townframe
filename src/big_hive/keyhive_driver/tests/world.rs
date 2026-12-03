@@ -508,9 +508,10 @@ impl Mine {
     pub(crate) async fn welcome(
         &self,
         group: Identifier,
+        device: Identifier,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), crate::keyhive_driver::MembershipError> {
-        self.handle.welcome(self.us, group, events).await
+        self.handle.welcome(self.us, group, device, events).await
     }
 
     pub(crate) async fn serve(

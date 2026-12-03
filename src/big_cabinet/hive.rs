@@ -112,6 +112,13 @@ pub trait DocRealms: Send + Sync {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> futures::future::BoxFuture<'_, Option<IndividualId>>;
 
+    /// The realm device a write of `doc` is made as: the device of a drawer that lists it (not delisted)
+    /// and stands at Edit over it, or `None` when no realm of this node can write the doc.
+    fn for_listed<'a>(
+        &'a self,
+        doc: &'a DocId,
+    ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
+
     /// The realm device of the drawer a placement names, for a doc that is being created in it and
     /// is listed nowhere yet.
     fn for_placement<'a>(
@@ -252,6 +259,17 @@ impl Acting {
         match self.bound() {
             Some(realms) => realms.for_drawer(drawer).await.unwrap_or(self.node),
             None => self.node,
+        }
+    }
+
+    /// The realm device that may write `doc`, resolved through the drawers that list it like any
+    /// write; `None` when no local realm stands at Edit over it (a doc this node can only read). A node whose
+    /// realms are not bound writes as its one individual.
+    pub async fn for_listed(&self, doc: &DocId) -> Option<IndividualId> {
+        match self.bound() {
+            Some(realms) => realms.for_listed(doc).await,
+            // no realms bound: the node's one individual writes everything
+            None => Some(self.node),
         }
     }
 

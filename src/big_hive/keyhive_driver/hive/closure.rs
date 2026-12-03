@@ -339,7 +339,17 @@ pub(crate) const WELCOME_MAX_EVENTS: usize = 256;
 /// comes from a remote node, so it is judged without the reach the closure filter uses: the only
 /// thing it may add to the graph is this one group's establishment. Signatures are keyhive's to
 /// verify on ingest.
-pub(crate) fn establishes(group: Identifier, events: &[StaticEvent<Ref>]) -> bool {
+///
+/// `device` ties the proof to what the inviter authenticated: the device whose realm card it
+/// received, and whose session it is talking to. The invitee mints the group, so the inviter
+/// cannot name it in advance; it accepts the group only if that device is a member of it (a
+/// delegation of `group` to `device` that the batch does not revoke). A proof of a group that does
+/// not contain the device is no use to the admission and is refused.
+pub(crate) fn establishes(
+    group: Identifier,
+    device: Identifier,
+    events: &[StaticEvent<Ref>],
+) -> bool {
     if events.len() > WELCOME_MAX_EVENTS {
         return false;
     }
@@ -360,13 +370,26 @@ pub(crate) fn establishes(group: Identifier, events: &[StaticEvent<Ref>]) -> boo
             named.extend([*audience, *issuer]);
         }
     }
-    parsed.iter().all(|event| match event {
-        Parsed::Delegation { subject, .. } => *subject == group,
-        Parsed::Revocation { revoked } => delegations.contains(revoked),
-        Parsed::Cgka { .. } => false,
-        Parsed::Prekey { issuer } => named.contains(issuer),
-    })
+    let revoked: BTreeSet<_> = parsed
+        .iter()
+        .filter_map(|event| match event {
+            Parsed::Revocation { revoked } => Some(*revoked),
+            _ => None,
+        })
+        .collect();
+    let device_is_member = parsed.iter().any(|event| {
+        matches!(event, Parsed::Delegation { digest, subject, audience, .. }
+            if *subject == group && *audience == device && !revoked.contains(digest))
+    });
+    device_is_member
+        && parsed.iter().all(|event| match event {
+            Parsed::Delegation { subject, .. } => *subject == group,
+            Parsed::Revocation { revoked } => delegations.contains(revoked),
+            Parsed::Cgka { .. } => false,
+            Parsed::Prekey { issuer } => named.contains(issuer),
+        })
 }
+
 /// `op` with what lies outside `who`'s closure left out (see [`closure`]): of an ingest, the
 /// events that are not about a subject `who` reaches. Nothing else is filtered.
 ///

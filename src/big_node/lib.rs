@@ -341,16 +341,21 @@ impl BigNode {
     /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
     /// that establish its group), for every individual of this node: the group is a stranger to their
     /// keyhives until then, and an admission of it would be refused. The proof is a remote node's, so
-    /// only the establishment of `group` is taken and a proof of anything else is refused whole.
+    /// only the establishment of `group` is taken, with the device whose realm card (`device`) this node
+    /// received as a member of it, and a proof of anything else is refused whole.
     pub async fn welcome_group(
         &self,
         group: &big_cabinet_core::drawer::GroupKey,
+        device: &keyhive_core::contact_card::ContactCard,
         proof: &[Vec<u8>],
     ) -> Res<()> {
         let group =
             keyhive_crypto::identifier::Identifier::from_bytes(group.0).expect("a group is a key");
+        let device = keyhive_crypto::identifier::Identifier::from(device.id());
         for who in self.hive.individuals() {
-            self.hive.welcome_keyhive_events(who, group, proof).await?;
+            self.hive
+                .welcome_keyhive_events(who, group, device, proof)
+                .await?;
         }
         Ok(())
     }

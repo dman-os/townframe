@@ -185,7 +185,15 @@ impl DocsService {
             unreachable!("a committed branch row names its document, placement and origin")
         };
         let command = &row.command;
-        if !stealth {
+        // The backlink is a write of the origin, made as the realm device of a drawer that lists it
+        // and stands at Edit over it. When no local realm may write the origin there is no backlink:
+        // the branch still exists, since a doc this node cannot write may be branched (ADR 026 s4).
+        let writer = if *stealth {
+            None
+        } else {
+            self.acting.for_listed(origin).await
+        };
+        if let Some(individual) = writer {
             let handle = self.handle(origin).await?;
             let announced = command.clone();
             if Self::on_doc(&handle, move |doc| committed_change(doc, &announced))
@@ -198,7 +206,9 @@ impl DocsService {
                     Arc::clone(&self.codec),
                     branch_datum.clone(),
                 );
-                let value = Self::on_doc(&self.handle(branch).await?, move |doc| -> Result<Json, DocsError> {
+                let value = Self::on_doc(
+                    &self.handle(branch).await?,
+                    move |doc| -> Result<Json, DocsError> {
                         let view = doc.fork_at(&heads).map_err(repository)?;
                         let (_, datums) = view
                             .get(automerge::ROOT, "datums")
@@ -211,13 +221,9 @@ impl DocsService {
                             codec.branch.compiled(),
                         )
                         .map_err(repository)
-                    })
-                    .await??;
-                let individual = self
-                    .acting
-                    .for_doc(&self.hive, &origin)
-                    .await
-                    .ok_or(DocsError::Denied)?;
+                    },
+                )
+                .await??;
                 let plan = Plan {
                     document: origin.clone(),
                     doc_uuid: Uuid7::new(),

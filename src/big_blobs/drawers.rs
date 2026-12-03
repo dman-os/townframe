@@ -18,7 +18,6 @@
 use crate::admission::InventoryMirrors;
 use crate::work_queue::WorkQueue;
 use crate::workers::MintCapability;
-use big_cabinet::hive::Acting;
 use big_cabinet::hive::DocHandle;
 use big_cabinet::hive::Hive;
 use big_cabinet::keyline_drawers::descriptor_doc;
@@ -194,12 +193,10 @@ pub(crate) struct Follower {
     pub sql: Database,
     pub drawers: Arc<KeylineDrawers>,
     pub hive: Arc<Hive>,
-    pub acting: Acting,
     pub queue: WorkQueue,
     pub mirrors: InventoryMirrors,
     pub mint: MintCapability,
     pub content: watch::Sender<CapId>,
-    pub policy: watch::Receiver<u64>,
     reaches: BTreeMap<DocId, DrawerAccess>,
     followed: HashMap<DocId, Followed>,
 }
@@ -211,7 +208,6 @@ impl Follower {
         sql: Database,
         drawers: Arc<KeylineDrawers>,
         hive: Arc<Hive>,
-        acting: Acting,
         queue: WorkQueue,
         mirrors: InventoryMirrors,
         mint: MintCapability,
@@ -219,17 +215,14 @@ impl Follower {
         migrate(&sql).await?;
         let initial = mint(DocScope::default()).await?;
         let (content, receiver) = watch::channel(initial);
-        let policy = drawers.listing().subscribe();
         let mut follower = Self {
             sql,
             drawers,
             hive,
-            acting,
             queue,
             mirrors,
             mint,
             content,
-            policy,
             reaches: BTreeMap::new(),
             followed: HashMap::new(),
         };

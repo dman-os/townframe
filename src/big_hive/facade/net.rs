@@ -1790,6 +1790,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         by: IndividualId,
         group: Identifier,
+        device: Identifier,
         events: &[Vec<u8>],
     ) -> Result<(), MembershipError> {
         /// An event is a signed delegation or a prekey operation, well under this.
@@ -1806,7 +1807,9 @@ impl<D: SqliteDb> BigHive<D> {
                     .map_err(|_| MembershipError::NotAProof)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.keyhive.welcome(self.acting(by), group, &decoded).await
+        self.keyhive
+            .welcome(self.acting(by), group, device, &decoded)
+            .await
     }
 
     /// Take a peer's contact card as `by`, durably, whether or not the peer is connected. Keyhive

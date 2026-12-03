@@ -526,12 +526,15 @@ impl Cluster {
                                 .unwrap()
                         })
                         .collect();
-                    owner.welcome_group(&prepared.group, &proof).await.unwrap();
                     let card = data_encoding::BASE32_NOPAD
                         .decode(prepared.card.to_uppercase().as_bytes())
                         .unwrap();
                     admission.card =
                         Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    owner
+                        .welcome_group(&prepared.group, admission.card.as_ref().unwrap(), &proof)
+                        .await
+                        .unwrap();
                     self.realm_meets.lock().unwrap().push(RealmMeet {
                         owner: admission.owner,
                         member: admission.member,
