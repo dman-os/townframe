@@ -18,11 +18,15 @@ big_blobs_web.workspace = true
 big_cabinet.workspace = true
 big_cabinet_core.workspace = true
 big_cartridges_core.workspace = true
+big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_hive.workspace = true
 big_node_core.workspace = true
 big_nodule_exec.workspace = true
 secret_utils_rs.workspace = true
+service_client_core_rs.workspace = true
+service_port_host_rs.workspace = true
+service_port_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true
 utils_rs.workspace = true
@@ -30,6 +34,7 @@ utils_rs.workspace = true
 #
 # misc
 async-trait.workspace = true
+futures.workspace = true
 console_error_panic_hook = "0.1.7"
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -39,7 +44,7 @@ send_wrapper = { workspace = true, features = ["futures"] }
 serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["DedicatedWorkerGlobalScope", "console"] }
+web-sys = { workspace = true, features = ["DedicatedWorkerGlobalScope", "MessagePort", "console"] }
 
 [[bin]]
 name = "big_node_web"
