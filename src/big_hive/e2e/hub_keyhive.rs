@@ -9,18 +9,25 @@ use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_sqlite::Kek;
 use keyline::power::Power;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
+use std::sync::Arc;
 
+use super::nodes::Acting;
 use crate::BigHive;
 use crate::Config;
 use crate::DocEdit;
 use crate::Embedder;
+use crate::KeyUnavailable;
+use crate::Seed;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 use crate::document::Rejected;
@@ -36,40 +43,66 @@ static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| 
     })
 });
 
-/// A node's storage: one database that outlives the hives opened on it.
+/// A node's storage and secrets: one database that outlives the hives opened on it, and the seeds
+/// of the individuals its tests make (which a real embedder keeps in a keyring).
 pub(super) struct TestEmbedder {
     db: Database,
+    seeds: std::sync::Mutex<std::collections::BTreeMap<IndividualId, [u8; 32]>>,
 }
 
 impl TestEmbedder {
-    pub(super) async fn new() -> Self {
+    pub(super) async fn new() -> Arc<Self> {
         let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
         }
-        Self { db }
+        Arc::new(Self {
+            db,
+            seeds: Default::default(),
+        })
+    }
+
+    /// The individual whose seed is `[seed; 32]`, which the embedder now holds.
+    pub(super) fn individual(&self, seed: u8) -> IndividualId {
+        let who = IndividualId::try_from(
+            ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key(),
+        )
+        .expect("a signing key is a valid key");
+        self.seeds.lock().unwrap().insert(who, [seed; 32]);
+        who
     }
 }
 
 impl Embedder for TestEmbedder {
     type Db = Database;
     type Keks = Kek;
+    type Rng = rand08::rngs::OsRng;
 
     fn db(&self) -> Database {
         self.db.clone()
     }
 
-    fn keks(&self) -> Kek {
-        Kek::new(1, [7; 32])
+    fn clock(&self) -> big_automata::kit::Clock {
+        Arc::new(web_time::Instant::now)
     }
 
-    fn clock(&self) -> big_automata::kit::Clock {
-        std::sync::Arc::new(web_time::Instant::now)
+    fn rng(&self) -> Self::Rng {
+        rand08::rngs::OsRng
+    }
+
+    fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
+        let found = self.seeds.lock().unwrap().get(&who).copied();
+        futures::future::ready(found.map(Seed::new).ok_or(KeyUnavailable)).boxed()
+    }
+
+    fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+        futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
     }
 }
 
-async fn open(embedder: &TestEmbedder) -> std::sync::Arc<BigHive<Database>> {
-    BigHive::open(embedder, Config::new(SEED)).await
+/// A hive opened on `embedder` with the individual of seed `SEED` registered, acting as it.
+async fn open(embedder: &Arc<TestEmbedder>) -> Acting {
+    Acting::open(embedder, SEED[0]).await
 }
 
 /// A document no keyhive of ours has heard of.
@@ -420,22 +453,15 @@ fn cabinet_node_key(actor: &automerge::ActorId) -> Option<[u8; 32]> {
 /// A hive whose documents are evicted almost at once, writing under cabinet-shaped actors, and a
 /// handle on a document it is an admin of.
 async fn evicting_admin(
-    embedder: &TestEmbedder,
-) -> (
-    std::sync::Arc<BigHive<Database>>,
-    DocumentId,
-    crate::BigDocHandle<Database>,
-) {
-    let mut config = Config::new(SEED);
+    embedder: &Arc<TestEmbedder>,
+) -> (Acting, DocumentId, crate::BigDocHandle<Database>) {
+    let mut config = Config::default();
     config.hub.document.machine.idle_ttl = std::time::Duration::from_millis(5);
     config.hub.hub.interest_grace = std::time::Duration::from_millis(5);
-    config.actor_base = Some(crate::facade::ActorBase::new(|doc| {
-        // the identity is the seed's, which is known before the hive opens
-        let key = ed25519_dalek::SigningKey::from_bytes(&SEED).verifying_key();
-        let node = Identifier::from_bytes(key.to_bytes()).expect("a valid key");
-        cabinet_actor(node, doc)
+    config.actor_base = Some(crate::facade::ActorBase::new(|who, doc| {
+        cabinet_actor(who.into(), doc)
     }));
-    let hive = BigHive::open(embedder, config).await;
+    let hive = Acting::open_with(embedder, SEED[0], config).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
     let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
     (hive, doc, held)

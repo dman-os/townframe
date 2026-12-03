@@ -21,30 +21,30 @@ where
     P: Ord + Clone + Debug,
     L: Ord + Clone + Debug,
 {
-    /// A peer connected. `default_principal` is the principal of the session that exists toward
-    /// it whatever anyone needs (our own node principal).
-    pub fn peer_connected(&mut self, peer: P, default_principal: L) {
+    /// A peer connected as our principal `principal` (an individual of the hive that is served):
+    /// the session `(peer, principal)` exists toward it whatever anyone needs. One peer may be
+    /// connected as several of our principals, each with a round and sessions of its own (P9).
+    pub fn peer_connected(&mut self, peer: P, principal: L) {
         if self.life != super::Life::Open {
             // draining: no session is dialed, and no round started
             return;
         }
         self.sessions
-            .peer_connected(peer.clone(), default_principal);
-        // Known limitation: the Hub's peers (and the sessions under them, and the standing it is
-        // told) are keyed by the peer alone, so one peer is connected to one of a hive's nodes
-        // (identities) at a time. A peer that connects to two identities of one hive trips this
-        // assert (and `Sessions`' own). Hub sessions and standing become keyed by (local
-        // identity, peer) with the multi-identity work.
-        let previous = self.peers.insert(peer, PeerRound::new());
-        assert!(previous.is_none(), "a peer connected twice");
+            .peer_connected(peer.clone(), principal.clone());
+        let previous = self.peers.insert((peer, principal), PeerRound::new());
+        assert!(
+            previous.is_none(),
+            "a peer connected twice as the same principal"
+        );
     }
 
-    /// A peer's connection is gone, and its sessions and round with it.
-    pub fn peer_disconnected(&mut self, peer: &P) {
+    /// A peer's connection as `principal` is gone, and its session and round with it; its other
+    /// connections stand.
+    pub fn peer_disconnected(&mut self, peer: &P, principal: &L) {
         if self.life == super::Life::Open {
-            self.sessions.peer_disconnected(peer);
+            self.sessions.peer_disconnected(peer, principal);
         }
-        self.drop_rounds(peer);
+        self.drop_rounds(peer, principal);
     }
 
     /// Which `(peer, principal)` sessions may serve the document: those whose peer and whose

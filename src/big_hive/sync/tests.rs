@@ -39,6 +39,8 @@ use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -126,6 +128,7 @@ struct Docs(Vec<u8>, Arc<std::sync::atomic::AtomicBool>);
 
 fn names(doc: u8) -> DocNames {
     DocNames {
+        individual: IndividualId::from(id(200)),
         tree: tree(doc),
         keyhive: doc_key(doc),
         frontier: frontier_obj(doc),
@@ -153,11 +156,20 @@ impl Directory for Docs {
         names(u8::try_from(doc).expect("a test document is a byte"))
     }
 
-    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
+    fn document_of(&self, tree_id: SedimentreeId) -> Option<DocumentId> {
+        self.0
+            .iter()
+            .find(|doc| tree(**doc) == tree_id)
+            .map(|doc| doc_key(*doc))
+    }
+
+    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
         self.0
             .iter()
             .find(|doc| tree(**doc) == tree_id)
             .map(|doc| DocId::from(*doc))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -247,6 +259,20 @@ impl Hive {
         let db = file_db(&path).await;
         let trees = SedimentreeStore::new(db.clone(), CountLeadingZeroBytes, |_| None);
         let keyline = HiveKeyline::new(db.clone());
+        // a node serves a document only if its own individual holds standing over it
+        // ([`KeylinePolicy`]), so every hive reads the documents of the test
+        let own = DOCS
+            .iter()
+            .map(|doc| {
+                signed(delegation(
+                    doc_issuer(*doc),
+                    id(seed),
+                    doc_issuer(*doc),
+                    POWER,
+                ))
+            })
+            .collect();
+        Keyline::<Sendable>::insert(&keyline, own).await.unwrap();
         let parts = SqlitePartStore::open(db.clone(), Arc::new(web_time::Instant::now))
             .await
             .unwrap();
@@ -259,6 +285,7 @@ impl Hive {
                 Arc::new(KeylinePolicy::new(
                     keyline.clone(),
                     Docs(DOCS.to_vec(), Arc::default()),
+                    id(seed),
                 )),
             )
             .minimized_tree_store(trees.clone())
@@ -279,7 +306,7 @@ impl Hive {
             parts.clone(),
             probe.clone(),
             Docs(DOCS.to_vec(), Arc::clone(&withheld)),
-            None,
+            PeerKey::new(&[seed; 32]),
             Arc::new(|| {
                 u64::try_from(
                     web_time::SystemTime::now()
@@ -657,6 +684,64 @@ async fn an_advert_of_heads_we_hold_does_not_supersede_a_want_we_do_not() {
     );
 }
 
+/// A holds `[0, 1, 2]` and S advertises `s_chain` to B after A did; S refuses B (its Keyline
+/// has never heard of B), so it is dropped from the want. B must end holding A's tree with the
+/// want landed from A.
+async fn a_peer_that_cannot_serve_advertises_after_the_one_that_can(s_chain: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    let s = Hive::open(dir.path().join("s.sqlite"), 3).await;
+    for doc in DOCS {
+        s.grant(doc, 3, POWER).await;
+    }
+    Hive::dial(&b, &s).await;
+    b.member_added(1).await;
+    a.publish(1, &[0, 1, 2], &b.key).await;
+    s.publish(1, s_chain, &b.key).await;
+
+    // no pull is served until both adverts are in
+    b.probe.fail_next.store(usize::MAX, Ordering::SeqCst);
+    b.follow(&a).await;
+    b.until(async || b.pulls() >= 1).await;
+    b.follow(&s).await;
+    b.until(async || {
+        b.probe
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(peer, _)| *peer == s.key)
+    })
+    .await;
+    b.probe.fail_next.store(0, Ordering::SeqCst);
+
+    // The want lands from A once S is dropped. Waited for as it is: a wedge (the want naming
+    // heads only S had) never lands, which is the nextest timeout's failure, not a count of
+    // pulls that a landing still in flight could outrun.
+    b.until(async || b.wants().await == 0).await;
+    assert!(b.heads(1).await.is_superset(&a.heads(1).await));
+}
+
+/// Heads are not a content identity. A provider that is behind (or that cannot serve us: here
+/// it refuses B) advertising after the one that holds everything replaced it in the want, and
+/// when it refused, the want went with it and B never pulled from the provider that could serve
+/// (offline transfer, stress seeds 4, 5, 8: a node behind a carrier ended with nothing). The
+/// advert joins the want instead. Missed before because the existing two-peer tests advertise
+/// from one provider at a time, and the stress is the first run where a node meets a stale
+/// peer and a current one in the same connect. Here S is stale: its head is in A's history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_peer_that_cannot_serve_does_not_replace_the_one_that_can() {
+    a_peer_that_cannot_serve_advertises_after_the_one_that_can(&[0]).await;
+}
+
+/// The heads a want names are those of its present providers. S has heads A does not (a
+/// divergent branch) and refuses B: once S is dropped, its heads go with it, or the want would
+/// name heads no remaining provider can serve and never land.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_provider_takes_its_heads_out_of_the_want() {
+    a_peer_that_cannot_serve_advertises_after_the_one_that_can(&[7]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_landed_want_is_not_fetched_again_after_b_restarts() {
     let dir = tempfile::tempdir().unwrap();
@@ -790,7 +875,7 @@ async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_re
         b.parts.clone(),
         GrantDuring(Arc::clone(&withheld)),
         Docs(DOCS.to_vec(), Arc::clone(&withheld)),
-        None,
+        PeerKey::new(&[2; 32]),
         Arc::new(|| 0),
         "/pin",
     )
@@ -799,7 +884,7 @@ async fn a_grant_that_lands_during_a_pull_does_not_make_our_gap_the_providers_re
     let job = Job {
         obj: doc_obj(1),
         version: 1,
-        identity: big_automata::ByteKey::new(b"x"),
+        identity: big_automata::ByteKey::new(b""),
         provider: PeerKey::new(&[1; 32]),
     };
     assert!(
@@ -1018,7 +1103,7 @@ async fn the_policy_filters_trees_to_those_the_peer_may_read() {
     for doc in [1, 2] {
         a.grant(doc, 2, POWER).await;
     }
-    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec(), Arc::default()));
+    let policy = KeylinePolicy::new(a.keyline.clone(), Docs(DOCS.to_vec(), Arc::default()), id(1));
     let b = PeerId::new(*id(2).as_bytes());
     let c = PeerId::new(*id(3).as_bytes());
     let every = |trees: &[u8]| trees.iter().map(|doc| tree(*doc)).collect::<Vec<_>>();

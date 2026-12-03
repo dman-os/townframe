@@ -202,7 +202,7 @@ EVENT_FIELDS = {
     "hydrate": ("doc", "res"), "encrypt": ("slot", "res"), "decrypt": ("res",), "srv": ("res",),
     "apply": ("slot", "res"), "lock": (), "begin": ("res",), "run": ("res",),
     "commit": ("res",), "rollback": ("res",), "reopen": ("res",), "land": ("slot",),
-    "settle": ("slot", "ok"), "evict": ("doc",),
+    "settle": ("slot", "ok"), "evict": ("doc",), "lost": (),
 }
 CMD_FIELDS = {
     "Hydrate": ("doc",), "Encrypt": ("slot", "doc"), "Decrypt": ("doc",), "Serve": (), "Served": ("arg",),

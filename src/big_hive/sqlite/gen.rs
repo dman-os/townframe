@@ -114,11 +114,12 @@ pub async fn delete_fragments(db: &impl crate::sqlite_rs_alias::Executor, tree_i
 pub struct DocumentsRow {
     pub doc_id: i64,
     pub keyhive_doc: Vec<u8>,
+    pub individual_id: Vec<u8>,
 }
 impl crate::sqlite_rs_alias::FromRow for DocumentsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(DocumentsRow { doc_id: row.get::<i64>("doc_id")?, keyhive_doc: row.get::<Vec<u8>>("keyhive_doc")? })
+        row.require_width(3)?;
+        Ok(DocumentsRow { doc_id: row.get::<i64>("doc_id")?, keyhive_doc: row.get::<Vec<u8>>("keyhive_doc")?, individual_id: row.get::<Vec<u8>>("individual_id")? })
     }
 }
 
@@ -231,8 +232,8 @@ pub async fn promote_fragment(db: &impl crate::sqlite_rs_alias::Executor, tree_i
 }
 
 pub const REGISTER_DOCUMENT_SQL: &str = include_str!("queries/register_document.sql");
-pub async fn register_document(db: &impl crate::sqlite_rs_alias::Executor, doc_id: i64, keyhive_doc: Vec<u8>) -> SqlResult<i64> {
-    let set = db.execute(REGISTER_DOCUMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(keyhive_doc)]).await?.result_set;
+pub async fn register_document(db: &impl crate::sqlite_rs_alias::Executor, doc_id: i64, keyhive_doc: Vec<u8>, individual_id: Vec<u8>) -> SqlResult<i64> {
+    let set = db.execute(REGISTER_DOCUMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(keyhive_doc), crate::sqlite_rs_alias::IntoValue::into_value(individual_id)]).await?.result_set;
     set.one()
 }
 

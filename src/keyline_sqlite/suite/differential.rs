@@ -228,9 +228,10 @@ mod deep {
                 };
                 let power = *u.choose(&Power::ALL)?;
                 let payload = Delegation::new(KEYRING[pick(u)?].0, KEYRING[subject].0, power);
-                let cert: VerifiedCertificate<()> = Verified::sign_sync(&payload, &KEYRING[issuer].1)
-                    .expect("a key signs")
-                    .into();
+                let cert: VerifiedCertificate<()> =
+                    Verified::sign_sync(&payload, &KEYRING[issuer].1)
+                        .expect("a key signs")
+                        .into();
                 if let CertificateId::Delegation(digest) = cert.id() {
                     delegations.push(digest);
                 }
@@ -245,8 +246,11 @@ mod deep {
         store: &K,
         certs: &[VerifiedCertificate<()>],
     ) -> String {
-        let subset: BTreeSet<CertificateId> =
-            certs.iter().step_by(3).map(VerifiedCertificate::id).collect();
+        let subset: BTreeSet<CertificateId> = certs
+            .iter()
+            .step_by(3)
+            .map(VerifiedCertificate::id)
+            .collect();
         let mut out = String::new();
         let mut note = |label: &str, value: String| out.push_str(&format!("{label}: {value}\n"));
         macro_rules! ask {
@@ -255,17 +259,29 @@ mod deep {
                 answer.value
             }};
         }
-        note("version", format!("{:?}", block_on(store.version()).unwrap()));
+        note(
+            "version",
+            format!("{:?}", block_on(store.version()).unwrap()),
+        );
         note("digest", format!("{:?}", ask!(store.digest())));
         note("subjects", format!("{:?}", ask!(store.subjects())));
         for (subject, _) in KEYRING.iter() {
-                note("members", format!("{subject:?} {:?}", ask!(store.members(*subject))));
-            note("closure", format!("{subject:?} {:?}", ask!(store.closure(*subject))));
+            note(
+                "members",
+                format!("{subject:?} {:?}", ask!(store.members(*subject))),
+            );
+            note(
+                "closure",
+                format!("{subject:?} {:?}", ask!(store.closure(*subject))),
+            );
             // A subset evaluates a set of its own, so it is asked of a few subjects only.
             if KEYRING.iter().take(6).any(|(first, _)| first == subject) {
                 note(
                     "subset",
-                    format!("{subject:?} {:?}", ask!(store.members_for_subset(subset.clone(), *subject))),
+                    format!(
+                        "{subject:?} {:?}",
+                        ask!(store.members_for_subset(subset.clone(), *subject))
+                    ),
                 );
             }
             for (audience, _) in KEYRING.iter().take(4) {
@@ -306,7 +322,11 @@ mod deep {
         let expected = answers(&memory, certs);
         assert_eq!(answers(&sqlite, certs), expected, "the store that inserted");
         let reopened = SqliteKeyline::<(), _>::new(db);
-        assert_eq!(answers(&reopened, certs), expected, "a store that verifies the rows");
+        assert_eq!(
+            answers(&reopened, certs),
+            expected,
+            "a store that verifies the rows"
+        );
     }
 
     proptest! {

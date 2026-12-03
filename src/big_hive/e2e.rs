@@ -21,16 +21,18 @@
 
 mod authors;
 mod content;
+mod costs;
 mod ephemeral;
 mod fragments;
 pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
-mod multi_identity;
+mod multi_individual;
 mod nodes;
 mod plans;
 mod rounds;
 mod test2;
+mod two_hives;
 mod write_api;
 mod write_equiv;
 mod writes;
@@ -97,6 +99,7 @@ use crate::executor::suite::committed;
 use crate::executor::suite::content_key;
 use crate::executor::suite::doc_key;
 use crate::executor::suite::doc_obj;
+use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::executor::suite::frontier_obj;
 use crate::executor::suite::group;
@@ -191,6 +194,7 @@ impl Directory for TestDirectory {
     fn names(&self, doc: DocId) -> DocNames {
         let doc = u8::try_from(doc).expect("a test document is a byte");
         DocNames {
+            individual: fixture_individual(),
             tree: tree(doc),
             keyhive: self
                 .keyhive
@@ -202,11 +206,19 @@ impl Directory for TestDirectory {
         }
     }
 
-    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
+    fn document_of(&self, tree_id: SedimentreeId) -> Option<DocumentId> {
+        self.views_of(tree_id)
+            .first()
+            .map(|doc| self.names(*doc).keyhive)
+    }
+
+    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
         // `tree(doc)` is `doc + 1` repeated, so 255 is not a test document
         (0..u8::MAX)
             .find(|doc| tree(*doc) == tree_id)
             .map(DocId::from)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -262,7 +274,10 @@ impl Faulty {
                 hive_rig.trees,
                 hive_rig.parts,
                 Translator::<Sendable, _, _>::new(
-                    MemorySigner::from_bytes(&SIGNER_SEED),
+                    Arc::new(|who| {
+                        assert_eq!(who, fixture_individual(), "the test signs as its fixture");
+                        MemorySigner::from_bytes(&SIGNER_SEED)
+                    }),
                     directory,
                 ),
                 trap,

@@ -96,7 +96,18 @@
 //!
 //! A want's identity is the advertised tree's heads, so newer heads from the same peer are a new
 //! version: it cancels a pull that may have started before the heads existed, and the next pull
-//! gets them. A node that gets what it was told of publishes the same heads itself (the same
+//! gets them. Heads of another peer do not replace a want others advertised: heads are not a
+//! content identity (a peer that is behind, or one that was revoked and cannot serve us, has
+//! other heads than the one that holds everything), so the advert joins the want. The want's
+//! identity records the heads **per provider** (`peer=heads;peer=heads`), its providers are
+//! everyone who advertised, and what a fetch must leave held is the union over the providers
+//! present. A peer's newer advert replaces its own heads only, so a writer's superseded heads
+//! do not pile up, and a provider dropped by a refusal (law 16) takes its heads out of the
+//! identity (`OutboxBackend::refuse` rewrites it, a new version), so heads only the refused
+//! provider had cannot keep the want from landing from the others. Replacing the providers
+//! instead would leave the want with one that cannot serve, and the one that can is never asked
+//! again. A provider that is merely offline keeps its heads in the want: it lands when that
+//! provider is back or is refused. A node that gets what it was told of publishes the same heads itself (the same
 //! tree has the same heads), which tells the peer nothing new: a replay of equal heads is a
 //! no-op pull, so two nodes that publish to each other settle.
 //!

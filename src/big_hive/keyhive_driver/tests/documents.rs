@@ -1,4 +1,4 @@
-//! A real Document driver on the real keyhive driver's [`Handle`] as its [`Cipher`], over real
+//! A real Document driver on the real keyhive driver's `Handle` as its [`Cipher`], over real
 //! SQLite: the fixtures of both ([`crate::e2e`]'s hive harness, and this module's founder and
 //! peers) on one database. What the Document and keyhive tests each fake of the other is real
 //! here: what the Document commits is what keyhive encrypted and stored the keys of, and what it
@@ -18,6 +18,7 @@ use sqlite_rs::Database;
 
 use super::keys::joined;
 use super::world::DOC;
+use super::world::Mine;
 use super::world::Scene;
 use super::world::World;
 use super::world::driven;
@@ -43,7 +44,6 @@ use crate::executor::suite::Rig;
 use crate::executor::suite::committed;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
-use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Membership;
 use crate::translate::Extras;
 use crate::translate::ItemExtras;
@@ -53,10 +53,10 @@ const SOURCE: u64 = 7;
 
 /// The Document and coordinator loops over `db`, with `handle` their cipher and `scene`'s
 /// document their keyhive document.
-pub(super) async fn hive_on(db: &Database, handle: &Handle, khdoc: DocumentId) -> Hive<Handle> {
+pub(super) async fn hive_on(db: &Database, handle: &Mine, khdoc: DocumentId) -> Hive<Mine> {
     Hive::with(
         db.clone(),
-        Arc::new(Rig::on(db.clone()).await),
+        Arc::new(Rig::on_as(db.clone(), handle.us).await),
         Arc::new(handle.clone()),
         TestDirectory::of([(DOC as u8, khdoc)]),
     )
