@@ -46,7 +46,7 @@ rustix = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 tracing.workspace = true
 iroh.workspace = true
-iroh-blobs.workspace = true
+iroh-blobs = { workspace = true, features = ["hide-proto-docs", "fs-store", "rpc"] }
 bao-tree.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true
