@@ -1,0 +1,46 @@
+[package]
+name = "big_nodule_wcmp"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_blobs_core.workspace = true
+big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_cartridges_core.workspace = true
+big_dispatch.workspace = true
+big_dispatch_core.workspace = true
+big_nodule.workspace = true
+method_core.workspace = true
+service_client_native_rs.workspace = true
+service_utils_rs.workspace = true
+wcmp_wasi.workspace = true
+
+#
+# wasm host
+wcmp.workspace = true
+
+#
+# misc
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+service_core_rs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+wcmp-wasm-core-wasmi.workspace = true
+big_nodule = { workspace = true, features = ["test-support"] }

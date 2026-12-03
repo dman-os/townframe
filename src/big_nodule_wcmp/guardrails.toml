@@ -1,0 +1,28 @@
+version = 1
+role = "runtime"
+dependency_reason = "The wcmp executor hosts nodule handler components on the wasm-component-model polyfill, which is what runs in a browser where wasmtime does not exist: it takes handler bytes from a store, verifies them against the artifact digest in the nodule envelope, and answers the nodule service's executor seam and dispatch's provider contract."
+allowed_dependencies = [
+    "big_blobs_core",
+    "big_cabinet_core",
+    "big_cartridges_core",
+    "big_dispatch",
+    "big_dispatch_core",
+    "big_nodule",
+    "big_nodule_core",
+    "method_core",
+    "service_client_native_rs",
+    "service_core_rs",
+    "service_utils_rs",
+    "wcmp_wasi",
+]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+# Native only for now: `big_nodule` (the executor seam), `big_dispatch` (the provider contract)
+# and the native dispatch client are native crates, and `async_trait`'s `Send` futures do not
+# hold in a browser. The wasm32-unknown-unknown half of this executor is `wcmp_wasi`.
+[builds.native]

@@ -48,6 +48,11 @@ tracing.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
+[features]
+# Constructors of what only the state actor can make (a `Reensure`, a `MissingAuthorityLookup`),
+# for tests of an executor in another crate.
+test-support = []
+
 [dev-dependencies]
 #
 # internal

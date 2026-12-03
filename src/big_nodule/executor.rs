@@ -151,3 +151,12 @@ impl Reensure {
         self.queue.wake.notify_one();
     }
 }
+
+#[cfg(feature = "test-support")]
+impl Reensure {
+    /// A handle whose requests queue for no state actor. For tests of an executor outside this
+    /// crate, which cannot reach the actor that normally makes one.
+    pub fn detached(cartridge_id: CartridgeId) -> Self {
+        Arc::new(ReensureQueue::default()).handle(cartridge_id)
+    }
+}

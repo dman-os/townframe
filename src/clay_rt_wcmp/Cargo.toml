@@ -21,6 +21,7 @@ clay_host = { workspace = true }
 clay_surface = { workspace = true }
 futures.workspace = true
 wcmp.workspace = true
+wcmp_wasi.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
