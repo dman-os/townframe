@@ -5,7 +5,10 @@
 //! `big_blobs` is the portable core and never names this crate: a composition builds its
 //! [`big_blobs::Storage`] and hands it to [`big_blobs::boot`].
 
+mod ledger;
 mod mounts;
+
+pub use ledger::FsDownloadLedger;
 
 pub use mounts::Materialized;
 pub use mounts::WorkingMount;

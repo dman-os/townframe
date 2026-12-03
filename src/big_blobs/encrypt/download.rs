@@ -6,7 +6,7 @@
 //! received parents become `C`'s outboard, so this node can re-serve `C`
 //! virtually after the fact.
 //!
-//! With a [`FsDownloadLedger`] the download is *resumable*, which is what
+//! With a [`DownloadLedger`] the download is *resumable*, which is what
 //! makes multi-gigabyte files tractable on mobile: decrypted plaintext records
 //! are appended to a spill file as they are verified, so an interrupted
 //! attempt leaves the completed prefix on disk. The next attempt re-derives
@@ -111,7 +111,7 @@ async fn consume_decrypted(
                         let facts = dec
                             .header_facts()
                             .expect("header parsed before record data decrypts");
-                        lc.ledger.write_meta(&lc.c_hash, facts, lc.padding)?;
+                        lc.ledger.set_meta(&lc.c_hash, facts, lc.padding).await?;
                     }
                 }
                 for payload in dec.drain_outbox() {
@@ -150,110 +150,59 @@ async fn consume_decrypted(
     Ok(leaves)
 }
 
-/// Durable backing for resumable encrypted downloads (see [`download_encrypted`]):
-/// one directory per ciphertext holding the decryption header facts (`meta`,
-/// fixed 27-byte layout) and the decrypted plaintext prefix (`spill`). Lives
-/// outside the blob store on purpose - the spill is torn down as soon as the
-/// plaintext import completes, and an interrupted download simply leaves the
-/// directory behind for the next attempt. Progress lives in the spill length
-/// itself (plaintext arrives in whole records until the final one), so no
-/// separate watermark has to be kept crash-consistent.
-pub struct FsDownloadLedger {
-    root: std::path::PathBuf,
+/// Durable backing for resumable encrypted downloads (see [`download_encrypted`]): per
+/// ciphertext, the decryption header facts of the download in flight (`meta`) and the decrypted
+/// plaintext prefix (`spill`). It lives outside the blob store on purpose: the spill is torn
+/// down as soon as the plaintext import completes, and an interrupted download simply leaves it
+/// behind for the next attempt. Progress lives in the spill length itself (plaintext arrives in
+/// whole records until the final one), so no separate watermark has to be kept
+/// crash-consistent.
+///
+/// The core ships no implementation: a filesystem one is `big_blobs_native::FsDownloadLedger`,
+/// and the browser's is backed by what the worker has.
+#[async_trait::async_trait]
+pub trait DownloadLedger: Send + Sync {
+    /// The header facts and padding an earlier attempt recorded for `c_hash`, if it did.
+    async fn meta(&self, c_hash: &Hash) -> Res<Option<(HeaderFacts, Padding)>>;
+
+    /// Records the header facts and padding of the download in flight. Written once, right
+    /// after the first attempt parsed the header; the resume point itself is not recorded, it
+    /// is recovered from the spill length.
+    async fn set_meta(&self, c_hash: &Hash, facts: HeaderFacts, padding: Padding) -> Res<()>;
+
+    /// The octets spilled so far (zero when nothing is).
+    async fn spill_len(&self, c_hash: &Hash) -> Res<u64>;
+
+    /// Opens the spill for appending. `keep` is how many octets of it to keep, anything past
+    /// them being dropped (a crash can leave a torn final record); `None` starts it empty.
+    async fn open_spill(&self, c_hash: &Hash, keep: Option<u64>) -> Res<Box<dyn Spill>>;
+
+    /// The spill's bytes, in order, for importing the completed plaintext.
+    fn read_spill(&self, c_hash: &Hash) -> SpillStream;
+
+    /// Removes everything recorded for `c_hash` (a no-op when nothing is).
+    async fn clear(&self, c_hash: &Hash) -> Res<()>;
 }
 
-const LEDGER_META: [u8; 5] = *b"dcbr\x01";
-const LEDGER_META_LEN: usize = 27;
+/// A spill's bytes in order. `Sync`, because the streaming import asks for it.
+pub type SpillStream = std::pin::Pin<
+    Box<dyn futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Sync>,
+>;
 
-impl FsDownloadLedger {
-    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
+/// The open end of a ledger's spill: plaintext records appended as they are verified.
+#[async_trait::async_trait]
+pub trait Spill: Send {
+    async fn append(&mut self, bytes: bytes::Bytes) -> std::io::Result<()>;
 
-    fn dir_for(&self, ct_hash: &Hash) -> std::path::PathBuf {
-        self.root
-            .join(data_encoding::BASE64URL_NOPAD.encode(ct_hash.as_bytes()))
-    }
-
-    pub(crate) fn spill_path(&self, ct_hash: &Hash) -> std::path::PathBuf {
-        self.dir_for(ct_hash).join("spill.bin")
-    }
-
-    fn meta_path(&self, ct_hash: &Hash) -> std::path::PathBuf {
-        self.dir_for(ct_hash).join("meta.bin")
-    }
-
-    /// Remove all ledger state for `c` (no-op when nothing is recorded).
-    pub fn clear(&self, ct_hash: &Hash) -> Res<()> {
-        match std::fs::remove_dir_all(self.dir_for(ct_hash)) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err.into()),
-        }
-    }
-
-    /// Persist the header facts + padding of an in-flight download. Written
-    /// once, right after the first attempt parsed the header; the resume
-    /// point itself is not stored - it is recovered from the spill length.
-    pub(crate) fn write_meta(
-        &self,
-        ct_hash: &Hash,
-        facts: HeaderFacts,
-        padding: Padding,
-    ) -> Res<()> {
-        let dir = self.dir_for(ct_hash);
-        std::fs::create_dir_all(&dir)?;
-        let mut buf = Vec::with_capacity(LEDGER_META_LEN);
-        buf.extend_from_slice(&LEDGER_META);
-        buf.extend_from_slice(&facts.salt);
-        buf.extend_from_slice(&facts.rs.to_be_bytes());
-        buf.push(facts.idlen);
-        buf.push(match padding {
-            Padding::Padme => 1,
-        });
-        eyre::ensure!(buf.len() == LEDGER_META_LEN, "meta layout drifted");
-        let path = self.meta_path(ct_hash);
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &buf)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
-    }
-
-    fn read_meta(&self, ct_hash: &Hash) -> Res<Option<(HeaderFacts, Padding)>> {
-        let bytes = match std::fs::read(self.meta_path(ct_hash)) {
-            Ok(read) => read,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err.into()),
-        };
-        eyre::ensure!(
-            bytes.len() == LEDGER_META_LEN,
-            "corrupt download ledger meta"
-        );
-        eyre::ensure!(
-            bytes[..LEDGER_META.len()] == LEDGER_META[..],
-            "foreign download ledger meta"
-        );
-        let salt = bytes[5..21].try_into().expect("16 salt octets");
-        let rs = u32::from_be_bytes(bytes[21..25].try_into().unwrap());
-        // The ledger meta was written by our own downloads, but it is local
-        // disk and it was not authenticated: the same header-`rs` bound every
-        // other decode seam applies here too, before any stride math trusts it.
-        crate::encrypt::params::validate_record_size(u64::from(rs))?;
-        let idlen = bytes[25];
-        let padding = match bytes[26] {
-            1 => Padding::Padme,
-
-            other => eyre::bail!("unknown padding tag {other}"),
-        };
-        Ok(Some((HeaderFacts { salt, rs, idlen }, padding)))
-    }
+    /// Makes what was appended durable and closes the spill.
+    async fn finish(self: Box<Self>) -> std::io::Result<()>;
 }
 
 /// What a resumed consume needs beyond the decryptor: the spill file (opened
 /// at the progress watermark) and where to persist the header facts on the
 /// first decrypted record.
 struct LedgerConsume<'a> {
-    ledger: &'a FsDownloadLedger,
+    ledger: &'a dyn DownloadLedger,
     c_hash: Hash,
     padding: Padding,
 }
@@ -287,11 +236,9 @@ pub async fn download_encrypted(
     conn: impl GetStreamPair,
     c_hash: Hash,
     keys: &dyn CipherKeySource,
-    ledger: Option<&FsDownloadLedger>,
+    ledger: Option<&dyn DownloadLedger>,
 ) -> Res<Hash> {
     use bao_tree::io::BaoContentItem;
-    use std::io::SeekFrom;
-    use tokio::io::AsyncSeekExt;
 
     let key = keys.key_for(&c_hash).await?;
 
@@ -303,9 +250,17 @@ pub async fn download_encrypted(
     let prior = match ledger {
         None => None,
         Some(ledger) => {
-            let path = ledger.spill_path(&c_hash);
-            std::fs::create_dir_all(path.parent().expect("spill has a parent"))?;
-            Some((ledger, path, ledger.read_meta(&c_hash)?))
+            let meta = match ledger.meta(&c_hash).await? {
+                None => None,
+                Some((facts, padding)) => {
+                    // The meta was written by our own downloads, but it is local storage and it was
+                    // not authenticated: the same header-`rs` bound every other decode seam applies
+                    // here too, before any stride math trusts it.
+                    crate::encrypt::params::validate_record_size(u64::from(facts.rs))?;
+                    Some((facts, padding))
+                }
+            };
+            Some((ledger, meta))
         }
     };
     let (spill, encoding) = match prior {
@@ -313,44 +268,28 @@ pub async fn download_encrypted(
         // even here, because registering the pair makes this node a server of
         // C, and the pair frames what it serves.
         None => (None, keys.encoding_for(&c_hash).await?),
-        Some((_, path, None)) => {
+        Some((ledger, None)) => {
             // Fresh attempt under a ledger: start an empty spill.
-            let file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&path)
-                .await?;
+            let spill = ledger.open_spill(&c_hash, None).await?;
             let encoding = keys.encoding_for(&c_hash).await?;
-            (Some((file, None, 0u64)), encoding)
+            (Some((spill, None, 0u64)), encoding)
         }
-        Some((_, path, Some((facts, padding)))) => {
-            let len = tokio::fs::metadata(&path)
-                .await
-                .map(|meta| meta.len())
-                .unwrap_or(0);
+        Some((ledger, Some((facts, padding)))) => {
+            let len = ledger.spill_len(&c_hash).await?;
             // A crash can leave a torn final record: resume from whole
             // records only. A complete short final record under
             // A short final Padmé record hits the same path - it is re-fetched
             // and re-spilled.
             let payload = facts.payload_max();
             let seq = len / payload;
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                // The resume watermark is re-established by `set_len` below;
-                // nothing here may truncate the spill being resumed.
-                .truncate(false)
-                .open(&path)
-                .await?;
-            file.set_len(seq * payload).await?;
-            file.seek(SeekFrom::Start(seq * payload)).await?;
+            // The resume watermark is re-established by keeping whole records only.
+            let spill = ledger.open_spill(&c_hash, Some(seq * payload)).await?;
             // Reproduce the ciphertext that was actually downloaded: its record
             // size comes from its own authenticated header, and only the
             // padding policy - which the wire does not carry - comes from the
             // facet.
             let encoding = EncodingParams::new(u64::from(facts.rs), padding)?;
-            (Some((file, Some(facts), seq)), encoding)
+            (Some((spill, Some(facts), seq)), encoding)
         }
     };
     // seq == 0 (no meta at all, or meta with an empty spill) means the
@@ -407,9 +346,9 @@ pub async fn download_encrypted(
     // consume future (which owns the plaintext channel's sender) ends.
     let ledger_mode = ledger.is_some();
     let (p_tag, ciphertext_len, outboard) = match spill {
-        Some((file, _, _)) => {
+        Some((spill, _, _)) => {
             let (fetch_res, consume_res, spill_res) =
-                tokio::join!(fetch, consume, spill_writer(p_rx, file));
+                tokio::join!(fetch, consume, spill_writer(p_rx, spill));
             fetch_res.map_err(|err| eyre::eyre!("fetch_bao_to failed: {err:?}"))?;
             consume_res?;
             spill_res?;
@@ -417,11 +356,11 @@ pub async fn download_encrypted(
             // past the blob end (the final record was already spilled): zero
             // leaves means the spill is already the complete plaintext. Either
             // way the plaintext is complete here: import the spill.
-            let tag = import_file_to_tag(
+            let tag = import_stream_to_tag(
                 store,
-                &ledger
+                ledger
                     .expect("ledger set with resumable spill")
-                    .spill_path(&c_hash),
+                    .read_spill(&c_hash),
             )
             .await?;
             (tag, 0, Vec::new())
@@ -471,7 +410,7 @@ pub async fn download_encrypted(
     }
 
     if let Some(ledger) = ledger {
-        ledger.clear(&c_hash)?;
+        ledger.clear(&c_hash).await?;
     }
     drop(p_tag); // named tags now root both entries
     Ok(p_hash)
@@ -483,48 +422,13 @@ pub async fn download_encrypted(
 /// complete record.
 async fn spill_writer(
     mut p_rx: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,
-    mut file: tokio::fs::File,
+    mut spill: Box<dyn Spill>,
 ) -> Res<()> {
-    use tokio::io::AsyncWriteExt;
     while let Some(chunk) = p_rx.recv().await {
-        file.write_all(&chunk?).await?;
+        spill.append(chunk?).await?;
     }
+    spill.finish().await?;
     Ok(())
-}
-
-/// Stream a spill file into a fresh store entry, verifying nothing (the
-/// bytes were authenticated record-by-record during the download).
-async fn import_file_to_tag(
-    store: &Store,
-    path: &std::path::Path,
-) -> Res<iroh_blobs::api::TempTag> {
-    use tokio::io::AsyncReadExt;
-    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(16);
-    let mut file = tokio::fs::File::open(path).await?;
-    let reader = async move {
-        loop {
-            let mut buf = bytes::BytesMut::zeroed(64 * 1024);
-            let read_bytes = file.read(&mut buf).await?;
-            if read_bytes == 0 {
-                break;
-            }
-            if tx
-                .send(Ok(buf.split_to(read_bytes).freeze()))
-                .await
-                .is_err()
-            {
-                break; // import side gone; its result surfaces the cause
-            }
-        }
-        eyre::Ok(())
-    };
-    let handle = tokio::spawn(reader);
-    let tag = import_stream_to_tag(store, mpsc_into_stream(rx)).await?;
-    handle
-        .await
-        .expect("spill reader task must not panic")
-        .expect("spill reader must not fail on a verified spill");
-    Ok(tag)
 }
 
 /// Run a streaming import to completion, returning the temp tag of the entry.
