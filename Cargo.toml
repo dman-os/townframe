@@ -52,6 +52,8 @@ members = [
   "./src/service_utils_rs/",
   "./src/sim_rs/",
   "./src/sqlite_rs/",
+  "./src/iroh_blobs_opfs/",
+  "./src/iroh_blobs_opfs_web/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
   "./src/wash_plugin_wflow/",
@@ -141,6 +143,7 @@ utils_rs = { path = "./src/utils_rs", default-features = false }
 native_utils_rs = { path = "./src/native_utils_rs" }
 sim_rs = { path = "./src/sim_rs" }
 sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
+iroh_blobs_opfs = { path = "./src/iroh_blobs_opfs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
 # btress_api = { path = "./src/btress_api" }
@@ -425,7 +428,7 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604", default-features = false }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "088a0b32e2947b98fd4fdbe7a82bed3bc2bf1c55", default-features = false }
 
 
 #

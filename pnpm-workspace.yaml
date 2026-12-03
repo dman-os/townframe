@@ -4,6 +4,7 @@ packages:
   - ./src/btress_auth/
   - ./src/btress_sysadmin/
   - ./src/dayframe_web/
+  - ./src/iroh_blobs_opfs_web/
   - .
 patchedDependencies:
   '@bytecodealliance/jco-std@0.1.3': patches/@bytecodealliance__jco-std@0.1.3.patch
