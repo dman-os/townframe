@@ -104,6 +104,9 @@ use std::task::Poll;
 
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
+use big_automata::part_store::Holding;
+use big_automata::part_store::SharedPolicy;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use future_form::Sendable;
@@ -1180,6 +1183,28 @@ impl<D: SqliteDb> BigHive<D> {
         while self.registry.running() > 0 {
             n0_future::time::sleep(std::time::Duration::from_millis(2)).await;
         }
+    }
+
+    /// Hold another [namespace](Namespace) in the hive's part store and return its handle, which
+    /// is served over every individual's endpoint from the next request on (the store's registry
+    /// is read at request time), and shares transactions with the hive's own namespaces, so a row
+    /// of it commits at one rev with a document's. A consumer opens the hive first, builds its
+    /// policy from it (a policy that reads the hive's keyhive, say), then registers its namespace
+    /// here.
+    ///
+    /// The policy is the namespace's own under every individual: only [`HIVE_DOCS`] is judged by
+    /// the individual's [`GroupPartPolicy`], whoever serves. Holding a name again as it is
+    /// already held returns its handle; holding it as the other kind (served, local-only) panics.
+    pub async fn add_namespace(
+        &self,
+        namespace: Namespace,
+        holding: Holding<SharedPolicy<D::Read>>,
+    ) -> HivePartStore<D> {
+        self.parts
+            .store()
+            .add_namespace(namespace, holding)
+            .await
+            .expect("the namespace registers: the hive's database is writable")
     }
 
     /// The part store a local consumer lists **automerge heads** from (`big_repo`'s

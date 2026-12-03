@@ -82,7 +82,7 @@ fn crowd(n: usize) -> NamespacedMemoryStore {
     block_on(async {
         let mut tx = store.begin();
         store
-            .policy()
+            .policy::<crate::part_store::memory::MemoryAccessRows>()
             .expect("a served namespace has its policy")
             .grant(
                 &mut tx,

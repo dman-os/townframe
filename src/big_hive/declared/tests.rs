@@ -520,3 +520,118 @@ async fn a_local_only_namespace_is_refused_to_a_remote_with_full_standing() {
         }
     }
 }
+
+/// Grants every part to one principal and nothing else: a policy of another type than the hive's,
+/// which reads nothing of the store.
+struct OnlyFor(PeerKey);
+
+impl<X: ?Sized + Sync> AccessPolicy<X> for OnlyFor {
+    async fn verdict(&self, _: &X, _: &PartKey, principal: &PeerKey) -> Res<Verdict> {
+        Ok(if *principal == self.0 {
+            Verdict::Granted(big_automata::part_store::AccessLevel::Read)
+        } else {
+            Verdict::Denied
+        })
+    }
+
+    async fn object_verdict(
+        &self,
+        _: &X,
+        _: &big_automata_rpc_core::ObjKey,
+        _: &PeerKey,
+    ) -> Res<Verdict> {
+        Ok(Verdict::Denied)
+    }
+}
+
+/// An individual's serving view of the store ([`BigHive`'s `ServingNode::part_store`] makes one)
+/// replaces the policy of [`HIVE_DOCS`] and of no other namespace: the registered policy lists
+/// every row of a part it grants, the individual's endpoint lists only documents it serves (the
+/// row of a key that is no document's goes), while a namespace added after open keeps its own
+/// policy, and the principal it judges, under the view and under the store alike.
+#[tokio::test]
+async fn an_individuals_serving_view_overrides_hive_docs_only() {
+    use big_automata::part_store::PartStoreHost;
+
+    let rig = Rig::open().await;
+    let (principal, peer, me, stranger) = (id(80), id(81), id(82), id(83));
+    let part = group_part(principal);
+    rig.declare(principal).await;
+    rig.delegate(principal, peer, Power::Admin).await;
+    rig.publish(&part).await;
+    let who = PeerKey::new(&peer.to_bytes());
+
+    let late = Namespace::literal("org.townframe.hive.test.late");
+    let added = rig
+        .parts
+        .store()
+        .add_namespace(late.clone(), Holding::served(OnlyFor(who.clone())))
+        .await
+        .unwrap();
+    let mut tx = rig.parts.begin().await.unwrap();
+    let obj = big_automata_rpc_core::ObjKey::new(b"doc");
+    added
+        .set_payloads(&mut tx, vec![(obj.clone(), serde_json::json!(2))])
+        .await
+        .unwrap();
+    added
+        .add_members(&mut tx, &[(obj, part.clone())])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let store = rig.parts.store().clone();
+    let view = store.with_policy_for(&HIVE_DOCS, GroupPartPolicy::serving(me));
+    let read = async |host: &big_automata_sqlite::SqlitePartStore<Database>,
+                      namespace: &Namespace,
+                      reader: &PeerKey| {
+        let remote = host.serve(namespace);
+        let head = PartStoreServe::latest_rev(&remote).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        remote
+            .read_authorized(
+                reader,
+                &LogRoutes {
+                    parts: [(part.clone(), Cursor::whole(0))].into(),
+                    objects: Default::default(),
+                },
+                &Cursor::whole(0),
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        page
+    };
+
+    // hive.docs: the same grant, a different listing.
+    let registered = read(&store, &HIVE_DOCS, &who).await;
+    assert_eq!(registered.parts, [ReadVerdict::Permitted]);
+    assert_eq!(
+        registered.rows.entries.len(),
+        1,
+        "the hive's own policy lists every row"
+    );
+    let overridden = read(&view, &HIVE_DOCS, &who).await;
+    assert_eq!(overridden.parts, [ReadVerdict::Permitted]);
+    assert!(
+        overridden.rows.entries.is_empty(),
+        "the endpoint lists the row of a key that is no document's nowhere"
+    );
+
+    // The late namespace: its own policy under both, whoever serves.
+    let stranger = PeerKey::new(&stranger.to_bytes());
+    for host in [&store, &view] {
+        let granted = read(host, &late, &who).await;
+        assert_eq!(granted.parts, [ReadVerdict::Permitted]);
+        assert_eq!(granted.rows.entries.len(), 1);
+        assert_eq!(
+            read(host, &late, &stranger).await.parts,
+            [ReadVerdict::Denied]
+        );
+    }
+}

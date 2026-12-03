@@ -71,7 +71,7 @@ pub static HIVE_ACCESS: std::sync::LazyLock<Namespace> =
 /// The hive's part store as the hive reads and writes it: one namespace's handle, asked by
 /// [`GroupPartPolicy`] when the namespace is served. The store a peer is served from is the
 /// [`SqlitePartStore`] under it ([`NamespacedStore::store`]).
-pub type HivePartStore<D> = NamespacedStore<D, GroupPartPolicy>;
+pub type HivePartStore<D> = NamespacedStore<D>;
 
 /// The handles of the hive's namespaces, from the handle of any one of them: the same store, so
 /// one transaction is passed to several handles and commits them at one rev.
@@ -113,7 +113,7 @@ pub async fn open_parts<D: SqliteDb>(
         [
             (
                 HIVE_DOCS.clone(),
-                Holding::Served(GroupPartPolicy::default()),
+                Holding::served(GroupPartPolicy::default()),
             ),
             (HIVE_HEADS.clone(), Holding::LocalOnly),
             (HIVE_ACCESS.clone(), Holding::LocalOnly),

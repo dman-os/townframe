@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 
 use big_automata::driver::memory::LwwPayload;
+use big_automata::part_store::AccessLevel;
+use big_automata::part_store::Holding;
+use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::add;
 use big_automata::part_store::laws::grant;
@@ -22,6 +25,7 @@ use big_automata::replay::client::UpdateOutcome;
 use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::fingerprint::FingerprintSeed;
@@ -71,6 +75,8 @@ use big_automata_rpc::serve::Replay;
 use big_automata_rpc::serve::ReplayBinding;
 use big_automata_rpc::serve::SyncRpcBinding;
 use big_automata_rpc::serve::boot;
+use big_automata_sqlite::SqliteAccessRows;
+use big_automata_sqlite::SqlitePartStore;
 
 // The crate's end-to-end tests are `e2e`, not `tests`: a `tests/` directory beside `lib.rs` is
 // Cargo's integration tests.
@@ -148,7 +154,11 @@ struct Puller {
 
 impl Puller {
     fn new(session: u128, wanted: &[Route]) -> Self {
-        let mut machine = ReplayClient::new(NAMESPACE.clone(), Uuid::from_u128(session));
+        Self::in_namespace(NAMESPACE.clone(), session, wanted)
+    }
+
+    fn in_namespace(namespace: Namespace, session: u128, wanted: &[Route]) -> Self {
+        let mut machine = ReplayClient::new(namespace, Uuid::from_u128(session));
         for route in wanted {
             machine.want(route.clone());
         }
@@ -355,6 +365,70 @@ async fn an_unreadable_part_is_refused_at_the_update_and_a_revoke_refuses_it_at_
     stop.stop().await;
 }
 
+/// The service resolves the `namespace` of each request against the store's registry as it is when
+/// the request arrives: a namespace added after the service booted is served over it, and until
+/// then it is refused like a part the store does not know.
+#[tokio::test]
+async fn a_namespace_added_after_the_service_booted_is_served_over_it() {
+    let late = Namespace::literal("org.townframe.part.test.late");
+    let host = SqlitePartStore::open(
+        super::SQLITE
+            .ephemeral(big_automata_sqlite::MIGRATIONS)
+            .expect("an ephemeral database"),
+        Arc::new(web_time::Instant::now),
+        big_automata::kit::Rng::os(),
+        [(
+            NAMESPACE.clone(),
+            Holding::served(SqliteAccessRows::new(NAMESPACE.clone())),
+        )],
+    )
+    .await
+    .expect("the store opens");
+    let (replay, stop) = boot(host.clone(), principal_of(stranger()));
+
+    // Before: the name is not held, and asking for its part is refused at the update.
+    let mut before = Puller::in_namespace(late.clone(), 1, &[part_route(1)]);
+    let update = before.machine.next_update().cloned().expect("an update");
+    let updated = answer(replay.client.call(RequestContext::root(), update).await)
+        .expect("an unheld namespace is refused, not an error");
+    assert_eq!(updated.refused.len(), 1);
+
+    // The embedder adds the namespace, writes a part the client's principal may read, and the
+    // same service answers it with no restart.
+    let policy = SqliteAccessRows::new(late.clone());
+    let added = host
+        .add_namespace(late.clone(), Holding::served(policy.clone()))
+        .await
+        .expect("the namespace registers");
+    let mut tx = host.begin().await.expect("a writer");
+    policy
+        .grant(&mut tx, &[(part(1), client_principal(), AccessLevel::Read)])
+        .await
+        .expect("the grant stages");
+    added
+        .set_payloads(&mut tx, vec![(obj(1), LwwPayload::at(10))])
+        .await
+        .expect("the payload stages");
+    added
+        .add_members(&mut tx, &[(obj(1), part(1))])
+        .await
+        .expect("the member stages");
+    let rev = tx.commit().await.expect("commits").expect("a row changed");
+
+    let mut after = Puller::in_namespace(late.clone(), 2, &[part_route(1)]);
+    after.settle(&replay.client).await;
+    after.catch_up(&replay.client, 8).await;
+    assert_eq!(after.received, [changed(rev, 1, 10)]);
+
+    // A namespace the store never held is still refused on the same service.
+    let unheld = Namespace::literal("org.townframe.part.test.unheld");
+    let mut never = Puller::in_namespace(unheld, 3, &[part_route(1)]);
+    let update = never.machine.next_update().cloned().expect("an update");
+    let updated = answer(replay.client.call(RequestContext::root(), update).await)
+        .expect("an unheld namespace is refused, not an error");
+    assert_eq!(updated.refused.len(), 1);
+    stop.stop().await;
+}
 #[tokio::test]
 async fn a_session_the_server_does_not_hold_is_unknown() {
     let (_, replay, stop) = booted(stranger());

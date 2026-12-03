@@ -23,7 +23,8 @@
 //!   batch, not once per member, so the root bucket is not a hot row inside a batch.
 //! - **Every serve read is one read transaction** (one snapshot): the access policy's verdicts,
 //!   rows and payloads are read together, so no grant or revocation commits between deciding and
-//!   reading. The store is built over its policy; [`SqliteAccessRows`] is the stock one, its grants
+//!   reading. Each served namespace has a policy of its own, of any type (type-erased as a
+//!   `DynAccessPolicy`); [`SqliteAccessRows`] is the stock one, its grants
 //!   a table of the same database written in the store's own transactions.
 //! - **Log reads are k-way merges of index ranges.** Each route (a part, an object) is one
 //!   range query bounded by the page's size, merged in Rust, so a page costs the page, not the
