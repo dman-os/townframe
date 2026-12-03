@@ -50,9 +50,10 @@ await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name b
 // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
 // module's `boot` and reports each step.
 await site.join("worker.js").writeText(
-  `import init, { boot } from "./big_node_web.js";
+  `import init, { boot, trace_to_console } from "./big_node_web.js";
 const post = (message) => self.postMessage(JSON.stringify(message));
 await init();
+trace_to_console(new URL(self.location.href).searchParams.get("trace") ?? "info");
 await new Promise((granted) =>
   navigator.locks.request("big-node-web", () => {
     granted();

@@ -2089,6 +2089,8 @@ dependencies = [
  "serde_json",
  "service_utils_rs",
  "sqlite_rs",
+ "tracing",
+ "tracing-subscriber",
  "utils_rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",

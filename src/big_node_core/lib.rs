@@ -340,7 +340,9 @@ impl CoreNode {
             );
             let node_id = node_id(&config.identity_seed);
             let core_component = Arc::clone(&config.core_component);
+            tracing::info!("boot: authority");
             let authority = boot_authority(&config, &node_id, &mut stop).await?;
+            tracing::info!("boot: actors");
             let (docs_actor, docs_namespace) = open_actor(&authority, "documents").await?;
             let (drawers_actor, drawers_namespace) = open_actor(&authority, "drawers").await?;
             let (nodules_actor, nodules_namespace) = open_actor(&authority, "nodules").await?;
@@ -348,7 +350,9 @@ impl CoreNode {
                 open_actor(&authority, "cartridges").await?;
             let (dispatch_actor, dispatch_namespace) = open_actor(&authority, "dispatch").await?;
             let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
+            tracing::info!("boot: blobs backend");
             let backend = composition.boot_blobs(&config.sql).await?;
+            tracing::info!("boot: hive");
             let node_hive = hive::NodeHive::boot(
                 config.hive,
                 &config.identity_seed,
@@ -369,6 +373,7 @@ impl CoreNode {
                 blob_parts: backend.parts.clone(),
             };
             stop.stages.push(Stage::Hive(node_hive));
+            tracing::info!("boot: blobs");
             let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
                 upload_hold_grace: backend.upload_hold_grace,
                 storage: backend.storage,
@@ -378,6 +383,7 @@ impl CoreNode {
             })
             .await?;
             stop.stages.push(Stage::Service(blobs_stop));
+            tracing::info!("boot: indexes");
             let (indexes, index_stop) = Indexes::boot(
                 Arc::clone(&hive),
                 acting,
@@ -387,6 +393,7 @@ impl CoreNode {
             )
             .await?;
             stop.stages.push(Stage::Indexes(index_stop));
+            tracing::info!("boot: drawers");
             let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
                 big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
                     hive: Arc::clone(&hive),
@@ -399,6 +406,7 @@ impl CoreNode {
             )
             .await?;
             stop.stages.push(Stage::Service(drawers_stop));
+            tracing::info!("boot: docs");
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
                 acting,
@@ -419,6 +427,7 @@ impl CoreNode {
             stop.stages.push(Stage::Service(docs_stop));
             // Settles what a crash left in the command ledger before anything else uses the docs; a ledger it
             // cannot read fails the boot, which unwinds the stages already running.
+            tracing::info!("boot: recover");
             docs.recover().await?;
             // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
             // interest of its own, so this follower asserts it for as long as the drawers list them.
@@ -439,6 +448,7 @@ impl CoreNode {
                 .expect("a fresh stop token accepts tasks");
             stop.stages.push(Stage::Service(follow_stop));
             // The blob workers follow every drawer the individual stands in (through the drawer host's listing), so they need no drawer named up front; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
+            tracing::info!("boot: blob workers");
             let blob_workers = blob_boot::boot(
                 blob_boot::BlobBoot {
                     sql: backend.sql,
@@ -454,6 +464,7 @@ impl CoreNode {
                 &mut stop,
             )
             .await?;
+            tracing::info!("boot: dispatch");
             let (dispatch, dispatch_authorities) = boot_dispatch(
                 &authority,
                 nodules_actor.actor.actor_id,
@@ -461,6 +472,7 @@ impl CoreNode {
                 &mut stop,
             )
             .await?;
+            tracing::info!("boot: consumers");
             let (cartridges, executor, nodules) = boot_consumers(
                 &authority,
                 &docs,
@@ -504,6 +516,7 @@ impl CoreNode {
                 core_component,
                 peers: None,
             };
+            tracing::info!("boot: core cartridge");
             node.ensure_core_cartridge().await?;
             node.attach(attachments, &mut stop).await?;
             Ok(node)

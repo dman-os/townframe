@@ -226,3 +226,46 @@ impl WebNode {
             .map_err(|error| JsError::new(&format!("{error:#}")))
     }
 }
+
+/// The worker's `tracing` events at `level` and above, written to the browser console so a spec
+/// reads what the node did (`page.on("console")`). The worker has no other subscriber; the page
+/// asks for a level with `?trace=<level>`.
+struct ConsoleLayer;
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        write!(self.0, " {}={value:?}", field.name()).expect("a string takes text");
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConsoleLayer {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = format!("{} {}", event.metadata().level(), event.metadata().target());
+        event.record(&mut Fields(&mut line));
+        web_sys::console::log_1(&line.into());
+    }
+}
+
+#[wasm_bindgen]
+pub fn trace_to_console(level: &str) {
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    // The panic hook reports `Error().stack`, which V8 cuts at ten frames: too few to see who
+    // reached a panic through the executor.
+    js_sys::Error::set_stack_trace_limit(&JsValue::from_f64(200.0));
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(
+        ConsoleLayer.with_filter(
+            level
+                .parse::<tracing_subscriber::filter::LevelFilter>()
+                .expect("the trace level is a tracing level"),
+        ),
+    ))
+    .expect("the worker sets its subscriber once");
+}
