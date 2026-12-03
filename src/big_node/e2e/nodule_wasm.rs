@@ -332,7 +332,7 @@ fn cartridge_requiring(
     cartridge
 }
 
-pub(super) async fn put(node: &BigNode, bytes: &[u8]) {
+pub(super) async fn put(node: &BigNode, bytes: &[u8]) -> big_blobs_core::BlobInfo {
     node.blobs
         .put(
             RequestContext::root(),
@@ -340,7 +340,7 @@ pub(super) async fn put(node: &BigNode, bytes: &[u8]) {
             ByteBody::from_bytes(bytes.to_vec()),
         )
         .await
-        .unwrap();
+        .unwrap()
 }
 
 /// Publishes `cartridge` through the registry (signed as the example namespace; its component
@@ -1629,7 +1629,7 @@ async fn install_a_cartridge_published_on_another_node(
     let (alice, bob) = (0, 1);
 
     let publisher = cluster.node(alice);
-    put(publisher, &bytes).await;
+    let handler = put(publisher, &bytes).await;
     publisher
         .publish_fixture(&cartridge(&spec, &bytes, &[]))
         .await;
@@ -1701,7 +1701,39 @@ async fn install_a_cartridge_published_on_another_node(
     set_enabled(node, &spec, true).await;
     // There is no signal for "reconciled" to subscribe to (see the late-bytes test above): the
     // record is looked at until the synced handler bytes have made the nodule ready.
-    while record(node, &spec).await.readiness != Readiness::Ready {
+    let mut waited = 0u32;
+    loop {
+        let record = record(node, &spec).await;
+        if record.readiness == Readiness::Ready {
+            break;
+        }
+        if waited % 250 == 0 {
+            // INSTR: where the synced handler bytes stop on their way to Bob (every 5 s while waiting):
+            // his record of the nodule and whether his blob store holds the handler blob yet.
+            let read = blob_caps::read_cap_for(node, &handler.blob_id, None).await;
+            let stat = node
+                .blobs
+                .client
+                .call_with(
+                    RequestContext::root(),
+                    operator(node).metadata(),
+                    big_blobs_core::StatBlob {
+                        capability: read,
+                        blob_id: handler.blob_id,
+                    },
+                )
+                .await;
+            tracing::info!(
+                target: "instr",
+                "INSTR bob waits for the handler waited_ms={} readiness={:?} artifacts={:?} error={:?} blob_stat={:?}",
+                u64::from(waited) * 20,
+                record.readiness,
+                record.artifacts,
+                record.error,
+                stat.map(|stat| stat.info.is_some())
+            );
+        }
+        waited += 1;
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(node.executor.hosts(&spec.cartridge));
