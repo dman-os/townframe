@@ -227,15 +227,10 @@ impl PairRoots {
     /// Whether `c_hash` has a pre-claim, read through `db`: the caller's own transaction when it holds
     /// the writer, because a browser database has one connection, and a read through the handle
     /// would wait for the writer its caller holds.
-    pub(crate) async fn is_claimed(
-        db: &impl sqlite_rs::QueryExecutor,
-        c_hash: Hash,
-    ) -> Res<bool> {
-        Ok(
-            !sqlite::queries::preclaim(db, c_hash.to_hex().to_string())
-                .await?
-                .is_empty(),
-        )
+    pub(crate) async fn is_claimed(db: &impl sqlite_rs::QueryExecutor, c_hash: Hash) -> Res<bool> {
+        Ok(!sqlite::queries::preclaim(db, c_hash.to_hex().to_string())
+            .await?
+            .is_empty())
     }
 
     /// Every row a previous run left unresolved, with whatever the rooting path
