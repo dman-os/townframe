@@ -749,8 +749,25 @@ async fn read<B: Backend, C: Cipher>(
             skipped: Vec::new(),
         },
         Ok(opened) => {
+            let no_key = opened
+                .iter()
+                .filter(|item| matches!(item, crate::cipher::Opened::NoKey))
+                .count(); // INSTR
+            let read_items = opened.len(); // INSTR
             let mut found = translate::materialize(rev, frontier_rev, frontier_epoch, &ids, opened);
             found.materialized.withheld = withheld > 0;
+            tracing::info!(
+                doc,
+                hydrate,
+                rev = ?rev,
+                read = read_items,
+                no_key,
+                opened = read_items - no_key,
+                delivered = found.delivered.len(),
+                skipped = found.skipped.len(),
+                withheld,
+                "INSTR document tree read"
+            ); // INSTR
             Done::Read {
                 call,
                 hydrate,
@@ -952,6 +969,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 skipped,
             } => {
                 self.aborts.finish(&call);
+                tracing::info!(
+                    doc = self.doc,
+                    hydrate,
+                    done = matches!(outcome, Outcome::Done(_)),
+                    delivered = delivered.len(),
+                    skipped = skipped.len(),
+                    "INSTR document read"
+                ); // INSTR
                 for id in skipped {
                     if self.skipped.insert(id) {
                         tracing::warn!(

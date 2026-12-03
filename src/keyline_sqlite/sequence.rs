@@ -120,7 +120,10 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
                     },
                     (None, None, Some(revoked)) => Touched::Revocation {
                         revoked: CertificateId::Delegation(rows::digest_from_sql(&revoked)),
-                        subject: row.revoked_subject.as_deref().map(rows::identifier_from_sql),
+                        subject: row
+                            .revoked_subject
+                            .as_deref()
+                            .map(rows::identifier_from_sql),
                     },
                     other => unreachable!("a stored certificate of an impossible shape: {other:?}"),
                 };

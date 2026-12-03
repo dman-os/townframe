@@ -568,9 +568,12 @@ pub struct Start {
     /// The automerge actor this machine's changes are made under: the document's base actor,
     /// the same one every machine of the document starts under. Reusing it is safe because a
     /// change is persisted before it is applied, so the machine that hydrates holds the last
-    /// change made under it and continues its sequence. After a commit that failed or was left
-    /// undecided the machine asks for another ([`Command::NewActor`]): the commit may have
-    /// landed after all, and the next change must not repeat its sequence number. (The machine
+    /// change made under it and continues its sequence, when it holds it: a read that gives it
+    /// a change of its actor that the document does not apply (it waits behind a withheld change
+    /// or one whose key is missing) makes it ask for another actor too. After a commit that
+    /// failed or was left undecided the machine asks for another ([`Command::NewActor`]): the
+    /// commit may have landed after all, and the next change must not repeat its sequence
+    /// number. (The machine
     /// takes no randomness, so a simulation replays.)
     pub actor: ActorId,
     pub readable: bool,
@@ -1065,6 +1068,9 @@ pub struct Document<O> {
     retry: Retry,
     /// A call out for a fresh actor: nothing is hydrated until it is answered.
     awaiting_actor: Option<CallId>,
+    /// A read gave the live document a change of its own actor that it does not hold: the actor
+    /// is replaced (law 12) as soon as no write holds the document.
+    retire_actor: bool,
     /// The checkpoint question in flight ([`Command::Cover`]), and the tree revision the last one
     /// was asked at. `covered` is `None` until the first is asked and after an epoch move (the
     /// rule reads keyhive's operation graph, which a membership change alters without any new
@@ -1124,6 +1130,7 @@ impl<O> Document<O> {
             pending: Vec::new(),
             retry: Retry::default(),
             awaiting_actor: None,
+            retire_actor: false,
             covering: None,
             covered: None,
             audit_due: false,

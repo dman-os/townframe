@@ -365,7 +365,14 @@ impl<O> Document<O> {
                 self.retry.failures = 0;
                 let mut doc = Automerge::new().with_actor(self.actor.clone());
                 let mut stuck = Stuck::default();
-                apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
+                let own_held_back = apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
+                if own_held_back {
+                    // a document that does not hold its own stored change is not written to under
+                    // that actor (law 12): another is asked for, and the tree is read again under it
+                    self.phase = Phase::Cold;
+                    self.ask_actor();
+                    return;
+                }
                 if unservable(&doc, &found.blocked) {
                     // The tree moved on while this was read (`tree_changed` finds a hydration
                     // in flight and leaves it): the content that arrived may carry the keys it
@@ -450,7 +457,11 @@ impl<O> Document<O> {
                 );
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
-                apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
+                if apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes) {
+                    // as a hydration's: the pump moves to another actor once no write holds the
+                    // live document
+                    self.retire_actor = true;
+                }
                 // A write holds the live document (it may be a plan's, waiting on other documents,
                 // or a change that made nothing): it is not thrown away from under it.
                 if matches!(self.writes, Writes::Idle) && unservable(&live.doc, &found.blocked) {
@@ -791,16 +802,21 @@ fn settle(live: &mut Live, known_rev: Rev) {
 /// content, because from then on the document's own queue holds it.
 ///
 /// Bundles were checked loadable by the driver, so a failure to load one is a bug.
+///
+/// Answers whether a change under the document's own actor was given and is not in the document:
+/// it waits in automerge's queue (or in `stuck`) behind a change that is withheld or whose key
+/// has not arrived. The actor must not write again, since its next change would take the
+/// sequence number that change has (law 12): the caller moves to another actor.
 fn apply_found(
     doc: &mut Automerge,
     stuck: &mut Stuck,
     bundles: Vec<Vec<u8>>,
     changes: Vec<Change>,
-) {
+) -> bool {
     stuck.bundles.extend(bundles);
     stuck.changes.extend(changes);
     if stuck.bundles.is_empty() && stuck.changes.is_empty() {
-        return;
+        return false;
     }
     let actor = doc.get_actor().clone();
     let mut waiting = std::mem::take(&mut stuck.bundles);
@@ -813,8 +829,61 @@ fn apply_found(
         }
     }
     let changes = std::mem::take(&mut stuck.changes);
-    doc.apply_changes(changes.iter().cloned())
-        .expect("committed changes apply");
+    for change in &changes {
+        // INSTR
+        tracing::info!(
+            machine_actor = %actor,
+            actor = %change.actor_id(),
+            seq = change.seq(),
+            message = ?change.message(),
+            hash = %change.hash(),
+            "INSTR apply committed change"
+        );
+    }
+    if let Err(error) = doc.apply_changes(changes.iter().cloned()) {
+        // INSTR: which two changes share the (actor, seq): hashes, messages, times, dependencies
+        let seen = |change: &Change| {
+            format!(
+                "{} actor {} seq {} msg {:?} time {} deps {:?}",
+                change.hash(),
+                change.actor_id(),
+                change.seq(),
+                change.message(),
+                change.timestamp(),
+                change.deps()
+            )
+        };
+        let culprit = match &error {
+            automerge::AutomergeError::DuplicateSeqNumber(_, culprit) => Some(culprit.clone()),
+            _ => None,
+        };
+        let held: Vec<String> = doc
+            .get_changes(&[])
+            .iter()
+            .filter(|held| {
+                culprit
+                    .as_ref()
+                    .is_none_or(|culprit| held.actor_id() == culprit)
+            })
+            .map(seen)
+            .collect();
+        let incoming: Vec<String> = changes
+            .iter()
+            .filter(|incoming| {
+                culprit
+                    .as_ref()
+                    .is_none_or(|culprit| incoming.actor_id() == culprit)
+            })
+            .map(seen)
+            .collect();
+        panic!(
+            "committed changes apply: {error:?}; this machine writes as {actor}; the document holds {held:#?}; incoming {incoming:#?}"
+        );
+    }
+    let own_held_back = changes.iter().any(|change| {
+        change.actor_id() == &actor
+            && automerge::ReadDoc::get_change_by_hash(&*doc, &change.hash()).is_none()
+    });
     if doc.get_heads().is_empty() {
         // still nothing to stand on: keep it all, and drop the half-applied queue
         stuck.bundles = waiting;
@@ -823,6 +892,7 @@ fn apply_found(
     } else {
         load_bundles(doc, waiting);
     }
+    own_held_back
 }
 
 /// Load `bundles` into `doc`; those that left it empty are returned.

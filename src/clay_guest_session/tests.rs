@@ -1,10 +1,10 @@
 use super::*;
 use clay_docs::DocumentGrant;
 use clay_docs::DocumentService;
+use clay_docs::FacetAccess;
 use clay_docs::FacetSelection;
 use clay_docs::MockDocuments;
 use clay_docs::OperationStatus;
-use clay_docs::FacetAccess;
 use serde_json::json;
 use std::future::Future;
 use std::pin::Pin;

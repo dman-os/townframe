@@ -176,7 +176,9 @@ async fn run_serve() {
         "a grant is policy and stamps no row"
     );
     for obj in 1..=SERVED_OBJECTS {
-        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])]).await.expect("the writes change a row");
+        commit(&store, vec![set(&[(obj, obj * 10)]), add(&[(obj, 1)])])
+            .await
+            .expect("the writes change a row");
     }
     // Every dialer acts as the principal the part is granted to: the page has no one to tell
     // peers apart, as the native fixture.
