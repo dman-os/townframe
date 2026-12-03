@@ -48,6 +48,7 @@ enum Ask {
     Hydrate(DocId),
     Encrypt(DocId),
     Decrypt,
+    Serve,
     Apply(u64),
     Lock,
     Begin,
@@ -173,6 +174,17 @@ impl Sim {
             self.o.on_command(&command);
             self.act(command);
         }
+        // a trapped machine ignores every input while the oracle still hears the sim's answers
+        for session in self.slots.iter().flatten().filter(|_| !self.m.is_trapped()) {
+            let session = *session;
+            {
+                assert_eq!(
+                    self.m.has_card(session),
+                    self.o.has_card(session),
+                    "session {session}'s card is held exactly when its card operation committed (law 12)"
+                );
+            }
+        }
     }
 
     fn fly(&mut self, call: CallId, ask: Ask) {
@@ -188,6 +200,7 @@ impl Sim {
             Command::Hydrate { call, doc } => self.fly(call, Ask::Hydrate(doc)),
             Command::Encrypt { call, doc, .. } => self.fly(call, Ask::Encrypt(doc)),
             Command::Decrypt { call, .. } => self.fly(call, Ask::Decrypt),
+            Command::Serve { call, .. } => self.fly(call, Ask::Serve),
             Command::ApplyEncrypt { call, token } => self.fly(call, Ask::Apply(token)),
             Command::AcquireLock { call } => self.fly(call, Ask::Lock),
             Command::Begin { call } => self.fly(call, Ask::Begin),
@@ -228,6 +241,7 @@ impl Sim {
             }
             Command::DropEncrypt { .. }
             | Command::Decrypted { .. }
+            | Command::Served { .. }
             | Command::Evict { .. }
             | Command::ReleaseLock
             | Command::Trap { .. } => {}
@@ -252,6 +266,15 @@ impl Sim {
         self.next_ask
     }
 
+    /// A serve of a peer round's read.
+    pub fn serve(&mut self) -> CallId {
+        self.next_ask += 1;
+        self.o.serve_asked(self.next_ask);
+        self.m.serve(self.next_ask, ServeRequest::TotalOps);
+        self.pump();
+        self.next_ask
+    }
+
     /// A locked operation, a membership change or an ingest from `slot`'s session.
     pub fn locked(&mut self, slot: Option<usize>) -> Ticket {
         self.next_ticket += 1;
@@ -266,6 +289,32 @@ impl Sim {
         self.m.locked(self.next_ticket, op);
         self.pump();
         self.next_ticket
+    }
+
+    /// A founding of document `doc`.
+    pub fn found(&mut self, doc: u64) -> Ticket {
+        self.next_ticket += 1;
+        let spec = self.next_ticket.to_be_bytes().to_vec();
+        self.m.locked(
+            self.next_ticket,
+            LockedOp::Found {
+                doc: Some(doc),
+                spec,
+            },
+        );
+        self.pump();
+        self.next_ticket
+    }
+
+    /// The contact card of `slot's session, if it is connected.
+    pub fn card(&mut self, slot: usize) -> Option<Ticket> {
+        let from = self.slots[slot]?;
+        self.next_ticket += 1;
+        let card = self.next_ticket.to_be_bytes().to_vec();
+        self.m
+            .locked(self.next_ticket, LockedOp::ContactCard { from, card });
+        self.pump();
+        Some(self.next_ticket)
     }
 
     pub fn connect(&mut self, slot: usize) -> Option<SessionId> {
@@ -394,6 +443,15 @@ impl Sim {
                 self.o.decrypted(call, &ended);
                 self.m.decrypted(call, ended);
             }
+            Ask::Serve => {
+                let ended = if refuse && !cancelled {
+                    Ended::Refused
+                } else {
+                    ended!(Ended::Done(Served::TotalOps(0)))
+                };
+                self.o.served(call, &ended);
+                self.m.served(call, ended);
+            }
             Ask::Apply(token) => {
                 // a locked operation ran since the commit: keyhive's preparation is stale
                 let ended = if refuse && !cancelled {
@@ -412,11 +470,14 @@ impl Sim {
             }
             Ask::Run { op, refill } => {
                 let ticket = match &op {
-                    Some(LockedOp::Membership(bytes) | LockedOp::Ingest { events: bytes, .. }) => {
-                        Some(u64::from_be_bytes(
-                            bytes.clone().try_into().expect("ticket"),
-                        ))
-                    }
+                    Some(
+                        LockedOp::Membership(bytes)
+                        | LockedOp::Ingest { events: bytes, .. }
+                        | LockedOp::ContactCard { card: bytes, .. }
+                        | LockedOp::Found { spec: bytes, .. },
+                    ) => Some(u64::from_be_bytes(
+                        bytes.clone().try_into().expect("ticket"),
+                    )),
                     None => None,
                 };
                 let ended = if refuse && !cancelled {
@@ -425,7 +486,15 @@ impl Sim {
                     let report = self.report(&op, refill);
                     ended!(Ended::Done(report))
                 };
-                self.o.ran(ticket, refill, &ended);
+                let card = match &op {
+                    Some(LockedOp::ContactCard { from, .. }) => Some(*from),
+                    _ => None,
+                };
+                let founds = match &op {
+                    Some(LockedOp::Found { doc, .. }) => *doc,
+                    _ => None,
+                };
+                self.o.ran(ticket, card, founds, refill, &ended);
                 self.m.ran(call, ended);
             }
             Ask::Commit => {
@@ -500,7 +569,16 @@ impl Sim {
                 docs
             }
         };
+        // the machine holds a founded document loaded whether or not the report lists it, so the
+        // sim's driver leaves it out; the founding moves its epoch all the same
         self.tx_docs = hydrated.clone();
+        let hydrated = match op {
+            Some(LockedOp::Found { doc: Some(doc), .. }) => {
+                self.tx_docs.push(*doc);
+                hydrated.into_iter().filter(|d| d != doc).collect()
+            }
+            _ => hydrated,
+        };
         let prekeys = if refill {
             self.m.config.prekey_floor + self.draw(3)
         } else {
@@ -550,6 +628,10 @@ impl Sim {
             return;
         }
         assert!(
+            !self.o.trapped(),
+            "the machine goes on after its trap (law 7)"
+        );
+        assert!(
             self.m.is_idle(),
             "the machine is idle after a drain: {}",
             self.m.describe()
@@ -575,6 +657,7 @@ impl Sim {
                 Ask::Hydrate(_) => "hydrate",
                 Ask::Encrypt(_) => "encrypt",
                 Ask::Decrypt => "decrypt",
+                Ask::Serve => "serve",
                 Ask::Apply(_) => "apply",
                 Ask::Lock => "lock",
                 Ask::Begin => "begin",

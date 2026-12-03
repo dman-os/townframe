@@ -13,23 +13,12 @@ use std::sync::Arc;
 use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata_sqlite::SqlitePartStore;
+use big_hive::BigHive;
 use sqlite_rs::Executor;
-use sqlite_rs::Migration;
 use sqlite_rs::MigrationState;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
-
-/// Every store of a hive's database: the migration table and the migrations it holds.
-pub(crate) const SCHEMAS: [(&str, &[Migration<'static>]); 4] = [
-    (big_hive::MIGRATION_TABLE, big_hive::MIGRATIONS),
-    (keyline_sqlite::MIGRATION_TABLE, keyline_sqlite::MIGRATIONS),
-    (keyhive_sqlite::MIGRATION_TABLE, keyhive_sqlite::MIGRATIONS),
-    (
-        big_automata_sqlite::MIGRATION_TABLE,
-        big_automata_sqlite::MIGRATIONS,
-    ),
-];
 
 fn document() -> web_sys::Document {
     web_sys::window()
@@ -58,8 +47,8 @@ fn passed(step: &str) {
 }
 
 /// Bring `db` to the schema of all four stores. Applying again finds everything applied.
-pub(crate) async fn migrate(db: &WebDb) {
-    for (table, migrations) in SCHEMAS {
+async fn migrate(db: &WebDb) {
+    for (table, migrations) in BigHive::<WebDb>::migrations() {
         db.apply_migrations(table, migrations)
             .await
             .expect("the schema applies");
@@ -73,7 +62,7 @@ async fn migrated(name: &str) -> WebDb {
     for _ in 0..2 {
         migrate(&db).await;
     }
-    for (table, migrations) in SCHEMAS {
+    for (table, migrations) in BigHive::<WebDb>::migrations() {
         let status = db
             .migration_status(table, migrations)
             .await

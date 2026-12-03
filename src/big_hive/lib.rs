@@ -1,3 +1,11 @@
+// The `Send` auto-trait proof for the keyhive driver's loop future (the facade spawns it) unfolds
+// every call the loop can issue through `Pool::wait`'s opaque futures, and the driver's calls
+// (the locked operations and the served reads, which go through `subduction_keyhive`'s generic
+// `KeyhiveAccess`) add enough opaque `impl Future` layers to overflow rustc's default 128-step
+// recursion budget, which nightly reports as the crate-wide `recursion_depth_exceeding_limit` lint
+// (rust-lang/rust#159228); raising the limit lets the proof complete.
+#![recursion_limit = "256"]
+
 //! The replacement for `big_repo`'s runtime.
 //!
 //! One SQLite database holds all of a node's replicated state. Every state change is persisted

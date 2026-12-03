@@ -181,6 +181,13 @@ impl KeyhiveBoundary {
                 for doc in &report.hydrated {
                     self.docs.insert(*doc, Load::Loaded);
                 }
+                // a founding leaves its document loaded in the instance, whether or not the
+                // report lists it
+                if let Some(doc) = self.active.as_ref().and_then(|active| active.founds)
+                    && !self.planted_founded_not_loaded()
+                {
+                    self.docs.insert(doc, Load::Loaded);
+                }
                 let call = self.fresh_call();
                 self.active.as_mut().expect("active").phase = Phase::Committing(call, report);
                 self.pending.push(Command::Commit { call });
@@ -210,6 +217,11 @@ impl KeyhiveBoundary {
                     self.refill_wanted = true;
                 } else {
                     self.refill_restored();
+                }
+                if let Some(session) = active.card
+                    && self.peers.contains_key(&session)
+                {
+                    self.cards.insert(session);
                 }
                 self.pending.push(Command::ReleaseLock);
                 if let Some(ticket) = active.ticket {
