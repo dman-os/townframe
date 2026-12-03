@@ -134,6 +134,17 @@ impl OpenDrawer {
         if !handle.is_held().await {
             return Err(DrawerError::Absent);
         }
+        // A read is of no individual (the hive has one machine per document, readable when any
+        // individual of it reads), so who may open the drawer is asked of the graph: the realm that
+        // opens it must itself stand over the descriptor, or it is not a reader of the drawer
+        // (a removed manager can no longer open it).
+        if hive
+            .standing(Identifier::from(document), &[Identifier::from(acting.steward)])
+            .await[0]
+            .is_none()
+        {
+            return Err(DrawerError::Unreadable);
+        }
         let descriptor = handle
             .read(descriptor_doc::read)
             .await
