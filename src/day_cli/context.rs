@@ -197,10 +197,10 @@ pub struct PeerSettings {
     #[serde(default)]
     pub bootstrap: Vec<String>,
     /// Bind the loopback interface only, with relays off (see
-    /// `big_node::peers::PeersConfig::loopback_only`).
+    /// `big_node_core::peers::PeersConfig::loopback_only`).
     #[serde(default)]
     pub loopback_only: bool,
-    /// The UDP port the node listens on (see `big_node::peers::PeersConfig::listen_port`). Unset,
+    /// The UDP port the node listens on (see `big_node_core::peers::PeersConfig::listen_port`). Unset,
     /// a free port is taken at each start and the node's ticket changes with every restart; a
     /// node that others dial by its ticket sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,7 +210,7 @@ pub struct PeerSettings {
 impl PeerSettings {
     /// The id (lowercase hex) of the endpoint a bootstrap ticket names.
     fn ticket_node_id(ticket: &str) -> Res<String> {
-        let ticket = big_node::peers::parse_ticket(ticket)?;
+        let ticket = big_node_core::peers::parse_ticket(ticket)?;
         Ok(data_encoding::HEXLOWER.encode(ticket.addr.id.as_bytes()))
     }
 
@@ -232,13 +232,13 @@ impl PeerSettings {
     /// The peers config the server boots with: dial the bootstrap list. What a peer is served is
     /// keyhive standing, so a relay differs from a user node by what it is delegated, not by how
     /// it connects.
-    fn peers_config(&self) -> Res<big_node::peers::PeersConfig> {
+    fn peers_config(&self) -> Res<big_node_core::peers::PeersConfig> {
         let dial = self
             .bootstrap
             .iter()
-            .map(|ticket| big_node::peers::parse_ticket(ticket))
+            .map(|ticket| big_node_core::peers::parse_ticket(ticket))
             .collect::<Res<Vec<_>>>()?;
-        Ok(big_node::peers::PeersConfig {
+        Ok(big_node_core::peers::PeersConfig {
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,
             dial,
@@ -251,7 +251,7 @@ impl NodeSettings {
     const VERSION: u32 = 2;
 
     pub async fn seed(&self, secrets: &SecretStore) -> Res<[u8; 32]> {
-        big_node::IdentityKeyring(secrets).load(&self.node_id).await
+        big_node_core::IdentityKeyring(secrets).load(&self.node_id).await
     }
 
     /// The node's id: the public half of the identity seed, as the repo derives its own peer id.
@@ -353,7 +353,7 @@ impl NodeDir {
         rand::rng().fill_bytes(&mut seed);
         let settings = NodeSettings {
             version: NodeSettings::VERSION,
-            node_id: big_node::node_id(&seed),
+            node_id: big_node_core::node_id(&seed),
             peers: None,
             relay: false,
             dev: DevSettings::default(),
@@ -363,7 +363,7 @@ impl NodeDir {
         };
         let bytes = serde_json::to_vec_pretty(&settings)?;
         let secrets = SecretStore::boot().await?;
-        big_node::IdentityKeyring(&secrets).store(&seed).await?;
+        big_node_core::IdentityKeyring(&secrets).store(&seed).await?;
         let result = (|| -> Res<()> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
@@ -376,7 +376,7 @@ impl NodeDir {
         })();
         if let Err(error) = result {
             // The node never came to be, so its keyring entries go with the failed init.
-            if let Err(cleanup) = big_node::delete_secrets(&secrets, &seed, None).await {
+            if let Err(cleanup) = big_node_core::delete_secrets(&secrets, &seed, None).await {
                 return Err(error.wrap_err(cleanup));
             }
             secrets.stop().await?;
@@ -428,7 +428,7 @@ impl NodeDir {
         )
         .map_err(|_| eyre::eyre!("node.json holds a 32 byte identity seed"))?;
         object.insert("version".into(), NodeSettings::VERSION.into());
-        object.insert("node_id".into(), big_node::node_id(&seed).into());
+        object.insert("node_id".into(), big_node_core::node_id(&seed).into());
         Ok(Some(seed))
     }
 
@@ -455,7 +455,7 @@ impl NodeDir {
             .wrap_err_with(|| format!("parsing {} as a version 2 node", path.display()))?;
         let secrets = SecretStore::boot().await?;
         let migrated = async {
-            let identity = big_node::IdentityKeyring(&secrets);
+            let identity = big_node_core::IdentityKeyring(&secrets);
             identity.store(&seed).await?;
             eyre::ensure!(
                 identity.load(&settings.node_id).await? == seed,
@@ -847,12 +847,12 @@ mod tests {
         let secrets = SecretStore::boot().await.unwrap();
 
         let seed = settings.seed(&secrets).await.unwrap();
-        assert_eq!(big_node::node_id(&seed), settings.node_id());
+        assert_eq!(big_node_core::node_id(&seed), settings.node_id());
         let node_json = std::fs::read_to_string(dir.settings_path()).unwrap();
         assert!(!node_json.contains("identity_seed"));
         assert!(node_json.contains("node_id"));
 
-        assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
+        assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -885,7 +885,7 @@ mod tests {
         let seed = [9_u8; 32];
         let seed_hex = write_v1(&dir, &seed);
         // Before the migration the file reads as the node it becomes.
-        assert_eq!(dir.settings().unwrap().node_id(), big_node::node_id(&seed));
+        assert_eq!(dir.settings().unwrap().node_id(), big_node_core::node_id(&seed));
 
         let lock = dir.try_lock(LockRole::Command).unwrap().unwrap();
         dir.migrate(&lock).await.unwrap();
@@ -905,7 +905,7 @@ mod tests {
         // Opening again is a no-op, and the node still opens.
         dir.migrate(&lock).await.unwrap();
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
+        assert_eq!(big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -918,7 +918,7 @@ mod tests {
         let seed = [11_u8; 32];
         let seed_hex = write_v1(&dir, &seed);
         let secrets = SecretStore::boot().await.unwrap();
-        big_node::IdentityKeyring(&secrets)
+        big_node_core::IdentityKeyring(&secrets)
             .store(&seed)
             .await
             .unwrap();
@@ -932,7 +932,7 @@ mod tests {
                 .contains(&seed_hex)
         );
         assert_eq!(dir.settings().unwrap().seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed, None).await.unwrap();
+        big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -970,7 +970,7 @@ mod tests {
         let settings = dir.settings().unwrap();
         assert!(settings.peers.is_some());
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed, None).await.unwrap();
+        big_node_core::delete_secrets(&secrets, &seed, None).await.unwrap();
         secrets.stop().await.unwrap();
     }
 }

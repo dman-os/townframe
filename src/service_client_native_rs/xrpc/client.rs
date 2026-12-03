@@ -1,23 +1,26 @@
 use super::ws::WsIo;
 use super::ws::WsMessage;
 use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use method_core::ByteBody;
 use method_core::MethodKind;
-use method_core::Subscription;
 use method_core::XrpcMethod;
 use reqwest::Url;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use service_client_core_rs::transport::RemoteXrpc;
+use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcClientError;
+use service_client_core_rs::xrpc::XrpcRequest;
+use service_client_core_rs::xrpc::XrpcResponse;
 use service_client_core_rs::xrpc::decode_response;
 use service_client_core_rs::xrpc::encode_request;
-use service_core_rs::EventFrame;
 use service_core_rs::HttpMetadata;
 use service_core_rs::RequestContext;
 use service_core_rs::ResponseEnvelope;
-use service_core_rs::ResponseMetadata;
 use service_core_rs::xrpc::AUTHORIZATION_HEADER;
 use service_core_rs::xrpc::REQUEST_ID_HEADER;
 
@@ -140,10 +143,30 @@ impl XrpcClient {
         }
         let encoded = encode_request(operation, &context, metadata, params)
             .map_err(XrpcClientError::Encode)?;
+        let outcome_unknown = operation.kind == MethodKind::Procedure;
+        let response = self.exchange(encoded).await.map_err(|(message, unknown)| {
+            XrpcClientError::Transport {
+                message,
+                outcome_unknown: unknown || outcome_unknown,
+            }
+        })?;
+        decode_response(
+            operation,
+            context.request_id,
+            response.status,
+            &response.headers,
+            &response.body,
+        )
+    }
+
+    /// One HTTP exchange: the request goes out and the response is read, a JSON body whole up to
+    /// `max_response_bytes` and any other body as a stream. The error says whether the request
+    /// may have reached the server.
+    async fn exchange(&self, encoded: XrpcRequest) -> Result<XrpcResponse, (String, bool)> {
         let url = self
             .base_url
             .join(&encoded.path)
-            .map_err(|error| XrpcClientError::Encode(error.to_string()))?;
+            .map_err(|error| (error.to_string(), false))?;
         // No reqwest timeout: `Transport` owns the deadline, so a spent budget surfaces as
         // `ContextError::DeadlineExceeded` and not as a racing transport error.
         let response = self
@@ -156,70 +179,43 @@ impl XrpcClient {
             })
             .send()
             .await
-            .map_err(|error| XrpcClientError::Transport {
-                message: error.to_string(),
-                outcome_unknown: operation.kind == MethodKind::Procedure,
-            })?;
+            .map_err(|error| (error.to_string(), true))?;
         let status = response.status();
-        let response_headers = response.headers().clone();
-        let body = read_response_body(response, self.max_response_bytes)
-            .await
-            .map_err(|(message, outcome_unknown)| XrpcClientError::Protocol {
-                message,
-                outcome_unknown: outcome_unknown || operation.kind == MethodKind::Procedure,
-            })?;
-        decode_response(
-            operation,
-            context.request_id,
+        let headers = response.headers().clone();
+        let body = read_response_body(response, self.max_response_bytes).await?;
+        Ok(XrpcResponse {
             status,
-            &response_headers,
-            &body,
-        )
+            headers,
+            body,
+        })
     }
 
-    pub async fn subscribe<P>(
+    /// Opens the websocket of a subscription `request` (an `encode_subscription` request) and
+    /// returns the text frames the server sends. The stream ends when the server closes the
+    /// socket or the connection breaks.
+    async fn open_subscription(
         &self,
-        context: RequestContext,
-        metadata: &HttpMetadata,
-        params: &P,
-        buffer: usize,
-    ) -> Result<
-        irpc::channel::mpsc::Receiver<Result<EventFrame<P::Event>, P::Error>>,
-        XrpcClientError<P::Error>,
-    >
-    where
-        P: Subscription,
-    {
+        request: XrpcRequest,
+    ) -> Result<BoxStream<'static, String>, HttpTransportError> {
         use tokio::io::AsyncReadExt;
         use tokio::io::AsyncWriteExt;
-        let operation = P::XRPC;
-        let query = serde_urlencoded::to_string(params)
-            .map_err(|error| XrpcClientError::Encode(error.to_string()))?;
-        let mut url = self.base_url.clone();
-        url.set_path(&format!(
-            "{}/xrpc/{}",
-            url.path().trim_end_matches('/'),
-            operation.nsid
-        ));
-        url.set_query((!query.is_empty()).then_some(query.as_str()));
+        let url = self
+            .base_url
+            .join(&request.path)
+            .map_err(|error| refused(error.to_string()))?;
         let host = url
             .host_str()
-            .ok_or_else(|| XrpcClientError::Encode("subscription URL has no host".to_owned()))?
+            .ok_or_else(|| refused("subscription URL has no host"))?
             .to_owned();
         let port = url
             .port_or_known_default()
-            .ok_or_else(|| XrpcClientError::Encode("subscription URL has no port".to_owned()))?;
+            .ok_or_else(|| refused("subscription URL has no port"))?;
         if url.scheme() != "http" {
-            return Err(XrpcClientError::Protocol {
-                message: "websocket subscriptions require an http base URL (wss is not supported)"
-                    .to_owned(),
-                outcome_unknown: false,
-            });
+            return Err(refused(
+                "websocket subscriptions require an http base URL (wss is not supported)",
+            ));
         }
-        let connect_failed = |error: std::io::Error| XrpcClientError::Transport {
-            message: error.to_string(),
-            outcome_unknown: false,
-        };
+        let connect_failed = |error: std::io::Error| refused(error.to_string());
         #[cfg(unix)]
         let unix_socket = self.unix_socket.as_deref();
         #[cfg(not(unix))]
@@ -248,84 +244,76 @@ impl XrpcClient {
             Some(query) => format!("{}?{}", url.path(), query),
             None => url.path().to_owned(),
         };
-        let mut request = format!(
-            "GET {path} HTTP/1.1\r\nhost: {host}:{port}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\n{REQUEST_ID_HEADER}: {}\r\n",
-            context.request_id
+        let mut handshake = format!(
+            "GET {path} HTTP/1.1\r\nhost: {host}:{port}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\n",
         );
-        if let Some(value) = &metadata.authorization {
-            request.push_str(&format!("{AUTHORIZATION_HEADER}: {value}\r\n"));
+        for name in [REQUEST_ID_HEADER, AUTHORIZATION_HEADER] {
+            if let Some(value) = request
+                .headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+            {
+                handshake.push_str(&format!("{name}: {value}\r\n"));
+            }
         }
-        request.push_str("\r\n");
+        handshake.push_str("\r\n");
         stream
-            .write_all(request.as_bytes())
+            .write_all(handshake.as_bytes())
             .await
-            .map_err(|error| XrpcClientError::Transport {
-                message: error.to_string(),
-                outcome_unknown: false,
-            })?;
+            .map_err(connect_failed)?;
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
             if stream.read_exact(&mut byte).await.is_err() || head.len() > 16 * 1024 {
-                return Err(XrpcClientError::Transport {
-                    message: "websocket handshake failed".to_owned(),
-                    outcome_unknown: false,
-                });
+                return Err(refused("websocket handshake failed"));
             }
             head.push(byte[0]);
         }
         let head = String::from_utf8_lossy(&head).into_owned();
         if !head.starts_with("HTTP/1.1 101") {
-            return Err(XrpcClientError::Transport {
-                message: format!(
-                    "websocket handshake refused: {}",
-                    head.lines().next().unwrap_or_default()
-                ),
-                outcome_unknown: false,
-            });
+            return Err(refused(format!(
+                "websocket handshake refused: {}",
+                head.lines().next().unwrap_or_default()
+            )));
         }
-        let (tx, rx) = irpc::channel::mpsc::channel(buffer.max(1));
-        tokio::spawn(async move {
-            let mut socket = WsIo::new(stream, true);
-            loop {
+        Ok(
+            futures::stream::unfold(Some(WsIo::new(stream, true)), |socket| async move {
+                let mut socket = socket?;
                 match socket.read_message().await {
-                    Ok(Some(WsMessage::Text(text))) => {
-                        let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                            break;
-                        };
-                        if let Some(open) = value.get("open") {
-                            let metadata: ResponseMetadata = open
-                                .get("metadata")
-                                .cloned()
-                                .and_then(|metadata| serde_json::from_value(metadata).ok())
-                                .unwrap_or_default();
-                            if tx.send(Ok(EventFrame::Open(metadata))).await.is_err() {
-                                break;
-                            }
-                        } else if let Some(event) = value.get("event") {
-                            match serde_json::from_value::<P::Event>(event.clone()) {
-                                Ok(event) => {
-                                    if tx.send(Ok(EventFrame::Event(event))).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        } else if let Some(error) = value.get("error") {
-                            if let Ok(error) = serde_json::from_value::<P::Error>(error.clone()) {
-                                drop(tx.send(Err(error)).await);
-                            }
-                            break;
-                        }
-                    }
-                    Ok(Some(WsMessage::Close)) | Ok(None) | Err(_) => {
-                        drop(tx.send(Ok(EventFrame::End)).await);
-                        break;
-                    }
+                    Ok(Some(WsMessage::Text(text))) => Some((text, Some(socket))),
+                    Ok(Some(WsMessage::Close)) | Ok(None) | Err(_) => None,
                 }
-            }
-        });
-        Ok(rx)
+            })
+            .boxed(),
+        )
+    }
+}
+
+fn refused(message: impl Into<String>) -> HttpTransportError {
+    HttpTransportError {
+        message: message.into(),
+    }
+}
+
+impl RemoteXrpc for XrpcClient {
+    fn send(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
+        let this = self.clone();
+        Box::pin(async move {
+            this.exchange(request)
+                .await
+                .map_err(|(message, _)| HttpTransportError { message })
+        })
+    }
+
+    fn subscribe(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, String>, HttpTransportError>> {
+        let this = self.clone();
+        Box::pin(async move { this.open_subscription(request).await })
     }
 }
 

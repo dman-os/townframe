@@ -1,0 +1,32 @@
+[package]
+name = "wcmp_wasi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# The `wasi:*` 0.3.0 imports a wasip3 guest pulls in, defined on a `wcmp` linker, so that
+# every embedder of the polyfill (clay micros, nodules) links against the same host.
+[lib]
+path = "lib.rs"
+
+[dependencies]
+bytes.workspace = true
+getrandom.workspace = true
+http.workspace = true
+thiserror.workspace = true
+wcmp.workspace = true
+
+# Native hosts sleep on tokio's timer; a browser has none (and tokio's mio does not build there).
+[target.'cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+
+# Browser hosts (wasm32-unknown-unknown): std Instant/SystemTime panic there, so the
+# WASI clocks read performance.now / Date.now instead (ADR 018 §Phase 5).
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "wasi")))'.dependencies]
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["Window", "Performance"] }
+wasm-bindgen-futures.workspace = true
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[lints]
+workspace = true

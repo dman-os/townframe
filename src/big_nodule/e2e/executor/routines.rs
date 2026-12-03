@@ -12,7 +12,6 @@ use crate::e2e::init::necessity;
 use crate::e2e::init::with_requests;
 use crate::e2e::lexicon;
 use crate::e2e::nodule_mut;
-use crate::executor::NoduleExecutor;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
@@ -48,13 +47,14 @@ use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::example_cartridge;
 use big_cartridges_core::request::Necessity;
 use big_cartridges_core::test_support::FixtureCartridge;
-use big_dispatch::Operation;
-use big_dispatch::ProviderKind;
-use big_dispatch::ProviderState;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::Readiness;
+use big_dispatch_router::Operation;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
 use big_nodule_core::protocol::NoduleGrantStatus;
+use big_nodule_exec::executor::NoduleExecutor;
 use serde_json::json;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
@@ -717,20 +717,22 @@ async fn an_operator_made_drawer_granted_through_set_cartridge_grant_reaches_the
 /// against the drawers service as the routine's actor presenting the handle in the body, as the
 /// node's own provider does.
 struct CreatesDrawers {
-    drawers: service_client_native_rs::Client<big_cabinet_core::drawer::protocol::DrawersProtocol>,
+    drawers: service_client_core_rs::transport::Client<
+        big_cabinet_core::drawer::protocol::DrawersProtocol,
+    >,
 }
 
 #[async_trait::async_trait]
-impl big_dispatch::Provider for CreatesDrawers {
+impl big_dispatch_router::Provider for CreatesDrawers {
     async fn call(
         &self,
-        caller: &big_dispatch::Caller,
+        caller: &big_dispatch_router::Caller,
         _operation: &str,
         request: &RequestContext,
         _context: &big_dispatch_core::InvocationContext,
         input: serde_json::Value,
         _body: Option<big_dispatch_core::Body>,
-    ) -> Result<big_dispatch_core::Body, big_dispatch::ProviderError> {
+    ) -> Result<big_dispatch_core::Body, big_dispatch_router::ProviderError> {
         let params: CreateDrawer = serde_json::from_value(input).expect("a createDrawer body");
         let created = self
             .drawers
@@ -801,7 +803,7 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
     let actor = node.actor_at(&id(ALPHA)).await;
 
     let create = |node: &Node, command: &str| {
-        let caller = crate::egress::WorkloadCaller {
+        let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: actor.capability,
             missing_authority: executor.missing_authority(),
         };
@@ -823,16 +825,16 @@ async fn a_drawer_a_routine_creates_is_owned_by_the_service_and_granted_to_the_c
         .unwrap();
         let client = node.dispatch.client.clone();
         async move {
-            let (status, body) = crate::egress::call(
+            let (status, body) = big_nodule_exec::egress::call(
                 &client,
                 Some(&caller),
                 &http::Method::POST,
                 &format!("/xrpc/{CREATE_DRAWER}"),
                 &headers,
-                crate::XrpcBody::json(body),
+                service_client_core_rs::xrpc::XrpcBody::json(body),
             )
             .await;
-            let crate::XrpcBody::Json(body) = body else {
+            let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
                 panic!("a created drawer is JSON")
             };
             (
@@ -1346,7 +1348,7 @@ mod grant_requests {
             executor: &FakeExecutor,
             operation: &str,
         ) -> (http::StatusCode, serde_json::Value) {
-            let caller = crate::egress::WorkloadCaller {
+            let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
                 missing_authority: executor.missing_authority(),
             };
@@ -1359,16 +1361,16 @@ mod grant_requests {
                 .parse()
                 .unwrap(),
             );
-            let (status, body) = crate::egress::call(
+            let (status, body) = big_nodule_exec::egress::call(
                 &self.dispatch.client,
                 Some(&caller),
                 &http::Method::GET,
                 &format!("/xrpc/{operation}"),
                 &headers,
-                crate::XrpcBody::json(Vec::new()),
+                service_client_core_rs::xrpc::XrpcBody::json(Vec::new()),
             )
             .await;
-            let crate::XrpcBody::Json(body) = body else {
+            let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
                 panic!("an XRPC error is JSON")
             };
             (status, serde_json::from_slice(&body).unwrap())
@@ -1988,7 +1990,7 @@ mod grant_requests {
             method: http::Method,
             url: &str,
         ) -> Result<(), (http::StatusCode, serde_json::Value)> {
-            let caller = crate::egress::WorkloadCaller {
+            let caller = big_nodule_exec::egress::WorkloadCaller {
                 signer: self.actor_at(&id(ALPHA)).await.capability,
                 missing_authority: executor.missing_authority(),
             };
@@ -1999,13 +2001,18 @@ mod grant_requests {
                     .parse()
                     .unwrap(),
             );
-            crate::egress::authorize_net(Some(&caller), &method, &url.parse().unwrap(), &headers)
-                .map_err(|(status, body)| {
-                    let crate::XrpcBody::Json(body) = body else {
-                        panic!("an XRPC error is JSON")
-                    };
-                    (status, serde_json::from_slice(&body).unwrap())
-                })
+            big_nodule_exec::egress::authorize_net(
+                Some(&caller),
+                &method,
+                &url.parse().unwrap(),
+                &headers,
+            )
+            .map_err(|(status, body)| {
+                let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
+                    panic!("an XRPC error is JSON")
+                };
+                (status, serde_json::from_slice(&body).unwrap())
+            })
         }
     }
 
@@ -2170,18 +2177,18 @@ mod grant_requests {
             .unwrap_err();
         assert_eq!(body["error"], "Denied");
 
-        let caller = crate::egress::WorkloadCaller {
+        let caller = big_nodule_exec::egress::WorkloadCaller {
             signer: node.actor_at(&id(ALPHA)).await.capability,
             missing_authority: executor.missing_authority(),
         };
-        let (status, body) = crate::egress::authorize_net(
+        let (status, body) = big_nodule_exec::egress::authorize_net(
             Some(&caller),
             &http::Method::GET,
             &API.parse().unwrap(),
             &http::HeaderMap::new(),
         )
         .unwrap_err();
-        let crate::XrpcBody::Json(body) = body else {
+        let service_client_core_rs::xrpc::XrpcBody::Json(body) = body else {
             panic!("an XRPC error is JSON")
         };
         assert_eq!(status, http::StatusCode::FORBIDDEN);
@@ -2326,7 +2333,7 @@ mod core_like {
     use big_cartridges_core::protocol::ListCartridgeGrants;
     use big_cartridges_core::protocol::ListCartridgeInstalls;
     use big_cartridges_core::protocol::ResolveCartridgePin;
-    use big_dispatch::ServiceProvider;
+    use big_dispatch_router::ServiceProvider;
     use method_core::Method;
 
     const CORE: &str = example_cartridge!("core");
@@ -2384,7 +2391,7 @@ mod core_like {
     async fn core_node() -> (
         Node,
         Arc<FakeExecutor>,
-        crate::executor::RoutineCapabilities,
+        big_nodule_exec::executor::RoutineCapabilities,
     ) {
         let executor = FakeExecutor::hosting(Arc::new(Echo::default()), true);
         let node =
@@ -2432,7 +2439,7 @@ mod core_like {
         node: &Node,
         executor: &FakeExecutor,
         methods: &[&'static str],
-    ) -> crate::executor::RoutineCapabilities {
+    ) -> big_nodule_exec::executor::RoutineCapabilities {
         node.admit(node.operator(), using("alpha", "1.0.0", PING, methods))
             .await
             .unwrap();
@@ -2448,7 +2455,7 @@ mod core_like {
         executor.routine_capabilities_of(&id(ALPHA))[PING].clone()
     }
 
-    fn as_routine(held: &crate::executor::RoutineCapabilities) -> Authorization {
+    fn as_routine(held: &big_nodule_exec::executor::RoutineCapabilities) -> Authorization {
         Authorization {
             authority: held.dispatch.expect("the routine holds a dispatch handle"),
             signer: held

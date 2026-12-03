@@ -415,7 +415,7 @@ by subject actor and object (`write drawer D`), so revoking one never rewrites a
 document.
 
 Private actor and node keys remain behind the authority service, sealed under a
-`secrets_rs` keyring key. Callers request a signature rather than receiving a private
+`secret_utils_rs` keyring key. Callers request a signature rather than receiving a private
 key. Actor capability answers whether Cabinet
 may perform an operation for that actor; BigRepo/Keyhive independently enforces whether
 the node can perform it.

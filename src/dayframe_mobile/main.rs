@@ -118,7 +118,7 @@ mod android {
             Arc::new(store),
             packages,
             errors,
-            dayframe_native::wasmtime_engine,
+            dayframe_native::wasmtime_engine(dayframe_native::standalone_wasmtime()),
         )
         .await
         .map_err(|error| format!("cannot load the store: {error}"))

@@ -24,6 +24,7 @@ sqlite_rs.workspace = true
 secret_utils_rs.workspace = true
 service_utils_rs.workspace = true
 big_node.workspace = true
+big_node_core.workspace = true
 big_dispatch.workspace = true
 big_dispatch_core.workspace = true
 big_nodule_core.workspace = true

@@ -19,7 +19,6 @@ net = ["tokio/net", "tokio/rt", "hyper-util/tokio"]
 iroh-http = [
   "dep:iroh",
   "dep:service_client_iroh_rs",
-  "service_client_native_rs/iroh",
 ]
 
 [dependencies]

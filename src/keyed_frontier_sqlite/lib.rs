@@ -8,6 +8,7 @@ mod interlude {
     pub use utils_rs::prelude::*;
 }
 
+mod db;
 mod memory;
 mod sqlite;
 mod sqlite_generic;

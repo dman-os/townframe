@@ -364,7 +364,7 @@ async fn admit_accepts_a_placeholder_handler_whose_bytes_are_never_read() {
     // nodule is ready the moment it is enabled.
     let enabled = node.enable(&spec.cartridge).await;
     assert_eq!(enabled.readiness, Readiness::Ready);
-    assert!(node.big_node().executor.hosts(&spec.cartridge));
+    assert!(node.big_node().core.executor.hosts(&spec.cartridge));
     node.stop().await;
 }
 
@@ -414,7 +414,7 @@ async fn a_native_handler_is_served_the_production_delivery_contract() {
     // The operator's capability as a bare `Bearer` token (no signer), the idempotency key, a
     // fresh request id and the outer trace under a new span. No operations are granted, so the
     // nodule is told no capability of its own.
-    let operator_cap = serde_json::to_value(node.big_node().authority.root).unwrap();
+    let operator_cap = serde_json::to_value(node.big_node().core.authority.root).unwrap();
     let context = InvocationContext {
         idempotency_key: Some("key-1".into()),
         ..Default::default()
@@ -457,7 +457,7 @@ async fn a_native_handler_is_served_the_production_delivery_contract() {
         invoke(&node, &echo, json!({}), Default::default()).await,
         Err(DispatchError::UnknownOperation)
     );
-    assert!(!node.big_node().executor.hosts(&spec.cartridge));
+    assert!(!node.big_node().core.executor.hosts(&spec.cartridge));
     node.enable(&spec.cartridge).await;
     assert_eq!(
         invoke(&node, &echo, json!({ "n": 2 }), Default::default())

@@ -2,6 +2,7 @@ version = 1
 role = "application"
 dependency_reason = "The node owns Cabinet, BigRepo and nodule service lifetimes; its tests exercise their public domain and sync contracts."
 allowed_dependencies = [
+    "big_node_core",
     "big_blobs",
     "big_blobs_core",
     "big_cabinet",
@@ -12,8 +13,10 @@ allowed_dependencies = [
     "big_hive",
     "big_hive_iroh",
     "big_dispatch",
+    "big_dispatch_router",
     "big_dispatch_core",
     "big_nodule",
+    "big_nodule_exec",
     "big_nodule_core",
     "big_nodule_wasm",
     "big_cartridges",
@@ -23,6 +26,7 @@ allowed_dependencies = [
     "micros_nodule",
     "method_lexicon",
     "secret_utils_rs",
+    "service_client_core_rs",
     "service_client_native_rs",
     "service_utils_rs",
     "sqlite_rs",

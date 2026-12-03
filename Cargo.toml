@@ -9,6 +9,8 @@ members = [
   "./src/big_cartridges/",
   "./src/big_dispatch_core/",
   "./src/big_dispatch/",
+  "./src/big_dispatch_router/",
+  "./src/big_nodule_exec/",
   "./src/big_nodule_core/",
   "./src/big_nodule/",
   "./src/big_nodule_wasm/",
@@ -31,6 +33,7 @@ members = [
   "./src/big_hive/",
   "./src/big_hive_iroh/",
   "./src/big_node/",
+  "./src/big_node_core/",
   "./src/day_cli",
   "./src/macros",
   "./src/pauperfuse/",
@@ -42,6 +45,8 @@ members = [
   "./src/service_client_core_rs/",
   "./src/service_client_native_rs/",
   "./src/service_client_iroh_rs/",
+  "./src/service_port_host_rs",
+  "./src/service_port_rs",
   "./src/service_utils_rs/",
   "./src/sim_rs/",
   "./src/sqlite_rs/",
@@ -64,6 +69,12 @@ members = [
   "./src/clay_rt_wasmtime",
   "./src/clay_rt_wcmp",
   "./src/clay_rt_wcmp_wasmi",
+  "./src/wcmp_wasi",
+  "./src/wasm_rt",
+  "./src/wasm_rt_wcmp",
+  "./src/wasm_rt_wasmtime",
+  "./src/big_nodule_rt",
+  "./src/big_nodule_blobs",
   "./src/clay_guest_session",
   "./src/micro_settings_manifest",
   "./src/micro_settings",
@@ -146,6 +157,7 @@ big_hive = { path = "./src/big_hive", default-features = false }
 big_hive_iroh = { path = "./src/big_hive_iroh", default-features = false }
 keyhive_sqlite = { path = "./src/keyhive_sqlite", default-features = false }
 keyline_sqlite = { path = "./src/keyline_sqlite", default-features = false }
+service_port_rs = { path = "./src/service_port_rs" }
 # daybook_fuse = { path = "./src/daybook_fuse", default-features = false }
 wflow = { path = "./src/wflow", default-features = false }
 wflow_core = { path = "./src/wflow_core", default-features = false }
@@ -166,14 +178,19 @@ method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
 big_dispatch_core = { path = "./src/big_dispatch_core/" }
 big_dispatch = { path = "./src/big_dispatch/" }
+big_dispatch_router = { path = "./src/big_dispatch_router/" }
+big_nodule_exec = { path = "./src/big_nodule_exec/" }
 big_nodule_core = { path = "./src/big_nodule_core/", default-features = false }
 big_nodule = { path = "./src/big_nodule/" }
 big_nodule_wasm = { path = "./src/big_nodule_wasm/" }
+big_nodule_rt = { path = "./src/big_nodule_rt/" }
+big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
 keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
 big_node = { path = "./src/big_node/" }
+big_node_core = { path = "./src/big_node_core/" }
 clay_collection = { path = "./src/clay_collection" }
 clay_store = { path = "./src/clay_store" }
 clay_host = { path = "./src/clay_host" }
@@ -184,6 +201,10 @@ clay_dioxus_kit = { path = "./src/clay_dioxus_kit" }
 dioxus_storm = { path = "./src/dioxus_storm" }
 clay_rt_wasmtime = { path = "./src/clay_rt_wasmtime" }
 clay_rt_wcmp = { path = "./src/clay_rt_wcmp" }
+wcmp_wasi = { path = "./src/wcmp_wasi" }
+wasm_rt = { path = "./src/wasm_rt" }
+wasm_rt_wcmp = { path = "./src/wasm_rt_wcmp" }
+wasm_rt_wasmtime = { path = "./src/wasm_rt_wasmtime" }
 clay_rt_wcmp_wasmi = { path = "./src/clay_rt_wcmp_wasmi" }
 # Lives in the `src/wasm_utils_rs` workspace (it is the only root-workspace consumer), but
 # `dayframe_web` links it as a plain path dependency.
@@ -488,6 +509,8 @@ opt-level = 1
 [profile.dev.package.big_dispatch]
 opt-level = 1
 [profile.dev.package.big_node]
+opt-level = 1
+[profile.dev.package.big_node_core]
 opt-level = 1
 [profile.dev.package.big_nodule]
 opt-level = 1

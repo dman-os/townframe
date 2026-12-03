@@ -17,7 +17,7 @@
 //! than un-admitting what other cartridges depend on (ADR 053 §4). Changing what [`package`]
 //! carries is therefore a version bump, which the test below pins.
 
-use crate::BigNode;
+use crate::CoreNode;
 use crate::Res;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
@@ -76,7 +76,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// The core cartridge version this build carries.
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.3.1";
 
 /// `<publisher>/core`, where `publisher` is the node's publisher DID.
 pub fn id(publisher: &str) -> CartridgeId {
@@ -163,12 +163,6 @@ fn version() -> Version {
         .parse()
         .expect("the core cartridge version is semver")
 }
-
-/// The micros nodule's component, built from `micros_nodule_guest` for `wasm32-wasip3` by this
-/// crate's build script and embedded, so the core cartridge ships with the node and the GUI works
-/// with no network (the registry is never asked for it).
-const MICROS_COMPONENT: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/micros_nodule_guest.wasm"));
 
 /// The key of the micros nodule's component in the core cartridge.
 const MICROS_COMPONENT_KEY: &str = "micros";
@@ -260,11 +254,11 @@ fn lexicons() -> BTreeMap<Nsid, Value> {
 /// 2, which [`pin`] grants, and the settings datum it keeps its minted handles in.
 ///
 /// Also the bytes of its wasm component by digest, which go into the blob store before the
-/// package is staged.
-fn package(publisher: &str) -> (ResolvedCartridge, BTreeMap<Digest, Vec<u8>>) {
+/// package is staged. `component` is the micros nodule's wasm component, which the composition supplies (the native node embeds the one its build script builds), so this crate has no build step.
+fn package(publisher: &str, component: &[u8]) -> (ResolvedCartridge, BTreeMap<Digest, Vec<u8>>) {
     let handles_nsid = <micros_nodule::Handles as Method>::XRPC.nsid;
     let await_nsid = <micros_nodule::AwaitHandles as Method>::XRPC.nsid;
-    let digest = Digest::of(MICROS_COMPONENT);
+    let digest = Digest::of(component);
     let placeholder = |name: &str| {
         DatumPin::new(
             Location::parse(&format!("dtxt:datum:self/{name}/main"))
@@ -356,7 +350,7 @@ fn package(publisher: &str) -> (ResolvedCartridge, BTreeMap<Digest, Vec<u8>>) {
         Component::Wasm(WasmComponent {
             bytes: placeholder(MICROS_COMPONENT_KEY),
             digest,
-            size: MICROS_COMPONENT.len() as u64,
+            size: component.len() as u64,
             media_type: "application/wasm".to_owned(),
             extra: Default::default(),
         }),
@@ -376,17 +370,17 @@ fn package(publisher: &str) -> (ResolvedCartridge, BTreeMap<Digest, Vec<u8>>) {
             BTreeMap::new(),
             components,
         ),
-        BTreeMap::from([(digest, MICROS_COMPONENT.to_vec())]),
+        BTreeMap::from([(digest, component.to_vec())]),
     )
 }
 
-impl BigNode {
+impl CoreNode {
     /// Publishes the core cartridge version this build carries unless the registry already has
     /// it, and installs it unless the install already pins it. Runs on every boot, before the
     /// node serves anyone, so a node created before the core cartridge existed takes it at its
     /// next boot and an upgraded binary moves the install to its own version.
     pub(crate) async fn ensure_core_cartridge(&self) -> Res<()> {
-        let (package, blobs) = package(&self.cartridges.publisher);
+        let (package, blobs) = package(&self.cartridges.publisher, &self.core_component);
         let operator = Authorization::identity(self.authority.root);
         let installed = self
             .nodules
@@ -404,6 +398,9 @@ impl BigNode {
         if installed
             .is_some_and(|record| record.install.cartridge.location().reference().key() == &wanted)
         {
+            // The registry and the install are persistent but a blob store may not be (the browser's
+            // is in memory), so the component is put on every boot, not only when publishing.
+            self.put_blobs(&blobs).await?;
             return Ok(());
         }
         let pin = self
@@ -417,6 +414,43 @@ impl BigNode {
                 big_cartridges_core::protocol::InstallCartridge { cartridge: pin },
             )
             .await?;
+        Ok(())
+    }
+
+    /// Puts the components' bytes into the blob store (a put of held bytes changes nothing),
+    /// because staging checks they are there and a node that restarted may have lost them.
+    async fn put_blobs(&self, blobs: &BTreeMap<Digest, Vec<u8>>) -> Res<()> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let operator = Authorization::identity(self.authority.root);
+        let put = self
+            .blobs
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                MintBlobsCapability {
+                    capability: None,
+                    scope: BlobsScope {
+                        put: true,
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await?
+            .capability_id;
+        for bytes in blobs.values() {
+            self.blobs
+                .put(
+                    RequestContext::root(),
+                    put,
+                    ByteBody::from_bytes(bytes.clone()),
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -452,35 +486,7 @@ impl BigNode {
             .await
             .is_ok();
         if !published {
-            if !blobs.is_empty() {
-                let put = self
-                    .blobs
-                    .client
-                    .call_with(
-                        RequestContext::root(),
-                        operator.metadata(),
-                        MintBlobsCapability {
-                            capability: None,
-                            scope: BlobsScope {
-                                put: true,
-                                ..Default::default()
-                            },
-                            rights: Rights::USE,
-                            subject: None,
-                        },
-                    )
-                    .await?
-                    .capability_id;
-                for bytes in blobs.values() {
-                    self.blobs
-                        .put(
-                            RequestContext::root(),
-                            put,
-                            ByteBody::from_bytes(bytes.clone()),
-                        )
-                        .await?;
-                }
-            }
+            self.put_blobs(blobs).await?;
             let staged = self
                 .cartridges
                 .client
@@ -570,7 +576,7 @@ mod tests {
     fn the_core_cartridge_content_changes_only_with_its_version() {
         // The envelope is part of the content (its permbinds are what the node grants), and a
         // fixed publisher makes its id one value.
-        let (package, _) = super::package("did:web:example.org");
+        let (package, _) = super::package("did:web:example.org", b"\0asm test component");
         // The component's bytes are not in the digest: a wasm build is not reproducible across
         // toolchains, so pinning them would fail on every machine but the one that blessed it.
         // They change with the guest's sources, which is a version bump by the same rule.
@@ -587,8 +593,8 @@ mod tests {
                 big_cartridges_core::Digest::of(&content).to_string()
             ),
             (
-                "0.3.0",
-                "z3LTqTo6LAzb7tN37z9eERrnNJEgR1ryFF6Ux1HBYTTgQ".to_owned()
+                "0.3.1",
+                "zBSdXXMertCFHZbzPQSJ2LbfQtEU7m465abrxMmzthLsF".to_owned()
             ),
         );
     }

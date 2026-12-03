@@ -5,7 +5,6 @@
 use crate::Nodules;
 use crate::NodulesConfig;
 use crate::boot;
-use crate::executor::NoduleExecutor;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet::Authority;
@@ -56,6 +55,7 @@ use big_cartridges_core::Necessity;
 use big_cartridges_core::Nodule as ManifestNodule;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::PermbindMethod;
+use big_nodule_exec::executor::NoduleExecutor;
 
 use big_cartridges_core::Routine;
 use big_cartridges_core::RoutineImpl;

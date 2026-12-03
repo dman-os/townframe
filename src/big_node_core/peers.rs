@@ -57,14 +57,14 @@ use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use sqlite_rs::Database;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tokio::time::Instant;
+use n0_future::time::Instant;
+use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
@@ -433,11 +433,20 @@ async fn bind_endpoint(
     seed: [u8; 32],
     lookup: &iroh::address_lookup::MemoryLookup,
 ) -> Res<iroh::Endpoint> {
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(iroh::SecretKey::from_bytes(&seed))
         .address_lookup(lookup.clone());
-    let port = config.listen_port.unwrap_or(0);
-    if config.loopback_only {
+    // A browser has no sockets to bind: its endpoint reaches peers through the relay.
+    #[cfg(target_arch = "wasm32")]
+    eyre::ensure!(
+        !config.loopback_only && config.listen_port.is_none(),
+        "a browser node binds no sockets: loopback_only and listen_port are native settings"
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let port = config.listen_port.unwrap_or(0);
+        if config.loopback_only {
         builder = builder
             .clear_ip_transports()
             .bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?
@@ -447,6 +456,7 @@ async fn bind_endpoint(
             .clear_ip_transports()
             .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?
             .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
+        }
     }
     Ok(builder.bind().await?)
 }
@@ -614,7 +624,7 @@ impl Actor {
         loop {
             let due = async {
                 match next_due {
-                    Some(due) => tokio::time::sleep_until(due).await,
+                    Some(due) => n0_future::time::sleep_until(due).await,
                     None => std::future::pending().await,
                 }
             };

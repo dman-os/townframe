@@ -8,7 +8,7 @@ allowed_dependencies = [
     "big_cabinet_core",
     "big_cartridges_core",
     "method_core",
-    "service_client_native_rs",
+    "service_client_core_rs",
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",

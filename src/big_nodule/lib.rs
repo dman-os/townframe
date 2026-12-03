@@ -20,20 +20,14 @@ mod sqlite {
     include!("sqlite/gen.rs");
 }
 mod cartridge_docs;
-pub mod egress;
-pub use service_client_core_rs::xrpc::XrpcBody;
-pub mod executor;
 mod requests;
-pub use requests::MissingAuthorityLookup;
 mod state;
 mod store;
-pub mod wire;
 
 #[cfg(test)]
 mod e2e;
 
 use big_cabinet::DatumStoreHandle;
-use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
@@ -43,6 +37,7 @@ use big_cabinet::capability::GrantedMethods;
 use big_cabinet::capability::Invocation;
 use big_cabinet::capability::Presenter;
 use big_cabinet::capability::PrivilegedGrants;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::Authorization;
@@ -104,8 +99,8 @@ use big_nodule_core::protocol::SetMethodRoute;
 use big_nodule_core::protocol::SetNoduleDevTakeover;
 use method_core::EventStream;
 use method_core::Method;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -161,7 +156,7 @@ pub struct NodulesConfig {
     pub actor: OpenedActor,
     pub actor_path: String,
     pub namespace: Namespace,
-    pub dispatch: Arc<big_dispatch::Router>,
+    pub dispatch: Arc<big_dispatch_router::Router>,
     pub dispatch_client: Client<DispatchProtocol>,
     pub dispatch_authority: CapId,
     /// The cartridges service that resolves a pinned version's payloads at install, and the
@@ -175,7 +170,7 @@ pub struct NodulesConfig {
     /// (ADR 049 §6.1–6.2).
     pub blobs: Client<big_blobs_core::BlobsProtocol>,
     pub blobs_capability: CapId,
-    pub executor: Option<Arc<dyn executor::NoduleExecutor>>,
+    pub executor: Option<Arc<dyn big_nodule_exec::executor::NoduleExecutor>>,
     pub schemas: Arc<SchemaRepo>,
     /// Whether the dev takeover hook is on (`dev.allow_slot_takeover` in `node.json`, ADR 045 §5).
     /// Fixed at boot: with it off, `setNoduleDevTakeover` refuses to set one and a takeover datum
@@ -1107,14 +1102,10 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
         CallOrigin::LocalNode,
     ));
     Ok((
-        Nodules {
-            host,
-            client,
-        },
+        Nodules { host, client },
         host_stop
             .then(state_stop)
             .then(store_stop)
             .then(domain_stop),
     ))
 }
-

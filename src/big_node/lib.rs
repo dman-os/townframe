@@ -1,99 +1,40 @@
 #![recursion_limit = "256"]
+//! The native node: [`big_node_core`]'s services composed with what a process on a machine has,
+//! a filesystem blob store, Unix-socket and TCP listeners, the wasmtime nodule executor and the
+//! guest component its build script embeds. The browser composition is `big_node_web`.
 
-mod blob_boot;
-pub mod core_cartridge;
-#[cfg(any(test, feature = "test-support"))]
-mod fixture;
-mod hive;
-mod info;
 mod listeners;
-pub mod peers;
-mod realm_serving;
 
-pub use info::GET_NODE_INFO;
-pub use info::GetNodeInfo;
-pub use info::NodeInfo;
-pub use info::NodeInfoError;
-pub use info::RealmInfo;
 #[cfg(unix)]
 pub use listeners::FdClients;
 use listeners::Listener;
 pub use listeners::Listeners;
 pub use listeners::UnixClients;
 
-use big_blobs::BlobService;
-use big_cabinet::Authority;
-use big_cabinet::DocAccess;
-use big_cabinet::DocsConfig;
-use big_cabinet::DocsRepo;
+use async_trait::async_trait;
 use big_cabinet::SchemaRepo;
-use big_cabinet::hive::Acting;
-use big_cabinet::index::Indexes;
-use big_cabinet::keyline_drawers::host_service::Drawers;
-use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::authority::Authorization;
-use big_cabinet_core::authority::CapId;
-use big_cabinet_core::authority::Namespace;
-use big_cabinet_core::authority::OpenActor;
-use big_cabinet_core::authority::OpenedActor;
-use big_cabinet_core::authority::RetractCapability;
-use big_cabinet_core::authority::Rights;
-use big_cabinet_core::dmeta::Uuid7;
-use big_cabinet_core::drawer::node::DrawerRef;
-use big_cartridges::Cartridges;
-use big_cartridges::CartridgesConfig;
-use big_cartridges_core::CartridgeId;
-use big_cartridges_core::protocol::CartridgesScope;
-use big_cartridges_core::protocol::MintCartridgesCapability;
-use big_dispatch::Dispatch;
-use big_dispatch::DispatchConfig;
-use big_dispatch::ServiceProvider;
-use big_dispatch_core::DispatchProtocol;
-use big_dispatch_core::DispatchScope;
-use big_dispatch_core::MintDispatchCapability;
-use big_hive::ServingNode;
-use big_nodule::Nodules;
-use big_nodule::NodulesConfig;
-use big_nodule::executor::NoduleExecutor;
-use futures::FutureExt;
+use big_node_core::BlobsBackend;
+use big_node_core::CoreNode;
+use big_node_core::ExecutorDeps;
+use big_node_core::HostedExecutor;
+use big_node_core::NodeComposition;
+use big_node_core::peers;
 use secret_utils_rs::SecretStore;
-use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;
+use std::future::Future;
 use std::num::NonZeroUsize;
-use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
-use utils_rs::prelude::eyre;
 
-/// What a nodule executor's factory returns: the executor and the token that stops it.
-pub type HostedExecutor = (Arc<dyn NoduleExecutor>, service_utils_rs::StopToken);
-
-/// What a node hands the factory of its nodule executor: the services the executor reaches.
-pub struct ExecutorDeps {
-    /// Where an executor that runs handler bytes reads them.
-    pub blobs: Arc<BlobService>,
-    /// How a handler's outgoing calls enter dispatch (see `big_nodule::egress`).
-    pub dispatch: service_client_native_rs::Client<DispatchProtocol>,
-    /// The node's own core cartridge, whose nodule (the micros runtime) every node hosts. An
-    /// executor standing in for the wasm one for authors' nodules must still serve this one.
-    pub core_cartridge: CartridgeId,
-}
-
-impl ExecutorDeps {
-    fn of(
-        blobs: &Arc<BlobService>,
-        dispatch: &service_client_native_rs::Client<DispatchProtocol>,
-        core_cartridge: CartridgeId,
-    ) -> Self {
-        Self {
-            blobs: Arc::clone(blobs),
-            dispatch: dispatch.clone(),
-            core_cartridge,
-        }
-    }
-}
+/// The micros nodule's component, built from `micros_nodule_guest` for `wasm32-wasip3` by this
+/// crate's build script and embedded, so the core cartridge ships with the node and the GUI works
+/// with no network (the registry is never asked for it).
+const MICROS_COMPONENT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/micros_nodule_guest.wasm"));
 
 /// What a node is configured with. Every storage resource in it is a binding the composition
 /// root already opened (ADR 033 section 8): no service opens a path, so the node's place on disk,
@@ -144,94 +85,6 @@ pub struct Config {
     pub upload_hold_grace: Option<std::time::Duration>,
 }
 
-/// A node's id: the public half of its identity seed in lowercase hex, which is its keyhive
-/// individual (the id of a peer it dials or is dialed by). It is derivable before
-/// the node boots, which is what lets a host name per-node resources (keyring entries, the
-/// Unix socket) without opening the node.
-pub fn node_id(identity_seed: &[u8; 32]) -> String {
-    data_encoding::HEXLOWER.encode(
-        iroh::SecretKey::from_bytes(identity_seed)
-            .public()
-            .as_bytes(),
-    )
-}
-
-/// The keyring service holding a node's identity seed. It is the node's own, apart from the
-/// services of the parts it hosts (`big_cabinet.authority` keeps the wrapping key).
-const IDENTITY_SERVICE: &str = "big_node.identity";
-
-fn identity_key_name(node_id: &str) -> String {
-    format!("seed.{node_id}")
-}
-
-/// A node's identity seed in the keyring, filed under the node id derived from it. The seed is
-/// created once at init and never regenerated; [`delete_secrets`] removes it with the node's
-/// other entries.
-pub struct IdentityKeyring<'a>(pub &'a SecretStore);
-
-impl IdentityKeyring<'_> {
-    /// Stores `identity_seed`. Storing the seed already there changes nothing.
-    pub async fn store(&self, identity_seed: &[u8; 32]) -> Res<()> {
-        self.0
-            .set_secret(
-                IDENTITY_SERVICE,
-                &identity_key_name(&node_id(identity_seed)),
-                identity_seed,
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Loads the seed of the node `node_id`; an error when the keyring has none or it is damaged.
-    pub async fn load(&self, node_id: &str) -> Res<[u8; 32]> {
-        let seed = self
-            .0
-            .get_secret(IDENTITY_SERVICE, &identity_key_name(node_id))
-            .await?
-            .ok_or_else(|| {
-                eyre::eyre!("the identity key of node {node_id} is not in the keyring")
-            })?;
-        seed.try_into()
-            .map_err(|_| eyre::eyre!("the identity key of node {node_id} is not 32 bytes"))
-    }
-}
-
-/// Removes every keyring entry the node with `identity_seed` keeps in `secrets`, for tearing a
-/// node down for good: its actor keys can no longer be opened afterwards. The list of entries
-/// lives here, next to [`Config::secrets`], so a service that starts keeping one is added once.
-/// `sql` is the node's database when it has one: the realm proxies' keys (a seed and a
-/// key-encryption key per individual per drawer) are named by the realm index in it. A node that
-/// never booted has none (`None`). Returns how many entries existed and were removed.
-pub async fn delete_secrets(
-    secrets: &SecretStore,
-    identity_seed: &[u8; 32],
-    sql: Option<&Database>,
-) -> Res<usize> {
-    let node_id = node_id(identity_seed);
-    let realms = match sql {
-        Some(sql) => {
-            big_cabinet::keyline_drawers::realm::Realms::delete_all(sql, secrets, &node_id).await?
-        }
-        None => 0,
-    };
-    let removed = [
-        secrets
-            .delete_secret(IDENTITY_SERVICE, &identity_key_name(&node_id))
-            .await?,
-        big_cabinet::authority::delete_wrapping_key(secrets, &node_id).await?,
-        secrets
-            .delete_secret(
-                peers::ENDPOINT_KEY_SERVICE,
-                &peers::endpoint_key_name(&node_id),
-            )
-            .await?,
-        secrets
-            .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
-            .await?,
-    ];
-    Ok(realms + removed.into_iter().filter(|removed| *removed).count())
-}
-
 /// The storage bindings of "a node in a directory", for embedders that want exactly that. It is
 /// the one place `big_node` opens locations, and it does so as a composition root would, handing
 /// the results to the services through [`Config`]:
@@ -254,7 +107,10 @@ pub struct Bindings {
 impl Bindings {
     /// Opens the node's databases and blob store under `directory`: `node.sqlite` (the hive's tables
     /// are in it), `blob-parts.sqlite` and `blobs/`.
-    pub async fn in_directory(runtime: &SqliteRuntime, directory: &Path) -> Res<Self> {
+    pub async fn in_directory(
+        runtime: &SqliteRuntime,
+        directory: &Path,
+    ) -> Res<Self> {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
@@ -268,37 +124,10 @@ impl Bindings {
     }
 }
 
+
+/// A booted native node: the core's services and what the native composition attached to them.
 pub struct BigNode {
-    /// [`node_id`] of the config's identity seed.
-    pub node_id: String,
-    pub hive: Arc<big_cabinet::hive::Hive>,
-    /// Which individual of `hive` acts on a document.
-    pub acting: big_cabinet::hive::Acting,
-    pub authority: Authority,
-    pub docs_actor: OpenedActor,
-    pub docs_namespace: Namespace,
-    pub drawers_actor: OpenedActor,
-    pub drawers_namespace: Namespace,
-    pub blobs_actor: OpenedActor,
-    pub blobs_namespace: Namespace,
-    pub blobs: big_blobs::Blobs,
-    pub blob_workers: big_blobs::workers::BlobWorkers,
-    pub nodules_actor: OpenedActor,
-    pub cartridges_actor: OpenedActor,
-    pub dispatch_actor: OpenedActor,
-    pub indexes: Arc<Indexes>,
-    pub docs: DocsRepo,
-    /// The drawer service on Keyline, with the acting individual's default drawer.
-    pub drawers: Drawers,
-    /// The default drawer of the node's own realm, which its own docs are written through.
-    pub default_drawer: DrawerRef,
-    pub dispatch: Dispatch,
-    /// Hosts the nodules' handlers: the wasm executor on a production node, or whatever
-    /// [`BigNode::boot_with`] was given.
-    pub executor: Arc<dyn NoduleExecutor>,
-    pub nodules: Nodules,
-    /// The cartridge registry service.
-    pub cartridges: Cartridges,
+    pub core: CoreNode,
     /// What the node listens on, as bound (a TCP port of `0` in the config is resolved here).
     pub listeners: Listeners,
     /// The Unix socket listener's connections, when it runs. A process that opened the node only
@@ -308,119 +137,81 @@ pub struct BigNode {
     /// The descriptor socket's connections, when the node serves the native import transport.
     #[cfg(unix)]
     pub fd_clients: Option<FdClients>,
-    /// The network attachment, when the config asked for one.
-    pub peers: Option<peers::Peers>,
 }
 
-/// What the config attaches to a booted node, taken before the config is consumed.
-struct Attachments {
-    listeners: Listeners,
-    peers: Option<peers::PeersConfig>,
-    /// The key the peers service's endpoint is built from: the node's own, when it has peers.
-    endpoint_key: Option<[u8; 32]>,
-    /// The node's serving node, which the peers service serves on its endpoint.
-    serving: Arc<ServingNode<Database>>,
-    /// The node's realm devices, served on the same endpoint.
-    realm_servings: Arc<realm_serving::RealmServing>,
-    /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
-    blob_parts: Database,
+/// What stops a native node: its listeners first (nothing is served from a node that is coming
+/// down), then the core's services in the reverse of their construction.
+#[must_use]
+pub struct StopToken {
+    listeners: Vec<Listener>,
+    core: big_node_core::StopToken,
+}
+
+impl StopToken {
+    pub async fn stop(mut self) -> Res<()> {
+        let mut failure: Option<utils_rs::prelude::eyre::Report> = None;
+        while let Some(listener) = self.listeners.pop() {
+            if let Err(error) = listener.stop().await {
+                failure = Some(match failure {
+                    Some(previous) => {
+                        previous.wrap_err(format!("additional shutdown failure: {error:#}"))
+                    }
+                    None => error,
+                });
+            }
+        }
+        if let Err(error) = self.core.stop().await {
+            failure = Some(match failure {
+                Some(previous) => {
+                    previous.wrap_err(format!("additional shutdown failure: {error:#}"))
+                }
+                None => error,
+            });
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+type Host = Box<
+    dyn FnOnce(ExecutorDeps) -> Pin<Box<dyn Future<Output = Res<HostedExecutor>> + Send>> + Send,
+>;
+
+/// The native node's answers to [`NodeComposition`]: the filesystem blob store the config opened,
+/// and the executor `host` builds.
+struct NativeComposition {
+    storage: Option<big_blobs::Storage>,
+    parts: Option<Database>,
+    upload_hold_grace: Option<std::time::Duration>,
+    host: Option<Host>,
+}
+
+#[async_trait]
+impl NodeComposition for NativeComposition {
+    async fn boot_blobs(&mut self, node_sql: &Database) -> Res<BlobsBackend> {
+        Ok(BlobsBackend {
+            storage: self.storage.take().expect("blobs boot once"),
+            sql: node_sql.clone(),
+            parts: self.parts.take().expect("blobs boot once"),
+            upload_hold_grace: self.upload_hold_grace,
+        })
+    }
+
+    async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
+        (self.host.take().expect("the executor is built once"))(deps).await
+    }
 }
 
 impl BigNode {
-    /// This node's keyhive contact card: what another node must receive before it can dial or
-    /// grant this one. Out of band today.
-    /// The contact card of this node's realm device in `drawer`, which names the realm to a peer: what a
-    /// peer takes to run keyhive rounds with it and to dial it (it travels with the admission).
-    pub async fn realm_card(
-        &self,
-        drawer: big_cabinet_core::drawer::node::DrawerId,
-    ) -> Res<keyhive_core::contact_card::ContactCard> {
-        Ok(self.drawers.drawers.realm_card(drawer).await?)
-    }
-
-    /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
-    /// that establish its group), for every individual of this node: the group is a stranger to their
-    /// keyhives until then, and an admission of it would be refused. The proof is a remote node's, so
-    /// only the establishment of `group` is taken, with the device whose realm card (`device`) this node
-    /// received as a member of it, and a proof of anything else is refused whole.
-    pub async fn welcome_group(
-        &self,
-        group: &big_cabinet_core::drawer::GroupKey,
-        device: &keyhive_core::contact_card::ContactCard,
-        proof: &[Vec<u8>],
-    ) -> Res<()> {
-        let group =
-            keyhive_crypto::identifier::Identifier::from_bytes(group.0).expect("a group is a key");
-        let device = keyhive_crypto::identifier::Identifier::from(device.id());
-        for who in self.hive.individuals() {
-            self.hive
-                .welcome_keyhive_events(who, group, device, proof)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// The node's identity individual's contact card (see [`big_cabinet::hive::Acting::identity`]).
-    pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
-        self.hive
-            .local_keyhive_contact_card(self.acting.identity())
-            .await
-    }
-
-    /// Takes another node's contact card, which lets this node run a keyhive round with it.
-    pub async fn receive_contact_card(
-        &self,
-        card: &keyhive_core::contact_card::ContactCard,
-    ) -> Res<()> {
-        // every local individual takes the card: the node's individuals are perfectly connected, and
-        // any of them (a realm's steward or device, not only the identity individual) may be the one
-        // that admits or syncs with the card's owner
-        for who in self.hive.individuals() {
-            self.hive.receive_keyhive_contact_card(who, card).await?;
-        }
-        Ok(())
-    }
-
-    /// Starts the attachments the config asks for and registers the late built-in providers
-    /// ([`BigNode::register_late_built_ins`]). They come last in boot, so they stop first: nothing is served or dialed from a node whose services
-    /// are coming down. Each is pushed as soon as it runs, so a later one failing to start still
-    /// stops the earlier ones.
-    async fn attach(&mut self, attachments: Attachments, stop: &mut StopToken) -> Res<()> {
-        // The peers service is attached before the late built-ins are registered because the
-        // node info provider holds its handle. Stop order is the reverse of this: the listeners
-        // go first (nothing is served from a node coming down), then the late built-ins are
-        // unbound (so no call reaches the peers handle), then the peers service.
-        if let Some(config) = attachments.peers {
-            self.peers = Some(
-                attach_peers(
-                    self,
-                    config,
-                    attachments
-                        .endpoint_key
-                        .expect("a node with peers config has an endpoint key"),
-                    &attachments.serving,
-                    &attachments.realm_servings,
-                    attachments.blob_parts,
-                    stop,
-                )
-                .await?,
-            );
-        }
-        let default_drawer = self.drawers.node_default_drawer().await?;
-        stop.stages
-            .push(self.register_late_built_ins(default_drawer));
-        (self.listeners, self.unix_clients, self.fd_clients) =
-            attach_listeners(self, attachments.listeners, stop).await?;
-        Ok(())
-    }
-
     /// Boots a production node: its nodules' handlers are Wasm components.
     pub async fn boot(config: Config) -> Res<(Self, StopToken)> {
         let allow_host_loopback = config.allow_host_loopback;
         Self::boot_with(config, move |deps| async move {
             let (wasm, stop) =
                 big_nodule_wasm::boot(deps.blobs, deps.dispatch, allow_host_loopback).await?;
-            Ok((wasm as Arc<dyn NoduleExecutor>, stop))
+            Ok((wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>, stop))
         })
         .await
     }
@@ -430,539 +221,64 @@ impl BigNode {
     /// the seam a test harness supplies its own through. `host` runs once the services the
     /// executor calls exist, and the stop token it returns is stopped between the nodule
     /// service that calls it and the services it calls.
-    pub async fn boot_with<Host, Hosting>(config: Config, host: Host) -> Res<(Self, StopToken)>
+    pub async fn boot_with<H, Hosting>(config: Config, host: H) -> Res<(Self, StopToken)>
     where
-        Host: FnOnce(ExecutorDeps) -> Hosting + Send,
-        Hosting: Future<Output = Res<HostedExecutor>> + Send,
+        H: FnOnce(ExecutorDeps) -> Hosting + Send + 'static,
+        Hosting: Future<Output = Res<HostedExecutor>> + Send + 'static,
     {
-        let mut stop = StopToken::default();
-        // Boxed: booting every service inline makes this future large enough (in debug builds); a caller awaiting it, such as a test that reboots a node, overflows its stack.
-
-        let boot: Res<Self> = Box::pin(async {
-            let schemas = Arc::new(
-                config
-                    .schemas
-                    .with_groups(schema_groups().into_iter().map(|(_, group)| group))?,
-            );
-            let node_id = node_id(&config.identity_seed);
-            let authority = boot_authority(&config, &node_id, &mut stop).await?;
-            let (docs_actor, docs_namespace) = open_actor(&authority, "documents").await?;
-            let (drawers_actor, drawers_namespace) = open_actor(&authority, "drawers").await?;
-            let (nodules_actor, nodules_namespace) = open_actor(&authority, "nodules").await?;
-            let (cartridges_actor, cartridges_namespace) =
-                open_actor(&authority, "cartridges").await?;
-            let (dispatch_actor, dispatch_namespace) = open_actor(&authority, "dispatch").await?;
-            let (blobs_actor, blobs_namespace) = open_actor(&authority, "blobs").await?;
-            let node_hive = hive::NodeHive::boot(
-                config.hive,
-                &config.identity_seed,
-                &node_id,
-                &config.secrets,
-                config.sql.clone(),
-            )
-            .await?;
-            let hive = Arc::clone(&node_hive.hive);
-            let acting = node_hive.acting.clone();
-            let attachments = Attachments {
-                listeners: config.listeners.clone(),
-                peers: config.peers.clone(),
-                endpoint_key: match config.peers {
-                    Some(_) => Some(peers::endpoint_key(&config.secrets, &node_id).await?),
-                    None => None,
+        let composition = NativeComposition {
+            storage: Some(config.blob_storage),
+            parts: Some(config.blob_parts),
+            upload_hold_grace: config.upload_hold_grace,
+            host: Some(Box::new(move |deps| Box::pin(host(deps)))),
+        };
+        let (core, core_stop) = CoreNode::boot(
+            big_node_core::Config {
+                identity_seed: config.identity_seed,
+                hive: config.hive,
+                sql: config.sql,
+                schemas: config.schemas,
+                secrets: config.secrets,
+                index_concurrency: config.index_concurrency,
+                peers: config.peers,
+                allow_slot_takeover: config.allow_slot_takeover,
+                core_component: Arc::from(MICROS_COMPONENT),
+            },
+            composition,
+        )
+        .await?;
+        let mut stop = StopToken {
+            listeners: Vec::new(),
+            core: core_stop,
+        };
+        // The listeners come last in boot, so they stop first. Each is pushed as soon as it
+        // runs, so one failing to bind still stops the earlier ones and the core.
+        match attach_listeners(&core, config.listeners, &mut stop.listeners).await {
+            Ok((listeners, unix_clients, fd_clients)) => Ok((
+                Self {
+                    core,
+                    listeners,
+                    unix_clients,
+                    #[cfg(unix)]
+                    fd_clients,
                 },
-                serving: Arc::clone(&node_hive.serving),
-                realm_servings: Arc::clone(&node_hive.realm_servings),
-                blob_parts: config.blob_parts.clone(),
-            };
-            stop.stages.push(Stage::Hive(node_hive));
-            let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
-                upload_hold_grace: config.upload_hold_grace,
-                storage: config.blob_storage,
-                sql: config.sql.clone(),
-                authority: authority.client.clone(),
-                namespace: blobs_namespace,
-            })
-            .await?;
-            stop.stages.push(Stage::Service(blobs_stop));
-            let (indexes, index_stop) = Indexes::boot(
-                Arc::clone(&hive),
-                Arc::clone(&schemas),
-                config.sql.clone(),
-                config.index_concurrency,
-            )
-            .await?;
-            stop.stages.push(Stage::Indexes(index_stop));
-            let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
-                big_cabinet::keyline_drawers::host_service::DrawersConfig {
-                    hive: Arc::clone(&hive),
-                    db: config.sql.clone(),
-                    secrets: Arc::clone(&config.secrets),
-                    node: node_id.clone(),
-                    authority: authority.client.clone(),
-                    namespace: drawers_namespace,
-                    index: Arc::clone(&indexes.datum_set),
-                },
-            )
-            .await?;
-            stop.stages.push(Stage::Service(drawers_stop));
-            // From here on a document is acted on by the realm device of the drawer that lists it
-            // (or is being placed in), through the node's realms.
-            acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
-            // every realm this node holds, and every one it comes to hold, is served on the network
-            drawers
-                .drawers
-                .observe_realms(Arc::clone(&attachments.realm_servings)
-                    as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
-                .await?;
-            let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
-                hive: Arc::clone(&hive),
-                acting: acting.clone(),
-                schema_repo: Arc::clone(&schemas),
-                authority: authority.client.clone(),
-                issuer: docs_actor.capability,
-                namespace: docs_namespace,
-                access: Arc::new(big_cabinet::keyline_drawers::access::KeylineAccess::new(
-                    Arc::clone(&hive),
-                    acting.clone(),
-                    Arc::clone(&drawers.drawers),
-                )) as Arc<dyn DocAccess>,
-                sql: config.sql.clone(),
-                datum_set: Some(Arc::clone(&indexes.datum_set)),
-                datum_ref: Some(Arc::clone(&indexes.datum_ref)),
-            })
-            .await?;
-            stop.stages.push(Stage::Service(docs_stop));
-            // Settles what a crash left in the command ledger before anything else uses the docs; a ledger it
-            // cannot read fails the boot, which unwinds the stages already running.
-            docs.recover().await?;
-            // The node holds every document a drawer it stands in lists (and each descriptor): the hive keeps no
-            // interest of its own, so this follower asserts it for as long as the drawers list them.
-            let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
-            let cancel = follow_tasks.clone();
-            let (follow_drawers, follow_hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
-            follow_tasks
-                .spawn(async move {
-                    big_cabinet::keyline_drawers::follow::follow(
-                        follow_drawers,
-                        follow_hive,
-                        cancel.cancelled(),
-                    )
-                    .await
-                    .unwrap()
-                })
-                .expect("a fresh stop token accepts tasks");
-            stop.stages.push(Stage::Service(follow_stop));
-            // The blob workers follow every drawer the individual stands in (through the drawer host's listing), so they need no drawer named up front; the registry reads artifact bytes from the blob service and keeps them pinned through the workers, so it boots after both and stops before dispatch and nodules.
-            let blob_workers = blob_boot::boot(
-                blob_boot::BlobBoot {
-                    sql: config.sql.clone(),
-                    parts: config.blob_parts.clone(),
-                    hive: &hive,
-                    acting: acting.clone(),
-                    blobs: &blobs,
-                    docs: &docs,
-                    drawers: &drawers,
-                    indexes: &indexes,
-                    signer: blobs_actor.capability,
-                },
-                &mut stop,
-            )
-            .await?;
-            let (dispatch, dispatch_authorities) = boot_dispatch(
-                &authority,
-                nodules_actor.actor.actor_id,
-                dispatch_namespace,
-                &mut stop,
-            )
-            .await?;
-            let (cartridges, executor, nodules) = boot_consumers(
-                &authority,
-                &docs,
-                &drawers,
-                &blobs,
-                &dispatch,
-                dispatch_authorities,
-                host,
-                (&nodules_actor, &cartridges_actor),
-                (nodules_namespace, cartridges_namespace),
-                schemas,
-                config.allow_slot_takeover,
-                config.sql,
-                &mut stop,
-            )
-            .await?;
-            let default_drawer = drawers.node_default_drawer().await?;
-            let mut node = Self {
-                node_id,
-                hive,
-                acting,
-                default_drawer,
-                authority,
-                docs_actor,
-                docs_namespace,
-                drawers_actor,
-                drawers_namespace,
-                blobs_actor,
-                blobs_namespace,
-                blobs,
-                blob_workers,
-                nodules_actor,
-                cartridges_actor,
-                dispatch_actor,
-                indexes,
-                docs,
-                drawers,
-                dispatch,
-                executor,
-                nodules,
-                cartridges,
-                listeners: Listeners::default(),
-                unix_clients: None,
-                #[cfg(unix)]
-                fd_clients: None,
-                peers: None,
-            };
-            node.ensure_core_cartridge().await?;
-            node.attach(attachments, &mut stop).await?;
-            Ok(node)
-        })
-        .await;
-        match boot {
-            Ok(node) => Ok((node, stop)),
+                stop,
+            )),
             Err(error) => match stop.stop().await {
                 Ok(()) => Err(error),
                 Err(shutdown) => Err(error.wrap_err(format!("boot cleanup failed: {shutdown:#}"))),
             },
         }
     }
-
-    /// Registers the built-in providers that cannot exist before the node is assembled: the
-    /// nodule service (whose client boots after dispatch and its consumers) and the node info
-    /// provider (which holds the peers handle, attached after the node is built). Everything else
-    /// is registered earlier by [`register_built_ins`], before the nodule service reconciles.
-    ///
-    /// These two stay late on purpose, and a nodule may request their methods: the nodule service
-    /// follows the router's claims (`Router::follow_claims`) and reconciles when a provider a
-    /// request names registers, so a request registered against here resolves as soon as this
-    /// runs. Until then it is `noProvider`: a required request holds its nodule at
-    /// `ProviderMissing` for that stretch of boot, which is why the core cartridge declares these
-    /// optional.
-    ///
-    /// Like the early ones, they are unbound first on stop (the returned stage runs before any
-    /// service stops) to break the router-to-client cycle and to stop routing to services about
-    /// to go away. The stage retires the claims signal before it unbinds, so the nodule service,
-    /// which is still running then, does not reconcile against claims being withdrawn.
-    fn register_late_built_ins(&self, default_drawer: DrawerRef) -> Stage {
-        let provider = ServiceProvider::default().serve(&self.nodules.client);
-        provider.register(&self.dispatch.router, "builtin:nodules");
-        // The node's own facts are not a hosted service: there is no client behind them, only
-        // the node id and the peers handle, so the provider is registered directly.
-        info::register(
-            &self.dispatch.router,
-            "builtin:node",
-            self.node_id.clone(),
-            default_drawer,
-            Arc::clone(&self.drawers.drawers),
-            self.peers.clone(),
-        );
-        Stage::BuiltIns {
-            router: Arc::clone(&self.dispatch.router),
-            provider_ids: vec!["builtin:nodules", "builtin:node"],
-        }
-    }
-}
-
-/// Registers the node's own services that exist before the nodule service boots in dispatch's
-/// router as built-in providers, under the NSIDs their operations declare. They are reached
-/// through the same clients the composition root wired them with, and keep checking the
-/// `Authorization` in each request themselves: dispatch admits the caller to the NSID, it does
-/// not vouch for the call.
-///
-/// A provider holds its service's client and the nodule service holds the router, so the
-/// registrations are unbound on stop (the returned stage) after the nodule service stops and
-/// before the services behind them stop, to break that cycle and to stop routing to services about
-/// to go away.
-fn register_built_ins(
-    dispatch: &Dispatch,
-    authority: &Authority,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    blobs: &big_blobs::Blobs,
-    cartridges: &Cartridges,
-) -> Stage {
-    let built_ins = [
-        (
-            "builtin:authority",
-            ServiceProvider::default().serve(&authority.client),
-        ),
-        (
-            "builtin:docs",
-            ServiceProvider::default().serve(&docs.client),
-        ),
-        (
-            "builtin:drawers",
-            ServiceProvider::default().serve(&drawers.client),
-        ),
-        (
-            "builtin:blobs",
-            ServiceProvider::default().serve(&blobs.client),
-        ),
-        (
-            "builtin:cartridges",
-            ServiceProvider::default().serve(&cartridges.client),
-        ),
-        // Dispatch's own mint, so a nodule that holds a dispatch handle for the purpose (the
-        // core nodule's, minted at the `micros` delegator's scope) mints a narrower one for a
-        // micro's actor. Its `invoke` is how a call enters dispatch, not an operation behind it.
-        (
-            "builtin:dispatch",
-            ServiceProvider::default()
-                .serve(&dispatch.client)
-                .except(<big_dispatch_core::Invoke as method_core::Method>::XRPC.nsid),
-        ),
-    ];
-    let mut provider_ids = Vec::with_capacity(built_ins.len());
-    for (provider_id, provider) in built_ins {
-        provider.register(&dispatch.router, provider_id);
-        provider_ids.push(provider_id);
-    }
-    Stage::BuiltIns {
-        router: Arc::clone(&dispatch.router),
-        provider_ids,
-    }
-}
-
-/// Boots the authority, whose wrapping key lives in the keyring under the node's id, and stages
-/// its stop.
-async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) -> Res<Authority> {
-    let (authority, authority_stop) = big_cabinet::authority::boot(
-        &config.secrets,
-        node_id,
-        config.identity_seed,
-        config.sql.clone(),
-    )
-    .await?;
-    stop.stages.push(Stage::Service(authority_stop));
-    Ok(authority)
-}
-
-/// Boots the cartridge registry and the nodule service, the two consumers of the acting
-/// individual's default drawer (ADR 073): the registry's documents, the node's config document and
-/// each cartridge's config document are owned docs in it, and a drawer grant to a cartridge is a
-/// recorded policy plus handle scopes, so no actor is made a member of anything.
-///
-/// The order is the reverse of what stops: the registry boots first (after the blob workers); then
-/// the built-in providers ([`register_built_ins`]) are in dispatch's router before the nodule
-/// service boots, because its Boot reconcile resolves every nodule's requests against what the
-/// router claims (pushed before the executor and nodule stages, so shutdown unbinds them only after
-/// the nodule service, their consumer, has stopped); then the executor (`host`), which the nodule
-/// service calls and so stops after it; then the nodule service.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "boot wiring of already-built services"
-)]
-async fn boot_consumers<Host, Hosting>(
-    authority: &Authority,
-    docs: &DocsRepo,
-    drawers: &Drawers,
-    blobs: &big_blobs::Blobs,
-    dispatch: &Dispatch,
-    (dispatch_authority, micros_actor, micros_dispatch_authority): (CapId, OpenedActor, CapId),
-    host: Host,
-    (nodules_actor, cartridges_actor): (&OpenedActor, &OpenedActor),
-    (nodules_namespace, cartridges_namespace): (Namespace, Namespace),
-    schemas: Arc<SchemaRepo>,
-    allow_slot_takeover: bool,
-    sql: Database,
-    stop: &mut StopToken,
-) -> Res<(Cartridges, Arc<dyn NoduleExecutor>, Nodules)>
-where
-    Host: FnOnce(ExecutorDeps) -> Hosting + Send,
-    Hosting: Future<Output = Res<HostedExecutor>> + Send,
-{
-    let placement = Placement::new(
-        Arc::clone(&drawers.drawers),
-        drawers.node_default_drawer().await?,
-    );
-    let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {
-        authority: authority.client.clone(),
-        docs: docs.client.clone(),
-        placement: placement.clone(),
-        actor: cartridges_actor.clone(),
-        namespace: cartridges_namespace,
-        blobs: Arc::clone(&blobs.service),
-        node_key: big_cartridges::NodeKey {
-            public_key: authority.service.node_public_key(),
-            sign: Arc::new({
-                let service = Arc::clone(&authority.service);
-                // The registry hands over its whole signing message; the authority re-binds the
-                // cartridge domain itself, so this closure cannot sign anything outside that domain.
-                move |message: &[u8]| {
-                    let payload = message
-                        .strip_prefix(big_cartridges_core::signature::SIGNING_DOMAIN)
-                        .expect("the registry only signs cartridge signing messages");
-                    service.sign_as_node(big_cartridges_core::signature::SIGNING_DOMAIN, payload)
-                }
-            }),
-        },
-        sql: sql.clone(),
-    })
-    .await?;
-    stop.stages.push(Stage::Service(cartridges_stop));
-    stop.stages.push(register_built_ins(
-        dispatch,
-        authority,
-        docs,
-        drawers,
-        blobs,
-        &cartridges,
-    ));
-    let (executor, executor_stop) = host(ExecutorDeps::of(
-        &blobs.service,
-        &dispatch.client,
-        core_cartridge::id(&cartridges.publisher),
-    ))
-    .await?;
-    stop.stages.push(Stage::Service(executor_stop));
-    // The nodule service resolves the versions its installs pin through the cartridges service,
-    // presenting a read-only handle the operator introduces to it, bound to its own actor.
-    let cartridges_handle = cartridges
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            MintCartridgesCapability {
-                scope: CartridgesScope::default(),
-                rights: Rights::USE,
-                subject: Some(nodules_actor.actor.actor_id),
-            },
-        )
-        .await?
-        .capability_id;
-    // The nodule service mints each routine's blobs handle for the blobs operations its permbinds
-    // name (ADR 049 §6.2), so it holds, as their delegator, a handle for every operation-level
-    // blobs flag. Only the operator's root capability mints a blobs handle unscoped by another, so the
-    // operator introduces this one to the service's actor.
-    let blobs_delegator =
-        mint_blobs_delegator(blobs, authority, nodules_actor.actor.actor_id).await?;
-    // The core cartridge's nodule acts as `micros`, a sibling of `nodules`, and an introduction
-    // may only name a descendant of the delegator's subject. So its routine handles are minted
-    // from delegators the operator introduces to `micros`, as it introduces the nodule service's
-    // to `nodules` ([`boot_dispatch`] for dispatch, above for blobs): the blobs one for the
-    // operation-level flags, and a docs one that reaches the documents of the default drawer, the
-    // most a routine's docs handle can name. (A drawers handle is minted by the `micros` actor's
-    // identity capability, as the nodule service's are by its own.)
-    let micros_blobs_delegator =
-        mint_blobs_delegator(blobs, authority, micros_actor.actor.actor_id).await?;
-    let micros_docs_delegator = docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            big_cabinet_core::doc::MintDocCapability {
-                capability: None,
-                scope: big_cabinet_core::doc::DocScope {
-                    drawers: std::collections::BTreeMap::from([(
-                        placement.drawer_doc(),
-                        big_cabinet_core::doc::DrawerReach::all_kinds(
-                            big_cabinet_core::drawer::DrawerAccess::Write,
-                        ),
-                    )]),
-                    ..Default::default()
-                },
-                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
-                subject: Some(micros_actor.actor.actor_id),
-            },
-        )
-        .await?
-        .capability_id;
-    let (nodules, nodules_stop) = big_nodule::boot(NodulesConfig {
-        authority: authority.client.clone(),
-        docs: docs.client.clone(),
-        drawers: drawers.client.clone(),
-        placement,
-        actor: nodules_actor.clone(),
-        actor_path: "nodules".into(),
-        namespace: nodules_namespace,
-        dispatch: Arc::clone(&dispatch.router),
-        dispatch_client: dispatch.client.clone(),
-        dispatch_authority,
-        cartridges: cartridges.client.clone(),
-        cartridges_authorization: Authorization {
-            authority: cartridges_handle,
-            signer: nodules_actor.capability,
-        },
-        blobs: blobs.client.clone(),
-        blobs_capability: blobs_delegator,
-        executor: Some(Arc::clone(&executor)),
-        schemas,
-        allow_slot_takeover,
-        core_cartridge: core_cartridge::pin(
-            &cartridges.publisher,
-            micros_actor,
-            big_nodule::CoreDelegators {
-                dispatch: micros_dispatch_authority,
-                docs: micros_docs_delegator,
-                blobs: micros_blobs_delegator,
-            },
-        ),
-        sql,
-        granted: cartridges.granted.clone(),
-    })
-    .await?;
-    stop.stages.push(Stage::Service(nodules_stop));
-    Ok((cartridges, executor, nodules))
-}
-
-/// The handle for every operation-level blobs flag (`put`) that the operator introduces to a
-/// subsystem actor, so it can mint each routine's blobs handle from it (ADR 049 section 6.2).
-/// Only the operator's root capability mints a blobs handle unscoped by another.
-async fn mint_blobs_delegator(
-    blobs: &big_blobs::Blobs,
-    authority: &Authority,
-    subject: Uuid7,
-) -> Res<CapId> {
-    Ok(blobs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(authority.root).metadata(),
-            big_blobs_core::MintBlobsCapability {
-                capability: None,
-                scope: big_blobs_core::protocol::BlobsScope {
-                    put: true,
-                    ..Default::default()
-                },
-                rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
-                subject: Some(subject),
-            },
-        )
-        .await?
-        .capability_id)
-}
-
-/// The schema groups the node's own services declare, each with the crate that owns it: blobs,
-/// nodules and the cartridge registry. The owner names the group in the wire-surface snapshot.
-pub fn schema_groups() -> Vec<(&'static str, big_cabinet::SchemaRegistrationGroup<'static>)> {
-    let mut groups = vec![
-        ("big_blobs", big_blobs::schema::registration()),
-        ("big_nodule", big_nodule::schema_group()),
-    ];
-    groups.extend(
-        big_cartridges::schema_groups()
-            .into_iter()
-            .map(|group| ("big_cartridges", group)),
-    );
-    groups
 }
 
 /// Starts the listeners the config asks for and returns what they bound. They come last in boot,
 /// so they stop first: nothing is served from a node that is coming down. Each is pushed as soon
 /// as it runs, so a later one failing to bind still stops the earlier ones.
 async fn attach_listeners(
-    node: &BigNode,
+    node: &CoreNode,
     requested: Listeners,
-    stop: &mut StopToken,
+    stop: &mut Vec<Listener>,
 ) -> Res<(Listeners, Option<UnixClients>, Option<FdClients>)> {
     let mut bound = Listeners::default();
     let mut clients = None;
@@ -975,7 +291,7 @@ async fn attach_listeners(
             Authorization::identity(node.authority.root),
         )
         .await?;
-        stop.stages.push(Stage::Listener(listener));
+        stop.push(listener);
         bound.unix_socket = Some(path.clone());
         clients = Some(connections);
         #[cfg(unix)]
@@ -991,269 +307,24 @@ async fn attach_listeners(
                 Authorization::identity(node.authority.root),
             )
             .await?;
-            stop.stages.push(Stage::Listener(listener));
+            stop.push(listener);
             bound.fd_socket = Some(fd_path);
             fd_clients = Some(connections);
         }
     }
     if let Some(address) = requested.tcp {
         let (listener, address) = Listener::tcp(address, node.dispatch.client.clone()).await?;
-        stop.stages.push(Stage::Listener(listener));
+        stop.push(listener);
         bound.tcp = Some(address);
     }
     Ok((bound, clients, fd_clients))
 }
 
-/// Starts the peers service. It is the last attachment, so it stops first: no connection is
-/// served or opened from a node whose services are coming down.
-async fn attach_peers(
-    node: &BigNode,
-    config: peers::PeersConfig,
-    identity: [u8; 32],
-    serving: &Arc<ServingNode<Database>>,
-    realms: &Arc<realm_serving::RealmServing>,
-    blob_parts: Database,
-    stop: &mut StopToken,
-) -> Res<peers::Peers> {
-    let (peers, peers_stop) = peers::boot(
-        peers::Node {
-            hive: &node.hive,
-            serving,
-            realms,
-            blobs: &node.blobs,
-            blob_workers: &node.blob_workers,
-            blob_parts,
-        },
-        config,
-        identity,
-    )
-    .await?;
-    stop.stages.push(Stage::Peers(peers_stop));
-    Ok(peers)
-}
-
-/// Opens the subsystem actor at `path` under the node root, and its namespace.
-async fn open_actor(authority: &Authority, path: &str) -> Res<(OpenedActor, Namespace)> {
-    let actor = authority
-        .client
-        .call(
-            RequestContext::root(),
-            OpenActor {
-                parent: authority.root,
-                path: path.into(),
-                rights: Rights::all(),
-            },
-        )
-        .await?;
-    let namespace = authority
-        .service
-        .open_namespace(actor.actor.actor_id)
-        .await?;
-    Ok((actor, namespace))
-}
-
-/// The micros runtime's subsystem actor, beside `nodules` (one subsystem actor per runtime, each
-/// trusted in its own subtree): the core cartridge's nodule acts as it (ADR 052 §2), so each
-/// micro's actor, `micros/<cartridge>/<micro>`, is in its own subtree. No namespace: the micros
-/// nodule mints through the services' own namespaces, as every nodule does.
-async fn open_micros(authority: &Authority) -> Res<OpenedActor> {
-    Ok(authority
-        .client
-        .call(
-            RequestContext::root(),
-            OpenActor {
-                parent: authority.root,
-                path: "micros".into(),
-                rights: Rights::all(),
-            },
-        )
-        .await?)
-}
-
-/// Boots dispatch first: the nodule service registers its providers in dispatch's router, so it
-/// must stop first and dispatch last (reverse of construction).
-///
-/// Then the operator introduces the nodule service to dispatch: it mints the handle the nodule
-/// service mints every nodule's own handle from, bound to `nodules_actor` (an introduction, so
-/// it carries `Rights::DELEGATE`, which the nodule service needs to bind each nodule's handle
-/// to that nodule), and a second one, of the same scope, bound to the `micros` actor (opened
-/// here and returned with it) for the core
-/// cartridge's nodule, which acts as `micros`, a sibling of `nodules`: an introduction may only
-/// name a descendant of the delegator's subject, so a `nodules`-bound delegator cannot mint a
-/// handle for the `micros` actor. `scope` is the most any nodule can be granted. Both are
-/// retracted once the nodule service has stopped, which also kills the handles minted from them.
-///
-/// Returns dispatch with the two delegators and the `micros` actor they are bound to: the
-/// `nodules` delegator, the actor, and its delegator.
-///
-/// The retraction only matters within a live process: the authority's capability ledger is in
-/// memory and starts empty every boot, so after a crash nothing of the previous boot's authority
-/// survives and there is nothing to sweep.
-async fn boot_dispatch(
-    authority: &Authority,
-    nodules_actor: Uuid7,
-    namespace: Namespace,
-    stop: &mut StopToken,
-) -> Res<(Dispatch, (CapId, OpenedActor, CapId))> {
-    let micros_actor = open_micros(authority).await?;
-    let (dispatch, dispatch_stop) = big_dispatch::boot(DispatchConfig {
-        authority: authority.client.clone(),
-        namespace,
-    });
-    stop.stages.push(Stage::Service(dispatch_stop));
-    let mut delegators = Vec::with_capacity(2);
-    for subject in [nodules_actor, micros_actor.actor.actor_id] {
-        let capability = dispatch
-            .client
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(authority.root).metadata(),
-                MintDispatchCapability {
-                    capability: None,
-                    // Every method: a nodule's method grants are narrowed from this scope. Its
-                    // privilege names every privileged built-in method, the most a handle
-                    // minted from it can carry, and a handle carries a method of it only when
-                    // its cartridge's grants name that method as privileged
-                    // (`GrantBody::privileged`), which only the node writes, for its core
-                    // cartridge, for the boot. A person's grant, however it is configured, never
-                    // reaches a method that manages nodules or mints authority
-                    // (`XrpcMethod::privileged`).
-                    scope: DispatchScope {
-                        authorities: [DispatchScope::ALL_AUTHORITIES.to_owned()].into(),
-                        privileged: method_lexicon::privileged_methods(),
-                        ..Default::default()
-                    },
-                    rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,
-                    subject: Some(subject),
-                },
-            )
-            .await?
-            .capability_id;
-        delegators.push(capability);
-    }
-    let (retract, tasks) = service_utils_rs::StopToken::new();
-    let cancellation = tasks.clone();
-    let client = authority.client.clone();
-    let retracting = delegators.clone();
-    tasks
-        .spawn(async move {
-            cancellation.cancelled().await;
-            for capability in retracting {
-                client
-                    .call(
-                        RequestContext::root(),
-                        RetractCapability {
-                            via: capability,
-                            capability,
-                        },
-                    )
-                    .await
-                    .expect("retracting a nodule service dispatch authority");
-            }
-        })
-        .expect("a fresh stop token accepts tasks");
-    stop.stages.push(Stage::Service(retract));
-    Ok((dispatch, (delegators[0], micros_actor, delegators[1])))
-}
-
-enum Stage {
-    Service(service_utils_rs::StopToken),
-    Indexes(big_cabinet::index::StopToken),
-    Hive(hive::NodeHive),
-    /// A listener serving the router; stopping closes it and removes its socket file.
-    Listener(Listener),
-    /// The network attachment; stopping closes its connections, workers, router and endpoint.
-    Peers(peers::PeersStop),
-    /// The built-in providers registered in dispatch's router; stopping unbinds them.
-    BuiltIns {
-        router: Arc<big_dispatch::Router>,
-        provider_ids: Vec<&'static str>,
-    },
-}
-
-impl Stage {
-    async fn stop(self) -> Res<()> {
-        match self {
-            Self::Service(stop) => stop.stop().await,
-            Self::Indexes(stop) => stop.stop().await,
-            Self::Hive(hive) => hive.stop().await,
-            Self::Listener(listener) => return listener.stop().await,
-            Self::Peers(peers) => return peers.stop().await,
-            Self::BuiltIns {
-                router,
-                provider_ids,
-            } => {
-                // The nodule service follows the router's claims and outlives the first of these
-                // stages: closing the signal first tells it the node is stopping, so unbinding
-                // does not send it to re-resolve requests against the services stopping next.
-                router.retire_claims();
-                for provider_id in provider_ids {
-                    router.unbind(provider_id);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[must_use]
-#[derive(Default)]
-pub struct StopToken {
-    stages: Vec<Stage>,
-}
-
-impl StopToken {
-    pub async fn stop(mut self) -> Res<()> {
-        let mut failure: Option<utils_rs::prelude::eyre::Report> = None;
-        let mut panic = None;
-        while let Some(stage) = self.stages.pop() {
-            match AssertUnwindSafe(stage.stop()).catch_unwind().await {
-                Ok(Ok(())) => (),
-                Ok(Err(error)) => {
-                    failure = Some(match failure {
-                        Some(previous) => {
-                            previous.wrap_err(format!("additional shutdown failure: {error:#}"))
-                        }
-                        None => error,
-                    })
-                }
-                Err(payload) => {
-                    if panic.is_none() {
-                        panic = Some(payload);
-                    }
-                }
-            }
-        }
-        if let Some(panic) = panic {
-            std::panic::resume_unwind(panic);
-        }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn delete_secrets_removes_the_identity_entry() {
-        let keyring = keyring_core::mock::Store::new().expect("mock keyring")
-            as Arc<keyring_core::CredentialStore>;
-        let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
-        let seed = [42_u8; 32];
-        let identity = IdentityKeyring(&secrets);
-        identity.store(&seed).await.unwrap();
-        assert_eq!(identity.load(&node_id(&seed)).await.unwrap(), seed);
-
-        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
-        assert!(identity.load(&node_id(&seed)).await.is_err());
-        assert_eq!(delete_secrets(&secrets, &seed, None).await.unwrap(), 0);
-        secrets.stop().await.unwrap();
-    }
-}
+use big_cabinet_core::authority::Rights;
+#[cfg(test)]
+use service_utils_rs::RequestContext;
 
 #[cfg(test)]
 mod e2e;

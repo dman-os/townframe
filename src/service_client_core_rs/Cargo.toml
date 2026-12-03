@@ -18,6 +18,10 @@ service_core_rs.workspace = true
 #
 # misc
 futures.workspace = true
+# Not `irpc.workspace`: see service_core_rs, the workspace entry keeps irpc's default features
+# (noq, rustls, aws-lc), which a guest must not pull.
+irpc = { version = "0.17.0", default-features = false, features = ["derive"] }
+n0-future.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -27,7 +31,8 @@ http.workspace = true
 uuid = "1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+tracing.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 
 # The wasm32-wasip3 build selects getrandom's `custom` backend (see `.cargo/config.toml`); a guest
 # binary supplies the entropy source, so the unit-test binary needs a stand-in (client/tests.rs).

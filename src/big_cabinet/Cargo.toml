@@ -27,7 +27,6 @@ keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41f
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 secret_utils_rs.workspace = true
-service_client_native_rs.workspace = true
 service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
 sqlite_rs.workspace = true

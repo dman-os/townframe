@@ -177,8 +177,8 @@ impl NodeClient {
                 Ok(lock) => {
                     let booted = Booted::boot(dir, lock, LockRole::Command).await?;
                     let router = big_dispatch::xrpc_router(
-                        booted.node.dispatch.client.clone(),
-                        Anonymous::Acts(Authorization::identity(booted.node.authority.root)),
+                        booted.node.core.dispatch.client.clone(),
+                        Anonymous::Acts(Authorization::identity(booted.node.core.authority.root)),
                         Edge::Embedded,
                     )
                     .into_router();
@@ -212,7 +212,7 @@ impl NodeClient {
                 .pool_idle_timeout(None)
                 .build()?;
             match http
-                .get(format!("http://localhost/xrpc/{}", big_node::GET_NODE_INFO))
+                .get(format!("http://localhost/xrpc/{}", big_node_core::GET_NODE_INFO))
                 .send()
                 .await
             {
@@ -504,7 +504,7 @@ impl NodeClient {
         };
         let envelope = service_utils_rs::Envelope::with_metadata(
             service_utils_rs::RequestContext::root(),
-            Authorization::identity(running.0.node.authority.root).metadata(),
+            Authorization::identity(running.0.node.core.authority.root).metadata(),
             Invoke::json(operation, parameters.clone(), InvocationContext::default()),
         )
         .with_body(Body::Descriptors(
@@ -513,7 +513,7 @@ impl NodeClient {
         let response = running
             .0
             .node
-            .dispatch
+            .core.dispatch
             .client
             .call_with_metadata(envelope)
             .await?;

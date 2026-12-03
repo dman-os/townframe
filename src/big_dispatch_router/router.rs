@@ -22,7 +22,7 @@ use big_dispatch_core::Route;
 use method_core::Encoding;
 use method_lexicon::MethodContract;
 use serde_json::Value;
-use service_utils_rs::RequestContext;
+use service_core_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
