@@ -4,6 +4,7 @@
 //
 //   deno run --allow-all x/big-node-web.ts            build and serve on HOST:PORT
 //   deno run --allow-all x/big-node-web.ts --build    build only
+//   ... --dev                                         the lighter wasm-dev profile, for debug cycles
 //
 // The page starts a dedicated worker that takes the origin's leader lock, boots `big_node_core` over
 // OPFS (`?ephemeral` asks for a node that forgets everything), asks it for its node info in process
@@ -13,6 +14,8 @@
 import { $ } from "./utils.ts";
 
 const buildOnly = Deno.args.includes("--build");
+// `--dev` builds the `wasm-dev` profile: a faster, lighter link for debug cycles.
+const profile = Deno.args.includes("--dev") ? "wasm-dev" : "wasm-release";
 const root = $.relativeDir("../");
 
 // Web builds resolve features in isolation (see CONTRIBUTING.md on
@@ -21,7 +24,7 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 
 // SQLite's C amalgamation is compiled for wasm32 by `sqlite-wasm-rs`: see `x/big-hive-web.ts` for
 // why the compiler and its flags are named here.
-await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile wasm-release`
+await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`
   .env({
     CC_wasm32_unknown_unknown: "clang",
     CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
@@ -44,7 +47,7 @@ const site = target.join("big_node_web/site");
 await $`rm -rf ${site}`;
 await Deno.mkdir(site.toString(), { recursive: true });
 await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${
-  target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
+  target.join("wasm32-unknown-unknown/${profile}/big_node_web.wasm")
 }`;
 // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
 // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
