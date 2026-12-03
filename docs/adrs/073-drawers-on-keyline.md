@@ -359,3 +359,13 @@ Recorded so the design does not paint itself into a corner; not built now.
 7. The ingest gate's design (with automata) and part-group mapping of drawer trees.
 8. The keyring design doc.
 9. Crash safety across services (cabinet ledger vs nodule state, #240) moves to the wflow work.
+
+## Implementation notes (as built, 2026-12-03)
+
+- The drawer service is hosted as `org.example.daybook.drawers.*`; the node-local drawer protocol of ADRs 019 and 026 is
+  gone. A node holds a realm (group G, steward S, device D) in each drawer it founded or was admitted to, recorded in one
+  realm index; an invitee's node mints its realm on `prepareAdmission` and the inviter admits G.
+- A read opens as the most senior local individual with access and is refused cleanly when none has any. A write names its
+  drawer and is made as that drawer's realm device (the steward for admin acts), with an attribution certificate issued
+  by the device.
+- The transport/authority identity (`Acting::identity()`) owns no drawer and no doc; its future is an open question.

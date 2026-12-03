@@ -478,3 +478,26 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - Open (operator): mint N ocaps (one per realm) and make realms a wider concept, possibly with more layers of metadata
   privacy. Multi-realm handles exist today (nodule routines granted several drawers), which a one-realm-per-ocap rule
   would split.
+
+### Implementation status (nodule lane, branch `stack/node-138-realm-proxies`, 2026-12-03)
+
+- Built: realm proxies (G, S, D) per directly granted drawer, keys in the keyring and the public ids in the realm index
+  (`big_cabinet_realms`, which also carries the drawer's descriptor, `realm_default` and standing); founding names the
+  founder's G as the Owners admin; an invitee prepares admission (`drawers.prepareAdmission`) and the inviter admits the
+  returned G, never an identity individual; `e2e::realms` exercises it on two nodes.
+- Wire: the old node-local drawer protocol (`drawers.*` of ADRs 019/026: layouts, known-drawers, mirror policy) is
+  deleted; the Keyline service took its namespace back, `org.example.daybook.drawers.*` (the interim `drawerHost.*`
+  spelling is gone). `day drawers ls` / `members` read through it.
+- Reads open as the senior local reader: `Acting::for_doc(hive, doc)` returns the local individual with the most power over
+  the doc (lowest id among equals), and `None` when no local individual reads it. There is no fallback: a handler answers a
+  clean access error, an interest or observe path skips the doc until it is admitted. The datum-set index is realm-free.
+- Writes go through the drawer's realm device: `WriteDatums` and `MergeDoc` carry a mandatory `drawer`, `CreateDoc` and
+  `BranchDoc` name it in their placement; the handle must reach the drawer at write level (or hold the doc-addressed write
+  grant) and the policy must list the doc in it. The attribution certificate is issued per (actor, device) and signed by
+  the device (`Realms::sign`); the gate still requires the issuer to equal the change's author key.
+- Descriptor reads stay as the steward (the device/steward lag is the parked question above).
+- Open (operator, NOT settled): `Acting::identity()` is the transport/authority identity (the seed-derived individual the
+  network serves: subduction handshake signer, the contact card a peer is dialed with, the authority's node key). It founds
+  no drawer and authors no doc under realms; whether it should exist at all, or be a device key of a device-management
+  realm, is the open identity question above. Realm devices' cards reach an inviter because every local individual takes
+  the cards a node receives.
