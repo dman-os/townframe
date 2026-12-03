@@ -82,10 +82,14 @@
 //!
 //! # Encryption
 //!
-//! A change is encrypted with the caller's [`Plain::head`] as its content reference and
-//! [`Plain::parents`] as its predecessors; the caller owns that choice (it is the sedimentree
-//! commit's id and causal parents), and the driver does not look inside the bytes. The machine
-//! carries a request as opaque bytes, so [`Plain`] travels in them ([`codec::encode_plain`]).
+//! A batch of changes is encrypted in order, as one preparation. Each change is encrypted with
+//! the caller's [`Plain::head`] as its content reference and [`Plain::parents`] as its
+//! predecessors; the caller owns that choice (it is the sedimentree commit's id and causal
+//! parents), and the driver does not look inside the bytes. A parent that is the head of an
+//! earlier change of the batch takes its key from that preparation, which keyhive's prepare is
+//! given for it (`earlier`); the rotation of an earlier change is accounted for, so the batch
+//! applies in order. The machine carries a request as opaque bytes, so each [`Plain`] travels in
+//! them ([`codec::encode_plain`]).
 //!
 //! The answer carries the ciphertext and the document's key epoch at that moment, read from
 //! `kh_doc_epoch` under the shared lock; the commit executor compares it with the store's. What
@@ -103,8 +107,8 @@
 //! answer carries the plaintext, so the loop tags what it hands the machine
 //! ([`codec::encode_decrypted`]) to let that distinction through. Ciphertext keyhive rejects for
 //! any other reason is [`Refused`](crate::cipher::Refused), and a store error is a trap. A fragment
-//! is not decrypted yet (`unimplemented!`): nothing writes one, and its plaintext and nonce
-//! format are unsettled.
+//! is opened by the same call (it is encrypted under its head's key), and its plaintext is the
+//! automerge bundle.
 //!
 //! The machine hydrates the document first if it is not loaded. A key that keyhive had to derive
 //! (content from before we could read, which arrived inside a later commit's envelope) is kept in
@@ -266,6 +270,8 @@ use hive::Ran;
 pub use codec::Founded;
 pub use codec::Founding;
 pub use codec::Membership;
+pub use hive::MemberHook;
+pub use hive::OnMember;
 pub use hive::Partitions;
 
 /// The content reference of a hive: the hash of an automerge change.
@@ -335,7 +341,7 @@ enum Input {
     },
     PrepareEncrypt {
         doc: DocId,
-        plain: Plain,
+        plains: Vec<Plain>,
         reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
     },
     Decrypt {
@@ -384,6 +390,7 @@ impl Handle {
         signer: S,
         make_rng: Arc<dyn Fn() -> R + Send + Sync>,
         partitions: Partitions,
+        members: Arc<MemberHook<D>>,
     ) -> (
         Self,
         async_channel::Receiver<Notice>,
@@ -401,6 +408,7 @@ impl Handle {
             signer,
             make_rng,
             partitions,
+            members,
             config.event_memory,
         )
         .await
@@ -608,9 +616,9 @@ impl Handle {
     async fn prepare(
         &self,
         doc: DocId,
-        plain: Plain,
+        plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.ask(|reply| Input::PrepareEncrypt { doc, plain, reply })
+        self.ask(|reply| Input::PrepareEncrypt { doc, plains, reply })
             .await
     }
 
@@ -625,14 +633,9 @@ impl Handle {
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
         let mut opened = Vec::with_capacity(sealed.len());
         for item in sealed {
-            let payload = match item.kind {
-                crate::cipher::Kind::Commit => item.blob,
-                // Nothing writes fragments yet, and what a fragment's plaintext holds and how its
-                // nonce is derived are unsettled (the Document driver's backend refuses them for
-                // the same reason), so this does not guess a format that stored data would then
-                // have to keep.
-                crate::cipher::Kind::Fragment => unimplemented!("fragment decryption"),
-            };
+            // a fragment is opened as a commit is: it is encrypted under its head's key (see
+            // [`Cipher`], rule 4a), so its header names the head and the same call opens it
+            let payload = item.blob;
             opened.push(
                 self.ask(|reply| Input::Decrypt {
                     doc,
@@ -667,9 +670,9 @@ impl Cipher for Handle {
     async fn prepare_encrypt(
         &self,
         doc: DocId,
-        plain: Plain,
+        plains: Vec<Plain>,
     ) -> Result<crate::cipher::Prepared, crate::cipher::Refused> {
-        self.prepare(doc, plain).await
+        self.prepare(doc, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -710,10 +713,10 @@ impl Names {
 /// A call of the loop, one future type for all of them.
 enum Call {
     Hydrate(DocumentId),
-    /// `payload` is a [`codec::encode_plain`].
+    /// Each payload is a [`codec::encode_plain`].
     Encrypt {
         doc: DocumentId,
-        payload: Vec<u8>,
+        payloads: Vec<Vec<u8>>,
     },
     Decrypt {
         doc: DocumentId,
@@ -765,9 +768,9 @@ where
     let answer = match call {
         Call::Hydrate(doc) => Answer::Hydrate(hive.hydrate(doc).await),
         // a preparation is named by the call that made it
-        Call::Encrypt { doc, payload } => {
-            let (head, parents, bytes) = codec::decode_plain(payload);
-            Answer::Encrypt(hive.encrypt(id, doc, head, &parents, &bytes).await)
+        Call::Encrypt { doc, payloads } => {
+            let items: Vec<_> = payloads.into_iter().map(codec::decode_plain).collect();
+            Answer::Encrypt(hive.encrypt(id, doc, &items).await)
         }
         Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
         Call::Serve(request) => Answer::Serve(hive.serve(request).await),
@@ -898,12 +901,15 @@ where
                     self.name(doc, keyhive_doc, reply);
                 }
             }
-            Input::PrepareEncrypt { doc, plain, reply } => {
+            Input::PrepareEncrypt { doc, plains, reply } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Encrypt(reply));
-                // the machine carries the request as the opaque bytes it is told to encrypt
-                self.machine
-                    .prepare_encrypt(call, doc, codec::encode_plain(plain));
+                // the machine carries the requests as the opaque bytes it is told to encrypt
+                self.machine.prepare_encrypt(
+                    call,
+                    doc,
+                    plains.into_iter().map(codec::encode_plain).collect(),
+                );
             }
             Input::Decrypt {
                 doc,
@@ -1041,17 +1047,18 @@ where
                     panic!("an encryption is answered to its asker");
                 };
                 let answer = match outcome {
-                    Outcome::Done(change) => {
+                    Outcome::Done(batch) => {
                         let held = self
                             .held
-                            .remove(&change.token)
+                            .remove(&batch.token)
                             .expect("an encryption that is done left its rows");
                         Ok(crate::cipher::Prepared {
-                            token: change.token,
-                            ciphertext: change.ciphertext,
-                            epoch: change.epoch,
-                            pcs_update_hash: held.pcs_update_hash,
+                            token: batch.token,
+                            ciphertexts: batch.ciphertexts,
+                            epoch: batch.epoch,
+                            pcs_update_hashes: held.pcs_update_hashes,
                             rows: held.rows,
+                            fragments: held.fragments,
                         })
                     }
                     Outcome::Failed => Err(crate::cipher::Refused),
@@ -1127,11 +1134,11 @@ where
                     Command::Hydrate { call, doc } => {
                         (call, Call::Hydrate(self.names.keyhive(doc)))
                     }
-                    Command::Encrypt { call, doc, change } => (
+                    Command::Encrypt { call, doc, changes } => (
                         call,
                         Call::Encrypt {
                             doc: self.names.keyhive(doc),
-                            payload: change,
+                            payloads: changes,
                         },
                     ),
                     Command::Decrypt { call, doc, payload } => (

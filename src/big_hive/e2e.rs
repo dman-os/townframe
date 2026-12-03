@@ -19,9 +19,10 @@
 //! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
+mod content;
 mod ephemeral;
 mod fragments;
-mod hub_driver;
+pub(crate) mod hub_driver;
 mod hub_keyhive;
 mod laws;
 mod plans;
@@ -393,7 +394,8 @@ pub(crate) struct FakeCipher {
 /// A preparation that was answered and not settled.
 struct Outstanding {
     doc: DocId,
-    head: CommitId,
+    /// The heads of the batch, in order.
+    heads: Vec<CommitId>,
     /// Whether it carries a rotation of this member's leaf.
     rotates: bool,
     /// The document's membership changes when it was prepared.
@@ -419,6 +421,11 @@ struct Strict {
     keys: BTreeSet<(DocId, CommitId)>,
     /// Preparations settled as applied whose commit has not been seen in the store yet.
     unverified: Vec<(DocId, CommitId)>,
+    /// The content of rotating preparations that were dropped. If their commit landed anyway the
+    /// rotation is in the store but not in this instance's memory, which keeps keyhive from
+    /// deriving the root secret the content was encrypted under (it answers no key) until an apply
+    /// of a preparation of the same content or a reload, which the fake does not model.
+    unapplied: BTreeSet<(DocId, CommitId)>,
 }
 
 pub(crate) const MASK: u8 = 0x5a;
@@ -565,15 +572,21 @@ impl FakeCipher {
 }
 
 impl Cipher for FakeCipher {
-    async fn prepare_encrypt(&self, doc: DocId, plain: Plain) -> Result<Prepared, Refused> {
+    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
         self.audit().await;
-        Self::check_plain(plain.head, &plain.parents, &plain.bytes);
+        assert!(!plains.is_empty(), "a batch has a change");
         let byte = u8::try_from(doc).expect("a test document is a byte");
-        // keyhive finds each predecessor's key among those it holds, and refuses otherwise
-        for parent in &plain.parents {
-            if !self.holds(doc, *parent).await {
-                return Err(Refused);
+        // keyhive finds each predecessor's key among the earlier items of the batch and those it
+        // holds, and refuses otherwise
+        let mut batch: BTreeSet<CommitId> = BTreeSet::new();
+        for plain in &plains {
+            Self::check_plain(plain.head, &plain.parents, &plain.bytes);
+            for parent in &plain.parents {
+                if !batch.contains(parent) && !self.holds(doc, *parent).await {
+                    return Err(Refused);
+                }
             }
+            batch.insert(plain.head);
         }
         let epoch = self.rig.epoch(byte).await;
         let (rotates, membership) = {
@@ -585,7 +598,10 @@ impl Cipher for FakeCipher {
         };
         let token = self.next_token.fetch_add(1, Ordering::SeqCst) as u64 + 1;
         self.prepared.lock().unwrap().push((doc, token));
-        self.plains.lock().unwrap().push((doc, plain.clone()));
+        self.plains
+            .lock()
+            .unwrap()
+            .extend(plains.iter().map(|plain| (doc, plain.clone())));
         let bump = {
             let mut bump = self.bump.lock().unwrap();
             if bump.front() == Some(&doc) {
@@ -602,16 +618,29 @@ impl Cipher for FakeCipher {
             token,
             Outstanding {
                 doc,
-                head: plain.head,
+                heads: plains.iter().map(|plain| plain.head).collect(),
                 rotates,
                 membership,
             },
         );
-        let mut ciphertext = MAGIC.to_vec();
-        ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
-        let mut rows = KeyhiveRows::default();
-        let content_ref: Ref = *plain.head.as_bytes();
-        rows.content_keys = vec![(doc_key(byte), content_ref, content_key(byte, 1))];
+        let ciphertexts = plains
+            .iter()
+            .map(|plain| {
+                let mut ciphertext = MAGIC.to_vec();
+                ciphertext.extend(plain.bytes.iter().map(|byte| byte ^ MASK));
+                ciphertext
+            })
+            .collect();
+        let mut rows = KeyhiveRows {
+            content_keys: plains
+                .iter()
+                .map(|plain| {
+                    let content_ref: Ref = *plain.head.as_bytes();
+                    (doc_key(byte), content_ref, content_key(byte, 1))
+                })
+                .collect(),
+            ..KeyhiveRows::default()
+        };
         if rotates {
             // the write rotates this member's leaf, which is the next operation of the CGKA
             // history, and moves the epoch when the commit lands
@@ -620,12 +649,24 @@ impl Cipher for FakeCipher {
         // never all zero, as the real hash of a PCS update is not
         let mut pcs_update_hash = [0xA5; 32];
         pcs_update_hash[..8].copy_from_slice(&epoch.to_le_bytes());
+        // the bundle is masked as a commit's change is: opening it is the same call
+        let fragments = plains
+            .iter()
+            .map(|plain| {
+                plain.fragment.as_ref().map(|bundle| {
+                    let mut blob = MAGIC.to_vec();
+                    blob.extend(bundle.iter().map(|byte| byte ^ MASK));
+                    blob
+                })
+            })
+            .collect();
         Ok(Prepared {
             token,
-            ciphertext,
+            ciphertexts,
             epoch,
-            pcs_update_hash,
+            pcs_update_hashes: vec![pcs_update_hash; plains.len()],
             rows,
+            fragments,
         })
     }
 
@@ -634,7 +675,7 @@ impl Cipher for FakeCipher {
             let mut strict = self.strict.lock().unwrap();
             let Some(Outstanding {
                 doc,
-                head,
+                heads,
                 rotates,
                 membership,
             }) = strict.outstanding.remove(&token)
@@ -645,14 +686,24 @@ impl Cipher for FakeCipher {
                 panic!("settling a preparation that is held");
             };
             strict.settled.insert(token);
+            if !applied && rotates {
+                strict
+                    .unapplied
+                    .extend(heads.iter().map(|head| (doc, *head)));
+            }
             if applied {
-                strict.keys.insert((doc, head));
+                for head in &heads {
+                    strict.unapplied.remove(&(doc, *head));
+                }
+                strict.keys.extend(heads.iter().map(|head| (doc, *head)));
                 // the rotation is in memory now; it holds the root secret unless a membership
                 // change blanked the tree since it was prepared
                 if rotates && strict.membership.get(&doc).copied().unwrap_or(0) == membership {
                     strict.fresh.insert(doc);
                 }
-                strict.unverified.push((doc, head));
+                strict
+                    .unverified
+                    .extend(heads.iter().map(|head| (doc, *head)));
             }
         }
         self.settled.lock().unwrap().push((token, applied));
@@ -668,13 +719,12 @@ impl Cipher for FakeCipher {
             // a write's rotation is a CGKA operation this instance holds only once the
             // preparation is applied; until then keyhive cannot derive the root secret the
             // content was encrypted under, even once the commit that carries it landed
-            let rotation_pending = self
-                .strict
-                .lock()
-                .unwrap()
-                .outstanding
-                .values()
-                .any(|held| held.doc == doc && held.head == sealed.head && held.rotates);
+            let rotation_pending = {
+                let strict = self.strict.lock().unwrap();
+                strict.outstanding.values().any(|held| {
+                    held.doc == doc && held.heads.contains(&sealed.head) && held.rotates
+                }) || strict.unapplied.contains(&(doc, sealed.head))
+            };
             // a blob the cipher did not make is ciphertext keyhive rejects
             let Some(body) = sealed.blob.strip_prefix(MAGIC) else {
                 return Err(Refused);
@@ -848,7 +898,17 @@ impl<C: Cipher + 'static> World<C> {
         committed(self.rig.exec.execute(join).await.unwrap());
         self.generation += 1;
         let (handle, document_loop) = DocumentHandle::start(
-            crate::document::driver::Config::default(),
+            crate::document::driver::Config {
+                machine: crate::document::Config {
+                    // These tests count the commits a write leaves, so no change is a fragment
+                    // boundary: a hash with a leading zero byte (about one change in 256, and not
+                    // one a test can choose) would be stored as a fragment instead of a commit.
+                    // Fragments have tests of their own (`hub_keyhive`, the machine's simulation).
+                    depth: |_| sedimentree_core::depth::Depth(0),
+                    ..crate::document::Config::default()
+                },
+                ..crate::document::driver::Config::default()
+            },
             clock(),
             DocId::from(doc),
             Start {
@@ -928,31 +988,116 @@ impl<C: Cipher + 'static> World<C> {
             .expect("the tree's commits load")
     }
 
-    /// The stored commits of `doc` are the DAG of `changes`, one to one: a commit per change,
-    /// named by the change's hash and parented by the change's dependencies, and nothing else.
-    pub(crate) async fn assert_commits_are_the_dag(&self, doc: u8, changes: &[automerge::Change]) {
-        let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
-            .commits(doc)
+    /// The fragments stored for document `doc`.
+    pub(crate) async fn fragments(
+        &self,
+        doc: u8,
+    ) -> Vec<VerifiedMeta<sedimentree_core::fragment::Fragment>> {
+        Storage::<Sendable>::load_fragments(&self.rig.trees, tree(doc))
             .await
-            .iter()
-            .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
-            .collect();
-        let expected: BTreeMap<CommitId, BTreeSet<CommitId>> = changes
+            .expect("the tree's fragments load")
+    }
+
+    /// The stored tree of `doc` is the minimized sedimentree of the change DAG of `changes` with
+    /// the fragments that are stored:
+    ///
+    /// - every stored fragment is an automerge fragment of the DAG (its head is a change of a
+    ///   boundary depth, and its boundary is the fragment automerge computes for that head), so
+    ///   none covers a set the history does not;
+    /// - the stored loose commits are exactly the commits of the DAG that minimization leaves
+    ///   uncovered by those fragments, each named by its change's hash and parented by the
+    ///   change's dependencies, and nothing else; and no stored fragment is dominated by another.
+    ///
+    /// Which boundary changes have a fragment is the writer's (a peer's boundary commits arrive
+    /// with or without one), so this does not say a fragment must exist.
+    pub(crate) async fn assert_tree_is_the_minimized_dag(
+        &self,
+        doc: u8,
+        changes: &[automerge::Change],
+    ) {
+        use sedimentree_core::blob::Blob;
+        use sedimentree_core::blob::BlobMeta;
+        use sedimentree_core::depth::DepthMetric;
+        use sedimentree_core::sedimentree::Sedimentree;
+
+        let replay = {
+            let mut replay = automerge::Automerge::new();
+            replay
+                .apply_changes(changes.to_vec())
+                .expect("the history applies");
+            replay
+        };
+        let stored_fragments = self.fragments(doc).await;
+        for fragment in &stored_fragments {
+            let head = fragment.payload().head();
+            assert!(
+                CountLeadingZeroBytes.to_depth(head).is_boundary(),
+                "doc {doc}: a fragment's head is a boundary change"
+            );
+            let want = replay
+                .get_fragment(automerge::ChangeHash(*head.as_bytes()))
+                .expect("a fragment's head is a change of the document");
+            let boundary: BTreeSet<CommitId> = want
+                .boundary
+                .iter()
+                .map(|hash| CommitId::new(hash.0))
+                .collect();
+            assert_eq!(
+                fragment.payload().boundary(),
+                &boundary,
+                "doc {doc}: a stored fragment has the boundary automerge gives its head"
+            );
+        }
+        let blob = BlobMeta::new(&Blob::new(Vec::new()));
+        let loose: Vec<LooseCommit> = changes
             .iter()
             .map(|change| {
-                (
+                LooseCommit::new(
+                    tree(doc),
                     CommitId::new(change.hash().0),
                     change
                         .deps()
                         .iter()
                         .map(|dep| CommitId::new(dep.0))
                         .collect(),
+                    blob,
                 )
+                .expect("a change has few enough dependencies")
             })
             .collect();
+        let mut expected = Sedimentree::new(
+            stored_fragments
+                .iter()
+                .map(|fragment| fragment.payload().clone())
+                .collect(),
+            loose,
+        );
+        expected.minimize_in_place(&CountLeadingZeroBytes);
+        let want_commits: BTreeMap<CommitId, BTreeSet<CommitId>> = expected
+            .loose_commits()
+            .map(|commit| (commit.head(), commit.parents().clone()))
+            .collect();
+        let want_fragments: BTreeSet<CommitId> = expected
+            .fragments()
+            .map(|fragment| fragment.head())
+            .collect();
+        let stored: BTreeMap<CommitId, BTreeSet<CommitId>> = self
+            .commits(doc)
+            .await
+            .iter()
+            .map(|commit| (commit.payload().head(), commit.payload().parents().clone()))
+            .collect();
         assert_eq!(
-            stored, expected,
-            "doc {doc}: the stored commit DAG is not the automerge change DAG"
+            stored, want_commits,
+            "doc {doc}: the stored commits are the DAG's, less what the stored fragments cover"
+        );
+        assert_eq!(
+            stored_fragments
+                .iter()
+                .map(|fragment| fragment.payload().head())
+                .collect::<BTreeSet<_>>(),
+            want_fragments,
+            "doc {doc}: the stored fragments are minimal"
         );
     }
 

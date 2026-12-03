@@ -56,9 +56,11 @@ impl KeyhiveBoundary {
                 };
                 self.pending.push(Command::Encrypted {
                     call: ask,
-                    outcome: Outcome::Done(EncryptedChange {
+                    outcome: Outcome::Done(EncryptedBatch {
                         token: call,
-                        ciphertext: prepared.ciphertext,
+                        // the fragments' ciphertexts travel beside the machine, with the rows
+                        fragments: vec![None; prepared.ciphertexts.len()],
+                        ciphertexts: prepared.ciphertexts,
                         epoch,
                     }),
                 });

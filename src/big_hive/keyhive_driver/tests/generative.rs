@@ -536,6 +536,14 @@ impl Run<'_> {
                 concurrent,
             } => {
                 let doc = *doc;
+                // The author forks the oracle, so its changes depend on everything the oracle holds,
+                // remote commits included. A burst is ingested only once the document has read them
+                // (as a write is): a change whose predecessor the document has not read has no key
+                // for it yet, and keyhive refuses to encrypt it (`NoKeyForPredecessor`, answered
+                // `Denied`). An author that sends changes built on content the node has not read is
+                // not what is under test.
+                self.opened(doc).await;
+                self.settle(doc, 0).await;
                 let oracle = &mut self.model.oracles[doc];
                 let author = match &mut oracle.author {
                     Some(author) if *concurrent => author,
@@ -696,7 +704,7 @@ impl Run<'_> {
             let oracle = &self.model.oracles[doc].doc;
             let changes: Vec<_> = oracle.get_changes(&[]).into_iter().collect();
             self.hive
-                .assert_commits_are_the_dag(hive_id(doc), &changes)
+                .assert_tree_is_the_minimized_dag(hive_id(doc), &changes)
                 .await;
             for commit in self.hive.commits(hive_id(doc)).await {
                 let mut change = changes
@@ -844,6 +852,10 @@ proptest! {
     fn generated_operations_over_the_real_stack_agree_with_a_plain_automerge_document_long_test(
         ops in proptest::collection::vec(op(), 1..24),
     ) {
+        // `RUST_LOG_TEST=warn` shows why keyhive refused an encryption (the `Denied` of a flake)
+        if std::env::var_os("RUST_LOG_TEST").is_some() {
+            utils_rs::testing::setup_tracing_once();
+        }
         // A case runs on a thread of its own so that a blocked one fails the test: a deadlock on
         // this thread is invisible to the deadlines inside `run`, which are awaited on it.
         let (done, finished) = std::sync::mpsc::channel();

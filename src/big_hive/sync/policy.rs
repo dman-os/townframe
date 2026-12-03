@@ -24,6 +24,15 @@ use subduction_keyhive::policy::peer_identifier;
 
 use crate::translate::Directory;
 
+/// Whether standing at `power` over a document entitles a principal to be served it: its
+/// sedimentree ([`KeylinePolicy`]), its group part and the access to that part that the keyhive
+/// driver writes with the membership, and the standing the Hub routes over. It is the one floor,
+/// [`FETCH_POWER`] (`Relay`: ciphertext may travel), asked in one place so that serving a tree and
+/// serving its part cannot disagree. `power` is an *effective* power, so a revocation counts.
+pub(crate) fn serves(power: Option<Power>) -> bool {
+    power.is_some_and(|power| power >= FETCH_POWER)
+}
+
 /// The hive's subduction policy: a peer may fetch a document's sedimentree, or push into it,
 /// when its **current** standing over the document in the hive's Keyline is at least `Relay`
 /// (`subduction_keyhive`'s `FETCH_POWER` and `PUT_POWER`, which this shares so the two policies
@@ -98,6 +107,7 @@ where
             .await
             .map_err(FetchDisallowedError::Storage)?;
         InsufficientPowerError::require(FETCH_POWER, power)?;
+        debug_assert!(serves(power), "the error and `serves` ask the same floor");
         Ok(())
     }
 }

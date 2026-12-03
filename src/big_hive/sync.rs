@@ -130,9 +130,11 @@ mod timeout;
 
 pub use backend::Documents;
 pub use backend::HiveSync;
+pub use backend::NowMs;
 pub use backend::PeerBackend;
 pub use backend::identity_of;
 pub use policy::KeylinePolicy;
+pub(crate) use policy::serves;
 pub use pull::NotServed;
 pub use pull::Pull;
 pub use pull::SubductionPull;

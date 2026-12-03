@@ -73,7 +73,7 @@ enum Ask {
     Encrypt {
         plan: PlanId,
         doc: usize,
-        change: Vec<u8>,
+        changes: Vec<Draft>,
     },
     Commit {
         plan: PlanId,
@@ -121,7 +121,8 @@ struct Seen {
 
 pub(super) enum Part {
     Write,
-    Ingest,
+    /// A burst of an author's changes, this many (at least one).
+    Ingest(u64),
     Noop,
     Bad,
 }
@@ -135,7 +136,7 @@ pub(super) struct Sim {
     outbox: VecDeque<Command<Out>>,
     draining: bool,
     mail: Vec<Mail>,
-    zombies: Vec<Vec<(usize, Change)>>,
+    zombies: Vec<Vec<(usize, Vec<Change>)>>,
     plans: BTreeMap<PlanId, Seen>,
     /// The plans in the order they were submitted.
     order: Vec<PlanId>,
@@ -358,7 +359,7 @@ impl Sim {
                 call,
                 plan,
                 doc,
-                change,
+                changes,
             } => {
                 self.fly(
                     Owner::Coordinator,
@@ -366,7 +367,7 @@ impl Sim {
                     Ask::Encrypt {
                         plan,
                         doc: doc as usize,
-                        change,
+                        changes,
                     },
                 );
             }
@@ -446,14 +447,14 @@ impl Sim {
         let running = self.coordinator.running.contains_key(&plan);
         if let Some(seen) = self.plans.get_mut(&plan).filter(|_| running) {
             match &result {
-                Ok(PlanPrepared {
-                    change: Some(change),
-                    ..
-                }) => {
-                    let hash = Change::from_bytes(change.clone()).expect("a change").hash();
-                    seen.changes.insert(hash);
+                Ok(PlanPrepared { changes, .. }) => {
+                    for change in changes {
+                        let hash = Change::from_bytes(change.bytes.clone())
+                            .expect("a change")
+                            .hash();
+                        seen.changes.insert(hash);
+                    }
                 }
-                Ok(_) => {}
                 Err(_) => {
                     seen.refused.insert(doc);
                 }
@@ -571,14 +572,10 @@ impl Sim {
                     Ok(vec![format!("l{tag}")])
                 }))
             }
-            Part::Ingest => {
-                self.next_author[doc] += 1;
-                Work::Change(Box::new(
-                    self.world
-                        .author_changes(doc, self.next_author[doc], 1)
-                        .pop()
-                        .expect("one change"),
-                ))
+            Part::Ingest(count) => {
+                let n = self.next_author[doc] + 1;
+                self.next_author[doc] += count;
+                Work::Changes(self.world.author_changes(doc, n, *count))
             }
             Part::Noop => Work::Op(Edit::new(|_| Ok(vec![]))),
             Part::Bad => Work::Op(Edit::new(|tx| {
@@ -679,7 +676,7 @@ impl Sim {
                 self.docs[doc].actor_assigned(flight.call, ActorId::from(actor));
                 self.flush_doc(doc);
             }
-            (Owner::Coordinator, Ask::Encrypt { plan, doc, change }) => {
+            (Owner::Coordinator, Ask::Encrypt { plan, doc, changes }) => {
                 let out = if refused {
                     // keyhive refusing an encryption is a denial, not a failure
                     if cancelled {
@@ -693,9 +690,13 @@ impl Sim {
                     let epoch = self.world.docs[doc].epoch;
                     self.encrypted_epoch.insert((plan, doc), epoch);
                     *self.serial.entry((plan, doc)).or_default() += 1;
-                    Outcome::Done(EncryptedChange {
+                    Outcome::Done(EncryptedBatch {
                         token: self.next_token,
-                        ciphertext: change,
+                        ciphertexts: changes.iter().map(|draft| draft.bytes.clone()).collect(),
+                        fragments: changes
+                            .into_iter()
+                            .map(|draft| draft.fragment.map(|bundle| bundle.bytes))
+                            .collect(),
                         epoch,
                     })
                 };
@@ -719,9 +720,13 @@ impl Sim {
                 let batch: Vec<_> = rows
                     .iter()
                     .map(|row| {
-                        let change =
-                            Change::from_bytes(row.change.ciphertext.clone()).expect("a change");
-                        (row.doc as usize, change, row.frontier.clone())
+                        let changes: Vec<Change> = row
+                            .batch
+                            .ciphertexts
+                            .iter()
+                            .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
+                            .collect();
+                        (row.doc as usize, changes, row.frontier.clone())
                     })
                     .collect();
                 let docs: Vec<DocId> = rows.iter().map(|row| row.doc).collect();
@@ -739,7 +744,7 @@ impl Sim {
                             self.zombies.push(
                                 batch
                                     .into_iter()
-                                    .map(|(doc, change, _)| (doc, change))
+                                    .map(|(doc, changes, _)| (doc, changes))
                                     .collect(),
                             );
                             failed(false)
@@ -774,7 +779,7 @@ impl Sim {
     }
 
     /// Commit rows of several documents in one transaction of the world.
-    fn land(&mut self, batch: Vec<(usize, Change, Option<FrontierRow>)>) -> Vec<Landed> {
+    fn land(&mut self, batch: Vec<(usize, Vec<Change>, Option<FrontierRow>)>) -> Vec<Landed> {
         let docs: Vec<usize> = batch.iter().map(|(doc, ..)| *doc).collect();
         let landed = self.world.commit(batch);
         for (doc, landed) in docs.into_iter().zip(&landed) {
@@ -792,7 +797,7 @@ impl Sim {
         self.land(
             batch
                 .into_iter()
-                .map(|(doc, change)| (doc, change, None))
+                .map(|(doc, changes)| (doc, changes, None))
                 .collect(),
         );
     }
@@ -816,8 +821,13 @@ impl Sim {
                 let batch = rows
                     .into_iter()
                     .map(|row| {
-                        let change = Change::from_bytes(row.change.ciphertext).expect("a change");
-                        (row.doc as usize, change, row.frontier)
+                        let changes: Vec<Change> = row
+                            .batch
+                            .ciphertexts
+                            .iter()
+                            .map(|bytes| Change::from_bytes(bytes.clone()).expect("a change"))
+                            .collect();
+                        (row.doc as usize, changes, row.frontier)
                     })
                     .collect();
                 self.land(batch);

@@ -86,7 +86,8 @@ async fn arrive(
 
 /// A document whose history has `fragments` fragments: changes are added until that many have a
 /// hash with a leading zero byte (which is what makes a head of depth 1 under the tree's metric
-/// and a fragment head in automerge's), and then a few more, which stay loose.
+/// and a fragment head in automerge's), and then a few more, which stay loose (the one that ends the run is no boundary, or it would
+/// cover the loose ones before it).
 fn fragmented(fragments: usize) -> Automerge {
     let mut doc = Automerge::new();
     let mut found = 0;
@@ -99,7 +100,9 @@ fn fragmented(fragments: usize) -> Automerge {
         .expect("a put");
         if doc.get_heads()[0].0[0] == 0 && found < fragments {
             found += 1;
-        } else if found == fragments {
+        } else if found == fragments && doc.get_heads()[0].0[0] != 0 {
+            // a tail change that is itself a boundary heads a fragment, which covers the loose
+            // commits before it, and a history with no loose commit left stages none
             tail += 1;
         }
         if tail == 3 {
