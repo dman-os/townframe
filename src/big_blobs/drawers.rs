@@ -463,18 +463,12 @@ mod tests {
     }
 }
 
-/// The drawer a write to `doc` is made through: the first drawer of the mirror that lists it (an
-/// inventory when `inventory`, a document otherwise), which this node holds a realm in. A write names
-/// its drawer, and the workers get theirs from what they mirror. `None` when no mirrored drawer lists
-/// it: it is not this node's to write.
-pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId, inventory: bool) -> Res<Option<DrawerId>> {
-    let doc_id = doc.to_string();
-    let found = if inventory {
-        sqlite::queries::inventory_drawers(sql, doc_id).await?
-    } else {
-        sqlite::queries::doc_drawers(sql, doc_id).await?
-    };
-    let Some(drawer) = found.into_iter().next() else {
+/// The drawer a write to the doc `doc` is made through: the first drawer of the mirror that lists it,
+/// which this node holds a realm in. A write names its drawer, and the workers get theirs from what
+/// they mirror. `None` when no mirrored drawer lists it: it is not this node's to write. (An
+/// inventory's drawer is the one whose descriptor names it: `KeylineDrawers::inventory_drawer`.)
+pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<DrawerId>> {
+    let Some(drawer) = sqlite::queries::doc_drawers(sql, doc.to_string()).await?.into_iter().next() else {
         return Ok(None);
     };
     let drawer: DocId = drawer.parse()?;

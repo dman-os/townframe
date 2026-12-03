@@ -448,6 +448,12 @@ impl DrawersService {
             .add_inventory(&params.name)
             .await
             .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+        // the rewritten descriptor names it: a write through the drawer is accepted for it from now on
+        self.drawers
+            .listing()
+            .track(&open)
+            .await
+            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
         Ok(AddedInventory { doc })
     }
 

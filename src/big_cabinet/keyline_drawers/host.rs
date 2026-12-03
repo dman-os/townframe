@@ -290,6 +290,11 @@ impl KeylineDrawers {
         Ok(self.realms.realm_entries().await?)
     }
 
+    /// The drawer whose descriptor names `doc` as a blob inventory, if this node follows it.
+    pub async fn inventory_drawer(&self, doc: &DocId) -> Result<Option<DrawerId>, HostError> {
+        Ok(self.listing.inventory_drawer(doc).await?)
+    }
+
     /// This node's realm in `drawer`.
     pub async fn realm(&self, drawer: DrawerId) -> Result<Realm, HostError> {
         Ok(self.entry(drawer).await?.realm)

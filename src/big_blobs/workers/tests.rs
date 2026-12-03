@@ -568,6 +568,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         docs.clone(),
         metadata.clone(),
         Arc::new(|_| Box::pin(async { Ok(false) })),
+        Arc::new(|_| Box::pin(async { Ok(None) })),
         parts.clone(),
     )
     .await?;

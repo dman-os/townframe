@@ -190,6 +190,17 @@ impl Listing {
             .collect())
     }
 
+    /// The drawer whose descriptor names `doc` as one of its blob inventories (one indexed lookup).
+    pub async fn inventory_drawer(&self, doc: &DocId) -> Result<Option<DrawerId>, ListingError> {
+        Ok(sqlite::inventory_drawer(&self.db, doc.as_bytes().to_vec())
+            .await?
+            .map(|drawer| {
+                DrawerId::new(GroupKey(
+                    drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+                ))
+            }))
+    }
+
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
     /// its rows, then rejudge the whole drawer ([`Self::resync`]). Calling it again after a
     /// descriptor rewrite replaces the nodes followed.
@@ -208,6 +219,10 @@ impl Listing {
         let tx = self.db.begin_write().await?;
         sqlite::track_drawer(&tx, drawer.clone(), reference.descriptor.to_bytes32().expect("a descriptor id is 32 bytes").to_vec()).await?;
         sqlite::clear_nodes(&tx, drawer.clone()).await?;
+        sqlite::clear_inventories(&tx, drawer.clone()).await?;
+        for inventory in &descriptor.inventories {
+            sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone()).await?;
+        }
         for (role, key) in followed {
             if let Some(key) = key {
                 sqlite::put_node(&tx, bytes(node(key)), drawer.clone(), role.to_owned()).await?;

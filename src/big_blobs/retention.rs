@@ -36,12 +36,18 @@ use utils_rs::prelude::eyre;
 pub(crate) type InventoryWriteAccess =
     Arc<dyn Fn(DocId) -> BoxFuture<'static, Res<bool>> + Send + Sync>;
 
+/// The drawer whose descriptor names an inventory, which a write to it goes through (`None`: no
+/// followed drawer names it, so it is not this node's to write).
+pub(crate) type InventoryDrawer =
+    Arc<dyn Fn(DocId) -> BoxFuture<'static, Res<Option<big_cabinet_core::drawer::node::DrawerId>>> + Send + Sync>;
+
 pub(crate) struct Retention {
     sql: Database,
     service: Arc<BlobService>,
     docs: Client<DocsProtocol>,
     metadata: MetadataCapabilities,
     writable: InventoryWriteAccess,
+    drawer_of: InventoryDrawer,
     parts: Parts,
 }
 
@@ -69,6 +75,7 @@ impl Retention {
         docs: Client<DocsProtocol>,
         metadata: MetadataCapabilities,
         writable: InventoryWriteAccess,
+        drawer_of: InventoryDrawer,
         parts: Parts,
     ) -> Res<Self> {
         Self::migrate(&sql).await?;
@@ -78,6 +85,7 @@ impl Retention {
             docs,
             metadata,
             writable,
+            drawer_of,
             parts,
         };
         let service = Arc::clone(&retention.service);
@@ -480,21 +488,9 @@ impl Retention {
                 None => (BTreeMap::new(), BTreeSet::from([key])),
             }
         };
-        // the drawer a writer target of the inventory names, else the one that mirrors it
-        let drawer = match sqlite::queries::writer_target_drawers(&self.sql, inventory.to_string())
-            .await?
-            .into_iter()
-            .next()
-        {
-            Some(named) => {
-                let named: DocId = named.parse()?;
-                big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(named.to_bytes32()?))
-            }
-            // no drawer names the inventory: it is not this node's to write, and its effects stay
-            None => match crate::drawers::writing_drawer(&self.sql, inventory, true).await? {
-                Some(drawer) => drawer,
-                None => return Ok(false),
-            },
+        // the drawer whose descriptor names the inventory; none names it: not this node's to write
+        let Some(drawer) = (self.drawer_of)(inventory.clone()).await? else {
+            return Ok(false);
         };
         match self
             .metadata

@@ -186,7 +186,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     let metadata = MetadataCapabilities::new(Arc::clone(&config.mint), policy.clone());
     let writable_hive = Arc::clone(&config.hive);
     let writable_drawers = Arc::clone(&config.drawers);
-    let writable_sql = config.sql.clone();
+    let named_drawers = Arc::clone(&config.drawers);
     let retention = Retention::new(
         config.sql.clone(),
         Arc::clone(&config.service),
@@ -195,10 +195,9 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         Arc::new(move |inventory: DocId| {
             let hive = Arc::clone(&writable_hive);
             let drawers = Arc::clone(&writable_drawers);
-            let sql = writable_sql.clone();
             Box::pin(async move {
                 // the node writes an inventory as its realm device in the drawer that names it
-                let Some(drawer) = crate::drawers::writing_drawer(&sql, &inventory, true).await? else {
+                let Some(drawer) = drawers.inventory_drawer(&inventory).await? else {
                     return Ok(false);
                 };
                 let writer = drawers.realm(drawer).await?.device;
@@ -208,6 +207,11 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
                     .await
                     .is_some_and(|power| power >= Power::Edit))
             })
+        }),
+        // the drawer whose descriptor names the inventory (one indexed lookup)
+        Arc::new(move |inventory: DocId| {
+            let drawers = Arc::clone(&named_drawers);
+            Box::pin(async move { Ok(drawers.inventory_drawer(&inventory).await?) })
         }),
         config.parts.clone(),
     )

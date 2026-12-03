@@ -210,13 +210,10 @@ impl DocAccess for KeylineAccess {
             if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
                 return Ok(false);
             }
-            Ok(self
-                .drawers
-                .listing()
-                .drawers_listing(doc)
-                .await
-                .map_err(unavailable)?
-                .contains(&drawer))
+            // the drawer lists the doc, or its descriptor names it as an inventory
+            let listing = self.drawers.listing();
+            Ok(listing.drawers_listing(doc).await.map_err(unavailable)?.contains(&drawer)
+                || listing.inventory_drawer(doc).await.map_err(unavailable)? == Some(drawer))
         })
     }
 

@@ -10,7 +10,13 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 3, name: "003_entry_doc_id.sql", sql: include_str!("migrations/003_entry_doc_id.sql") },
     Migration { version: 4, name: "004_realms.sql", sql: include_str!("migrations/004_realms.sql") },
     Migration { version: 5, name: "005_drop_known.sql", sql: include_str!("migrations/005_drop_known.sql") },
+    Migration { version: 6, name: "006_inventories.sql", sql: include_str!("migrations/006_inventories.sql") },
 ];
+
+pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");
+pub async fn clear_inventories(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(CLEAR_INVENTORIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
 
 pub const CLEAR_NODES_SQL: &str = include_str!("queries/clear_nodes.sql");
 pub async fn clear_nodes(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
@@ -98,6 +104,12 @@ pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<
     set.optional()
 }
 
+pub const INVENTORY_DRAWER_SQL: &str = include_str!("queries/inventory_drawer.sql");
+pub async fn inventory_drawer(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Option<Vec<u8>>> {
+    let set = db.query(INVENTORY_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
+    set.optional()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeOfRow {
     pub drawer: Vec<u8>,
@@ -143,6 +155,11 @@ pub async fn position(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlRes
 pub const PUT_ENTRY_SQL: &str = include_str!("queries/put_entry.sql");
 pub async fn put_entry(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>, doc_id: String, kind: String, state: String, signer: Vec<u8>, lapsed_at: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(signer), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at)]).await
+}
+
+pub const PUT_INVENTORY_SQL: &str = include_str!("queries/put_inventory.sql");
+pub async fn put_inventory(db: &impl crate::sqlite_rs_alias::Executor, doc: Vec<u8>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 pub const PUT_NODE_SQL: &str = include_str!("queries/put_node.sql");
