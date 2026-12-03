@@ -444,6 +444,7 @@ impl Seat<'_> {
         use big_automata::part_store::LogKey;
         use big_automata::part_store::LogRoutes;
         use big_automata::part_store::PartStoreServe;
+        use big_automata::rev::Cursor;
         use big_automata::rev::Limits;
         let parts = self.node().part_store();
         let head = PartStoreServe::latest_rev(&parts).await.unwrap();
@@ -452,10 +453,10 @@ impl Seat<'_> {
             .read_authorized(
                 &PeerKey::new(&peer.to_bytes()),
                 &LogRoutes {
-                    parts: [(crate::scope::group_part(peer), 0)].into(),
+                    parts: [(crate::scope::group_part(peer), Cursor::whole(0))].into(),
                     objects: Default::default(),
                 },
-                0,
+                &Cursor::whole(0),
                 head,
                 Limits {
                     max_entries: std::num::NonZeroUsize::MAX,

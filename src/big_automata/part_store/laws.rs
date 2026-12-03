@@ -70,8 +70,10 @@ use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::ReadVerdict;
+use crate::part_store::log_row_bytes;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
+use crate::rev::Cursor;
 use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevSource;
@@ -98,6 +100,7 @@ pub use crowd::obj_in_bucket;
 mod edges;
 mod feed;
 pub use edges::a_listing_ends_at_the_last_bucket_of_a_level;
+pub use edges::a_revision_ten_times_the_page_pages_out_and_converges;
 mod generators;
 pub use generators::part_ops;
 pub use generators::part_writes;
@@ -375,11 +378,14 @@ impl<B: Backend> Harness<B> {
             // an object route's own verdict is masked by the part routes carrying its rows.
             let every_object = objs
                 .iter()
-                .map(|obj| (obj.clone(), 0))
+                .map(|obj| (obj.clone(), Cursor::whole(0)))
                 .collect::<BTreeMap<_, _>>();
             let route_sets = [
                 LogRoutes {
-                    parts: parts.iter().map(|part| (part.clone(), 0)).collect(),
+                    parts: parts
+                        .iter()
+                        .map(|part| (part.clone(), Cursor::whole(0)))
+                        .collect(),
                     objects: every_object.clone(),
                 },
                 LogRoutes {
@@ -455,7 +461,7 @@ impl<B: Backend> Harness<B> {
         Ok(())
     }
 
-    /// One log read, compared exactly with the oracle's.
+    /// One log read from the end of revision `after`: [`Harness::read_from`].
     pub async fn read(
         &self,
         selector: &LogSelector,
@@ -463,15 +469,30 @@ impl<B: Backend> Harness<B> {
         until: Rev,
         limits: Limits,
     ) -> Res<Page<LogKey, LogEntry>> {
+        self.read_from(selector, &Cursor::whole(after), until, limits)
+            .await
+    }
+
+    /// One log read, compared exactly with the oracle's, and checked against the cost law: a
+    /// page is never over its entry limit (nor its byte limit, unless it is one row).
+    pub async fn read_from(
+        &self,
+        selector: &LogSelector,
+        after: &Cursor<LogKey>,
+        until: Rev,
+        limits: Limits,
+    ) -> Res<Page<LogKey, LogEntry>> {
         let mut page = Page::default();
         self.store
             .read(selector, after, until, limits, &mut page)
             .await?;
+        assert_page_within(&page, limits);
         assert_eq!(page, self.oracle.read(selector, after, until, limits));
         Ok(page)
     }
 
-    /// One authorized read, compared exactly with the oracle's filter of current access.
+    /// One authorized read from the end of revision `after`:
+    /// [`Harness::read_authorized_from`].
     pub async fn read_authorized(
         &self,
         principal: &PeerKey,
@@ -480,18 +501,54 @@ impl<B: Backend> Harness<B> {
         until: Rev,
         limits: Limits,
     ) -> Res<AuthorizedPage> {
+        self.read_authorized_from(principal, routes, &Cursor::whole(after), until, limits)
+            .await
+    }
+
+    /// One authorized read, compared exactly with the oracle's filter of current access, and
+    /// checked against the cost law.
+    pub async fn read_authorized_from(
+        &self,
+        principal: &PeerKey,
+        routes: &LogRoutes,
+        after: &Cursor<LogKey>,
+        until: Rev,
+        limits: Limits,
+    ) -> Res<AuthorizedPage> {
         let mut page = AuthorizedPage::default();
         self.store
             .read_authorized(principal, routes, after, until, limits, &mut page)
             .await?;
+        assert_page_within(&page.rows, limits);
         assert_eq!(
             page,
             self.oracle
                 .read_authorized(principal, routes, after, until, limits),
-            "authorized read by {principal} of {routes:?} in ({after}, {until}]"
+            "authorized read by {principal} of {routes:?} after {after:?} until {until}"
         );
         Ok(page)
     }
+}
+
+/// The cost law: a page never holds more rows than its entry limit, nor more bytes than its byte
+/// limit unless it is one row (a row is never split, so the first goes in whole).
+pub fn assert_page_within(page: &Page<LogKey, LogEntry>, limits: Limits) {
+    assert!(
+        page.entries.len() <= limits.max_entries.get(),
+        "a page of {} rows is over its limit of {}",
+        page.entries.len(),
+        limits.max_entries
+    );
+    let bytes: usize = page
+        .entries
+        .iter()
+        .map(|entry| log_row_bytes(&entry.key, entry.value.as_ref()))
+        .sum();
+    assert!(
+        page.entries.len() <= 1 || limits.max_bytes.is_none_or(|max| bytes <= max.get()),
+        "a page of {bytes} bytes is over its byte limit {:?}",
+        limits.max_bytes
+    );
 }
 
 /// The parts of a page's member rows.
@@ -636,8 +693,8 @@ pub async fn authorization_follows_current_access<B: Backend>(backend: &B) -> Re
             harness.commit(vec![grant(&[(0, 0)])]).await?;
         }
         let routes = LogRoutes {
-            parts: [(part(0), 0), (part(1), 0)].into(),
-            objects: [(obj(0), 0)].into(),
+            parts: [(part(0), Cursor::whole(0)), (part(1), Cursor::whole(0))].into(),
+            objects: [(obj(0), Cursor::whole(0))].into(),
         };
         let latest = harness.oracle.latest_rev();
         let all = limits(usize::MAX, None);
@@ -815,8 +872,13 @@ pub async fn revocation_hides_every_row_of_the_part<B: Backend>(backend: &B) -> 
     );
     let revoked_at = harness.oracle.latest_rev();
     let routes = LogRoutes {
-        parts: [(part(0), 0), (part(1), 0)].into(),
-        objects: [(obj(0), 0), (obj(1), 0), (obj(3), 0)].into(),
+        parts: [(part(0), Cursor::whole(0)), (part(1), Cursor::whole(0))].into(),
+        objects: [
+            (obj(0), Cursor::whole(0)),
+            (obj(1), Cursor::whole(0)),
+            (obj(3), Cursor::whole(0)),
+        ]
+        .into(),
     };
     let all = limits(usize::MAX, None);
     let unauthorized = harness
@@ -872,23 +934,23 @@ pub async fn revocation_mid_stream_hides_the_unread_rows<B: Backend>(backend: &B
     harness.commit(vec![add(&[(2, 0), (3, 1)])]).await?;
     harness.commit(vec![add(&[(1, 0), (0, 1)])]).await?;
     let routes = LogRoutes {
-        parts: [(part(0), 0), (part(1), 0)].into(),
+        parts: [(part(0), Cursor::whole(0)), (part(1), Cursor::whole(0))].into(),
         objects: default(),
     };
     let written = harness.oracle.latest_rev();
-    // One revision per page: the first page reads rev 1, both parts.
+    // Two rows a page, which is a revision: the first page reads rev 1, both parts.
     let page = harness
-        .read_authorized(&principal(0), &routes, 0, written, limits(1, None))
+        .read_authorized(&principal(0), &routes, 0, written, limits(2, None))
         .await?;
-    assert_eq!(page.rows.through, 1);
+    assert_eq!(page.rows.through, Cursor::whole(1));
     assert_eq!(row_parts(&page.rows), [part(0), part(1)].into());
 
     assert_eq!(harness.commit(vec![revoke(&[(0, 0)])]).await?, None);
     let revoked_at = harness.oracle.latest_rev();
-    let mut after = page.rows.through;
-    while after < written {
+    let mut after = page.rows.through.clone();
+    while !after.is_past(written) {
         let page = harness
-            .read_authorized(&principal(0), &routes, after, revoked_at, limits(1, None))
+            .read_authorized_from(&principal(0), &routes, &after, revoked_at, limits(2, None))
             .await?;
         assert_eq!(
             page.parts,
@@ -897,7 +959,7 @@ pub async fn revocation_mid_stream_hides_the_unread_rows<B: Backend>(backend: &B
         assert_eq!(
             row_parts(&page.rows),
             [part(1)].into(),
-            "the page after the revocation, from {after}"
+            "the page after the revocation, from {after:?}"
         );
         after = page.rows.through;
     }
@@ -920,7 +982,7 @@ pub async fn object_routes_follow_the_readable_parts<B: Backend>(backend: &B) ->
         .await?;
     let object_route = |bound| LogRoutes {
         parts: default(),
-        objects: [(obj(0), bound)].into(),
+        objects: [(obj(0), Cursor::whole(bound))].into(),
     };
     let all = limits(usize::MAX, None);
     let page = harness
@@ -939,7 +1001,7 @@ pub async fn object_routes_follow_the_readable_parts<B: Backend>(backend: &B) ->
     assert_eq!(page.objects, vec![ReadVerdict::Denied]);
     assert!(page.rows.entries.is_empty(), "{page:?}");
     let part_route = LogRoutes {
-        parts: [(part(0), 1)].into(),
+        parts: [(part(0), Cursor::whole(1))].into(),
         objects: default(),
     };
     let page = harness
@@ -969,8 +1031,13 @@ pub async fn object_routes_follow_the_readable_parts<B: Backend>(backend: &B) ->
 pub async fn an_empty_window_reads_verdicts_only<B: Backend>(backend: &B) -> Res<()> {
     let mut harness = Harness::open(backend).await?;
     let routes = LogRoutes {
-        parts: [(part(0), 0), (part(1), 0), (part(2), 0)].into(),
-        objects: [(obj(0), 0), (obj(1), 0)].into(),
+        parts: [
+            (part(0), Cursor::whole(0)),
+            (part(1), Cursor::whole(0)),
+            (part(2), Cursor::whole(0)),
+        ]
+        .into(),
+        objects: [(obj(0), Cursor::whole(0)), (obj(1), Cursor::whole(0))].into(),
     };
     let all = limits(usize::MAX, None);
     let fresh = harness
@@ -1000,7 +1067,7 @@ pub async fn an_empty_window_reads_verdicts_only<B: Backend>(backend: &B) -> Res
             .await?;
         assert_eq!((&empty.parts, &empty.objects), (&full.parts, &full.objects));
         assert!(empty.rows.entries.is_empty() && empty.payloads.is_empty());
-        assert_eq!(empty.rows.through, latest);
+        assert_eq!(empty.rows.through, Cursor::whole(latest));
     }
     let page = harness
         .read_authorized(&principal(0), &routes, latest, latest, all)
@@ -1085,7 +1152,7 @@ pub async fn authorized_reads_carry_their_payloads<B: Backend>(backend: &B) -> R
     harness.commit(vec![add(&[(0, 1)])]).await?;
     harness.commit(vec![remove(&[(1, 0)])]).await?;
     let routes = LogRoutes {
-        parts: [(part(0), 0), (part(1), 0)].into(),
+        parts: [(part(0), Cursor::whole(0)), (part(1), Cursor::whole(0))].into(),
         objects: default(),
     };
     let all = limits(usize::MAX, None);
@@ -1137,7 +1204,7 @@ pub async fn grant_returns_the_backlog<B: Backend>(backend: &B) -> Res<()> {
     harness.commit(vec![remove(&[(1, 0)])]).await?;
     harness.commit(vec![set(&[(2, 1)]), add(&[(2, 0)])]).await?;
     let routes = LogRoutes {
-        parts: [(part(0), cursor)].into(),
+        parts: [(part(0), Cursor::whole(cursor))].into(),
         objects: default(),
     };
     let all = limits(usize::MAX, None);
@@ -1335,7 +1402,7 @@ pub async fn removals_reach_every_route_above_its_bound<B: Backend>(backend: &B)
     harness.commit(vec![remove(&[(1, 0)])]).await?;
     let route = |bound| {
         LogSelector::Routes(LogRoutes {
-            parts: [(part(0), bound)].into(),
+            parts: [(part(0), Cursor::whole(bound))].into(),
             objects: default(),
         })
     };
@@ -1366,7 +1433,7 @@ pub async fn removals_reach_every_route_above_its_bound<B: Backend>(backend: &B)
     // The object route follows the same rule.
     let object_route = LogSelector::Routes(LogRoutes {
         parts: default(),
-        objects: [(obj(1), 0)].into(),
+        objects: [(obj(1), Cursor::whole(0))].into(),
     });
     assert_eq!(
         removed(harness.read(&object_route, 2, 4, all).await?),
@@ -1669,14 +1736,14 @@ impl<B: Backend> StreamBackend for LogStreams<B> {
         let objects = match selector {
             Selector::All => {
                 return LogSelector::Routes(LogRoutes {
-                    parts: [(part(STREAM_PART), 0)].into(),
+                    parts: [(part(STREAM_PART), Cursor::whole(0))].into(),
                     objects: default(),
                 });
             }
             Selector::Keys(_) | Selector::Range(_) => (0..FILLER_OBJ)
                 .map(|key| vec![key])
                 .filter(|key| selector.matches(key))
-                .map(|key| (ObjKey::new(&key), 0))
+                .map(|key| (ObjKey::new(&key), Cursor::whole(0)))
                 .collect(),
         };
         LogSelector::Routes(LogRoutes {
@@ -1689,7 +1756,7 @@ impl<B: Backend> StreamBackend for LogStreams<B> {
         &self,
         _oracle: &Oracle<Bytes, Bytes>,
         selector: &Selector<Bytes>,
-        after: Rev,
+        after: &Cursor<LogKey>,
         until: Rev,
         limits: Limits,
     ) -> Page<LogKey, LogEntry> {

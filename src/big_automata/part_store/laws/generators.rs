@@ -49,8 +49,8 @@ pub(super) fn writes_over(any_obj: Objs) -> impl Strategy<Value = Vec<PartWrite>
 fn routes_over(any_obj: Objs) -> impl Strategy<Value = LogRoutes> {
     use proptest::collection::btree_map;
     (
-        btree_map(any_part(), 0u64..6, 0..3),
-        btree_map(any_obj, 0u64..6, 0..3),
+        btree_map(any_part(), (0u64..6).prop_map(Cursor::whole), 0..3),
+        btree_map(any_obj, (0u64..6).prop_map(Cursor::whole), 0..3),
     )
         .prop_map(|(parts, objects)| LogRoutes { parts, objects })
 }

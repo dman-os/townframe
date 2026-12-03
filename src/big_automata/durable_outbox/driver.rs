@@ -252,7 +252,9 @@ where
                 entry.value.map(|row| Want::decode(&row)),
             )
         }));
-        let through = page.through;
+        // The table prunes tombstones at or below the cursor, so a revision split across pages is
+        // not settled until its last page: a restart from the settled rev reads it again.
+        let through = page.through.settled_rev();
         let prune = through - *pruned_at >= self.config.prune_every;
         let mut finished = vec![];
         {

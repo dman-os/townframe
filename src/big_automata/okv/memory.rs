@@ -14,7 +14,6 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
-use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use tokio::sync::watch;
@@ -25,7 +24,9 @@ use crate::okv::OkvStore;
 use crate::okv::Pruned;
 use crate::okv::Selector;
 use crate::okv::row_bytes;
+use crate::rev::Cursor;
 use crate::rev::Entry;
+use crate::rev::Filler;
 use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevSource;
@@ -421,64 +422,63 @@ where
     }
 
     /// The bounded read of the [`RevSource`] contract over this table: the rows `selects`
-    /// keeps with a rev in `(after, until]`, each row costing `cost` against the byte budget.
+    /// keeps after the `after` cursor and with a rev at most `until`, in `(rev, key)` order, each
+    /// costing `cost` against the byte budget.
     ///
-    /// Scans the rev index and tests each row. Each revision is sized before anything is
-    /// cloned, so a revision that does not fit is never copied; the scan stops at the first
-    /// revision that does not fit, which once the page is full is the next one that selects
-    /// anything.
+    /// Walks the rev index from the cursor and tests each row, cloning only rows that join the
+    /// page. The row that ends the page is only looked at, to tell where the page stops.
     pub(crate) fn read_into(
         &self,
         selects: impl Fn(&K, Rev, Option<&V>) -> bool,
         cost: impl Fn(&K, Option<&V>) -> usize,
-        after: Rev,
+        after: &Cursor<K>,
         until: Rev,
         limits: Limits,
         page: &mut Page<K, V>,
     ) where
         V: Clone,
     {
-        assert!(after < until, "empty read window ({after}, {until}]");
+        assert!(
+            after.rev < until || (after.rev == until && after.key.is_some()),
+            "empty read window after {after_rev} until {until}",
+            after_rev = after.rev
+        );
         assert!(
             until <= self.rev,
             "read until {until} past the committed rev {rev}",
             rev = self.rev
         );
-        page.entries.clear();
-        page.through = until;
-        let max_bytes = limits.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
-        let mut bytes = 0usize;
-        for (&rev, rows) in self
-            .rows_by_rev
-            .range((Bound::Excluded(after), Bound::Included(until)))
-        {
-            let (rev_len, rev_bytes) = rows
-                .iter()
-                .filter(|(key, value)| selects(key, rev, value.as_ref()))
-                .fold((0usize, 0usize), |(len, bytes), (key, value)| {
-                    (len + 1, bytes.saturating_add(cost(key, value.as_ref())))
-                });
-            if rev_len == 0 {
-                continue;
-            }
-            let fits = page.entries.is_empty()
-                || (page.entries.len() + rev_len <= limits.max_entries.get()
-                    && bytes.saturating_add(rev_bytes) <= max_bytes);
-            if !fits {
-                page.through = page.entries.last().expect(ERROR_IMPOSSIBLE).rev;
-                return;
-            }
-            bytes = bytes.saturating_add(rev_bytes);
-            page.entries.extend(
-                rows.iter()
-                    .filter(|(key, value)| selects(key, rev, value.as_ref()))
-                    .map(|(key, value)| Entry {
+        let mut fill = Filler::new(page, limits);
+        // The cursor's own revision continues past its key; every later one starts whole.
+        let start = if after.key.is_some() {
+            Bound::Included(after.rev)
+        } else {
+            Bound::Excluded(after.rev)
+        };
+        for (&rev, rows) in self.rows_by_rev.range((start, Bound::Included(until))) {
+            let past = match &after.key {
+                Some(key) if rev == after.rev => Bound::Excluded(key),
+                _ => Bound::Unbounded,
+            };
+            for (key, value) in rows.range::<K, _>((past, Bound::Unbounded)) {
+                if !selects(key, rev, value.as_ref()) {
+                    continue;
+                }
+                let cost = cost(key, value.as_ref());
+                if !fill.has_room(cost) {
+                    return fill.cut(rev);
+                }
+                fill.push(
+                    Entry {
                         key: key.clone(),
                         rev,
                         value: value.clone(),
-                    }),
-            );
+                    },
+                    cost,
+                );
+            }
         }
+        fill.finish(until);
     }
 }
 
@@ -501,7 +501,7 @@ where
     fn read(
         &self,
         selector: &Selector<K>,
-        after: Rev,
+        after: &Cursor<K>,
         until: Rev,
         limits: Limits,
         page: &mut Page<K, V>,

@@ -6,6 +6,8 @@
 
 use crate::interlude::*;
 
+use crate::Cursor;
+use crate::LogKey;
 use crate::Rev;
 use crate::part::Generation;
 use crate::part::ObjPayload;
@@ -30,20 +32,53 @@ pub enum Route {
     Object { obj_key: ObjKey },
 }
 
+/// A target a session adds, and what it follows.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetAddition {
+    pub target: TargetId,
+    pub route: Route,
+}
+
+/// The [generation](Generation) of the part a target's cursor is a position in.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetGeneration {
+    pub target: TargetId,
+    pub generation: Generation,
+}
+
+/// A target a round pages, and the client's cursor for it: where the client has consumed the
+/// target's route through, which may be inside a revision.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetCursor {
+    pub target: TargetId,
+    pub cursor: Cursor<LogKey>,
+}
+
+/// What a round answered about one target.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetVerdict {
+    pub target: TargetId,
+    pub verdict: Verdict,
+}
+
 /// Open a session (seq 0, unknown id) or change its target set.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSession {
     pub session_id: SessionId,
     pub seq: UpdateSeq,
-    pub additions: Vec<(TargetId, Route)>,
+    pub additions: Vec<TargetAddition>,
     /// For a part addition, the [generation](Generation) of the part its cursor is a position
     /// in: what the client's decision read from the peer's summary. The server keeps it with
     /// the target and answers [`Verdict::GenerationChanged`] to any round of the target that finds
     /// the part on another one (replay law 15). A part addition with no entry here, and an
     /// object addition, are never judged that way. An id naming no addition of the update is
     /// ignored.
-    pub generations: Vec<(TargetId, Generation)>,
+    pub generations: Vec<TargetGeneration>,
     /// Applied before `additions`. An id the session does not hold is a no-op.
     pub removals: Vec<TargetId>,
 }
@@ -65,9 +100,11 @@ pub struct SessionUpdated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSession {
     pub session_id: SessionId,
-    pub targets: Vec<(TargetId, Rev)>,
-    /// The most log rows the page may carry across all its targets. A single revision is
-    /// never split, so a page may exceed it by the rows of one revision.
+    /// Each target's cursor: where the client has consumed the target's route through, which
+    /// may be inside a revision (a revision bigger than a page spans several).
+    pub targets: Vec<TargetCursor>,
+    /// The most log rows the page may carry across all its targets: a hard cap. A revision
+    /// that does not fit continues on the next page.
     pub limit: u32,
     /// How long the server may wait for rows when none of the targets has any.
     pub hold_ms: u32,
@@ -85,7 +122,7 @@ pub struct SessionPage {
     /// The rows of the targets answered with [`Verdict::Events`], in revision order.
     pub events: Vec<PageEvent>,
     /// One verdict per requested target.
-    pub verdicts: Vec<(TargetId, Verdict)>,
+    pub verdicts: Vec<TargetVerdict>,
 }
 
 /// One row of a page, naming the requested targets it belongs to.
@@ -93,6 +130,10 @@ pub struct SessionPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageEvent {
     /// The object is a live member of the parts behind `targets`, and this is its content.
+    ///
+    /// A revision bigger than a page can split between an object's rows, so one object may be
+    /// named by two `Changed` events of one revision, on consecutive pages. Both carry the
+    /// object's content, so applying both is the same as applying one.
     Changed {
         rev: Rev,
         obj_key: ObjKey,
@@ -107,13 +148,20 @@ pub enum PageEvent {
     },
 }
 
-/// What a round answered about one target.
+/// How a round fared on one target.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Internally tagged: a Lexicon states a union by its tag, and an externally tagged enum that mixes
+// unit and struct variants has no statable shape.
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Verdict {
-    /// The page carries every row of the target in `(cursor, resume]`. `drained`: the read
-    /// reached the newest revision of the round's snapshot.
-    Events { resume: Rev, drained: bool },
+    /// The page carries every row of the target after its cursor and up to `resume`, in `(rev,
+    /// key)` order. `resume` may be inside a revision, which the next round continues from.
+    /// `drained`: the read reached the newest revision of the round's snapshot.
+    Events {
+        resume: Cursor<LogKey>,
+        drained: bool,
+    },
     /// The client may not read the target now, or its route is unknown; the two answer alike.
     Refused,
     /// The target is a part that is on another generation than the one the client added it

@@ -463,7 +463,10 @@ pub enum FilteredBuckets {
 /// not content, and dirt is view-relative: two sides holding identical sets routinely
 /// carry different watermarks, so comparing it would make every bucket dirty forever.
 fn summaries_agree(local: &BucketSummary, remote: &BucketSummary) -> bool {
-    local.fp == remote.fp && local.len == remote.len && local.live_count == remote.live_count
+    local.live_fp == remote.live_fp
+        && local.dead_fp == remote.dead_fp
+        && local.len == remote.len
+        && local.live_count == remote.live_count
 }
 
 /// Use the part store and the local bucket fingerprins to filter out

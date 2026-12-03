@@ -20,6 +20,7 @@ use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead;
+use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
@@ -30,8 +31,12 @@ use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::until;
 use super::write;
+use crate::BigHive;
 use crate::executor::Frontier;
 use crate::facade::directory::frontier_key;
+use crate::facade::directory::object_key;
+use crate::scope::group_part;
+use sqlite_rs::Database;
 
 /// A [`Walk`] over one document's frontier object that records every row it reads, in the order
 /// the walk computes its jobs.
@@ -83,9 +88,11 @@ impl Follower {
                             .read(
                                 &LogSelector::Routes(LogRoutes {
                                     parts: Default::default(),
-                                    objects: [(object.clone(), 0)].into_iter().collect(),
+                                    objects: [(object.clone(), Cursor::whole(0))]
+                                        .into_iter()
+                                        .collect(),
                                 }),
-                                after,
+                                &Cursor::whole(after),
                                 head,
                                 Limits {
                                     max_entries: limit,
@@ -108,7 +115,7 @@ impl Follower {
                         self.walk.page(
                             call,
                             Page {
-                                through: page.through,
+                                through: page.through.settled_rev(),
                                 jobs,
                             },
                         );
@@ -210,4 +217,147 @@ async fn a_grant_with_unchanged_heads_gives_a_walker_a_frontier_of_the_new_epoch
     );
     assert_eq!(after.automerge_heads_rev, before.automerge_heads_rev);
     assert_eq!(after.automerge_heads_epoch, moved.epoch);
+}
+
+/// ADR 063 decision 6: no peer can replay a frontier object, whatever it asks for and whatever
+/// power it holds. A peer's replay is [`read_authorized`] of the routes it names against the
+/// owner's part store, so this is that call, made as peers that may read (and one that may
+/// administer) a document whose frontier is published, naming every route that could reach it:
+/// the frontier scope's part of the group part the document is in, the part of every frontier,
+/// the frontier object itself, and the peer's own synced part (which must serve the tree object
+/// and carry no row of a frontier object).
+///
+/// [`read_authorized`]: PartStoreServe::read_authorized
+#[tokio::test]
+async fn a_peers_replay_can_never_name_a_frontier_object() {
+    use big_automata::part_store::AuthorizedPage;
+    use big_automata::part_store::PartStoreServe;
+    use big_automata::part_store::ReadVerdict;
+    use big_automata_rpc_core::PeerKey;
+
+    let (owner, reader, admin) = (
+        Node::open(1).await,
+        Node::open(2).await,
+        Node::open(3).await,
+    );
+    introduce(&owner, &reader).await;
+    introduce(&owner, &admin).await;
+    let doc = owner.create_doc().await.unwrap();
+    write(&owner, doc, "phase", "base").await;
+    for (peer, power) in [(&reader, Power::Read), (&admin, Power::Admin)] {
+        owner
+            .grant_doc_access(doc, peer.local_peer_id(), power)
+            .await
+            .unwrap();
+    }
+    // the frontier is published: the owner's own consumer reads it, so there is something to
+    // name (a denial of a route that holds nothing proves nothing)
+    until("the owner publishes the document's frontier", async || {
+        let state = owner.doc_head_state(&doc).await.unwrap();
+        state.automerge_heads_rev == state.tree_rev
+    })
+    .await;
+    let object = frontier_key(doc);
+    let local = owner.automerge_heads_part_store();
+    assert!(
+        local
+            .obj_states(std::slice::from_ref(&object))
+            .await
+            .unwrap()
+            .remove(0)
+            .and_then(|state| state.content)
+            .is_some(),
+        "the owner holds a frontier row for the peers to be refused"
+    );
+
+    let parts = owner.node().part_store();
+    for peer in [&reader, &admin] {
+        let own = group_part(peer.local_peer_id());
+        let reader_key = PeerKey::new(&peer.local_peer_id().to_bytes());
+        let read = async |routes: LogRoutes| {
+            // the head at the time of the read: a replay is judged against what the store holds now
+            let head = PartStoreServe::latest_rev(&parts).await.unwrap();
+            let mut page = AuthorizedPage::default();
+            parts
+                .read_authorized(
+                    &reader_key,
+                    &routes,
+                    &Cursor::whole(0),
+                    head,
+                    Limits {
+                        max_entries: std::num::NonZeroUsize::MAX,
+                        max_bytes: None,
+                    },
+                    &mut page,
+                )
+                .await
+                .unwrap();
+            page
+        };
+
+        // every frontier route is refused and reads nothing
+        let frontier_parts = [
+            BigHive::<Database>::automerge_heads_part(&own),
+            BigHive::<Database>::automerge_heads_all_part(),
+        ];
+        let page = read(LogRoutes {
+            parts: frontier_parts
+                .iter()
+                .map(|part| (part.clone(), Cursor::whole(0)))
+                .collect(),
+            objects: [(object.clone(), Cursor::whole(0))].into(),
+        })
+        .await;
+        assert!(
+            page.parts
+                .iter()
+                .chain(&page.objects)
+                .all(|verdict| *verdict != ReadVerdict::Permitted),
+            "a frontier route is permitted: parts {:?}, objects {:?}",
+            page.parts,
+            page.objects
+        );
+        assert!(page.rows.entries.is_empty(), "a frontier route read rows");
+        assert!(
+            page.payloads.is_empty(),
+            "a frontier route served a payload"
+        );
+
+        // the synced part serves the tree object (once the grant has put it there), and no row
+        // of it names a frontier object
+        let own_routes = || LogRoutes {
+            parts: [(own.clone(), Cursor::whole(0))].into(),
+            objects: Default::default(),
+        };
+        until("the peer's part lists the tree object", async || {
+            read(own_routes()).await.rows.entries.iter().any(|entry| {
+                let LogKey::Member { obj, .. } = &entry.key;
+                *obj == object_key(doc)
+            })
+        })
+        .await;
+        let page = read(own_routes()).await;
+        assert_eq!(page.parts, vec![ReadVerdict::Permitted]);
+        let named: Vec<_> = page
+            .rows
+            .entries
+            .iter()
+            .map(|entry| {
+                let LogKey::Member { obj, .. } = &entry.key;
+                obj.clone()
+            })
+            .collect();
+        assert!(
+            named.contains(&object_key(doc)),
+            "the control: the peer's part replays the document's tree object"
+        );
+        assert!(
+            !named.contains(&object),
+            "a peer's own part replays a frontier object"
+        );
+        assert!(
+            page.payloads.iter().all(|(obj, _)| *obj != object),
+            "a replay carried a frontier payload"
+        );
+    }
 }

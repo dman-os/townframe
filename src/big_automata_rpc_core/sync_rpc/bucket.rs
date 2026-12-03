@@ -30,7 +30,12 @@ pub struct GetChangedBucketsRequest {
     pub limit_hint: u32,
 }
 
-pub type GetChangedBucketsResponse = Vec<BucketSummary>;
+/// The changed buckets, in bucket order.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetChangedBucketsResponse {
+    pub buckets: Vec<BucketSummary>,
+}
 
 structstruck::strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]]
@@ -55,7 +60,11 @@ structstruck::strike! {
 
 /// One page per requested bucket. The requester keeps the seed it sent, so the answer does not
 /// echo it.
-pub type LeafBucketsResponse = Map<BuckId, LeafBucketPage>;
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeafBucketsResponse {
+    pub pages: Map<BuckId, LeafBucketPage>,
+}
 
 structstruck::strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]]

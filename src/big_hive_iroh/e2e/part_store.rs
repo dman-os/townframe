@@ -18,6 +18,8 @@ use big_automata::replay::client::RoundOutcome;
 use big_automata::replay::client::TargetOutcome;
 use big_automata::replay::client::UpdateOutcome;
 use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::fingerprint::FingerprintSeed;
@@ -27,6 +29,8 @@ use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::ReplayProtocol;
 use big_automata_rpc_core::replay::Route;
 use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::TargetAddition;
+use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::TargetId;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
@@ -136,7 +140,7 @@ fn answer<T>(result: Result<T, ClientError<SessionError>>) -> Result<T, SessionE
 /// none, law 9) and every row it has received.
 struct Puller {
     machine: ReplayClient,
-    cursors: BTreeMap<Route, u64>,
+    cursors: BTreeMap<Route, Cursor<LogKey>>,
     received: Vec<PageEvent>,
 }
 
@@ -184,7 +188,7 @@ impl Puller {
         let cursors = &self.cursors;
         let request = self
             .machine
-            .round(|route| cursors.get(route).copied(), limit, 0, None)?;
+            .round(|route| cursors.get(route).cloned(), limit, 0, None)?;
         let reply = answer(client.call(RequestContext::root(), request.clone()).await);
         let mut outcomes = Vec::new();
         let round = self
@@ -196,7 +200,7 @@ impl Puller {
         self.received.extend(page.events);
         for (_, route, outcome) in &outcomes {
             if let TargetOutcome::Advance { resume, .. } = outcome {
-                self.cursors.insert(route.clone(), *resume);
+                self.cursors.insert(route.clone(), resume.clone());
             }
         }
         Some(outcomes)
@@ -227,8 +231,11 @@ impl Puller {
     }
 }
 
-fn default_cursors(wanted: &[Route]) -> BTreeMap<Route, u64> {
-    wanted.iter().map(|route| (route.clone(), 0)).collect()
+fn default_cursors(wanted: &[Route]) -> BTreeMap<Route, Cursor<LogKey>> {
+    wanted
+        .iter()
+        .map(|route| (route.clone(), Cursor::whole(0)))
+        .collect()
 }
 
 fn changed(rev: u64, index: u8, value: u8) -> PageEvent {
@@ -275,7 +282,7 @@ async fn a_client_machine_pulls_a_part_from_the_hosted_service() {
         puller.received,
         [changed(first, 1, 10), changed(second, 2, 20)]
     );
-    assert_eq!(puller.cursors[&part_route(1)], second);
+    assert_eq!(puller.cursors[&part_route(1)], Cursor::whole(second));
 
     // A write after the pull is the next round's row, from the cursor the client kept.
     let third = commit(&store, vec![LwwPayload::set(&[(2, 21)])])
@@ -337,7 +344,7 @@ async fn an_unreadable_part_is_refused_at_the_update_and_a_revoke_refuses_it_at_
     assert_eq!(
         outcomes
             .iter()
-            .map(|(_, route, outcome)| (route.clone(), *outcome))
+            .map(|(_, route, outcome)| (route.clone(), outcome.clone()))
             .collect::<Vec<_>>(),
         [(part_route(1), TargetOutcome::Refused)]
     );
@@ -356,7 +363,10 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
             RequestContext::root(),
             PageSession {
                 session_id,
-                targets: vec![(0, 0)],
+                targets: vec![TargetCursor {
+            target: 0,
+            cursor: Cursor::whole(0),
+        }],
                 limit: 8,
                 hold_ms: 0,
                 linger_ms: None,
@@ -373,7 +383,10 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
             UpdateSession {
                 session_id,
                 seq: 1,
-                additions: vec![(0, part_route(1))],
+                additions: vec![TargetAddition {
+                target: 0,
+                route: part_route(1),
+            }],
                 generations: vec![],
                 removals: Vec::new(),
             },
@@ -514,8 +527,8 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(summaries.keys().collect::<Vec<_>>(), [&part(1)]);
-    let summary = summaries[&part(1)];
+    assert_eq!(summaries.summaries.keys().collect::<Vec<_>>(), [&part(1)]);
+    let summary = summaries.summaries[&part(1)];
     assert_eq!(summary.member_count, 2);
     assert_eq!(summary.latest_cursor, second);
     assert_eq!(summary.dirty.member_changes, 2);
@@ -524,7 +537,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(from_first[&part(1)].dirty.member_changes, 1);
+    assert_eq!(from_first.summaries[&part(1)].dirty.member_changes, 1);
 
     let over = PartSummariesRequest {
         parts: (0..=MAX_SUMMARY_PARTS)
@@ -551,9 +564,13 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .await
         .expect("transport")
         .expect("method");
-    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.buckets.len(), 1);
     assert_eq!(
-        (listed[0].id, listed[0].live_count, listed[0].changed_at),
+        (
+            listed.buckets[0].id,
+            listed.buckets[0].live_count,
+            listed.buckets[0].changed_at
+        ),
         (BuckId::ROOT, 2, second)
     );
     assert_eq!(
@@ -584,7 +601,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
             .await
             .expect("transport")
             .expect("method");
-        let page = answer.remove(&BuckId::ROOT).expect("the asked bucket");
+        let page = answer.pages.remove(&BuckId::ROOT).expect("the asked bucket");
         assert_eq!(page.after, after);
         after = page.next_after.clone();
         let done = after.is_none();
@@ -623,7 +640,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         .update_replay_session(UpdateSession {
             session_id,
             seq: 0,
-            additions: vec![(0, part_route(1))],
+            additions: vec![TargetAddition {
+                target: 0,
+                route: part_route(1),
+            }],
             generations: vec![],
             removals: Vec::new(),
         })
@@ -633,7 +653,10 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     assert_eq!(updated.refused, Vec::<u32>::new());
     let round = || PageSession {
         session_id,
-        targets: vec![(0, 0)],
+        targets: vec![TargetCursor {
+            target: 0,
+            cursor: Cursor::whole(0),
+        }],
         limit: 8,
         hold_ms: 0,
         linger_ms: None,

@@ -18,12 +18,15 @@ mod interlude {
 }
 
 pub mod bucket_summary;
+mod cursor;
 pub mod fingerprint;
 mod ids;
 pub mod part;
 pub mod replay;
 pub mod sync_rpc;
 
+pub use cursor::Cursor;
+pub use cursor::LogKey;
 pub use ids::BuckId;
 pub use ids::BuckLevel;
 pub use ids::ByteKey;

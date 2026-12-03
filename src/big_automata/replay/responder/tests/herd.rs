@@ -45,7 +45,7 @@ impl PartStoreServe for Counted {
         &self,
         principal: &PeerKey,
         routes: &crate::part_store::LogRoutes,
-        after: Rev,
+        after: &big_automata_rpc_core::Cursor<crate::part_store::LogKey>,
         until: Rev,
         limits: crate::rev::Limits,
         page: &mut AuthorizedPage,
@@ -124,7 +124,7 @@ impl Held {
         let update = UpdateSession {
             session_id: session(),
             seq: 0,
-            additions: vec![(1, route)],
+            additions: vec![TargetAddition { target: 1, route }],
             generations: vec![],
             removals: default(),
         };
@@ -158,7 +158,10 @@ impl Held {
     ) -> Pin<Box<dyn Future<Output = SessionPage> + '_>> {
         let request = PageSession {
             session_id: session(),
-            targets: vec![(1, cursor)],
+            targets: vec![TargetCursor {
+                target: 1,
+                cursor: big_automata_rpc_core::Cursor::whole(cursor),
+            }],
             limit,
             hold_ms,
             linger_ms,
@@ -346,7 +349,13 @@ fn a_revocation_wakes_a_held_object_route() {
         panic!("the hold ran out");
     };
     assert_eq!(page.events, []);
-    assert_eq!(page.verdicts, [(1, Verdict::Refused)]);
+    assert_eq!(
+        page.verdicts,
+        [TargetVerdict {
+            target: 1,
+            verdict: Verdict::Refused
+        }]
+    );
     assert_eq!(revoked, head, "a revocation stamps no rev");
 }
 

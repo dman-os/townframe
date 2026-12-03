@@ -26,6 +26,15 @@ use std::sync::atomic::Ordering;
 pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+/// Individuals' keyhive instances opened and closed, process-wide: the cost census waits on the
+/// close of an idle instance and reads what the open and the close cost.
+#[cfg(test)]
+pub(crate) static INSTANCES_OPENED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static INSTANCES_CLOSED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
@@ -104,9 +113,9 @@ use crate::keyhive_boundary::SessionId;
 use crate::translate::Genesis;
 use crate::translate::Write;
 
+pub(super) mod closure;
 pub(super) mod ops;
 pub(crate) mod sibling;
-pub(super) mod closure;
 use ops::Applied;
 use ops::Operation;
 
@@ -940,6 +949,8 @@ where
             .expect("never held across a panic")
             .instances
             .insert(who, Arc::clone(&inst));
+        #[cfg(test)]
+        INSTANCES_OPENED.fetch_add(1, Ordering::Relaxed); // INSTR
         Ok(inst)
     }
 
@@ -962,6 +973,8 @@ where
             "an instance is closed with a preparation outstanding"
         );
         state.instances.remove(&who);
+        #[cfg(test)]
+        INSTANCES_CLOSED.fetch_add(1, Ordering::Relaxed); // INSTR
         self.note("close");
     }
 

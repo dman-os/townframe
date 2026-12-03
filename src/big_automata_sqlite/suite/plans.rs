@@ -16,6 +16,7 @@ use big_automata::okv::laws::Backend as OkvBackend;
 use big_automata::okv::laws::{self as okv_laws};
 use big_automata::part_store::laws::Backend;
 use big_automata::part_store::laws::{self};
+use big_automata::rev::Cursor;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
 use big_automata::rev::laws::limits;
@@ -229,6 +230,7 @@ fn every_statement_is_served_by_an_index() -> Res<()> {
         laws::dirty_count_counts_log_rows(&backend).await?;
         laws::unchanged_writes_stamp_nothing(&backend).await?;
         laws::a_dropped_part_is_gone(&backend).await?;
+        laws::a_revision_ten_times_the_page_pages_out_and_converges(&backend).await?;
 
         let statements = backend.log.lock().expect(ERROR_MUTEX).clone();
         assert!(
@@ -236,6 +238,12 @@ fn every_statement_is_served_by_an_index() -> Res<()> {
             "the laws should have run many distinct statements, ran {}",
             statements.len()
         );
+        for resumed in ["(rev, obj_key) >=", "(rev, obj_key, part_key) >="] {
+            assert!(
+                statements.keys().any(|sql| sql.contains(resumed)),
+                "no read resumed inside a revision with {resumed}"
+            );
+        }
         assert_no_scans(statements).await
     })
 }
@@ -251,7 +259,8 @@ fn every_okv_statement_is_served_by_an_index() -> Res<()> {
         };
         okv_laws::collapse(&backend).await?;
         okv_laws::tombstones(&backend).await?;
-        okv_laws::soft_limits(&backend).await?;
+        okv_laws::hard_limits(&backend).await?;
+        okv_laws::large_revision(&backend).await?;
         okv_laws::get_reads_your_writes(&backend).await?;
         okv_laws::consumer_cursors(&backend).await?;
         okv_laws::prune_by_lowest_cursor(&backend).await?;
@@ -283,7 +292,7 @@ fn every_okv_statement_is_served_by_an_index() -> Res<()> {
             }),
         ] {
             table
-                .read(&selector, 0, 1, limits(2, None), &mut page)
+                .read(&selector, &Cursor::whole(0), 1, limits(2, None), &mut page)
                 .await?;
             assert!(!page.entries.is_empty());
         }
@@ -318,6 +327,19 @@ async fn assert_no_scans(statements: BTreeMap<String, Vec<SqlValue>>) -> Res<()>
             let mut entries_plan = None;
             for row in plan.result_set.rows {
                 let detail = row.get::<String>("detail")?;
+                // A page of the log is read in `(rev, key)` order, and an index serves that order
+                // (a cursor inside a revision is a row-value range of the same index): a sort
+                // would cost the whole window, not the page. A key set is the exception, looked
+                // up by key and then sorted.
+                if detail.contains("TEMP B-TREE FOR ORDER BY")
+                    && sql.contains("ORDER BY rev")
+                    && !sql.contains("json_each")
+                {
+                    scans.push(format!(
+                        "{detail}\n    in {}",
+                        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+                    ));
+                }
                 if detail.starts_with("SEARCH big_automata_okv_entries") {
                     entries_plan = Some(detail.clone());
                 }
