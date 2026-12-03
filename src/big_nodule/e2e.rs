@@ -308,6 +308,8 @@ struct Embed {
     db: Database,
     individual: IndividualId,
     seed: [u8; 32],
+    /// The realm individuals, whose seeds and key-encryption keys are the keyring's.
+    realms: big_cabinet::keyline_drawers::realm::Realms,
 }
 
 impl Embedder for Embed {
@@ -332,13 +334,25 @@ impl Embedder for Embed {
     }
 
     fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
-        assert_eq!(who, self.individual);
-        futures::future::ready(Ok(Seed::new(self.seed))).boxed()
+        async move {
+            if who == self.individual {
+                Ok(Seed::new(self.seed))
+            } else {
+                self.realms.seed(who).await
+            }
+        }
+        .boxed()
     }
 
     fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
-        assert_eq!(who, self.individual);
-        futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+        async move {
+            if who == self.individual {
+                Ok(Kek::new(1, [7; 32]))
+            } else {
+                self.realms.kek(who).await
+            }
+        }
+        .boxed()
     }
 }
 
@@ -440,7 +454,7 @@ async fn node_with_takeover(
     let blobs_namespace = namespace(&blobs_actor).await.expect("blobs namespace");
     let (dispatch, dispatch_stop) = Node::boot_dispatch(&authority, &dispatch_actor).await;
 
-    let (hive, acting) = Node::open_hive(&authority, &sql).await;
+    let (hive, acting) = Node::open_hive(&authority, &sql, &secrets).await;
     let schemas = test_schemas();
     let (indexes, index_stop) = Indexes::boot(
         Arc::clone(&hive),
@@ -692,7 +706,14 @@ async fn boot_nodules(
 impl Node {
     /// The node's hive on its database, and the acting individual that stands for the node: the
     /// authority's node key is the one individual.
-    async fn open_hive(authority: &Authority, sql: &Database) -> (Arc<Hive>, Acting) {
+    async fn open_hive(
+        authority: &Authority,
+        sql: &Database,
+        secrets: &Arc<SecretStore>,
+    ) -> (Arc<Hive>, Acting) {
+        let realms = || {
+            big_cabinet::keyline_drawers::realm::Realms::open(sql.clone(), Arc::clone(secrets), "test-node")
+        };
         for (table, migrations) in BigHive::<Database>::migrations() {
             sql.apply_migrations(table, migrations)
                 .await
@@ -707,6 +728,7 @@ impl Node {
                 db: sql.clone(),
                 individual,
                 seed,
+                realms: realms().await.expect("the realm index opens"),
             }),
             big_hive::Config {
                 actor_base: Some(big_cabinet::doc::actor_base()),
@@ -717,6 +739,12 @@ impl Node {
         hive.register_individual(individual)
             .await
             .expect("the embedder holds the seed");
+        realms()
+            .await
+            .expect("the realm index opens")
+            .register_all(&hive)
+            .await
+            .expect("the node's realms register");
         let acting = Acting::node(individual);
         (hive, acting)
     }
