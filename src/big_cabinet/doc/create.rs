@@ -6,6 +6,9 @@ use super::commands::State;
 use super::pipeline::Plan;
 use super::pipeline::digest;
 use super::*;
+use big_cabinet_core::dmeta::Attribution;
+use big_cabinet_core::dmeta::MultibaseKey;
+use keyhive_core::principal::individual::id::IndividualId;
 
 impl DocsService {
     async fn create(
@@ -14,7 +17,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: CreateDoc,
     ) -> Result<WriteReceipt, DocsError> {
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let caller = self
             .invocation(context, metadata, params.capability)
             .await?;
@@ -64,11 +67,16 @@ impl DocsService {
         // whose document the hive does not hold, which boot recovery discards.
         let reservation = self.hive.reserve_doc();
         let doc_id = crate::hive::doc_id(reservation.id());
+        // the doc is listed nowhere yet: it is founded, and its changes authored, by the realm
+        // device of the drawer it is being placed in
+        let individual = self.acting.for_placement(&params.placement).await;
+        let attributed = self.attributed(actor, individual).await?;
         self.commands.set_document(&params.command, &doc_id).await?;
         let mut plan = Plan {
             document: doc_id.clone(),
             doc_uuid: Uuid7::new(),
-            actor: actor.clone(),
+            actor: attributed,
+            individual,
             set,
             remove: BTreeSet::new(),
             now: jiff::Timestamp::now(),
@@ -76,7 +84,7 @@ impl DocsService {
             aliases: BTreeMap::new(),
         };
         let initial = match self
-            .initial_content(context, caller.via, &mut plan, Automerge::new())
+            .initial_content(context, caller.via, individual, &mut plan, Automerge::new())
             .await
         {
             Ok(initial) => initial,
@@ -87,7 +95,7 @@ impl DocsService {
         };
         let instr_staged = instr_start.elapsed(); // INSTR
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, &doc_id).await?;
+        self.found(initial, reservation, &doc_id, individual).await?;
         let instr_committed = instr_start.elapsed(); // INSTR
         self.settle_create(
             context,
@@ -102,6 +110,46 @@ impl DocsService {
         Ok(WriteReceipt { doc_id, heads })
     }
 
+    /// `actor` as it is attributed when it writes as `individual`. The gate requires an attribution
+    /// certificate's issuer to be the author key the change's Automerge actor names, and the
+    /// authority issues its certificates with the node key, so an actor writing as one of the
+    /// node's realm devices gets a certificate of that pair, issued and signed by the device: the
+    /// same binding (actor id, key, URL) with the device as issuer. It is made on every such write;
+    /// signing is deterministic, so the certificate is the same one each time. Writing as the node's
+    /// own individual keeps the authority's certificate.
+    pub(super) async fn attributed(
+        &self,
+        actor: &Actor,
+        individual: IndividualId,
+    ) -> Result<Actor, DocsError> {
+        if individual == self.acting.identity() {
+            return Ok(actor.clone());
+        }
+        let attribution = Attribution {
+            issuer: MultibaseKey::try_from(
+                keyhive_crypto::identifier::Identifier::from(individual).to_bytes().as_slice(),
+            )
+            .map_err(repository)?,
+            actor_uuid: actor.actor_id,
+            pubkey: actor.public_key.clone(),
+            actor_url: actor.url.clone(),
+        };
+        let signature = self
+            .acting
+            .sign_as(individual, &attribution.signing_bytes().map_err(repository)?)
+            .await
+            .map_err(repository)?;
+        let certificate = attribution
+            .certificate(
+                SignatureBytes::try_from(signature.as_slice()).map_err(repository)?,
+            )
+            .map_err(repository)?;
+        Ok(Actor {
+            certificate,
+            ..actor.clone()
+        })
+    }
+
     /// Found a document holding `content` as the identity `reservation` names. The founder is the
     /// individual that acts on the document ([`Acting`]) and is its admin; the hive signs every
     /// change of `content` as the founder and keeps the Automerge actors inside them.
@@ -110,10 +158,11 @@ impl DocsService {
         content: Automerge,
         reservation: big_hive::DocReservation,
         doc_id: &DocId,
+        individual: IndividualId,
     ) -> Result<(), DocsError> {
         self.hive
             .create_doc(
-                self.acting.for_doc(doc_id),
+                individual,
                 big_hive::NewDoc {
                     parents: Vec::new(),
                     content: Some(content),
@@ -159,13 +208,11 @@ impl DocsService {
         &self,
         context: &RequestContext,
         capability: CapId,
+        individual: IndividualId,
         plan: &mut Plan,
         mut doc: Automerge,
     ) -> Result<Automerge, DocsError> {
-        doc.set_actor(doc_actor(
-            &self.acting.for_doc(&plan.document).to_bytes(),
-            &plan.document,
-        ));
+        doc.set_actor(doc_actor(&individual.to_bytes(), &plan.document));
         let claims = if doc.get_heads().is_empty() {
             // A create's dry pass commits on a throwaway empty document instead of rolling back:
             // `Transaction::rollback` undoes a transaction's ops one by one, which for a large

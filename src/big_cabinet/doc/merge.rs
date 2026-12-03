@@ -29,6 +29,7 @@ impl DocsService {
         let target_kinds = self
             .authorize_write(context, &caller.authority, &params.target_id)
             .await?;
+        self.authorize_drawer_write(&caller.authority, &params.target_id, params.drawer).await?;
         let request_digest = digest(&(
             "merge",
             actor.actor_id,
@@ -67,7 +68,9 @@ impl DocsService {
             })
             .await??
         };
-        let target = self.handle(&params.target_id).await?;
+        let target = self
+            .handle_as(&params.target_id, self.acting.for_drawer(params.drawer).await)
+            .await?;
         if let Some(command) = &params.command {
             self.commands
                 .begin(

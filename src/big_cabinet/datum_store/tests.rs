@@ -25,7 +25,7 @@ use big_cabinet_core::doc::DatumPatch;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use crate::hive::test_support::TestHive;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use sqlite_rs::Database;
@@ -191,7 +191,7 @@ impl TestHarness {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting);
+            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
@@ -210,7 +210,7 @@ impl TestHarness {
         }
         let (docs, docs_stop) = boot_docs(DocsConfig {
             hive: Arc::clone(&hive.hive),
-            acting: hive.acting,
+            acting: hive.acting.clone(),
             schema_repo: test_schemas(),
             authority: authority.client.clone(),
             issuer: docs_actor.capability,
@@ -394,6 +394,7 @@ async fn load_mutate_at_and_noop_preserve_sibling_datums() {
         harness.client(),
         rw_cap,
         doc_id.clone(),
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
     )
     .await
     .unwrap();
@@ -505,6 +506,7 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
         harness.client(),
         rw_cap,
         doc_id.clone(),
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
     )
     .await
     .unwrap();
@@ -520,6 +522,7 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                 capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),
@@ -566,6 +569,7 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
         .call(
             RequestContext::root(),
             WriteDatums {
+                drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
                 capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),
@@ -646,6 +650,7 @@ async fn rejected_entry_is_preserved_and_access_loss_surfaces_on_empty_and_popul
         harness.client(),
         rw_cap,
         doc_id.clone(),
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
     )
     .await
     .unwrap();
@@ -685,6 +690,7 @@ async fn rejected_entry_is_preserved_and_access_loss_surfaces_on_empty_and_popul
         harness.client(),
         bob_cap,
         empty_doc.clone(),
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
     )
     .await
     .unwrap();

@@ -13,7 +13,7 @@ use crate::config::GrantBody;
 use crate::config::GrantKey;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use serde::Deserialize;
 use serde::Serialize;
 

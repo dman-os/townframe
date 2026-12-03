@@ -199,6 +199,13 @@ impl InlineRoute<DocsProtocol> for DocsStub {
     }
 }
 
+/// `sql` with the drawer mirror listing the stub's doc in a drawer: a write names its drawer, which the
+/// reconciler finds there.
+async fn mirrored(sql: sqlite_rs::Database) -> Res<sqlite_rs::Database> {
+    crate::drawers::mirror_docs(&sql, &[DocId::new([42; 32])]).await?;
+    Ok(sql)
+}
+
 struct Harness {
     docs: Arc<DocsStub>,
     store: Store,
@@ -217,7 +224,7 @@ impl Harness {
         let provider = Arc::new(CipherBlobProvider::new());
         provider.register(&virtuals)?;
         let runtime = SqliteRuntime::new(Default::default());
-        let roots = PairRoots::boot(runtime.ephemeral(&[])?).await?;
+        let roots = PairRoots::boot(mirrored(runtime.ephemeral(&[])?).await?).await?;
         Ok(Self {
             docs: DocsStub::new([(blob_key(), accepted(blob_value(plain)))].into()),
             store,
@@ -731,7 +738,7 @@ async fn filesystem_restart_restores_virtual_pairs_and_finishes_interrupted_clai
             docs: DocsStub::new([(blob_key(), accepted(blob_value(&plain)))].into()),
             store: Store::from(filesystem),
             provider,
-            roots: PairRoots::boot(sql.clone()).await?,
+            roots: PairRoots::boot(mirrored(sql.clone()).await?).await?,
         };
         if interrupted_claim {
             harness.docs.state.lock().unwrap().conflict_at = Some(1);
@@ -786,7 +793,7 @@ async fn filesystem_restart_restores_virtual_pairs_and_finishes_interrupted_clai
             docs,
             store: Store::from(filesystem),
             provider,
-            roots: PairRoots::boot(sql).await?,
+            roots: PairRoots::boot(mirrored(sql).await?).await?,
         };
         assert!(harness.store.blobs().get_bytes(ciphertext).await.is_err());
         harness.assert_pending_pair(ciphertext).await?;
@@ -1626,6 +1633,7 @@ fn key_references_keep_identity_and_reject_pins_fragments_and_foreign_spellings(
 #[test]
 fn command_identity_is_stable_for_exact_requests_and_changes_with_guard_or_payload() -> Res<()> {
     let mut request = WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
         capability: CapId::from_bytes([1; 16]),
         command: None,
         doc_id: DocId::new([2; 32]),

@@ -13,6 +13,7 @@ use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::keyed_frontier::TransactionIsolation;
 use sqlite_rs::Database;
 use sqlite_rs::Sql;
+use sqlite_rs::SqliteDb as _;
 use sqlite_rs::Tx;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -78,11 +79,15 @@ impl<C: SqliteFrontierCodec> SqliteKeyedFrontier<C> {
         changed: Arc<Notify>,
     ) -> KeyedFrontierResult<Self> {
         let frontier_id: Arc<str> = frontier_id.into();
+        // sqlite_rs gap 1: `apply_migrations` is an inherent method of each database type, not
+        // of `SqliteDb`.
         database
             .apply_migrations(queries::MIGRATION_TABLE, queries::MIGRATIONS)
             .await
             .map_err(backend)?;
-        queries::frontier_init(&database, frontier_id.to_string())
+        let init_id = frontier_id.to_string();
+        database
+            .write(|tx| Box::pin(async move { queries::frontier_init(tx, init_id).await.map(drop) }))
             .await
             .map_err(backend)?;
         Ok(Self {
@@ -99,7 +104,10 @@ impl<C: SqliteFrontierCodec> SqliteKeyedFrontier<C> {
     }
 
     pub async fn latest_revision(&self) -> KeyedFrontierResult<FrontierRevision> {
-        let revision = queries::frontier_revision(&self.sql, self.frontier_id.to_string())
+        let id = self.frontier_id.to_string();
+        let revision = self
+            .sql
+            .read(|read| Box::pin(queries::frontier_revision(read, id)))
             .await
             .map_err(backend)?;
         u64::try_from(revision).map_err(backend)
@@ -222,7 +230,9 @@ impl<C: SqliteFrontierCodec> SqliteReadSource for SqliteKeyedFrontier<C> {
         let database = self.sql.clone();
         let id = Arc::clone(&self.frontier_id);
         Box::pin(async move {
-            let v = queries::frontier_revision(&database, id.to_string())
+            let id = id.to_string();
+            let v = database
+                .read(|read| Box::pin(queries::frontier_revision(read, id)))
                 .await
                 .map_err(|e| Box::new(e) as SqliteReadError)?;
             Ok(u64::try_from(v).expect("revision non-negative"))
@@ -306,8 +316,8 @@ impl<C: SqliteFrontierCodec> SqliteReadSource for SqliteKeyedFrontier<C> {
                 q.push(" LIMIT ");
                 q.bind(i64::try_from(n).expect("limit fits SQLite"));
             }
-            let rows = q
-                .query(&database)
+            let rows = database
+                .read(move |read| Box::pin(async move { q.query(read).await }))
                 .await
                 .map_err(|e| Box::new(e) as SqliteReadError)?
                 .rows;
@@ -470,24 +480,26 @@ impl<C: SqliteFrontierCodec> KeyedFrontierTransaction<C::Key, C::Value>
             .await
             .map_err(backend)?;
         }
-        self.transaction
-            .take()
-            .expect("sqlite frontier transaction present")
-            .commit()
-            .await
-            .map_err(backend)?;
+        Database::commit(
+            self.transaction
+                .take()
+                .expect("sqlite frontier transaction present"),
+        )
+        .await
+        .map_err(backend)?;
         if changed {
             self.changed.notify_waiters();
         }
         Ok(revision)
     }
     async fn rollback(mut self) -> KeyedFrontierResult<()> {
-        self.transaction
-            .take()
-            .expect("sqlite frontier transaction present")
-            .rollback()
-            .await
-            .map_err(backend)
+        Database::rollback(
+            self.transaction
+                .take()
+                .expect("sqlite frontier transaction present"),
+        )
+        .await
+        .map_err(backend)
     }
 }
 

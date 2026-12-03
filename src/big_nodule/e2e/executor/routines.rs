@@ -34,7 +34,7 @@ use big_cabinet_core::drawer::MetaRoot;
 use big_cabinet_core::drawer::protocol::CreateDrawer;
 use big_cabinet_core::drawer::protocol::CreateLayout;
 use big_cabinet_core::drawer::protocol::CreateMetaDoc;
-use big_cabinet_core::drawer::protocol::DrawerId;
+use big_cabinet_core::drawer::DrawerId;
 use big_cabinet_core::drawer::protocol::DrawerScope;
 use big_cabinet_core::drawer::protocol::MintDrawerCapability;
 use big_cartridges_core::Initializer;
@@ -1214,7 +1214,7 @@ async fn a_routine_reaches_granted_drawers_only_for_its_datum_kinds() {
 /// service presenting its dispatch handle, a person answers, and the routine's handles follow.
 mod grant_requests {
     use super::*;
-    use big_cabinet_core::drawer::protocol::DrawerId;
+    use big_cabinet_core::drawer::DrawerId;
     use big_cartridges_core::config::GrantBody;
     use big_cartridges_core::config::GrantKey;
     use big_cartridges_core::protocol::AWAIT_MAX_HOLD_MS;

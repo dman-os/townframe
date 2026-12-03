@@ -7,7 +7,6 @@ use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::query::Anchor;
 use futures::future::BoxFuture;
 use service_client_native_rs::InlineRoute;
@@ -561,12 +560,15 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::new(|_| panic!("a member doc is read with the worker's own capability")),
         policy_rx.clone(),
     );
+    // the docs this test reconciles are listed in a mirrored drawer, which their writes go through
+    crate::drawers::mirror_docs(&sql, &(1..=6).map(|byte| DocId::new([byte; 32])).collect::<Vec<_>>()).await?;
     let retention = Retention::new(
         sql.clone(),
         Arc::clone(&blobs.service),
         docs.clone(),
         metadata.clone(),
         Arc::new(|_| Box::pin(async { Ok(false) })),
+        Arc::new(|_| Box::pin(async { Ok(None) })),
         parts.clone(),
     )
     .await?;
@@ -583,7 +585,7 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         Arc::clone(&blobs.service),
         parts.clone(),
         Arc::clone(&hive.hive),
-        hive.acting,
+        hive.acting.clone(),
         queue.clone(),
     )
     .await?;

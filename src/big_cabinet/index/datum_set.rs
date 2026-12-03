@@ -1019,6 +1019,7 @@ impl DatumSetStore {
                 let store = self.clone();
                 let hive = Arc::clone(hive);
                 let unseen = Arc::clone(&unseen);
+                let acting = acting.clone();
                 tasks.push(async move { store.backfill_doc(&hive, acting, &unseen, doc_id).await });
             }
             let Some(extracted) = tasks.next().await else {
@@ -1152,7 +1153,7 @@ impl DatumSetStore {
         // Before walking anything: the walk only carries documents the worker has not settled
         // yet, so the edges of a tag that newly declares references would never be extracted from
         // the entries already stored for it.
-        self.backfill_reference_tags(&hive, acting, concurrency)
+        self.backfill_reference_tags(&hive, acting.clone(), concurrency)
             .await?;
         worker::drive(self, hive, acting, concurrency, shutdown, ready).await
     }
@@ -1191,8 +1192,13 @@ impl RevisionedStore for DatumSetStore {
 /// must not do.
 async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
     let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
+    // a read carries no realm: it opens as the most senior local individual with access
+    // no local individual reads the doc (held for others): nothing to index
+    let Some(reader) = acting.for_doc(hive, doc_id).await else {
+        return Ok(None);
+    };
     let handle = hive
-        .get_doc(acting.for_doc(doc_id), &document, OpenOptions::default())
+        .get_doc(reader, &document, OpenOptions::default())
         .await
         .map_err(|error| ferr!("{error:?}"))?;
     Ok(handle.is_held().await.then_some(handle))

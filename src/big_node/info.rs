@@ -9,6 +9,9 @@
 use crate::peers::Peers;
 use async_trait::async_trait;
 use big_cabinet_core::datum::operation::OperationKind;
+use big_cabinet::keyline_drawers::host::KeylineDrawers;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_dispatch::Caller;
 use big_dispatch::Operation;
@@ -65,8 +68,21 @@ pub struct NodeInfo {
     /// client needs no search to find (`listDrawers` lists the rest). A drawer reference is a name,
     /// not a capability: it grants nothing.
     pub default_drawer: DrawerRef,
+    /// The realm proxies the node holds, one per drawer it holds a direct grant on (ADR 073
+    /// section 7), in drawer order. The group is what an inviter admits; the ids name no secret.
+    pub realms: Vec<RealmInfo>,
     /// `None` when the node has no peers attachment, so it is neither dialable nor dialing.
     pub peers: Option<PeersInfo>,
+}
+
+/// One realm proxy of the node: the public ids of the group every grant in `drawer` names and of
+/// the device individual that signs the node's plain writes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealmInfo {
+    pub drawer: DrawerId,
+    pub group: GroupKey,
+    pub device: GroupKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +98,7 @@ pub struct PeersInfo {
 struct NodeInfoProvider {
     node_id: String,
     default_drawer: DrawerRef,
+    drawers: Arc<KeylineDrawers>,
     peers: Option<Peers>,
 }
 
@@ -91,6 +108,7 @@ pub(crate) fn register(
     provider_id: &str,
     node_id: String,
     default_drawer: DrawerRef,
+    drawers: Arc<KeylineDrawers>,
     peers: Option<Peers>,
 ) {
     // The node's facts publish no Lexicon (`GetNodeInfo` is a `Method` only for typed clients), so
@@ -105,6 +123,7 @@ pub(crate) fn register(
             ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(NodeInfoProvider {
                 node_id,
                 default_drawer,
+                drawers,
                 peers,
             }))),
         )
@@ -149,8 +168,23 @@ impl Provider for NodeInfoProvider {
                 })
             }
         };
+        let realms = self
+            .drawers
+            .realm_entries()
+            .await
+            .expect("the realm index reads")
+            .into_iter()
+            .map(|entry| RealmInfo {
+                drawer: entry.realm.drawer,
+                group: entry.realm.group,
+                device: GroupKey(
+                    keyhive_crypto::identifier::Identifier::from(entry.realm.device).to_bytes(),
+                ),
+            })
+            .collect();
         Ok(Body::Json(
             serde_json::to_value(NodeInfo {
+                realms,
                 node_id: self.node_id.clone(),
                 default_drawer: self.default_drawer.clone(),
                 peers,

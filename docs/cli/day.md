@@ -17,10 +17,7 @@ This document contains the help content for the `day` command-line program.
 * [`day peers ls`↴](#day-peers-ls)
 * [`day drawers`↴](#day-drawers)
 * [`day drawers ls`↴](#day-drawers-ls)
-* [`day drawers remember`↴](#day-drawers-remember)
-* [`day drawers forget`↴](#day-drawers-forget)
-* [`day drawers add-member`↴](#day-drawers-add-member)
-* [`day drawers revoke-member`↴](#day-drawers-revoke-member)
+* [`day drawers members`↴](#day-drawers-members)
 * [`day grants`↴](#day-grants)
 * [`day grants pending`↴](#day-grants-pending)
 * [`day grants accept`↴](#day-grants-accept)
@@ -55,7 +52,7 @@ terminal unless NO_COLOR is set.
 * `node` — Set up, run, stop and inspect the node
 * `carts` — Installed cartridges
 * `peers` — Manage the peers the node's server dials at start
-* `drawers` — Share drawers with other nodes
+* `drawers` — The drawers this node holds a realm in
 * `grants` — What cartridges may reach, and the requests they make for more
 * `dump` — Raw debug view of what the node holds, as JSON
 * `exec` — Execute an operation through the node's dispatch router and print the JSON answer
@@ -207,7 +204,7 @@ List the bootstrap peers and, when a server is serving, who it is connected to
 
 ## `day drawers`
 
-Share drawers with other nodes
+The drawers this node holds a realm in
 
 **Usage:** `day drawers <COMMAND>`
 
@@ -215,19 +212,16 @@ Share drawers with other nodes
 
 ###### **Subcommands:**
 
-* `ls` — List the drawers this node knows
-* `remember` — Remember a drawer, by default mirroring it
-* `forget` — Forget a drawer: drop it from the known-drawers list and stop mirroring it
-* `add-member` — Add another node as a member of a drawer, with keyhive access
-* `revoke-member` — Remove another node's membership of a drawer
+* `ls` — List the drawers this node holds a realm in
+* `members` — Show a drawer's roles
 
 
 
 ## `day drawers ls`
 
-List the drawers this node knows
+List the drawers this node holds a realm in
 
-One drawer per line: its id, and `mirror` when the node mirrors it. The list is the node's known-drawers list (`listKnownDrawers`), the drawers it was asked to remember.
+One drawer per line: its id, how this node stands in it (`owner`, `member read`, `member edit`, or `lapsed` once it lost standing), and `default` for the node's default drawer. A drawer whose admission has not arrived yet is not listed.
 
 **Usage:** `day drawers ls [OPTIONS]`
 
@@ -237,70 +231,17 @@ One drawer per line: its id, and `mirror` when the node mirrors it. The list is 
 
 
 
-## `day drawers remember`
+## `day drawers members`
 
-Remember a drawer, by default mirroring it
+Show a drawer's roles
 
-A node syncs only the drawers it mirrors: being made a member of a drawer on another node lets this node read it, but nothing is fetched until this node mirrors it (a relay is the exception: it mirrors every drawer it is made a member of). Remembering an already remembered drawer updates its mirror setting.
+One role per line, read from the drawer's descriptor: the role's name and the key of the keyhive group that plays it. Who is in a role is the graph's to say; a member is admitted by the group of their realm.
 
-**Usage:** `day drawers remember [OPTIONS] <DRAWER>`
-
-###### **Arguments:**
-
-* `<DRAWER>` — The drawer's id
-
-###### **Options:**
-
-* `--no-mirror` — Keep it in the list without syncing its documents
-
-
-
-## `day drawers forget`
-
-Forget a drawer: drop it from the known-drawers list and stop mirroring it
-
-The documents already held stay; this node just stops asking peers for the drawer.
-
-**Usage:** `day drawers forget <DRAWER>`
+**Usage:** `day drawers members <DRAWER>`
 
 ###### **Arguments:**
 
-* `<DRAWER>` — The drawer's id
-
-
-
-## `day drawers add-member`
-
-Add another node as a member of a drawer, with keyhive access
-
-The peer must be known to this node, which it is once the two have connected (see `day peers add`): its keyhive identity arrives with the connection.
-
-**Usage:** `day drawers add-member --access <ACCESS> <DRAWER> <PEER>`
-
-###### **Arguments:**
-
-* `<DRAWER>` — The drawer's id
-* `<PEER>` — The peer's node id, as `day node status` prints it
-
-###### **Options:**
-
-* `--access <ACCESS>` — What the peer may do: relay stores and forwards ciphertext, read decrypts, write also changes documents, admin also manages members
-
-  Possible values: `relay`, `read`, `write`, `admin`
-
-
-
-
-## `day drawers revoke-member`
-
-Remove another node's membership of a drawer
-
-**Usage:** `day drawers revoke-member <DRAWER> <PEER>`
-
-###### **Arguments:**
-
-* `<DRAWER>` — The drawer's id
-* `<PEER>` — The peer's node id, as `day node status` prints it
+* `<DRAWER>` — The drawer's id, as `day drawers ls` prints it
 
 
 

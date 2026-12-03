@@ -13,7 +13,7 @@ use service_utils_rs::ClientError;
 async fn holds(node: &BigNode, doc: &DocId) -> bool {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     node.hive
-        .get_doc(node.acting.for_doc(doc), &document, OpenOptions::default())
+        .get_doc(node.acting.for_doc(&node.hive, doc).await.unwrap(), &document, OpenOptions::default())
         .await
         .unwrap()
         .is_held()

@@ -136,7 +136,7 @@ pub struct RepoCtx {
 
     pub iroh_public_key: String,
     pub iroh_secret_key: iroh::SecretKey,
-    pub secret_store: secrets_rs::SecretStore,
+    pub secret_store: secret_utils_rs::SecretStore,
 }
 
 pub(crate) struct RepoCtxParts {
@@ -168,7 +168,7 @@ pub(crate) struct RepoCtxParts {
     pub repo_name: String,
     pub iroh_public_key: String,
     pub iroh_secret_key: iroh::SecretKey,
-    pub secret_store: secrets_rs::SecretStore,
+    pub secret_store: secret_utils_rs::SecretStore,
 }
 
 /// SQLite scope key of the standalone part store backing the blob partitions.
@@ -404,7 +404,7 @@ impl RepoCtx {
             "repo open_inner: sqlite ready"
         );
 
-        let secret_store = secrets_rs::SecretStore::boot().await?;
+        let secret_store = secret_utils_rs::SecretStore::boot().await?;
         let repo_id = if initialize_repo {
             format!("repo-{}", Uuid::new_v4().simple())
         } else {
@@ -1021,7 +1021,7 @@ async fn boot_big_repo(
         storage: big_repo::Storage::in_directory(
             sqlite_runtime,
             &layout.big_repo_root,
-            Some(Arc::new(secrets_rs::SecretStore::boot().await?)),
+            Some(Arc::new(secret_utils_rs::SecretStore::boot().await?)),
         )?,
         scope_key: Arc::from("daybook-core"),
         hidden_parts: Default::default(),

@@ -82,10 +82,14 @@ impl Handler<PollDatums> for DocsService {
         let mut interests = Vec::new();
         for anchor in &anchors {
             if let Anchor::Doc { doc_id } = anchor {
+                // a doc no local individual reads yet is not held for this poll; it is held once admitted
+                let Some(reader) = self.acting.for_doc(&self.hive, doc_id).await else {
+                    continue;
+                };
                 interests.push(
                     self.hive
                         .interest(
-                            self.acting.for_doc(doc_id),
+                            reader,
                             big_hive::Subject::Document(crate::hive::document_id(doc_id)?),
                         )
                         .await
@@ -228,10 +232,15 @@ impl DocsService {
         if caught_up && events.is_empty() && !hold.is_zero() {
             // A live revision may only touch documents the predicate does not select, so
             // keep reading against the same deadline until there is something to answer.
-            let deadline = tokio::time::Instant::now() + hold;
+            let deadline = n0_future::time::Instant::now() + hold;
             // The hold expiring with nothing to answer ends the loop as a normal empty page,
             // not an error.
-            while let Ok(read) = tokio::time::timeout_at(deadline, reader.next(limit_reads)).await {
+            while let Ok(read) = n0_future::time::timeout(
+                deadline.saturating_duration_since(n0_future::time::Instant::now()),
+                reader.next(limit_reads),
+            )
+            .await
+            {
                 let read = read.map_err(repository)?;
                 match read {
                     RevisionRead::Entries { revision, entries } => {

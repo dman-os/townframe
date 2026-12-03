@@ -1516,6 +1516,7 @@ impl Registry {
                 WriteDatums {
                     capability: self.capability,
                     command: None,
+                    drawer: self.placement.reference().drawer,
                     doc_id: doc.clone(),
                     mode: WriteMode::AtCurrent,
                     set,

@@ -77,7 +77,11 @@ impl DocsService {
         )
         .await?;
         let document = crate::hive::document_id(&params.doc_id)?;
-        let by = self.acting.for_doc(&params.doc_id);
+        let by = self
+            .acting
+            .for_doc(&self.hive, &params.doc_id)
+            .await
+            .ok_or(DocsError::Denied)?;
         let local_usability = Self::local_usability(&self.hive, by, document).await;
         authorize_availability(
             &self.capabilities,
@@ -136,7 +140,11 @@ impl DocsService {
                 tasks: self.tasks.clone(),
             };
         let delivery = observer(context.child(), params.clone());
-        let by = self.acting.for_doc(&params.doc_id);
+        let by = self
+            .acting
+            .for_doc(&self.hive, &params.doc_id)
+            .await
+            .ok_or(DocsError::Denied)?;
         let pump = observer(context.child(), params);
         let hive = Arc::clone(&self.hive);
         let (sender, receiver) = tokio::sync::mpsc::channel(1);

@@ -16,9 +16,36 @@ on:
           Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate).
         required: false
         default: false
+      # On-demand runs ("GitHub as FaaS"): a dispatch with `nextest_filter` or `command` runs only
+      # the `on-demand` job below and skips the full jobs. Draft PRs get no automatic CI, so this
+      # is how a lane runs a slice it can't afford locally:
+      #   gh workflow run checks.yml --ref <branch> -f packages='big_cabinet' -f nextest_filter='test(/keyline_drawers::/)'
+      #   gh workflow run checks.yml --ref <branch> -f command='cargo clippy -p big_node --all-targets -- -D warnings'
+      # The workflow file is read from <branch>, so the branch must contain this job.
+      nextest_filter:
+        type: string
+        description: nextest filter expression (-E) for an on-demand run; empty runs the full jobs.
+        required: false
+        default: ""
+      packages:
+        type: string
+        description: space-separated packages for the on-demand nextest run (-p each); empty means the workspace.
+        required: false
+        default: ""
+      command:
+        type: string
+        description: a shell command to run in the ci-desktop dev shell instead of nextest (on-demand run).
+        required: false
+        default: ""
+      prepare_guests:
+        type: boolean
+        description: build the wasm test guests and Dayframe fixtures first (the e2e and clay/micro tests need them).
+        required: false
+        default: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # On-demand dispatches with different arguments must not cancel each other.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.nextest_filter }}-${{ inputs.command }}
   cancel-in-progress: true
 
 env:
@@ -36,7 +63,7 @@ env:
 jobs:
   rust-target-matrix:
     # Draft PRs skip CI; marking one ready for review runs it.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -72,7 +99,7 @@ jobs:
   # the remaining hooks need ./target, node_modules or git state.
   pre-commit:
     # Draft PRs skip CI; marking one ready for review runs it.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == ''
     name: Lint (pre-commit + nix checks)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -98,7 +125,7 @@ jobs:
   e2e-cli:
     name: E2E (CLI)
     # Draft PRs skip CI; marking one ready for review runs it.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -146,7 +173,7 @@ jobs:
 
   tests:
     # Draft PRs skip CI; marking one ready for review runs it.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == ''
     runs-on: ubuntu-latest
     # Preparing the Dayframe Wasm guest fixtures takes about 35 minutes on a cold runner before
     # nextest starts, and the suite itself about 40; 90 cut the run off at the last test.
@@ -277,7 +304,7 @@ jobs:
   e2e-dayframe-web-chromium:
     name: E2E (dayframe web / chromium)
     # Draft PRs skip CI; marking one ready for review runs it.
-    if: github.event.pull_request.draft != true
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -339,3 +366,79 @@ jobs:
             src/dayframe_web/test-results/
             src/dayframe_web/playwright-report/
           retention-days: 14
+
+  on-demand:
+    # GitHub as FaaS: runs only for a dispatch that names `nextest_filter` or `command`; never on
+    # push or pull_request. Builds only what it is asked for (no workspace-wide build unless
+    # `packages` is empty).
+    if: github.event_name == 'workflow_dispatch' && (inputs.nextest_filter != '' || inputs.command != '')
+    name: On demand (${{ inputs.command != '' && inputs.command || format('{0} {1}', inputs.packages, inputs.nextest_filter) }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: remove unused files
+        run: |
+          sudo rm -rf /usr/lib/jvm /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /usr/local/julia*
+          sudo rm -rf /usr/local/lib/android /usr/local/share/chromium /opt/microsoft /opt/google /opt/az
+          sudo rm -rf /usr/local/share/powershell
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: DeterminateSystems/nix-installer-action@v16
+
+      - uses: DeterminateSystems/flakehub-cache-action@v3
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: setup wash CLI
+        uses: wasmCloud/setup-wash-action@v2.1.0
+        with:
+          wash-version: v2.6.1
+
+      - name: fetch WIT dependencies
+        run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
+
+      - name: prepare wasm guests and Dayframe fixtures
+        if: inputs.prepare_guests
+        run: |
+          nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_wflows --target wasm32-wasip3 --release
+          nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release
+          nix develop .#ci-desktop --command deno run --allow-all x/check-dayframe.ts --prepare-only > /tmp/dayframe-components.env
+
+      - name: run
+        env:
+          UTILS_RS_TIMEOUT_MULTIPLIER: 3
+          RUST_BACKTRACE: 1
+          RUST_LOG_TEST: info
+          NEXTEST_EXPERIMENTAL_RECORD: 1
+          NEXTEST_STATE_DIR: ${{ github.workspace }}/nextest-state
+          # Inputs go through the environment, never interpolated into the script, so a filter
+          # with quotes or `$` reaches nextest unchanged.
+          ON_DEMAND_COMMAND: ${{ inputs.command }}
+          ON_DEMAND_FILTER: ${{ inputs.nextest_filter }}
+          ON_DEMAND_PACKAGES: ${{ inputs.packages }}
+        run: |
+          if [ -f /tmp/dayframe-components.env ]; then set -a; source /tmp/dayframe-components.env; set +a; fi
+          if [ -n "$ON_DEMAND_COMMAND" ]; then
+            nix develop .#ci-desktop --command bash -c "$ON_DEMAND_COMMAND"
+            exit
+          fi
+          scope=(--workspace)
+          if [ -n "$ON_DEMAND_PACKAGES" ]; then
+            scope=()
+            for p in $ON_DEMAND_PACKAGES; do scope+=(-p "$p"); done
+          fi
+          nix develop .#ci-desktop --command cargo nextest run --color=always --all-targets \
+            --profile "$NEXTEST_PROFILE" --user-config-file .config/nextest-user-ci.toml \
+            "${scope[@]}" -E "$ON_DEMAND_FILTER"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: on-demand-nextest-results
+          path: '**/nextest/ci/results.xml'
+          if-no-files-found: ignore

@@ -5,7 +5,7 @@ use big_cabinet_core::authority::RetractCapability;
 use crate::hive::test_support::TestHive;
 use big_hive::NewDoc;
 use big_hive::Subject;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 
 struct ScopeAccess {
     changes: tokio::sync::watch::Sender<u64>,
@@ -112,7 +112,7 @@ impl Node {
         });
         let (docs, docs_stop) = super::super::boot(DocsConfig {
             hive: Arc::clone(&hive.hive),
-            acting: hive.acting,
+            acting: hive.acting.clone(),
             schema_repo: Arc::new(SchemaRepo::open([]).unwrap()),
             authority: authority.client.clone(),
             issuer: authority.root,

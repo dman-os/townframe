@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use big_cabinet_core::drawer::node::DrawerId;
 use big_hive::BigHive;
 use big_hive::Config;
 use big_hive::Embedder;
@@ -13,11 +14,20 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
 
+use super::found::Reserved;
+use super::found::found_proxy;
+use super::found::key;
+use super::realm::Realm;
+use super::realm::Realms;
 use crate::hive::Hive;
+
+/// The node id the tests' realms are kept under in their keyring.
+pub(super) const NODE: &str = "test-node";
 
 static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
@@ -26,10 +36,13 @@ static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| 
     })
 });
 
-/// The seeds of a hive's individuals, which a real embedder keeps in a keyring.
+/// The seeds of a hive's individuals, which a real embedder keeps in a keyring: the fixed ones of
+/// the test's people, and the realms a [`KeylineDrawers`](super::host::KeylineDrawers) under test
+/// mints, which the keyring serves as a node's embedder does.
 struct Storage {
     db: Database,
     seeds: BTreeMap<IndividualId, [u8; 32]>,
+    realms: Realms,
 }
 
 impl Embedder for Storage {
@@ -54,12 +67,23 @@ impl Embedder for Storage {
     }
 
     fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
-        let found = self.seeds.get(&who).map(|seed| Seed::new(*seed));
-        futures::future::ready(found.ok_or(KeyUnavailable)).boxed()
+        async move {
+            match self.seeds.get(&who) {
+                Some(seed) => Ok(Seed::new(*seed)),
+                None => self.realms.seed(who).await,
+            }
+        }
+        .boxed()
     }
 
-    fn keks(&self, _: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
-        futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+        async move {
+            match self.seeds.contains_key(&who) {
+                true => Ok(Kek::new(1, [7; 32])),
+                false => self.realms.kek(who).await,
+            }
+        }
+        .boxed()
     }
 }
 
@@ -72,6 +96,80 @@ pub(super) async fn hive(seeds: &[u8]) -> (Arc<Hive>, Vec<IndividualId>) {
 /// A hive with one individual per entry of `seeds`, each having received every other's card, and
 /// the database it runs on (the node's one database, which cabinet's own tables share).
 pub(super) async fn hive_with_db(seeds: &[u8]) -> (Arc<Hive>, Database, Vec<IndividualId>) {
+    let (hive, db, _, who) = open(seeds).await;
+    (hive, db, who)
+}
+
+/// A node of a test: a hive of two individuals per person (a steward and a device), the database
+/// it runs on and the keyring its [`KeylineDrawers`](super::host::KeylineDrawers) keeps its own realms in.
+pub(super) struct TestNode {
+    pub hive: Arc<Hive>,
+    pub db: Database,
+    pub secrets: Arc<SecretStore>,
+    pub people: Vec<Person>,
+}
+
+/// A hive with `people` persons ([`Person`]) and a keyring.
+pub(super) async fn node(people: u8) -> TestNode {
+    let seeds: Vec<u8> = (1..=people * 2).collect();
+    let (hive, db, secrets, who) = open(&seeds).await;
+    TestNode {
+        hive,
+        db,
+        secrets,
+        people: who.chunks(2).map(|pair| Person { steward: pair[0], device: pair[1] }).collect(),
+    }
+}
+
+/// A hive of `people` persons with no use for the node's database.
+pub(super) async fn people(people: u8) -> (Arc<Hive>, Vec<Person>) {
+    let node = node(people).await;
+    (node.hive, node.people)
+}
+
+/// A person of a test: the two registered individuals that are its steward and its device in every
+/// drawer it is in (a node makes fresh ones per drawer; a test reuses these, which the hive does not
+/// mind). Its realm in a drawer is made by [`Person::founder`] or [`Person::invitee`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Person {
+    pub steward: IndividualId,
+    pub device: IndividualId,
+}
+
+impl Person {
+    /// The realm of the founder of the drawer `reserved` founds: its group is the one reserved.
+    pub fn founder(&self, reserved: &Reserved) -> Realm {
+        Realm {
+            drawer: reserved.drawer(),
+            group: reserved.proxy(),
+            steward: self.steward,
+            device: self.device,
+        }
+    }
+
+    /// The realm of a person admitted to `drawer`: its group founded alone. Its admission names the
+    /// group, which is `realm.group`.
+    pub async fn invitee(&self, hive: &Arc<Hive>, drawer: DrawerId) -> Realm {
+        let reservation = hive.reserve_group();
+        let realm = Realm {
+            drawer,
+            group: key(reservation.id()),
+            steward: self.steward,
+            device: self.device,
+        };
+        found_proxy(hive, reservation, &realm).await.expect("the proxy group is founded");
+        realm
+    }
+}
+
+async fn open(
+    seeds: &[u8],
+) -> (Arc<Hive>, Database, Arc<SecretStore>, Vec<IndividualId>) {
+    let secrets = Arc::new(
+        SecretStore::boot_with_store(keyring_core::mock::Store::new().expect("mock keyring"))
+            .await
+            .expect("secret store"),
+    );
     let db = SQLITE.ephemeral(&[]).expect("an ephemeral database");
     for (table, migrations) in BigHive::<Database>::migrations() {
         db.apply_migrations(table, migrations).await.unwrap();
@@ -87,6 +185,9 @@ pub(super) async fn hive_with_db(seeds: &[u8]) -> (Arc<Hive>, Database, Vec<Indi
         .collect();
     let storage = Storage {
         db: db.clone(),
+        realms: Realms::open(db.clone(), Arc::clone(&secrets), NODE)
+            .await
+            .expect("the realms open on the node's database"),
         seeds: who.iter().copied().zip(seeds.iter().map(|seed| [*seed; 32])).collect(),
     };
     let hive = BigHive::open(Arc::new(storage), Config::default()).await;
@@ -102,7 +203,7 @@ pub(super) async fn hive_with_db(seeds: &[u8]) -> (Arc<Hive>, Database, Vec<Indi
                 .expect("an individual takes another's card");
         }
     }
-    (hive, db, who)
+    (hive, db, secrets, who)
 }
 
 /// The datum-set index of the node a test runs, which the listing records its moves in.

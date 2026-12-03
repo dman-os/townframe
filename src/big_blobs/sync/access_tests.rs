@@ -167,7 +167,7 @@ impl Fixture {
                 blobs.service,
                 parts,
                 Arc::clone(&hive.hive),
-                hive.acting,
+                hive.acting.clone(),
                 queue,
             )
             .await?;

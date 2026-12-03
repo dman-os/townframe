@@ -19,7 +19,7 @@ use crate::interlude::*;
 
 use big_node::BigNode;
 use big_node::Listeners;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::SqliteRuntime;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
@@ -376,7 +376,7 @@ impl NodeDir {
         })();
         if let Err(error) = result {
             // The node never came to be, so its keyring entries go with the failed init.
-            if let Err(cleanup) = big_node::delete_secrets(&secrets, &seed).await {
+            if let Err(cleanup) = big_node::delete_secrets(&secrets, &seed, None).await {
                 return Err(error.wrap_err(cleanup));
             }
             secrets.stop().await?;
@@ -852,7 +852,7 @@ mod tests {
         assert!(!node_json.contains("identity_seed"));
         assert!(node_json.contains("node_id"));
 
-        assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -905,7 +905,7 @@ mod tests {
         // Opening again is a no-op, and the node still opens.
         dir.migrate(&lock).await.unwrap();
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        assert_eq!(big_node::delete_secrets(&secrets, &seed).await.unwrap(), 1);
+        assert_eq!(big_node::delete_secrets(&secrets, &seed, None).await.unwrap(), 1);
         secrets.stop().await.unwrap();
     }
 
@@ -932,7 +932,7 @@ mod tests {
                 .contains(&seed_hex)
         );
         assert_eq!(dir.settings().unwrap().seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed).await.unwrap();
+        big_node::delete_secrets(&secrets, &seed, None).await.unwrap();
         secrets.stop().await.unwrap();
     }
 
@@ -970,7 +970,7 @@ mod tests {
         let settings = dir.settings().unwrap();
         assert!(settings.peers.is_some());
         assert_eq!(settings.seed(&secrets).await.unwrap(), seed);
-        big_node::delete_secrets(&secrets, &seed).await.unwrap();
+        big_node::delete_secrets(&secrets, &seed, None).await.unwrap();
         secrets.stop().await.unwrap();
     }
 }

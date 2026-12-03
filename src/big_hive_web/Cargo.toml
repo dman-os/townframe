@@ -20,18 +20,21 @@ big_automata_rpc_core = { workspace = true }
 big_automata_sqlite = { workspace = true }
 keyhive_sqlite = { workspace = true }
 keyline_sqlite = { workspace = true }
+secret_utils_rs.workspace = true
 sqlite_rs.workspace = true
 
 #
 # misc
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
 automerge.workspace = true
 # The crypto provider is the host's choice: rustls over `ring`, which builds for
 # wasm32-unknown-unknown (the endpoint `big_automata_web` binds).
 iroh = { workspace = true, default-features = false, features = ["tls-ring"] }
 getrandom.workspace = true
+send_wrapper = { workspace = true, features = ["futures"] }
+zeroize = "1"
 rand08 = { package = "rand", version = "0.8" }
 ed25519-dalek.workspace = true
 futures.workspace = true

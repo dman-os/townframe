@@ -190,6 +190,17 @@ impl Listing {
             .collect())
     }
 
+    /// The drawer whose descriptor names `doc` as one of its blob inventories (one indexed lookup).
+    pub async fn inventory_drawer(&self, doc: &DocId) -> Result<Option<DrawerId>, ListingError> {
+        Ok(sqlite::inventory_drawer(&self.db, doc.as_bytes().to_vec())
+            .await?
+            .map(|drawer| {
+                DrawerId::new(GroupKey(
+                    drawer.as_slice().try_into().expect("a stored drawer is 32 bytes"),
+                ))
+            }))
+    }
+
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
     /// its rows, then rejudge the whole drawer ([`Self::resync`]). Calling it again after a
     /// descriptor rewrite replaces the nodes followed.
@@ -208,6 +219,10 @@ impl Listing {
         let tx = self.db.begin_write().await?;
         sqlite::track_drawer(&tx, drawer.clone(), reference.descriptor.to_bytes32().expect("a descriptor id is 32 bytes").to_vec()).await?;
         sqlite::clear_nodes(&tx, drawer.clone()).await?;
+        sqlite::clear_inventories(&tx, drawer.clone()).await?;
+        for inventory in &descriptor.inventories {
+            sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone()).await?;
+        }
         for (role, key) in followed {
             if let Some(key) = key {
                 sqlite::put_node(&tx, bytes(node(key)), drawer.clone(), role.to_owned()).await?;
@@ -352,6 +367,11 @@ impl Listing {
         sqlite::dismiss_lapsed(&self.db, bytes(node(drawer.node())), bytes(doc)).await?;
         self.changes.send_modify(|changes| *changes += 1);
         Ok(())
+    }
+
+    /// Whether the drawer is followed ([`Self::track`]): a followed drawer has nodes.
+    pub async fn is_tracked(&self, drawer: DrawerId) -> Result<bool, ListingError> {
+        Ok(!self.nodes(&bytes(node(drawer.node()))).await?.is_empty())
     }
 
     /// The followed nodes of a drawer, by role.
@@ -526,31 +546,32 @@ mod tests {
     use super::*;
     use crate::keyline_drawers::descriptor_doc;
     use crate::keyline_drawers::found::NewDrawer;
+    use crate::keyline_drawers::found::Reserved;
     use crate::keyline_drawers::found::found_drawer;
     use big_cabinet_core::drawer::views::MemberLevel as Level;
-    use crate::keyline_drawers::test_hive::hive_with_db;
+    use crate::keyline_drawers::realm::Realm;
+    use crate::keyline_drawers::test_hive::node as test_node;
     use big_cabinet_core::drawer::node::DocKind;
     use big_hive::MembershipBatch;
     use big_hive::NewDoc;
     use big_hive::Plan;
     use big_hive::Principal;
-    use keyhive_core::principal::individual::id::IndividualId;
     use keyline::power::Power;
     use std::convert::Infallible;
 
-    /// A doc `by` founds, rooted at Edit in each of `roots` (and in `by` itself, which keyhive
-    /// requires of a founder that reaches the doc through no root it administers).
-    async fn doc(hive: &Arc<Hive>, by: IndividualId, roots: &[Identifier]) -> DocumentId {
-        let mut edges: Vec<_> = roots
+    /// A doc a person's device founds: rooted at Edit in each of `roots`, or in nothing but the
+    /// device itself when there are none (a doc of one's own). A device is never a root of a doc
+    /// that has an audience: keyhive lets a history start from a member of a root audience at Edit.
+    async fn doc(hive: &Arc<Hive>, device: keyhive_core::principal::individual::id::IndividualId, roots: &[Identifier]) -> DocumentId {
+        let edges: Vec<_> = roots
             .iter()
             .map(|root| (Principal::Id(*root), Power::Edit))
             .collect();
-        edges.push((Principal::Id(Identifier::from(by)), Power::Admin));
         hive.create_doc(
-            by,
+            device,
             NewDoc {
                 parents: Vec::new(),
-                roots: Some(edges),
+                roots: (!edges.is_empty()).then_some(edges),
                 content: None,
                 reservation: None,
             },
@@ -559,8 +580,9 @@ mod tests {
         .expect("the doc is founded")
     }
 
-    /// `by` supplies `doc` into `role`, signing it with their own standing over the doc.
-    async fn supply(hive: &Arc<Hive>, by: IndividualId, role: GroupKey, doc: DocumentId) {
+    /// `by` (an individual of the hive) supplies `doc` into `role`, signing it with their own
+    /// standing over the doc.
+    async fn supply(hive: &Arc<Hive>, by: keyhive_core::principal::individual::id::IndividualId, role: GroupKey, doc: DocumentId) {
         let mut batch = MembershipBatch::new();
         batch.add(node(role), doc, Power::Edit);
         let mut plan = Plan::<_, Infallible>::new(hive);
@@ -580,11 +602,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_doc_is_listed_by_its_curators_hidden_by_a_delisting_and_lapses_with_its_signer() {
-        let (hive, db, who) = hive_with_db(&[1, 2, 3, 4, 5]).await;
-        let [owner, alice, carla, bob, dana] = [who[0], who[1], who[2], who[3], who[4]];
+        let test = test_node(5).await;
+        let (hive, db) = (test.hive, test.db);
+        let [owner, alice, carla, bob, dana] = [test.people[0], test.people[1], test.people[2], test.people[3], test.people[4]];
+        let reserved = Reserved::new(&hive);
+        let owner_realm = owner.founder(&reserved);
         let founded = found_drawer(
             &hive,
-            owner,
+            reserved,
+            &owner_realm,
             NewDrawer {
                 realm_default: false,
                 accepts: DocKind::everything(),
@@ -594,15 +620,21 @@ mod tests {
         .await
         .unwrap();
         let reference = founded.reference;
-        let open = OpenDrawer::open(&hive, owner, reference.clone()).await.unwrap();
-        open.add_curator(Identifier::from(alice)).await.unwrap();
-        open.add_curator(Identifier::from(carla)).await.unwrap();
+        let open = OpenDrawer::open(&hive, owner_realm, reference.clone()).await.unwrap();
+        let [alice, carla, bob] = [
+            alice.invitee(&hive, reference.drawer).await,
+            carla.invitee(&hive, reference.drawer).await,
+            bob.invitee(&hive, reference.drawer).await,
+        ];
+        let group = |realm: &Realm| Identifier::from_bytes(realm.group.0).unwrap();
+        open.add_curator(group(&alice)).await.unwrap();
+        open.add_curator(group(&carla)).await.unwrap();
         // Curators hold no read over Meta (the standard drawer gives it to Members and Relays), so a
         // curator who is to operate the drawer is a member too.
-        for curator in [alice, carla] {
-            open.add_member(Identifier::from(curator), Level::Edit).await.unwrap();
+        for curator in [&alice, &carla] {
+            open.add_member(group(curator), Level::Edit).await.unwrap();
         }
-        open.add_member(Identifier::from(bob), Level::Edit).await.unwrap();
+        open.add_member(group(&bob), Level::Edit).await.unwrap();
         let shared = open.descriptor().role(&RoleKind::Shared).unwrap();
         let drawer_node = node(reference.drawer.node());
 
@@ -612,19 +644,19 @@ mod tests {
         listing.track(&open).await.unwrap();
         assert!(listed(&listing, reference.drawer).await.is_empty());
 
-        // Dana, outside the drawer, supplies a doc of her own into Shared; a stranger roots a doc
-        // into the Drawer node. Neither is listed: no curator signed them.
-        let dana_doc = doc(&hive, dana, &[]).await;
-        supply(&hive, dana, shared, dana_doc).await;
-        let stranger_doc = doc(&hive, dana, &[drawer_node]).await;
+        // Dana, outside the drawer, supplies a doc of her own into Shared. It is not listed: no
+        // curator signed it. (A stranger cannot root a doc in the Drawer node at all any more: only
+        // a member of the root audience starts a doc's history.)
+        let dana_doc = doc(&hive, dana.device, &[]).await;
+        supply(&hive, dana.device, shared, dana_doc).await;
         listing.catch_up().await.unwrap();
         assert!(listed(&listing, reference.drawer).await.is_empty());
 
         // A curator who owns a doc supplies it: listed Shared. An owner roots a doc in the drawer and
         // a curator attests it: listed Owned.
-        let alice_doc = doc(&hive, alice, &[]).await;
-        supply(&hive, alice, shared, alice_doc).await;
-        let owned = doc(&hive, owner, &[drawer_node]).await;
+        let alice_doc = doc(&hive, alice.device, &[]).await;
+        supply(&hive, alice.device, shared, alice_doc).await;
+        let owned = doc(&hive, owner_realm.device, &[drawer_node]).await;
         let as_alice = OpenDrawer::open(&hive, alice, reference.clone()).await.unwrap();
         as_alice.attest(owned).await.unwrap();
         listing.catch_up().await.unwrap();
@@ -638,7 +670,7 @@ mod tests {
         assert!(listed(&listing, reference.drawer)
             .await
             .iter()
-            .all(|(doc, ..)| *doc != id(stranger_doc) && *doc != id(dana_doc)));
+            .all(|(doc, ..)| *doc != id(dana_doc)));
 
         // A curator de-lists the owned doc: hidden, and members still reach it.
         let as_carla = OpenDrawer::open(&hive, carla, reference.clone()).await.unwrap();
@@ -652,20 +684,20 @@ mod tests {
             Some(EntryState::Delisted)
         );
         assert!(hive
-            .agent_access_on(Identifier::from(bob), Identifier::from(owned))
+            .agent_access_on(group(&bob), Identifier::from(owned))
             .await
             .is_some());
 
         // Alice leaves Curators: what only she signed lapses, with her as the last good signer.
         // Her attestation of the owned doc dies too, but Carla's de-listing stands, and it was only
         // hers that listed it, so it lapses as well.
-        open.remove_curator(Identifier::from(alice)).await.unwrap();
+        open.remove_curator(group(&alice)).await.unwrap();
         listing.catch_up().await.unwrap();
         let entries = listing.entries(reference.drawer).await.unwrap();
         for doc in [alice_doc, owned] {
             let entry = entries.iter().find(|e| e.doc == id(doc)).unwrap();
             assert!(matches!(entry.state, EntryState::Lapsed { .. }), "{entry:?}");
-            assert_eq!(entry.signer, Identifier::from(alice));
+            assert_eq!(entry.signer, Identifier::from(alice.device), "the device signed");
         }
 
         // A survivor re-signs: listed again. A lapsed entry the user dismisses is gone.

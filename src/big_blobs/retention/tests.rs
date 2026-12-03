@@ -29,6 +29,8 @@ struct State {
     mint_errors: BTreeMap<(DocId, bool), DocsError>,
     /// Inventories this node's keyhive standing cannot commit to.
     read_only: BTreeSet<DocId>,
+    /// The drawer whose descriptor names each inventory (a descriptor never un-names one).
+    inventory_drawers: BTreeMap<DocId, DocId>,
 }
 
 #[derive(Default)]
@@ -88,6 +90,22 @@ impl DocsStub {
         Arc::new(move |inventory: DocId| {
             let writable = !docs.0.lock().unwrap().read_only.contains(&inventory);
             Box::pin(async move { Ok(writable) })
+        })
+    }
+
+    fn inventory_drawer(self: &Arc<Self>) -> crate::retention::InventoryDrawer {
+        let docs = Arc::clone(self);
+        Arc::new(move |inventory: DocId| {
+            let drawer = docs.0.lock().unwrap().inventory_drawers.get(&inventory).cloned();
+            Box::pin(async move {
+                drawer
+                    .map(|drawer| {
+                        Ok(big_cabinet_core::drawer::node::DrawerId::new(
+                            big_cabinet_core::drawer::GroupKey(drawer.to_bytes32()?),
+                        ))
+                    })
+                    .transpose()
+            })
         })
     }
 
@@ -289,6 +307,7 @@ impl Harness {
             )),
             self.docs.metadata(),
             self.docs.writable(),
+            self.docs.inventory_drawer(),
             self.parts.clone(),
         )
         .await
@@ -313,6 +332,12 @@ impl Harness {
 
     /// The drawer's descriptor names `inventory` as `name`.
     async fn target(&self, drawer: &DocId, name: &str, inventory: &DocId) -> Res<()> {
+        self.docs
+            .0
+            .lock()
+            .unwrap()
+            .inventory_drawers
+            .insert(inventory.clone(), drawer.clone());
         self.sql
             .execute(
                 "INSERT OR REPLACE INTO big_blobs_drawer_inventories (drawer_id, name, doc_id) VALUES (?, ?, ?)",
@@ -640,6 +665,7 @@ async fn denied_writer_effects_survive_restart_and_pin_uncertainty() -> Res<()> 
         )),
         h.docs.metadata(),
         h.docs.writable(),
+        h.docs.inventory_drawer(),
         h.parts.clone(),
     )
     .await?;

@@ -66,11 +66,6 @@ fn a_method_input_with_a_datum_reference_rejects_a_number() {
 }
 
 #[test]
-fn a_procedure_states_its_request_as_the_input_body() {
-    insta::assert_json_snapshot!(lexicon_of::<big_cabinet_core::drawer::protocol::AddChild>());
-}
-
-#[test]
 fn a_query_states_its_request_as_parameters() {
     insta::assert_json_snapshot!(lexicon_of::<big_cabinet_core::doc::GetDocAvailability>());
 }
@@ -108,7 +103,7 @@ fn a_subscription_states_its_event_as_the_message() {
 
 #[test]
 fn a_method_with_no_result_states_no_output_and_lists_its_errors() {
-    let file = lexicon_of::<big_cabinet_core::drawer::protocol::ForgetDrawer>();
+    let file = lexicon_of::<big_cabinet_core::drawer::service::DismissDrawer>();
     let main = &file["defs"]["main"];
     assert!(main.get("output").is_none());
     let names: Vec<&str> = main["errors"]
@@ -150,12 +145,12 @@ fn envelope_error_is_declared<M: MethodSchema>(error: M::Error) {
 fn an_error_envelope_names_a_variant_its_methods_lexicon_declares() {
     use big_blobs_core::protocol as blobs;
     use big_cabinet_core::doc as docs;
-    use big_cabinet_core::drawer::protocol as drawers;
+    use big_cabinet_core::drawer::service as drawers;
     use big_nodule_core::protocol as nodules;
     envelope_error_is_declared::<docs::ReadDatums>(docs::DocsError::Denied);
     envelope_error_is_declared::<docs::WriteDatums>(docs::DocsError::Access("no".to_owned()));
-    envelope_error_is_declared::<drawers::ListKnownDrawers>(drawers::DrawersError::Denied);
-    envelope_error_is_declared::<drawers::AddChild>(drawers::DrawersError::Storage(
+    envelope_error_is_declared::<drawers::ListDrawers>(drawers::DrawersError::Denied);
+    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed(
         "disk".to_owned(),
     ));
     envelope_error_is_declared::<blobs::ReadBlob>(blobs::BlobsError::NotFound);
@@ -409,7 +404,7 @@ fn a_well_formed_request_passes_and_a_broken_one_does_not() {
 
 #[test]
 fn a_nested_wrong_type_and_an_unknown_variant_are_refused() {
-    let file = lexicon_of::<big_cabinet_core::drawer::protocol::MintDrawerCapability>();
+    let file = lexicon_of::<big_cabinet_core::drawer::service::MintHostCapability>();
     let validator = super::position_validator(&file, &[], super::Position::Input)
         .unwrap()
         .unwrap();
@@ -620,28 +615,5 @@ fn a_poll_page_with_present_and_removed_datums_passes_its_output_check() {
             ))
             .is_empty(),
         "docHeads stays a string array, not any value"
-    );
-}
-/// A struct that flattens a tagged enum states its own fields and the enum's, both required where
-/// the type requires them (`CreateDrawer`'s `capability` and `command` beside the layout).
-#[test]
-fn a_flattened_enum_keeps_the_structs_own_fields() {
-    let file = lexicon_of::<big_cabinet_core::drawer::protocol::CreateDrawer>();
-    let schema = &file["defs"]["CreateDrawer"];
-    for field in ["capability", "command", "docId", "layout"] {
-        assert!(
-            schema["properties"].get(field).is_some(),
-            "{field}: {schema}"
-        );
-    }
-    let required: Vec<&str> = schema["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|name| name.as_str().unwrap())
-        .collect();
-    assert!(
-        required.contains(&"capability") && required.contains(&"command"),
-        "{required:?}"
     );
 }

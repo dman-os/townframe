@@ -185,7 +185,8 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     let policy = config.drawers.listing().subscribe();
     let metadata = MetadataCapabilities::new(Arc::clone(&config.mint), policy.clone());
     let writable_hive = Arc::clone(&config.hive);
-    let writable_as = config.acting.for_node();
+    let writable_drawers = Arc::clone(&config.drawers);
+    let named_drawers = Arc::clone(&config.drawers);
     let retention = Retention::new(
         config.sql.clone(),
         Arc::clone(&config.service),
@@ -193,13 +194,24 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         metadata.clone(),
         Arc::new(move |inventory: DocId| {
             let hive = Arc::clone(&writable_hive);
+            let drawers = Arc::clone(&writable_drawers);
             Box::pin(async move {
+                // the node writes an inventory as its realm device in the drawer that names it
+                let Some(drawer) = drawers.inventory_drawer(&inventory).await? else {
+                    return Ok(false);
+                };
+                let writer = drawers.realm(drawer).await?.device;
                 let inventory = Identifier::from_bytes(inventory.to_bytes32()?)?;
                 Ok(hive
-                    .agent_access_on(Identifier::from(writable_as), inventory)
+                    .agent_access_on(Identifier::from(writer), inventory)
                     .await
                     .is_some_and(|power| power >= Power::Edit))
             })
+        }),
+        // the drawer whose descriptor names the inventory (one indexed lookup)
+        Arc::new(move |inventory: DocId| {
+            let drawers = Arc::clone(&named_drawers);
+            Box::pin(async move { Ok(drawers.inventory_drawer(&inventory).await?) })
         }),
         config.parts.clone(),
     )
@@ -209,7 +221,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         Arc::clone(&config.service),
         config.parts.clone(),
         Arc::clone(&config.hive),
-        config.acting,
+        config.acting.clone(),
         queue.clone(),
     )
     .await?;
@@ -225,7 +237,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         config.sql.clone(),
         Arc::clone(&config.drawers),
         Arc::clone(&config.hive),
-        config.acting,
+        config.acting.clone(),
         queue.clone(),
         mirrors.clone(),
         Arc::clone(&config.mint),

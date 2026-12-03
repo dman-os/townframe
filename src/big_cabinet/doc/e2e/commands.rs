@@ -40,6 +40,7 @@ async fn a_replayed_command_returns_its_receipt_without_acting_again() {
         .await
         .unwrap();
     let write = || WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
         capability,
         command: Some(command("write")),
         doc_id: created.doc_id.clone(),
@@ -98,6 +99,7 @@ async fn a_refused_write_releases_its_command() {
         .await
         .unwrap();
     let write = |heads: Vec<ChangeHash>| WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
         capability,
         command: Some(command("write")),
         doc_id: created.doc_id.clone(),
