@@ -230,6 +230,21 @@ impl<W: Encode + Decode, D: SqliteDb> SqliteKeyline<W, D> {
         .map(rows::power_from_sql))
     }
 
+    /// The closure of `subject` through `tx` (see [`Keyline::closure`]), for a caller that
+    /// reads in a form it cannot name: the answer is the same, without a future form.
+    pub async fn closure_in(
+        tx: &impl QueryExecutor,
+        subject: Identifier,
+    ) -> Result<Vec<Certificate<W>>, Error> {
+        Ok(
+            queries::closure_certificates(tx, subject.to_bytes().to_vec())
+                .await?
+                .iter()
+                .map(|row| rows::certificate_from_sql(&row.signed))
+                .collect(),
+        )
+    }
+
     /// The effective power of each `(audience, subject)` of `asks`, in the order given, all read
     /// in one snapshot: one read transaction however many asks, so every answer is of the same
     /// version of the set. For a caller that asks about a batch, which through
@@ -538,16 +553,9 @@ impl<F: FutureForm, W: Encode + Decode, D: SqliteDb> Keyline<F> for SqliteKeylin
     fn closure(&self, subject: Identifier) -> Query<'_, F, Vec<Certificate<W>>, Error> {
         F::from_future(async move {
             let snapshot = self.snapshot().await?;
-            let found =
-                queries::closure_certificates(&snapshot.tx, subject.to_bytes().to_vec()).await?;
+            let value = Self::closure_in(&snapshot.tx, subject).await?;
             let version = snapshot.finish().await?;
-            Ok(Versioned {
-                version,
-                value: found
-                    .iter()
-                    .map(|row| rows::certificate_from_sql(&row.signed))
-                    .collect(),
-            })
+            Ok(Versioned { version, value })
         })
     }
 

@@ -409,6 +409,10 @@ impl Backend for Faulty {
         read
     }
 
+    async fn retracted(&self, doc: DocId, seen: Arc<Seen>) -> bool {
+        self.inner.retracted(doc, seen).await
+    }
+
     async fn commit(&self, writes: Vec<Write>) -> Result<Verdict, CommitFailed> {
         self.commits.fetch_add(1, Ordering::SeqCst);
         let fail = self.failures.lock().unwrap().pop_front();

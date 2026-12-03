@@ -69,6 +69,15 @@ pub(super) use ops::Op;
 
 type Out = Vec<String>;
 
+/// What a call the driver refused answers: the cancel it was asked to honour, or a failure.
+fn refusal<T>(cancelled: bool) -> Outcome<T> {
+    if cancelled {
+        Outcome::Cancelled
+    } else {
+        Outcome::Failed
+    }
+}
+
 /// How many documents the world has.
 pub(super) const DOCS: usize = 2;
 
@@ -87,6 +96,9 @@ struct Machine {
     /// before it has been settled, which is what has its keys applied (see the module docs of the
     /// machine on batches).
     unsettled: BTreeSet<u64>,
+    /// The tree revisions a checkpoint was asked at since the last epoch move: one is asked once
+    /// per applied revision and per epoch move (law 15).
+    covers_asked: BTreeSet<Rev>,
 }
 
 /// One document's part of a commit in the simulated world: its changes, each with whether it
@@ -124,6 +136,9 @@ enum Ask {
         rev: Rev,
     },
     Actor,
+    /// The checkpoint question: the simulated world has no keyhive, so no checkpoint is ever
+    /// due, and the answer is only that the question ended.
+    Cover,
 }
 
 struct Flight {
@@ -258,6 +273,7 @@ impl Ask {
             Ask::Commit(_) => "commit",
             Ask::Publish { .. } => "publish",
             Ask::Actor => "actor",
+            Ask::Cover => "cover",
         }
     }
 }
@@ -342,6 +358,7 @@ impl Sim {
             told_heads: vec![],
             notices: 0,
             unsettled: BTreeSet::new(),
+            covers_asked: BTreeSet::new(),
         });
         self.flush(doc);
     }
@@ -432,6 +449,10 @@ impl Sim {
                 self.fly(doc, call, Ask::Publish { heads, rev });
             }
             Command::NewActor { call } => self.fly(doc, call, Ask::Actor),
+            Command::Cover { call } => {
+                self.check_cover(doc);
+                self.fly(doc, call, Ask::Cover);
+            }
             Command::Cancel { call } => {
                 let flight = self
                     .flights
@@ -722,6 +743,7 @@ impl Sim {
             Mail::Epoch(doc, readable) => {
                 if let Some(machine) = self.machines[doc].as_mut() {
                     machine.told_readable = readable;
+                    machine.covers_asked.clear();
                     machine.doc.epoch_moved(readable);
                     self.flush(doc);
                 }
@@ -802,26 +824,16 @@ impl Sim {
             .as_mut()
             .expect("a call's machine is there");
         match flight.ask {
-            Ask::Hydrate if refused || !readable => machine.doc.hydrated(
-                call,
-                if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    Outcome::Failed
-                },
-            ),
+            Ask::Hydrate if refused || !readable => {
+                machine.doc.hydrated(call, refusal(cancelled));
+            }
             Ask::Hydrate => {
                 let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.hydrated(call, Outcome::Done(found));
             }
-            Ask::Decrypt if refused || !readable => machine.doc.decrypted(
-                call,
-                if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    Outcome::Failed
-                },
-            ),
+            Ask::Decrypt if refused || !readable => {
+                machine.doc.decrypted(call, refusal(cancelled));
+            }
             Ask::Decrypt => {
                 let found = self.world.materialize_withholding(doc, &flight.withheld);
                 machine.doc.decrypted(call, Outcome::Done(found));
@@ -880,18 +892,14 @@ impl Sim {
                     .doc
                     .committed(call, Outcome::Done(landed[0]));
             }
-            Ask::Publish { .. } if refused => machine.doc.published(
-                call,
-                if cancelled {
-                    Outcome::Cancelled
-                } else {
-                    Outcome::Failed
-                },
-            ),
+            Ask::Publish { .. } if refused => machine.doc.published(call, refusal(cancelled)),
             Ask::Publish { heads, rev } => {
                 self.world.publish(doc, heads, rev);
                 machine.doc.published(call, Outcome::Done(()));
             }
+            // (the machine never cancels a checkpoint question)
+            Ask::Cover if refused => machine.doc.covered(call, refusal(cancelled)),
+            Ask::Cover => machine.doc.covered(call, Outcome::Done(())),
             Ask::Actor => {
                 // a fresh actor, which no earlier machine of the document used
                 self.next_actor += 1;

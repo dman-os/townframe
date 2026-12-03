@@ -450,7 +450,7 @@ impl Rig {
         );
         format!(
             "{ph}{rm} A{}@{applied_rev} K{} F{}{fr}{pub_text} M{} W{writes} Q{queue} \
-             r{}h{}i{} T{} S{} b{}a{}R{} \
+             r{}h{}i{} T{} S{} b{}a{}R{}V{} \
              |T{} k{} w{} e{}/{} s{}/{} H{}/{} d{} n{} m{} q{}",
             ids_text(&self.live_ids()),
             self.m.known_rev,
@@ -464,6 +464,7 @@ impl Rig {
             flag(self.m.retry.until.is_some()),
             flag(self.m.awaiting_actor.is_some()),
             flag(self.m.readable),
+            self.m.covered.map_or(-1, |rev| rev as i64),
             tree,
             ids_text(&self.keys),
             self.wfrev,
@@ -968,6 +969,12 @@ impl Rig {
             Command::NewActor { call } => {
                 self.actor_call = Some(call);
                 json!({"kind": "NewActor"})
+            }
+            Command::Cover { call } => {
+                // the model's driver answers the question in the step that asks it (no checkpoint
+                // is ever due: the world has no keyhive)
+                self.m.covered(call, Outcome::Done(()));
+                json!({"kind": "Cover"})
             }
             other @ (Command::Prepared { .. } | Command::Evictable) => {
                 panic!("the model has no such command: {other:?}")

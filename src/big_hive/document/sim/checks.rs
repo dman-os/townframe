@@ -20,6 +20,31 @@ impl Sim {
         }
     }
 
+    /// Law 15: a checkpoint is asked only for a live, readable document in the heads scope that
+    /// has applied what the tree holds and has no write in flight, and once per applied revision
+    /// and per epoch move.
+    pub(super) fn check_cover(&mut self, doc: usize) {
+        let machine = self.machines[doc].as_mut().expect("a machine covers");
+        let Phase::Live(live) = &machine.doc.phase else {
+            panic!("doc {doc}: a checkpoint was asked of a document that is not live (law 15)");
+        };
+        assert!(
+            machine.told_readable && machine.doc.publishes,
+            "doc {doc}: a checkpoint was asked of a document that is unreadable or out of the \
+             heads scope (law 15)"
+        );
+        assert!(
+            matches!(live.remote, Remote::UpToDate) && matches!(machine.doc.writes, Writes::Idle),
+            "doc {doc}: a checkpoint was asked while the document was behind, blocked or writing \
+             (law 15)"
+        );
+        assert!(
+            machine.covers_asked.insert(live.applied_rev),
+            "doc {doc}: a checkpoint was asked twice at revision {} under one epoch (law 15)",
+            live.applied_rev
+        );
+    }
+
     /// Law 5: a frontier is never ahead of what the machine applied.
     pub(super) fn check_publish(&self, doc: usize, rev: Rev) {
         let machine = self.machines[doc].as_ref().expect("a machine publishes");

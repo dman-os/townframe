@@ -1,7 +1,8 @@
-# ADR 070: Author filtering: apply a change only if its author ever held Edit; the retain watermark is adopted in principle and its enforcement is open
+# ADR 070: Author filtering: apply a change only if its author ever held Edit, and a revoked author's only if it precedes the revocation's retain watermark
 
-**Status:** **Decided, with the watermark open** (operator, 2026-11-28). The rule for readers and relays (decisions 2 and 3) is decided. Keyline's `retain` watermark is
-adopted in principle for revoked writers (decision 4) and the operator accepts its trade-off; enforcing it at read time is **open**, with the holes listed under decision 5.
+**Status:** **Decided, and the watermark is enforced** (operator, 2026-11-28). The rule for readers and relays (decisions 2 and 3) is decided. Keyline's `retain` watermark is
+adopted for revoked writers (decision 4), the operator accepts its trade-off, and it is enforced when materializing (decision 5, `big_hive::backend`); the holes that remain are listed there
+and in `big-hive-known-problems.md` P2.
 
 **Evidence:** [`docs/scratch/adr-evidence/070.md`](../scratch/adr-evidence/070.md).
 
@@ -71,30 +72,44 @@ that voids it, a revocation after the write was already accepted elsewhere).
 - **Rotation does not replace this.** The Ex-Admin sharp edge (rotate the role node after removing an admin) solves dueling admins, not backdating: "it solves dueling admins, it doesn't solve backdating". The earlier
   statement that rotation defends against backdating was wrong.
 
-### 5. Open: enforcing the watermark at read time
+### 5. The watermark is enforced when materializing
 
-The holes, each of which needs a design decision, an upstream change or an accepted trade-off (`big-hive-known-problems.md` P2):
+`big_hive::backend` judges each author of a document from the Keyline it holds, and the verdict is a function of the certificate set and the stored tree alone, so replicas that hold the same sets agree whatever order they arrived in.
 
-- **Documents the revoker never held, or that join a role after the revocation,** have no entry; a role revocation cannot name what its issuer cannot see, so for those documents the revoked key's later writes are
-  not caught.
-- **A role revocation names every document it can affect.** The certificate grows with the role's documents (1,000 documents, 1,000 entries) and the revoker must hold current heads for each.
-- **Backdating versus a late honest operation** cannot be told apart by keyhive; the watermark rejects both if the revoker had not seen them.
-- **Concurrent revocations** carrying different watermarks: how they combine is open upstream.
-- **A revocation arriving after we have applied** the revoked key's writes outside the watermark forces rebuilding the document without them, until automerge masking exists.
-- **No watermark for a document** (the cases above): fail closed ("nothing after the revocation is valid", only what was already applied) is not deterministic across replicas.
-- **Bug, being fixed by lane 68:** big_hive never calls `set_content_heads`, so every revocation we sign carries an empty watermark, and no test checked what a watermark contains.
-- Questions for the maintainers: who owns filtering by author (automerge masking or us); what a watermark means; whether a revoked member re-seating its own key in the CGKA (a fork gap in keyhive's threat model) is being fixed.
+- **Revoked** means positive power of at least `Edit` and effective power below it. An author that holds `Edit` now (a re-grant, a re-issued delegation, another route) is an editor again and everything it wrote applies: a re-grant re-admits.
+- **A revoked author's change applies only if it is an ancestor of, or equal to, the heads** of each revocation that reaches it: the revocations of delegations that conveyed `Edit` or more to the author or to a node it is a
+  member of, that no re-issued delegation cites (citing it is how a re-grant supersedes it). The rest is withheld like a never-editor's change: stored, relayed, never marked seen, with its descendants waiting.
+- **Concurrent revocations combine by intersection:** the change must precede the heads of every one of them. Keyline leaves the combination to the content layer, and the intersection is the fail-closed choice.
+- **Fail closed where the watermark is silent.** A document the revocation does not name (a role's later documents, documents the revoker never held), an empty watermark (it retains nothing, which differs from no entry),
+  and an author cut off with no revocation of its own (a cascade: its issuer was revoked) all withhold **every** change that author made on the document, those from before the revocation included. The reasoning is the stale-write case
+  applied across documents: whoever may revoke an admin stands at or above them, so a revocation that names no heads for a document gives us nothing that says the author's changes there precede it, exactly as for an unseen write on a document
+  it does name. The cost is whiteout of a revoked author's history on every document the revoker did not name.
+- **The whiteout is Keyline's semantics, not a big_hive choice.** A write the revoker had not seen is outside the watermark whether it was made offline before the downgrade, after it, or backdated, and keyhive cannot tell them apart (`threat_model.md`
+  T5). So `an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrives_after_it` asserts that the owner (and, after its keyhive learns of the downgrade, the editor's own replica) does not apply the offline write. This reverses the
+  earlier pin that admitted it, which held only while the watermark was unenforced.
+- **A revocation that arrives after changes were applied** rebuilds the Document: on every keyhive move the Document's driver asks `Backend::retracted` whether anything the Document applied is now outside a watermark; if so the machine
+  throws the live document away and hydrates from storage, which leaves those changes out. The cost is one closure read of the document's Keyline per live document per keyhive move, and, only when someone is revoked, one scan of the tree's item
+  rows (metadata, no blobs) and a full re-hydration. Revocations are rare; grants are not, and pay the closure read.
+- **Old `big_repo` had none of this.** It checked only our own writes (`has_doc_write_access`, `runtime2/doc_worker.rs`), and nothing on remote commits; the old `tier6_downgrade_edit_to_read` passed because the editor's local write was refused. The local
+  refusal is lane 90's; this enforces the other half, what a peer may make us apply.
+
+What stays open (`big-hive-known-problems.md` P2):
+
+- **A role revocation names every document it can affect**, and the revoker must hold current heads for each (1,000 documents, 1,000 entries).
+- **Backdating versus a late honest operation** cannot be told apart by keyhive; the watermark rejects both.
+- **A watermark head a fragment has absorbed** resolves to the fragment's boundary, and a revoked author's *fragment* applies only if its head precedes the watermark, so the verdict depends on how a replica fragmented the tree in those cases.
+- **A re-granted author that is revoked again** is judged by the intersection of both revocations unless the re-issue cites the first: keyline has no order to tell the episodes apart, so it fails closed.
+- Questions for the maintainers: who owns filtering by author (automerge masking or us); whether a revoked member re-seating its own key in the CGKA (a fork gap in keyhive's threat model) is being fixed.
 
 ## Consequences
 
 - Readers' and relays' commits can no longer enter a document's materialized history on any replica; a late grant only delays admission.
-- Until the watermark is enforced, a **revoked editor's later writes still pass** the ever-held-Edit check.
+- A **revoked editor's later writes are withheld** (they do not precede the revocation's watermark), on every replica, and a revocation that arrives late rebuilds a Document that applied them.
 - Timing sensitivity is borne by everyone, not only by malicious users: content that arrives before its grant appears late; a revocation that races honest writes drops what the revoker had not seen.
 - A held-back commit stalls its descendants, including honest ones that built on it.
 
 ## Deferred
 
-- Enforcing the watermark (decision 5) and the bug fix for `set_content_heads`.
 - Automerge 0.13 masking (cheap rematerialization) and attestation.
 - Whether drawers need roles that cooperate with admin rotation (cabinet level, above big_hive).
 
@@ -103,7 +118,7 @@ The holes, each of which needs a design decision, an upstream change or an accep
 These are critique, not decisions.
 
 - **"Ever held Edit" is monotone but not scoped.** It says the author held Edit at *some* time over the document, not when they wrote; a reader who was briefly an editor stays accepted forever. The watermark is
-  the only thing that narrows it, and it is not enforced.
+  the only thing that narrows it, and it is enforced now (decision 5).
 - **The local re-check trigger is a new coupling.** The Document machine must learn of Keyline changes that affect an author it holds commits for; the epoch-moved wake exists for keys, not for standing. Without a
   dedicated trigger, "re-checked on a local Keyline change" is a promise, not a mechanism.
 - **Whiteout is a security trade presented as a design choice.** The operator accepted it in one reply; the exposure (an admin can erase a revoked member's history for every replica by naming early heads) is
