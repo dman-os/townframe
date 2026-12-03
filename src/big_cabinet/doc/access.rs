@@ -273,12 +273,23 @@ impl DocAccess for LedgerAccess {
 }
 
 impl DocsService {
-    /// Refuse a write through `drawer` that the policy does not allow ([`DocAccess::writes_in`]).
+    /// Refuse a write through `drawer` unless the handle reaches the drawer at write level (or holds
+    /// the doc-addressed write grant) and the policy allows it ([`DocAccess::writes_in`]).
     pub(super) async fn authorize_drawer_write(
         &self,
+        authority: &DomainAuthority<big_cabinet_core::doc::DocScope>,
         doc: &DocId,
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> Result<(), DocsError> {
+        if let DomainAuthority::Scoped(scope) = authority {
+            let reaches = scope
+                .drawers
+                .get(&DocId::new(drawer.node().0))
+                .is_some_and(|reach| reach.access >= big_cabinet_core::drawer::DrawerAccess::Write);
+            if !reaches && !scope.write.contains_key(doc) {
+                return Err(DocsError::Denied);
+            }
+        }
         if self.access.writes_in(doc, drawer).await.map_err(super::access_error)? {
             Ok(())
         } else {

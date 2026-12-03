@@ -27,7 +27,7 @@ impl DocsService {
         let kinds = self
             .authorize_write(context, &caller.authority, &params.doc_id)
             .await?;
-        self.authorize_drawer_write(&params.doc_id, params.drawer).await?;
+        self.authorize_drawer_write(&caller.authority, &params.doc_id, params.drawer).await?;
         if params
             .set
             .keys()

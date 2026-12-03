@@ -480,3 +480,16 @@ pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId, inventory: bool)
         .parse()?;
     Ok(DrawerId::new(GroupKey(drawer.to_bytes32()?)))
 }
+
+/// Test fixtures: list `docs` in one mirrored drawer of `sql`, which is where a write finds the drawer
+/// it goes through ([`writing_drawer`]).
+#[cfg(test)]
+pub(crate) async fn mirror_docs(sql: &Database, docs: &[DocId]) -> Res<()> {
+    migrate(sql).await?;
+    let drawer = DocId::new([9; 32]).to_string();
+    sqlite::queries::insert_drawer(sql, drawer.clone()).await?;
+    for doc in docs {
+        sqlite::queries::insert_drawer_doc(sql, drawer.clone(), doc.to_string()).await?;
+    }
+    Ok(())
+}
