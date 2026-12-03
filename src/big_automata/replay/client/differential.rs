@@ -79,7 +79,10 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         Self {
-            client: ReplayClient::new(Uuid::from_u128(1)),
+            client: ReplayClient::new(
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(1),
+            ),
             server: default(),
             wanted: default(),
             last_sent: None,

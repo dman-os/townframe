@@ -393,8 +393,6 @@ pub(crate) struct Node<'a> {
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
     /// The node's realm devices, each served on the endpoint.
     pub realms: &'a Arc<crate::realm_serving::RealmServing>,
-    /// The database of the blob part store, which the blob drivers keep their cursors in.
-    pub blob_parts: Database,
 }
 
 #[derive(Debug)]
@@ -491,7 +489,6 @@ pub(crate) async fn boot(
         Identifier::from(node.serving.individual()),
         endpoint.clone(),
         lookup,
-        node.blob_parts,
         &tasks,
     );
     let router = iroh

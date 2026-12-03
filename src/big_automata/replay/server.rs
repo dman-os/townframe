@@ -19,6 +19,7 @@ use crate::part_store::LogRoutes;
 use crate::part_store::ReadVerdict;
 use crate::rev::Limits;
 use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::ObjPayload;
@@ -73,6 +74,9 @@ strike! {
     /// principal can never name, touch or count against another's sessions.
     pub struct ReplayServer {
         clients: Map<PeerKey, Map<SessionId, pub(crate) struct Session {
+            /// The namespace the session was opened in, which every later request naming it must
+            /// name too (law 16).
+            pub(crate) namespace: Namespace,
             /// The seq of the last update applied.
             pub(crate) seq: UpdateSeq,
             pub(crate) targets: Map<TargetId, Route>,
@@ -140,6 +144,11 @@ impl ReplayServer {
         else {
             return self.open(principal, update, now, admits);
         };
+        // Law 16: a session is one namespace's. An update naming another is answered as for a
+        // session the server does not hold, which discloses nothing and touches nothing.
+        if session.namespace != update.namespace {
+            return Err(SessionError::UnknownSession);
+        }
         session.last_touched = now;
         // Law 2: a seq the session already holds (or passed) is a repeat or a stale
         // copy. It applies nothing and reads back the held seq's outcome.
@@ -206,6 +215,7 @@ impl ReplayServer {
             sessions.remove(&idlest);
         }
         let mut session = Session {
+            namespace: update.namespace.clone(),
             seq: 0,
             targets: default(),
             lives: default(),
@@ -224,7 +234,14 @@ impl ReplayServer {
         let Some(sessions) = self.clients.get_mut(principal) else {
             return;
         };
-        sessions.remove(&close.session_id);
+        // Law 16: a close naming another namespace than the session's is a close of a session the
+        // server does not hold: nothing happens.
+        if sessions
+            .get(&close.session_id)
+            .is_some_and(|session| session.namespace == close.namespace)
+        {
+            sessions.remove(&close.session_id);
+        }
         if sessions.is_empty() {
             self.clients.remove(principal);
         }
@@ -242,7 +259,8 @@ impl ReplayServer {
     /// with its cursor. The responder then reads [`Round::routes`] and answers with
     /// [`Round::answer`].
     ///
-    /// Naming a session the server does not hold is [`SessionError::UnknownSession`]; naming an
+    /// Naming a session the server does not hold, or one of another namespace (law 16), is
+    /// [`SessionError::UnknownSession`]; naming an
     /// id the session does not hold is [`SessionError::UnknownTarget`]. A round that names no
     /// target, one id twice, or one route under two ids is [`SessionError::Invalid`]: a single
     /// read carries one bound per route, and two cursors on one route cannot both be honoured
@@ -259,6 +277,9 @@ impl ReplayServer {
             .get_mut(principal)
             .and_then(|sessions| sessions.get_mut(&request.session_id))
             .ok_or(SessionError::UnknownSession)?;
+        if session.namespace != request.namespace {
+            return Err(SessionError::UnknownSession);
+        }
         session.last_touched = now;
         if request.targets.is_empty() {
             return Err(SessionError::Invalid("a round names no target".into()));

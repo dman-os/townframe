@@ -75,5 +75,6 @@ pub use cursors::SqlitePeerCursors;
 pub use okv::SqliteOkv;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
+pub use store::NamespacedStore;
 pub use store::SqlitePartStore;
 pub use store::SqlitePartTx;

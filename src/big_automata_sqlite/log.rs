@@ -136,6 +136,7 @@ impl Lower {
 /// order.
 async fn fetch(
     x: &impl QueryExecutor,
+    ns: i64,
     arm: &Arm<'_>,
     after: &Cursor<LogKey>,
     hi: Rev,
@@ -153,6 +154,7 @@ async fn fetch(
     Ok(match arm {
         Arm::AllMembers => queries::all_member_rows(
             x,
+            ns,
             from.rev,
             from.first,
             from.second,
@@ -173,6 +175,7 @@ async fn fetch(
         .collect(),
         Arm::Part { part, .. } => queries::route_part_rows(
             x,
+            ns,
             part.blob(),
             from.rev,
             from.first,
@@ -193,6 +196,7 @@ async fn fetch(
         .collect(),
         Arm::Object { obj, .. } => queries::route_object_rows(
             x,
+            ns,
             obj.blob(),
             from.rev,
             from.first,
@@ -211,9 +215,9 @@ async fn fetch(
                       , live
                       , added_at
                    FROM big_automata_members
-                  WHERE obj_key = ",
+                  WHERE namespace_id = ",
             );
-            query.bind(obj.blob());
+            query.bind(ns).push(" AND obj_key = ").bind(obj.blob());
             query.push(" AND (rev, part_key) >= (");
             query.bind(from.rev);
             query.push(", ");
@@ -256,6 +260,7 @@ fn object_entry(obj: &ObjKey, part: Vec<u8>, rev: i64, live: i64, added_at: i64)
 /// a part route and an object route comes back from both).
 async fn fetch_merged(
     x: &impl QueryExecutor,
+    ns: i64,
     arms: &[Arm<'_>],
     after: &Cursor<LogKey>,
     hi: Rev,
@@ -263,7 +268,7 @@ async fn fetch_merged(
 ) -> Res<Vec<LogEntryRow>> {
     let mut rows = Vec::new();
     for arm in arms {
-        rows.extend(fetch(x, arm, after, hi, limit).await?);
+        rows.extend(fetch(x, ns, arm, after, hi, limit).await?);
     }
     rows.sort_unstable_by(|left, right| (left.rev, &left.key).cmp(&(right.rev, &right.key)));
     rows.dedup_by(|right, left| left.rev == right.rev && left.key == right.key);
@@ -271,9 +276,10 @@ async fn fetch_merged(
     Ok(rows)
 }
 
-/// Fill `page` with the arms' rows after `after` up to `until`.
+/// Fill `page` with the arms' rows of namespace `ns` after `after` up to `until`.
 pub async fn read_arms(
     x: &impl QueryExecutor,
+    ns: i64,
     arms: &[Arm<'_>],
     after: &Cursor<LogKey>,
     until: Rev,
@@ -282,6 +288,7 @@ pub async fn read_arms(
 ) -> Res<()> {
     let fetched = fetch_merged(
         x,
+        ns,
         arms,
         after,
         until,
@@ -301,9 +308,10 @@ pub async fn read_arms(
     Ok(())
 }
 
-/// An unauthorized read of what `selector` selects.
+/// An unauthorized read of what `selector` selects in namespace `ns`.
 pub async fn read_selected(
     x: &impl QueryExecutor,
+    ns: i64,
     selector: &LogSelector,
     after: &Cursor<LogKey>,
     until: Rev,
@@ -324,5 +332,5 @@ pub async fn read_selected(
             )
             .collect(),
     };
-    read_arms(x, &arms, after, until, limits, page).await
+    read_arms(x, ns, &arms, after, until, limits, page).await
 }

@@ -19,7 +19,7 @@ use crate::part_store::laws::principal;
 use crate::part_store::laws::remove;
 use crate::part_store::laws::revoke;
 use crate::part_store::laws::set;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use crate::replay::server::MAX_HOLD;
 use crate::replay::server::ReplayServer;
@@ -123,7 +123,7 @@ fn events(resume: Rev, drained: bool) -> Verdict {
 
 /// One transaction of the laws' writes; the head after it. A policy write alone stamps no rev
 /// and the head stays where it was.
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Rev {
+async fn commit(store: &NamespacedMemoryStore, writes: Vec<PartWrite>) -> Rev {
     let mut tx = store.begin();
     for write in writes {
         laws::stage(store, &mut tx, write).await.unwrap();
@@ -133,10 +133,10 @@ async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Rev {
 }
 
 struct Fixture {
-    store: MemoryPartStore,
+    store: NamespacedMemoryStore,
     server: ReplayServer,
     timer: ManualTimer,
-    responder: Responder<MemoryPartStore, ManualTimer>,
+    responder: Responder<NamespacedMemoryStore, ManualTimer>,
     now: Instant,
 }
 
@@ -144,7 +144,11 @@ impl Fixture {
     fn new() -> Self {
         // A frozen clock: the holds' sleeps are exactly the durations asked.
         let now = Instant::now();
-        let store = MemoryPartStore::with_clock(Arc::new(move || now));
+        let store = crate::part_store::laws::memory_store_with(
+            Arc::new(move || now),
+            None,
+            &crate::part_store::laws::NAMESPACE,
+        );
         let timer = ManualTimer::default();
         Self {
             responder: Responder::new(store.clone(), timer.clone()),
@@ -166,6 +170,7 @@ impl Fixture {
         additions: &[(TargetId, Route)],
     ) -> Result<SessionUpdated, SessionError> {
         let update = UpdateSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(),
             seq,
             additions: additions
@@ -199,6 +204,7 @@ impl Fixture {
         hold_ms: u32,
     ) -> impl Future<Output = SessionPage> + use<'a> {
         let request = PageSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(),
             targets: targets
                 .iter()
@@ -258,6 +264,7 @@ fn a_target_under_a_dropped_part_s_old_generation_is_answered_generation_changed
     };
     let old = life(&fixture, 1);
     let update = UpdateSession {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         session_id: session(),
         seq: 0,
         additions: vec![
@@ -690,6 +697,7 @@ fn a_round_the_server_rejects_is_answered_with_its_error() {
     fixture.commit(vec![grant(&[(1, 0)])]);
     fixture.open(&[(1, part_route(1))]);
     let request = PageSession {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         session_id: session(),
         targets: vec![TargetCursor {
             target: 7,

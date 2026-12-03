@@ -97,8 +97,8 @@ impl Default for Tuning {
 
 /// The part-store rev of the arrivals part's latest member row: the head of the trees source. Zero
 /// before any tree arrived.
-pub(crate) async fn arrivals_head(x: &impl QueryExecutor) -> u64 {
-    let head = queries::part_latest_cursor(x, arrivals_part().blob())
+pub(crate) async fn arrivals_head(x: &impl QueryExecutor, namespace_id: i64) -> u64 {
+    let head = queries::part_latest_cursor(x, namespace_id, arrivals_part().blob())
         .await
         .expect("the arrivals head reads");
     head.map_or(0, |head| {
@@ -261,8 +261,12 @@ async fn is_member(x: &impl QueryExecutor, document: Identifier, principal: Iden
 /// The generation of the part of `principal` in the part store: one life of a declaration (it is
 /// minted when the declaration makes the part and ends when the part is dropped), which the worker
 /// holds positions for. `None` when the store holds no such part.
-pub(crate) async fn life_of(x: &impl QueryExecutor, principal: Identifier) -> Option<Vec<u8>> {
-    queries::part_generation(x, group_part(principal).blob())
+pub(crate) async fn life_of(
+    x: &impl QueryExecutor,
+    namespace_id: i64,
+    principal: Identifier,
+) -> Option<Vec<u8>> {
+    queries::part_generation(x, namespace_id, group_part(principal).blob())
         .await
         .expect("the generation reads")
 }
@@ -301,7 +305,10 @@ pub(crate) async fn write<D: SqliteDb>(
         .chain(carried.iter().map(|(p, _)| *p))
     {
         if let Some(expected) = lives.get(&principal)
-            && life_of(tx.executor(), principal).await.as_ref() != Some(expected)
+            && life_of(tx.executor(), parts.namespace_id(), principal)
+                .await
+                .as_ref()
+                != Some(expected)
         {
             stale.insert(principal);
         }
@@ -373,7 +380,10 @@ pub(crate) async fn write<D: SqliteDb>(
         }
     }
     if !changed.is_empty() {
-        tx.policy_changed(big_automata::part_store::PolicyChange::Parts(changed));
+        tx.policy_changed(
+            parts.namespace(),
+            big_automata::part_store::PolicyChange::Parts(changed),
+        );
     }
     tx.commit().await?;
     Ok(())

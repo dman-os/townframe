@@ -106,7 +106,6 @@ use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -143,7 +142,6 @@ use crate::coordinator::DocId;
 use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
-use crate::declared::GroupPartPolicy;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::document::Epoch;
@@ -939,14 +937,9 @@ impl<D: SqliteDb> BigHive<D> {
                 .collect(),
         ));
 
-        let parts = SqlitePartStore::open(
-            db.clone(),
-            Arc::clone(&clock),
-            rng.clone(),
-            GroupPartPolicy::default(),
-        )
-        .await
-        .expect("the part store opens");
+        let parts = crate::declared::open_parts(db.clone(), Arc::clone(&clock), rng.clone())
+            .await
+            .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
         let heads = ScopeCell::new(config.automerge_heads_scope.clone());

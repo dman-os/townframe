@@ -38,7 +38,6 @@ use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::part::PartSummary;
 use big_automata_sqlite::SqlitePartStore;
-use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
@@ -90,6 +89,8 @@ use crate::executor::suite::file_db;
 use crate::executor::suite::frontier_obj;
 use big_automata_rpc_core::PartKey;
 
+use crate::GroupPartPolicy;
+use crate::HIVE_DOCS;
 use crate::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::suite::head;
@@ -251,10 +252,10 @@ impl Pull for Probe {
 
 /// A hive's serving half, which a peer's driver calls in process: the real responders over the
 /// hive's part store.
-type Serving = InProcessServer<HivePartStore<Database>, RuntimeTimer>;
+type Serving = InProcessServer<SqlitePartStore<Database, GroupPartPolicy>, RuntimeTimer>;
 
 /// A driver's connection to a hive's serving half.
-type Wire = InProcessClient<HivePartStore<Database>, RuntimeTimer>;
+type Wire = InProcessClient<SqlitePartStore<Database, GroupPartPolicy>, RuntimeTimer>;
 
 type SessionOf = fn(&PeerKey) -> Option<Session>;
 type HiveBackend = HiveSync<Probe, Docs, Rounds>;
@@ -265,7 +266,6 @@ struct Hive {
     path: PathBuf,
     peer_id: PeerId,
     key: PeerKey,
-    db: Database,
     keyline: HiveKeyline,
     trees: Store,
     parts: HivePartStore<Database>,
@@ -336,11 +336,10 @@ impl Hive {
             })
             .collect();
         Keyline::<Sendable>::insert(&keyline, own).await.unwrap();
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -387,8 +386,7 @@ impl Hive {
             path,
             peer_id,
             key: peer_key(peer_id),
-            serving: Arc::new(Serving::new(parts.clone(), RuntimeTimer)),
-            db,
+            serving: Arc::new(Serving::new(parts.store().clone(), RuntimeTimer)),
             keyline,
             trees,
             parts,
@@ -430,8 +428,12 @@ impl Hive {
     /// Run a `PeerDriver` pulling the group part from `source` (whose subduction node this hive
     /// must be [`dial`](Self::dial)ed to), fetching what it replays.
     async fn follow(&mut self, source: &Self) {
-        let mut config =
-            DriverConfig::new(source.key.clone(), "hive", big_automata::kit::Rng::os());
+        let mut config = DriverConfig::new(
+            source.key.clone(),
+            HIVE_DOCS.clone(),
+            "hive",
+            big_automata::kit::Rng::os(),
+        );
         config.min_backoff = Duration::from_millis(10);
         config.max_backoff = Duration::from_millis(50);
         let (driver, driver_loop) = PeerDriver::start(
@@ -439,7 +441,7 @@ impl Hive {
             Arc::new(web_time::Instant::now),
             self.facts.clone(),
             self.sync.peer(source.key.clone()),
-            SqlitePeerCursors::new(self.db.clone()),
+            self.parts.peer_cursors(),
             self.parts.clone(),
         );
         self.tasks.push(tokio::spawn(driver_loop));
@@ -581,7 +583,8 @@ impl Hive {
     /// The replay cursor of `source`'s group part: how far this hive's driver has passed it. It
     /// moves past a notification only once the notification's fetch finished.
     async fn cursor(&self, source: &Self) -> Option<Rev> {
-        SqlitePeerCursors::new(self.db.clone())
+        self.parts
+            .peer_cursors()
             .read(&source.key, "hive", &[group()])
             .await
             .unwrap()
@@ -592,7 +595,8 @@ impl Hive {
     /// The whole cursor stored for `source`'s group part: the generation it is a position in,
     /// with the rev.
     async fn stored(&self, source: &Self) -> Option<PeerCursor> {
-        SqlitePeerCursors::new(self.db.clone())
+        self.parts
+            .peer_cursors()
             .read(&source.key, "hive", &[group()])
             .await
             .unwrap()

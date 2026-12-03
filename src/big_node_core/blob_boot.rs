@@ -23,7 +23,6 @@ use big_automata::driver::RouteUpdate;
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata_rpc_core::PeerKey;
-use big_automata_sqlite::SqlitePeerCursors;
 use big_blobs::InventoryMirrors;
 use big_blobs::parts::Parts;
 use big_blobs::sync::BlobSyncBackend;
@@ -117,8 +116,6 @@ pub(crate) struct BlobRoutes {
     iroh: Arc<IrohHive<Database>>,
     backend: BlobSyncBackend,
     parts: Parts,
-    /// The database of the part store, which holds the drivers' cursors.
-    db: Database,
     ours: Identifier,
     facts: Facts,
     tasks: service_utils_rs::Spawner,
@@ -138,12 +135,17 @@ impl BlobRoutes {
             .expect("a peer is routed only while its address is registered");
         let theirs = Identifier::from_bytes(peer.as_bytes().try_into()?)?;
         let (driver, run) = PeerDriver::start(
-            DriverConfig::new(peer.clone(), "blobs", Rng::os()),
+            DriverConfig::new(
+                peer.clone(),
+                big_blobs::parts::BLOBS_NAMESPACE.clone(),
+                "blobs",
+                Rng::os(),
+            ),
             Arc::new(web_time::Instant::now),
             self.facts.clone(),
             self.backend.for_peer(peer.clone()),
-            SqlitePeerCursors::new(self.db.clone()),
-            self.parts.store().clone(),
+            self.parts.namespace().peer_cursors(),
+            self.parts.namespace().clone(),
         );
         self.tasks
             .spawn(run)
@@ -185,7 +187,6 @@ impl BlobTransfer {
         individual: Identifier,
         endpoint: iroh::Endpoint,
         lookup: iroh::address_lookup::MemoryLookup,
-        parts_db: Database,
         tasks: &service_utils_rs::Spawner,
     ) -> Self {
         let host = iroh.serve_part_store(individual, workers.parts.store().clone());
@@ -194,7 +195,6 @@ impl BlobTransfer {
             iroh: Arc::clone(iroh),
             backend: backend.clone(),
             parts: workers.parts.clone(),
-            db: parts_db,
             ours: individual,
             facts: Facts::new(),
             tasks: tasks.clone(),

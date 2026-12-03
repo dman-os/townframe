@@ -23,18 +23,28 @@ use crate::part_store::ObjState;
 use crate::part_store::PartStoreRead;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::sync::bucket::BucketMachine;
 use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 
 /// The local store the driver reads, with reads that can be told to fail and a count of the
 /// bucket reads that went through.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct FlakyStore {
-    inner: MemoryPartStore,
+    inner: NamespacedMemoryStore,
     failing: Arc<AtomicBool>,
     bucket_reads: Arc<AtomicUsize>,
+}
+
+impl Default for FlakyStore {
+    fn default() -> Self {
+        Self {
+            inner: crate::part_store::laws::memory_store(),
+            failing: default(),
+            bucket_reads: default(),
+        }
+    }
 }
 
 impl FlakyStore {
@@ -97,7 +107,12 @@ fn start(
     peer.follow(&local.inner);
     let backend = MemoryBackend::new(local.inner.clone(), peer.store().clone());
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
+        DriverConfig::new(
+            principal(LOCAL_PEER),
+            crate::part_store::laws::NAMESPACE.clone(),
+            "memory",
+            crate::kit::Rng::os(),
+        ),
         clock(),
         Facts::new(),
         backend,

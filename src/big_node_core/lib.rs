@@ -288,8 +288,6 @@ struct Attachments {
     serving: Arc<ServingNode<Database>>,
     /// The node's realm devices, served on the same endpoint.
     realm_servings: Arc<realm_serving::RealmServing>,
-    /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
-    blob_parts: Database,
 }
 
 impl CoreNode {
@@ -366,7 +364,6 @@ impl CoreNode {
                         .expect("a node with peers config has an endpoint key"),
                     &attachments.serving,
                     &attachments.realm_servings,
-                    attachments.blob_parts,
                     stop,
                 )
                 .await?,
@@ -428,7 +425,6 @@ impl CoreNode {
                 },
                 serving: Arc::clone(&node_hive.serving),
                 realm_servings: Arc::clone(&node_hive.realm_servings),
-                blob_parts: backend.parts.clone(),
             };
             stop.stages.push(Stage::Hive(node_hive));
             tracing::info!("boot: blobs");
@@ -920,7 +916,6 @@ async fn attach_peers(
     identity: [u8; 32],
     serving: &Arc<ServingNode<Database>>,
     realms: &Arc<realm_serving::RealmServing>,
-    blob_parts: Database,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
     let (peers, peers_stop) = peers::boot(
@@ -930,7 +925,6 @@ async fn attach_peers(
             realms,
             blobs: &node.blobs,
             blob_workers: &node.blob_workers,
-            blob_parts,
         },
         config,
         identity,

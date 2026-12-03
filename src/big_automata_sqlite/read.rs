@@ -16,15 +16,19 @@ pub async fn latest_rev(x: &impl QueryExecutor) -> Res<Rev> {
     Ok(sql::rev_from_sql(queries::meta_rev(x).await?))
 }
 
-pub async fn member_count(x: &impl QueryExecutor, part: &PartKey) -> Res<u64> {
-    Ok(queries::member_count(x, part.blob())
+pub async fn member_count(x: &impl QueryExecutor, ns: i64, part: &PartKey) -> Res<u64> {
+    Ok(queries::member_count(x, ns, part.blob())
         .await?
         .map_or(0, |count| u64::try_from(count).expect(ERROR_IMPOSSIBLE)))
 }
 
 /// The objects' states, in the order asked: with content, its live parts; without, its pending
 /// ones.
-pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Option<ObjState>>> {
+pub async fn obj_states(
+    x: &impl QueryExecutor,
+    ns: i64,
+    objs: &[ObjKey],
+) -> Res<Vec<Option<ObjState>>> {
     let asked = objs.iter().collect::<BTreeSet<_>>();
     let mut content = BTreeMap::new();
     let mut parts = BTreeMap::<ObjKey, BTreeSet<PartKey>>::new();
@@ -37,8 +41,9 @@ pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Opti
                   , payload
                   , digest
                FROM big_automata_objs
-              WHERE obj_key IN ",
+              WHERE namespace_id = ",
         );
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(keys());
         for (obj, payload, digest) in query.query(x).await?.all::<(Vec<u8>, String, Vec<u8>)>()? {
             let payload = serde_json::from_str::<ObjPayload>(&payload)
@@ -52,8 +57,9 @@ pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Opti
                   , m.part_key
                FROM big_automata_members AS m
               WHERE m.live = 1
-                AND m.obj_key IN ",
+                AND m.namespace_id = ",
         );
+        query.bind(ns).push(" AND m.obj_key IN ");
         query.bind_list(keys());
         for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
             parts
@@ -66,8 +72,9 @@ pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Opti
             "SELECT obj_key
                   , part_key
                FROM big_automata_pending
-              WHERE obj_key IN ",
+              WHERE namespace_id = ",
         );
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(keys());
         for (obj, part) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>)>()? {
             pending
@@ -94,17 +101,19 @@ pub async fn obj_states(x: &impl QueryExecutor, objs: &[ObjKey]) -> Res<Vec<Opti
 /// Every part the objects have a member row in, live or removed, with whether it is live.
 pub async fn member_parts(
     x: &impl QueryExecutor,
+    ns: i64,
     objs: &[&ObjKey],
 ) -> Res<BTreeMap<ObjKey, Vec<(PartKey, bool)>>> {
     let mut rows = BTreeMap::<ObjKey, Vec<(PartKey, bool)>>::new();
-    for chunk in sql::chunk_rows(objs.to_vec(), 1, 0) {
+    for chunk in sql::chunk_rows(objs.to_vec(), 1, 1) {
         let mut query = Sql::new(
             "SELECT obj_key
                   , part_key
                   , live
                FROM big_automata_members
-              WHERE obj_key IN ",
+              WHERE namespace_id = ",
         );
+        query.bind(ns).push(" AND obj_key IN ");
         query.bind_list(chunk.iter().map(|obj| obj.blob()));
         for (obj, part, live) in query.query(x).await?.all::<(Vec<u8>, Vec<u8>, i64)>()? {
             rows.entry(ObjKey::from_blob(&obj))
@@ -115,16 +124,17 @@ pub async fn member_parts(
     Ok(rows)
 }
 
-/// Objects that hold a payload and are a live member of no part, in key order after `after`:
-/// a range of the partial index on `part_count = 0`.
+/// Objects of namespace `ns` that hold a payload and are a live member of no part, in key order
+/// after `after`: a range of the partial index on `part_count = 0`.
 pub async fn partless_objects(
     x: &impl QueryExecutor,
+    ns: i64,
     limit: usize,
     after: Option<&ObjKey>,
 ) -> Res<Vec<ObjKey>> {
     // The empty blob sorts before every key blob.
     let after = after.map_or_else(Vec::new, BlobKey::blob);
-    Ok(queries::partless_objects(x, after, sql::limit(limit))
+    Ok(queries::partless_objects(x, ns, after, sql::limit(limit))
         .await?
         .iter()
         .map(|obj| ObjKey::from_blob(obj))
