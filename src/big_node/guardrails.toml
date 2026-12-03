@@ -23,6 +23,7 @@ allowed_dependencies = [
     "big_cartridges_core",
     "big_sync_core",
     "method_core",
+    "keyhive_sqlite",
     "micros_nodule",
     "method_lexicon",
     "secret_utils_rs",
