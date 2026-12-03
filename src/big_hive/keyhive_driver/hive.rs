@@ -669,7 +669,7 @@ struct Preparation {
 /// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
 /// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
 #[cfg(test)]
-static LOCK_TAKEN: Mutex<Option<std::time::Instant>> = Mutex::new(None); // INSTR
+static LOCK_TAKEN: Mutex<Option<web_time::Instant>> = Mutex::new(None); // INSTR
 #[cfg(test)]
 pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::new()); // INSTR
 
@@ -1895,7 +1895,7 @@ where
         #[cfg(test)]
         {
             *LOCK_TAKEN.lock().expect("never held across a panic") =
-                Some(std::time::Instant::now()); // INSTR
+                Some(web_time::Instant::now()); // INSTR
         }
     }
 
