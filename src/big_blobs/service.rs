@@ -6,22 +6,18 @@ use big_blobs_core::protocol::*;
 use big_cabinet::authority::DomainAuthority;
 use big_cabinet::capability::DomainCapabilities;
 use big_cabinet_core::authority::AuthorityProtocol;
-use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::AuthorityServiceError;
+use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
-use keyed_frontier_sqlite::SqliteFrontierCodec;
-use keyed_frontier_sqlite::SqliteFrontierSelector;
-use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontier;
 use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::revisioned_store::KeyedFrontierRevisionReader;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader as _;
-use method_core::ContextError;
 use bytes::Bytes;
 use futures::Stream;
 use futures::StreamExt;
@@ -30,8 +26,12 @@ use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::TempTag;
 use iroh_blobs::api::proto::BlobStatus;
+use keyed_frontier_sqlite::SqliteFrontierCodec;
+use keyed_frontier_sqlite::SqliteFrontierSelector;
+use keyed_frontier_sqlite::SqliteKeyedFrontier;
 use method_core::ByteBody;
 use method_core::ByteSpan;
+use method_core::ContextError;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::Body;
@@ -90,6 +90,9 @@ pub struct Storage {
     provider: Arc<CipherBlobProvider>,
     /// What must live as long as the store: a filesystem store's exclusive owner lock.
     keep_alive: Vec<Box<dyn std::any::Any + Send + Sync>>,
+    /// Blobs the store held when it was last open and no longer has (a browser evicted their
+    /// files): see [`Storage::with_lost`].
+    lost: Vec<iroh_blobs::Hash>,
     #[cfg(unix)]
     descriptor_import: Option<DescriptorImport>,
 }
@@ -113,6 +116,7 @@ impl Storage {
             store,
             provider,
             keep_alive: Vec::new(),
+            lost: Vec::new(),
             #[cfg(unix)]
             descriptor_import: None,
         })
@@ -123,6 +127,16 @@ impl Storage {
         let (memory, virtuals) =
             iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
         Self::new(Store::from(memory), &virtuals)
+    }
+
+    /// The blobs the store lost between runs, which a durable store reports when it opens (a browser
+    /// may evict OPFS). The node still believes it holds them: whoever boots the node's workers asks
+    /// [`Blobs::lost_at_boot`] and reconciles its claims. Not a second constructor: a store that
+    /// loses nothing never calls this.
+    #[must_use]
+    pub fn with_lost(mut self, lost: Vec<iroh_blobs::Hash>) -> Self {
+        self.lost = lost;
+        self
     }
 
     /// Keeps `guard` alive as long as the store lives: a filesystem store's owner lock.
@@ -201,6 +215,9 @@ pub struct BlobService {
     availability: SqliteKeyedFrontier<AvailabilityCodec>,
     pub(crate) upload_hold_grace: std::time::Duration,
     _keep_alive: Vec<Box<dyn std::any::Any + Send + Sync>>,
+    lost: Vec<iroh_blobs::Hash>,
+    /// The digests those hashes stand for ([`ByteOwnership::lost_digests`]), computed at boot.
+    pub(crate) lost_digests: std::collections::HashSet<BlobId>,
     #[cfg(unix)]
     descriptor_import: Option<DescriptorImport>,
 }
@@ -232,6 +249,17 @@ pub struct Blobs {
 }
 
 impl Blobs {
+    /// The blobs the store held at its last run and lost since (see [`Storage::with_lost`]). The
+    /// node's claims and advertisements for them are stale until reconciled.
+    pub fn lost_at_boot(&self) -> &[iroh_blobs::Hash] {
+        &self.service.lost
+    }
+
+    /// The digests the lost hashes stand for: what the node's workers mark as having no bytes.
+    pub fn lost_digests(&self) -> &std::collections::HashSet<BlobId> {
+        &self.service.lost_digests
+    }
+
     /// [`PutBlob`] through the in-process client, whose envelope carries the byte `body`.
     pub async fn put(
         &self,
@@ -297,6 +325,7 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         store,
         provider,
         keep_alive,
+        lost,
         #[cfg(unix)]
         descriptor_import,
     } = config.storage;
@@ -312,15 +341,17 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         .await?;
         let (ownership, ownership_stop) =
             ByteOwnership::boot(config.sql.clone(), store.clone(), Arc::clone(&provider)).await?;
+        let lost_digests = ownership.lost_digests(&lost).await?;
         Ok::<_, utils_rs::prelude::eyre::Report>((
             roots,
             ownership,
             availability,
             ownership_stop,
+            lost_digests,
         ))
     }
     .await;
-    let (roots, ownership, availability, ownership_stop) = match prepared {
+    let (roots, ownership, availability, ownership_stop, lost_digests) = match prepared {
         Ok(value) => value,
         Err(error) => {
             store.shutdown().await?;
@@ -341,6 +372,8 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
             .upload_hold_grace
             .unwrap_or(DEFAULT_UPLOAD_HOLD_GRACE),
         _keep_alive: keep_alive,
+        lost,
+        lost_digests,
         #[cfg(unix)]
         descriptor_import,
     });
@@ -480,6 +513,10 @@ impl BlobService {
         if let Some(info) = self.stat(blob_id).await.map_err(storage_error)? {
             return Ok(info);
         }
+        // A pin is waited for: the workers fetch it again. What only an upload holds is not coming back.
+        if self.lost_and_held(blob_id).await? {
+            return Err(BlobsError::Lost);
+        }
         let mut feed = self.open_availability(head).await.map_err(storage_error)?;
         loop {
             let read = tokio::select! {
@@ -502,6 +539,16 @@ impl BlobService {
                 return Ok(info);
             }
         }
+    }
+
+    /// Whether `blob_id` was lost from the store and something that cannot fetch it again holds it.
+    async fn lost_and_held(&self, blob_id: &BlobId) -> Result<bool, BlobsError> {
+        Ok(self.lost_digests.contains(blob_id)
+            && self
+                .ownership
+                .held_outside_inventories(*blob_id)
+                .await
+                .map_err(storage_error)?)
     }
 
     pub async fn stat(&self, blob_id: &BlobId) -> Res<Option<BlobInfo>> {
@@ -613,9 +660,11 @@ impl BlobService {
         &self,
         descriptor: std::os::fd::OwnedFd,
     ) -> Result<BlobInfo, BlobsError> {
-        let import = self.descriptor_import.ok_or_else(|| BlobsError::InvalidInput {
-            reason: "this node does not import descriptors".to_owned(),
-        })?;
+        let import = self
+            .descriptor_import
+            .ok_or_else(|| BlobsError::InvalidInput {
+                reason: "this node does not import descriptors".to_owned(),
+            })?;
         self.put(import(descriptor)?, MAX_PUT_OCTETS).await
     }
 
@@ -819,11 +868,13 @@ impl Handler<ReadBlob> for BlobService {
             )
             .await?;
         self.authorize_read(&scope, &params.blob_id).await?;
-        let info = self
-            .stat(&params.blob_id)
-            .await
-            .map_err(storage_error)?
-            .ok_or(BlobsError::NotFound)?;
+        let Some(info) = self.stat(&params.blob_id).await.map_err(storage_error)? else {
+            return Err(if self.lost_and_held(&params.blob_id).await? {
+                BlobsError::Lost
+            } else {
+                BlobsError::NotFound
+            });
+        };
         // Any byte range of a local blob, which the store's reader seeks to (ADR 042 §2). A
         // range reaching past the end is cut at it, and one that selects nothing is refused.
         let (start, length, span) = match request.metadata.range {

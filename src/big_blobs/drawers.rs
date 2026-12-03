@@ -75,7 +75,10 @@ pub(crate) async fn mirror(
     let tx = sql.begin_write().await?;
     let id = drawer.to_string();
     let mut changed = Changed::default();
-    if sqlite::queries::drawer_known(&tx, id.clone()).await?.is_empty() {
+    if sqlite::queries::drawer_known(&tx, id.clone())
+        .await?
+        .is_empty()
+    {
         changed.inventories = true;
     }
     sqlite::queries::insert_drawer(&tx, id.clone()).await?;
@@ -234,10 +237,7 @@ impl Follower {
 
     /// Follows the drawers until `shutdown`: a pass whenever the listing moves, and one for a
     /// drawer whose descriptor doc moved.
-    pub(crate) async fn run(
-        mut self,
-        shutdown: impl Future<Output = ()>,
-    ) -> Res<()> {
+    pub(crate) async fn run(mut self, shutdown: impl Future<Output = ()>) -> Res<()> {
         tokio::pin!(shutdown);
         let mut listing = self.drawers.listing().subscribe();
         loop {
@@ -315,10 +315,7 @@ impl Follower {
         for (drawer, (view, _)) in held {
             if !self.followed.contains_key(&drawer) {
                 let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
-                let interest = self
-                    .hive
-                    .interest(by, Subject::Document(document))
-                    .await?;
+                let interest = self.hive.interest(by, Subject::Document(document)).await?;
                 let descriptor = self
                     .hive
                     .get_doc(by, &document, big_hive::OpenOptions::default())
@@ -341,7 +338,9 @@ impl Follower {
                         .descriptor
                         .read(descriptor_doc::read)
                         .await
-                        .map_err(|rejected| eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}"))?
+                        .map_err(|rejected| {
+                            eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}")
+                        })?
                         .map_err(|error| eyre::eyre!("a drawer descriptor is unreadable: {error}"))?
                         .filter(|descriptor| descriptor.drawer_id() == view.drawer.drawer)
                 } else {
@@ -375,7 +374,6 @@ impl Follower {
         }
         Ok(())
     }
-
 }
 
 #[cfg(test)]

@@ -151,6 +151,45 @@ impl ByteOwnership {
         .await
     }
 
+    /// The digests a store that lost `lost` no longer has bytes for: each lost hash itself (a plaintext
+    /// blob is stored under its digest) and the plaintext of every blob stored as that hash's
+    /// ciphertext (`big_blobs_byte_dependencies`).
+    pub(crate) async fn lost_digests(
+        &self,
+        lost: &[Hash],
+    ) -> Res<std::collections::HashSet<BlobId>> {
+        let lost = lost.to_vec();
+        self.run(move |state| {
+            Box::pin(async move {
+                let mut digests = std::collections::HashSet::new();
+                for hash in lost {
+                    let own = BlobId::new(*hash.as_bytes());
+                    for digest in sqlite::queries::lost_digests(&state.sql, own.to_string()).await?
+                    {
+                        digests.insert(digest.parse()?);
+                    }
+                }
+                Ok(digests)
+            })
+        })
+        .await
+    }
+
+    /// Whether something other than an inventory pin claims `id`: an upload held, a staged document.
+    /// A pin's bytes are fetched again when lost; these cannot be.
+    pub(crate) async fn held_outside_inventories(&self, id: BlobId) -> Res<bool> {
+        self.run(move |state| {
+            Box::pin(async move {
+                Ok(
+                    !sqlite::queries::held_outside_inventories(&state.sql, id.to_string())
+                        .await?
+                        .is_empty(),
+                )
+            })
+        })
+        .await
+    }
+
     pub(crate) async fn transaction<T: Send + 'static>(
         &self,
         operation: impl for<'a> FnOnce(&'a mut OwnershipTransaction) -> BoxFuture<'a, Res<T>>

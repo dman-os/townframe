@@ -1267,16 +1267,36 @@ async fn ensure_stored_fails_when_its_stream_fails() -> Res<()> {
     )
     .await?;
     let filesystem = Store::from(filesystem);
-    let fs = tokio::time::timeout(std::time::Duration::from_secs(20), ensure_stored(&filesystem, failing())).await;
+    let fs = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        ensure_stored(&filesystem, failing()),
+    )
+    .await;
     let (memory, _mem_virtuals) =
         iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
     let memory = Store::from(memory);
-    let mem = tokio::time::timeout(std::time::Duration::from_secs(20), ensure_stored(&memory, failing())).await;
+    let mem = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        ensure_stored(&memory, failing()),
+    )
+    .await;
     assert!(
         matches!(fs, Ok(Err(_))) && matches!(mem, Ok(Err(_))),
         "fs store: {}, mem store: {}",
-        if fs.is_err() { "hangs" } else if matches!(fs, Ok(Ok(_))) { "succeeds" } else { "fails" },
-        if mem.is_err() { "hangs" } else if matches!(mem, Ok(Ok(_))) { "succeeds" } else { "fails" },
+        if fs.is_err() {
+            "hangs"
+        } else if matches!(fs, Ok(Ok(_))) {
+            "succeeds"
+        } else {
+            "fails"
+        },
+        if mem.is_err() {
+            "hangs"
+        } else if matches!(mem, Ok(Ok(_))) {
+            "succeeds"
+        } else {
+            "fails"
+        },
     );
     Ok(())
 }

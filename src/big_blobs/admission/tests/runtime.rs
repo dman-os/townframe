@@ -42,16 +42,15 @@ async fn runtime_drains_257_dirty_pairs_from_one_coalesced_notification() -> Res
     State::new(sql.clone()).await?.register(&inventory).await?;
     let parts = hive.parts(&runtime, sql.clone()).await;
     let queue = crate::work_queue::WorkQueue::new(sql.clone()).await?;
-    let (mirrors, mirrors_stop) =
-        InventoryMirrors::boot(
-            sql.clone(),
-            blobs.service,
-            parts.clone(),
-            Arc::clone(&hive.hive),
-            hive.acting,
-            queue,
-        )
-        .await?;
+    let (mirrors, mirrors_stop) = InventoryMirrors::boot(
+        sql.clone(),
+        blobs.service,
+        parts.clone(),
+        Arc::clone(&hive.hive),
+        hive.acting,
+        queue,
+    )
+    .await?;
     let mut progress = mirrors.progress.subscribe();
     progress.wait_for(|revision| *revision >= 2).await?;
     assert_eq!(*progress.borrow(), 2);

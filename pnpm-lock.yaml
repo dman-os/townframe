@@ -36,6 +36,15 @@ importers:
         specifier: 25.5.0
         version: 25.5.0
 
+  src/iroh_blobs_opfs_web:
+    devDependencies:
+      '@playwright/test':
+        specifier: 1.64.1
+        version: 1.64.1
+      '@types/node':
+        specifier: 25.5.0
+        version: 25.5.0
+
   src/btress_auth:
     dependencies:
       '@bytecodealliance/jco-std':
