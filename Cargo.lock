@@ -4361,6 +4361,7 @@ dependencies = [
  "big_dispatch",
  "big_dispatch_core",
  "big_node",
+ "big_node_core",
  "big_nodule_core",
  "clap",
  "clap-markdown",
@@ -18760,7 +18761,7 @@ version = "0.1.0"
 dependencies = [
  "big_cabinet",
  "big_cabinet_core",
- "big_node",
+ "big_node_core",
  "clap",
  "method_lexicon",
  "serde_json",

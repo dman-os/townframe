@@ -3,7 +3,7 @@
 //! introduced to the dialer's contact card so it can run a keyhive round back.
 
 use super::*;
-use crate::peers::PeersConfig;
+use big_node_core::peers::PeersConfig;
 use keyhive_crypto::identifier::Identifier;
 
 /// The network attachment of an e2e node: loopback only and no dial list, so nodes meet only when
@@ -48,7 +48,7 @@ pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
         .contains(&dialer_key)
     {
         loop {
-            if let crate::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
+            if let big_node_core::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
                 && peer == dialer_key
             {
                 break;

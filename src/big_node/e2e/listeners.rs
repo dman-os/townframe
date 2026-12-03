@@ -382,7 +382,7 @@ async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
 
     let (status, body) = get(&client, availability, Some(operator), &query).await;
     assert_eq!(status, 200, "{body}");
-    let (status, node_info) = get(&client, crate::GET_NODE_INFO, Some(operator), "").await;
+    let (status, node_info) = get(&client, big_node_core::GET_NODE_INFO, Some(operator), "").await;
     assert_eq!(status, 200, "{node_info}");
     assert!(node_info["nodeId"].is_string(), "{node_info}");
 

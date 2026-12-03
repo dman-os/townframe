@@ -72,7 +72,7 @@ async fn the_built_in_services_claim_their_declared_operations_without_collision
             "builtin:nodules",
             big_cartridges_core::protocol::InstallCartridge::XRPC.nsid,
         ),
-        ("builtin:node", crate::GET_NODE_INFO),
+        ("builtin:node", big_node_core::GET_NODE_INFO),
     ] {
         let claimed = router.operations_of(provider_id);
         assert!(
@@ -154,11 +154,11 @@ async fn get_node_info_reports_the_default_drawer() {
         .call_with(
             RequestContext::root(),
             Authorization::identity(node.core.authority.root).metadata(),
-            big_dispatch_core::Invoke::json(crate::GET_NODE_INFO, json!({}), Default::default()),
+            big_dispatch_core::Invoke::json(big_node_core::GET_NODE_INFO, json!({}), Default::default()),
         )
         .await
         .unwrap();
-    let info: crate::NodeInfo = serde_json::from_value(output.body.into_json()).unwrap();
+    let info: big_node_core::NodeInfo = serde_json::from_value(output.body.into_json()).unwrap();
 
     assert_eq!(
         info.default_drawer,

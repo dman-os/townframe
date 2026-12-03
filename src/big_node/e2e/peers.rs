@@ -4,8 +4,8 @@
 //! suites cover it.
 
 use super::*;
-use crate::peers::PeersConfig;
-use crate::peers::PeersEvent;
+use big_node_core::peers::PeersConfig;
+use big_node_core::peers::PeersEvent;
 
 async fn node(
     seed: u8,
@@ -62,12 +62,12 @@ async fn a_node_ticket_carries_the_address_and_the_contact_card() {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop) = node(165, secrets().await, &runtime, loopback()).await;
     let peers = node.core.peers.as_ref().unwrap();
-    let parsed = crate::peers::parse_ticket(&peers.ticket()).unwrap();
+    let parsed = big_node_core::peers::parse_ticket(&peers.ticket()).unwrap();
     assert_eq!(parsed.addr, peers.addr());
     assert_eq!(parsed.card, node.core.contact_card().await);
     let bare = peers.addr();
     let bare = iroh_tickets::endpoint::EndpointTicket::from(bare).to_string();
-    assert!(crate::peers::parse_ticket(&bare).is_err());
+    assert!(big_node_core::peers::parse_ticket(&bare).is_err());
     shutdown(node, stop).await;
 }
 
@@ -85,7 +85,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
         BigNode::boot(cfg).await.unwrap()
     };
 
-    async fn info(node: &BigNode) -> crate::NodeInfo {
+    async fn info(node: &BigNode) -> big_node_core::NodeInfo {
         let output = node
             .core.dispatch
             .client
@@ -93,7 +93,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
                 RequestContext::root(),
                 Authorization::identity(node.core.authority.root).metadata(),
                 big_dispatch_core::Invoke::json(
-                    crate::GET_NODE_INFO,
+                    big_node_core::GET_NODE_INFO,
                     json!({}),
                     Default::default(),
                 ),
@@ -104,7 +104,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     }
 
     let before = info(&dialer).await;
-    assert_eq!(before.node_id, crate::node_id(&[164; 32]));
+    assert_eq!(before.node_id, big_node_core::node_id(&[164; 32]));
     assert_eq!(before.node_id, dialer.core.node_id);
     assert_eq!(
         before.peers.as_ref().unwrap().connected,
@@ -113,7 +113,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
 
     let dialed_info = info(&dialed).await;
     let ticket = dialed_info.peers.as_ref().unwrap().address.clone();
-    let parsed = crate::peers::parse_ticket(&ticket).unwrap();
+    let parsed = big_node_core::peers::parse_ticket(&ticket).unwrap();
     assert_eq!(parsed.addr, dialed.core.peers.as_ref().unwrap().addr());
     let connected = dialer.core.peers.as_ref().unwrap().connect(parsed).await.unwrap();
     assert_eq!(
@@ -128,7 +128,7 @@ async fn node_info_reports_the_id_the_address_and_the_connected_peers() {
     // No peers attachment: the node still says who it is.
     let (bare_node, bare_stop) = bare;
     let bare_info = info(&bare_node).await;
-    assert_eq!(bare_info.node_id, crate::node_id(&[47; 32]));
+    assert_eq!(bare_info.node_id, big_node_core::node_id(&[47; 32]));
     assert!(bare_info.peers.is_none());
 
     shutdown(bare_node, bare_stop).await;
@@ -181,13 +181,13 @@ async fn a_bootstrap_ticket_is_dialed_and_redialed_after_the_connection_ends() {
     if peers.connected().await.unwrap().is_empty() {
         let (peer, direction) = connected(&mut events).await;
         assert_eq!(peer.to_bytes(), dialed_key.to_bytes());
-        assert_eq!(direction, crate::peers::Direction::Outgoing);
+        assert_eq!(direction, big_node_core::peers::Direction::Outgoing);
     }
     assert_eq!(peers.connected().await.unwrap().len(), 1);
     let dialed_peers = dialed.core.peers.as_ref().unwrap();
     if dialed_peers.connected().await.unwrap().is_empty() {
         let (_, direction) = connected(&mut incoming).await;
-        assert_eq!(direction, crate::peers::Direction::Incoming);
+        assert_eq!(direction, big_node_core::peers::Direction::Incoming);
     }
 
     let dialed_peer = peers.connected().await.unwrap()[0];

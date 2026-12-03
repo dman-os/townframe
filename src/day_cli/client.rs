@@ -212,7 +212,7 @@ impl NodeClient {
                 .pool_idle_timeout(None)
                 .build()?;
             match http
-                .get(format!("http://localhost/xrpc/{}", big_node::GET_NODE_INFO))
+                .get(format!("http://localhost/xrpc/{}", big_node_core::GET_NODE_INFO))
                 .send()
                 .await
             {
