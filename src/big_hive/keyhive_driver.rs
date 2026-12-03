@@ -105,12 +105,15 @@
 //! - the CGKA operations keyhive issued (reported to its listener) and the ones handed in by an
 //!   ingest that applied, and the prekey operations the same way;
 //! - the waiting events: those that are new since the last commit are put, those that applied
-//!   or can never apply are dropped;
-//! - the part store's group-part membership of the named documents whose readers changed, found by
-//!   asking Keyline who may read each before and after, when the certificate set grew.
+//!   or can never apply are dropped.
 //!
-//! Which part keys a document's tree object belongs to is the embedder's ([`Partitions`]); the loop
-//! only computes who gained or lost the document.
+//! It writes **no** group-part membership. The certificates it commits are the Keyline sequence
+//! the group-part worker walks ([`crate::group_parts`]): the worker reads the certificates the
+//! commit added by `seq`, and judges the documents they may have moved from the Keyline as
+//! committed, in transactions of its own. So membership follows a commit a moment after it, never
+//! inside it, and nothing here asks who may read a document before and after a change. The loop
+//! only reports which named documents' readers moved ([`Notice::EpochMoved`]); the embedder's
+//! [`Partitions`] name the access feed, the one part the driver still writes.
 //!
 //! # Encryption
 //!
@@ -216,9 +219,10 @@
 //!
 //! [`Handle::found_document`] and [`Handle::found_group`] are locked operations like a membership
 //! change: keyhive generates the document (or group) with its coparents as admins beside us,
-//! adds the initial members, and what it reports (root edges, the CGKA group's operations, the
-//! part membership of the readers) commits in the one transaction. Nothing of it exists unless
-//! that commit landed. The document is named to the driver ([`Handle::name_doc`]'s effect) by the
+//! adds the initial members, and what it reports (root edges, the CGKA group's operations)
+//! commits in the one transaction. The readers' part membership is not in it: the group-part
+//! worker ([`crate::group_parts`]) derives it from the certificates the commit wrote. Nothing of
+//! it exists unless that commit landed. The document is named to the driver ([`Handle::name_doc`]'s effect) by the
 //! operation itself: the new document joins the names the run reports against (that it is loaded,
 //! that its epoch and readers moved, so the hub hears of it in [`Notice::EpochMoved`]) and the
 //! name is kept when the commit lands, before the caller is answered, so there is no window where
@@ -292,8 +296,9 @@
 //! A locked operation that commits sends [`Notice::EpochMoved`] with the named documents it moved.
 //! A document moved when the run inserted one of its CGKA operations (its epoch, which a trigger
 //! on the insert bumps, differs from the transaction's before the insert: an operation already held
-//! does not count) or when the principals that may read it changed (the diff the group-part rows
-//! are written from). The list is sent after the commit lands and never after a rollback, so what
+//! does not count) or when the principals that may read it changed (Keyline asked who may read it
+//! before and after the run, which only decides this notice; the group-part worker derives
+//! membership from the committed certificates on its own). The list is sent after the commit lands and never after a rollback, so what
 //! the hub reads in answer is committed state. The writer's own rotation is committed by the
 //! executor with the plan and is not reported here. A document must be named
 //! ([`Handle::name_doc`]) to be listed; one keyhive learns of before is not, and the hub reads its
@@ -310,21 +315,23 @@
 //! - The loop reports the named documents that keyhive holds loaded after an operation as
 //!   hydrated, so the machine can evict them. A document keyhive holds only as an unjoined group
 //!   is not reported, and the machine hydrates it again, which does nothing.
-//! - The group-part rows follow the readers of the named documents; a document is named before the
-//!   events that give someone standing arrive, or its rows are written by its first frontier
-//!   commit and kept by the changes after it.
+//! - The group-part rows are the worker's, not the loop's ([`crate::group_parts`]): they follow
+//!   the Keyline and the trees this node holds, so a document needs no naming for its membership,
+//!   and a reader to learn it has moved waits on `BigHive::group_parts_ready`.
 //!
 //! # Errors
 //!
 //! Contention is the SQLite driver's: a surviving `SQLITE_BUSY` panics here. A keyhive refusal
 //! is `Refused`: an encryption it refuses is answered as failed, a locked operation it refuses
-//! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`LockedError::Refused`].
+//! is rolled back, which `Handle::membership` and `Handle::ingest` report as [`MembershipError::Refused`].
 //! Every other store error is `StoreFailed`, which the machine answers with a
 //! trap: the loop ends with [`Exit::Trapped`], whatever transaction it held is dropped (which rolls
-//! it back and frees the writer), and the supervisor tears the hive down. A trap is never
-//! answered to a [`Cipher`] call: the call stays pending until the hive is torn down and its
-//! future is dropped, and [`Cipher::settle`] to a loop that has ended does nothing. A locked
-//! operation waiting gets [`LockedError::Trapped`].
+//! it back and frees the writer), and the supervisor panics on it, which brings the process down.
+//! A trap is never answered to a [`Cipher`] call: the call stays pending until the hive is torn
+//! down and its future is dropped, and [`Cipher::settle`] to a loop that has ended does nothing.
+//! A locked operation waiting at the end of the loop gets [`MembershipError::Draining`]: the
+//! loop is gone, and a caller cannot tell a shutdown from a fault that is about to panic the
+//! hive, nor needs to.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -419,11 +426,6 @@ pub struct Config {
     /// closed (it opens again, from the rows, when it is next asked for). Nothing is closed that
     /// has a call, a preparation or a locked operation out.
     pub idle: Duration,
-    /// Which group parts' documents publish heads ([`crate::scope`]): a document's frontier
-    /// object is made a member of the frontier-scope parts of the group parts the scope admits
-    /// only, as the executor does when it publishes one. The membership of the tree object in
-    /// the group parts, which is what peers are served, is not narrowed by it.
-    pub heads: crate::scope::ScopeWatch,
     /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
     pub observer: crate::Observer,
 }
@@ -434,20 +436,24 @@ impl Default for Config {
             boundary: crate::keyhive_boundary::Config::default(),
             event_memory: 4096,
             idle: Duration::from_secs(300),
-            heads: crate::scope::ScopeWatch::default(),
             observer: crate::Observer::default(),
         }
     }
 }
 
-/// Why a locked operation did not commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockedError {
+/// Why a membership or founding operation did not commit.
+///
+/// A store fault is not an answer a caller can act on: it ends the driver with [`Exit::Trapped`]
+/// and the hive panics on it, so it never arrives here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MembershipError {
     /// Keyhive refused it (it is not allowed, or names something unknown). Nothing changed.
+    #[error("keyhive refused the operation")]
     Refused,
-    /// The driver ended before it answered: the store failed and the hive is being torn down.
-    /// Whether the operation landed is for the next start to find out.
-    Trapped,
+    /// The driver ended before it answered, because the hive is ending. Whether the operation
+    /// landed is for the next start to find out.
+    #[error("the hive is draining")]
+    Draining,
 }
 
 /// What the loop tells the hub.
@@ -585,7 +591,7 @@ impl Handle {
         config: Config,
         clock: Clock,
         db: D,
-        parts: big_automata_sqlite::SqlitePartStore<D>,
+        parts: crate::HivePartStore<D>,
         embedding: Embedding<D, S, R>,
         partitions: Partitions,
     ) -> (
@@ -598,14 +604,7 @@ impl Handle {
         S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
         R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
     {
-        let hive = Hive::open(
-            db,
-            parts,
-            embedding,
-            partitions,
-            config.event_memory,
-            config.heads,
-        );
+        let hive = Hive::open(db, parts, embedding, partitions, config.event_memory);
         Self::attach(
             config.boundary,
             config.idle,
@@ -710,7 +709,7 @@ impl Handle {
         &self,
         by: IndividualId,
         change: Membership,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(by, LockedOp::Membership(change.encode()), None)
             .await
             .map(|_| ())
@@ -723,7 +722,7 @@ impl Handle {
         by: IndividualId,
         from: SessionId,
         events: &[StaticEvent<Ref>],
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(
             by,
             LockedOp::Ingest {
@@ -737,8 +736,7 @@ impl Handle {
     }
 
     /// Found a document as `by` under the exclusive lock, in one transaction with the rows the
-    /// stores write for it: its root edges and CGKA group (keyhive), the part membership of its
-    /// readers, and the name `doc` the machines will know it by (a view of `by`), which is known
+    /// stores write for it: its root edges and CGKA group (keyhive), and the name `doc` the machines will know it by (a view of `by`), which is known
     /// from the commit on (the hub is told of the epoch move it makes like any locked operation's).
     /// Nothing of it exists unless the whole operation committed.
     ///
@@ -760,7 +758,7 @@ impl Handle {
         reserved: Option<ed25519_dalek::SigningKey>,
         founding: &Founding,
         genesis: Option<Genesis>,
-    ) -> Result<Founded, LockedError> {
+    ) -> Result<Founded, MembershipError> {
         let kind = codec::FoundKind::Document {
             reserved: reserved.map(|key| key.to_bytes()),
         };
@@ -782,7 +780,7 @@ impl Handle {
         &self,
         by: IndividualId,
         founding: &Founding,
-    ) -> Result<keyhive_core::principal::group::id::GroupId, LockedError> {
+    ) -> Result<keyhive_core::principal::group::id::GroupId, MembershipError> {
         let founded = self
             .locked(
                 by,
@@ -809,7 +807,7 @@ impl Handle {
         by: IndividualId,
         from: SessionId,
         card: &keyhive_core::contact_card::ContactCard,
-    ) -> Result<(), LockedError> {
+    ) -> Result<(), MembershipError> {
         self.locked(
             by,
             LockedOp::ContactCard {
@@ -831,7 +829,7 @@ impl Handle {
         by: IndividualId,
         op: LockedOp,
         genesis: Option<Genesis>,
-    ) -> Result<Option<Founded>, LockedError> {
+    ) -> Result<Option<Founded>, MembershipError> {
         let (reply, answer) = oneshot::channel();
         let genesis = genesis.map(Box::new);
         if !self.request(Input::Locked {
@@ -840,12 +838,15 @@ impl Handle {
             genesis,
             reply,
         }) {
-            return Err(LockedError::Trapped);
+            return Err(MembershipError::Draining);
         }
         match answer.await {
             Ok(Ok(founded)) => Ok(founded),
-            Ok(Err(Refused)) => Err(LockedError::Refused),
-            Err(oneshot::Canceled) => Err(LockedError::Trapped),
+            Ok(Err(Refused)) => Err(MembershipError::Refused),
+            // The loop ended with the call unanswered: the hive is shutting down, or the store
+            // failed, which the hive's supervisor turns into a panic (`Exit::Trapped`) and so is
+            // not a condition for the caller.
+            Err(oneshot::Canceled) => Err(MembershipError::Draining),
         }
     }
 

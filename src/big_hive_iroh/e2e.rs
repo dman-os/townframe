@@ -217,6 +217,11 @@ impl Site {
             .receive_keyhive_contact_card(self.core.who, other.core.node.contact_card())
             .await
             .expect("a hive takes a card");
+        // A node pulls the part of its own principal from a peer, which serves it only if it
+        // declared it, and serves it once the group-part worker has derived it: the embedder
+        // declares the peer's part on introducing it (as `big_hive`'s two-hive fixture does).
+        self.core.hive.declare(&[other.id()]).await;
+        self.core.hive.group_parts_ready().await;
     }
 
     async fn shutdown(self) {
@@ -368,6 +373,75 @@ async fn a_superseded_connection_ends_on_its_own_and_leaves_the_newer_one() {
 
     a.iroh.close(&second).await;
     second.ended().await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The QUIC connection closing ends the connection, on the side that closed it and the side that
+/// was left, and `is_closed` follows.
+#[tokio::test]
+async fn a_closed_quic_connection_ends_the_connection_on_both_sides() {
+    let (a, b) = (Site::open(1).await, Site::open(2).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let dialed = a
+        .iroh
+        .dial(b.addr())
+        .await
+        .expect("the dial makes a session");
+    until("b accepts a's connection", async || {
+        b.accepted.lock().unwrap().len() == 1
+    })
+    .await;
+    let accepted = b.accepted.lock().unwrap()[0].clone();
+    assert!(!dialed.is_closed() && !accepted.is_closed());
+
+    dialed.quic.close(7u32.into(), b"the test closed it");
+    assert!(matches!(
+        dialed.ended().await,
+        big_hive::Ended::Transport(_)
+    ));
+    assert!(matches!(
+        accepted.ended().await,
+        big_hive::Ended::Transport(_)
+    ));
+    assert!(dialed.is_closed() && accepted.is_closed());
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The hive dropping its session while the QUIC connection stays up ends the connection too, and
+/// the crate then closes the QUIC connection so the two end together. The QUIC connection alone
+/// never reports this: it is open when the hive drops the session.
+#[tokio::test]
+async fn a_session_the_hive_drops_with_the_quic_connection_up_ends_the_connection() {
+    let (a, b) = (Site::open(1).await, Site::open(2).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let dialed = a
+        .iroh
+        .dial(b.addr())
+        .await
+        .expect("the dial makes a session");
+    until("b accepts a's connection", async || {
+        b.accepted.lock().unwrap().len() == 1
+    })
+    .await;
+    let accepted = b.accepted.lock().unwrap()[0].clone();
+    assert!(dialed.quic.close_reason().is_none(), "the transport is up");
+    assert!(dialed.ended().now_or_never().is_none());
+
+    a.core.node.drop_session(b.id()).await;
+    assert_eq!(dialed.ended().await, big_hive::Ended::SessionDropped);
+    assert!(dialed.is_closed());
+    // the transport follows the session, and the peer sees its connection go
+    dialed.quic.closed().await;
+    assert!(matches!(
+        accepted.ended().await,
+        big_hive::Ended::Transport(_)
+    ));
 
     a.shutdown().await;
     b.shutdown().await;

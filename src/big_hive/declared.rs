@@ -1,0 +1,179 @@
+//! Declared parts: which principals' parts the hive serves peers, and who may read them.
+//!
+//! A **partition** is a principal the higher layer declares ([`BigHive::declare`](crate::BigHive::declare));
+//! its part is the one keyed by the principal's 32 bytes. The part store asks [`GroupPartPolicy`]
+//! for every verdict on a peer's read, in the snapshot of the page it guards (ADR 071, decision 6):
+//!
+//! - `UnknownPart` when the part is not a declared principal's, or is declared and not `Ready`.
+//!   A refusal never confirms a part exists, and a route to it keeps its cursor, so the peer reads
+//!   the backlog when the part is declared and ready.
+//! - `Granted` when the peer's **effective** Keyline standing over the principal is at least the
+//!   serving floor ([`serves`]): revocations and disputes count, so a revocation takes effect on
+//!   the next read, never from raw positive reach.
+//! - `Denied` otherwise.
+//!
+//! Frontier-scope parts (and the access feed's) are keyed by no declared principal, so they are
+//! never granted: they stay local.
+//!
+//! **An object route is judged on the object, not its parts**
+//! ([`object_verdict`](AccessPolicy::object_verdict)): a peer may read the tree object of a
+//! document when its effective standing over the document is at least the serving floor, whether
+//! or not any declared part holds it. This is what lets a document outside every declared part
+//! reach a peer that takes interest in it (the object route of a document interest, `facade`'s
+//! content path). The rows an object route carries are those of the object in the object lane
+//! ([`object_lane_part`](crate::sedimentree::object_lane_part)), which nobody is granted as a
+//! part. The floor is the one that the subduction pull applies to the fetch that follows, so a
+//! stale listing leaks the object's sedimentree heads at most, as part replay does.
+
+use big_automata::ObjKey;
+use big_automata::PartKey;
+use big_automata::PeerKey;
+use big_automata::part_store::AccessLevel;
+use big_automata::part_store::AccessPolicy;
+use big_automata::part_store::PolicyChange;
+use big_automata::part_store::Verdict;
+use big_automata_sqlite::SqlitePartStore;
+use keyhive_crypto::identifier::Identifier;
+use sqlite_rs::QueryExecutor;
+use sqlite_rs::SqliteDb;
+use utils_rs::prelude::*;
+
+use crate::scope::group_part;
+use crate::sqlite::queries;
+use crate::sync::serves;
+
+/// The part store of a hive: asked by [`GroupPartPolicy`].
+pub type HivePartStore<D> = SqlitePartStore<D, GroupPartPolicy>;
+
+/// How far the upkeep of a declared part has got. Only [`Ready`](Self::Ready) is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionState {
+    /// Just declared: the worker derives membership from position 0 on both its sources
+    /// ([`crate::group_parts`]).
+    Backfilling,
+    /// Hit by a large change: the worker is deriving the affected membership again, and the part
+    /// is not served meanwhile, so no stale membership of a large revocation is.
+    Rescanning,
+    Ready,
+    /// Undeclared: the worker removes the part's membership, then the declaration.
+    Retiring,
+}
+
+impl PartitionState {
+    pub(crate) fn to_sql(self) -> i64 {
+        match self {
+            Self::Backfilling => 0,
+            Self::Rescanning => 1,
+            Self::Ready => 2,
+            Self::Retiring => 3,
+        }
+    }
+
+    pub(crate) fn from_sql(state: i64) -> Self {
+        match state {
+            0 => Self::Backfilling,
+            1 => Self::Rescanning,
+            2 => Self::Ready,
+            3 => Self::Retiring,
+            other => unreachable!("stored partition state {other}"),
+        }
+    }
+}
+
+/// The hive's access policy: declared parts, judged over the Keyline.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GroupPartPolicy;
+
+/// The identifier a 32-byte key names, if it is one.
+fn identifier(bytes: &[u8]) -> Option<Identifier> {
+    Identifier::from_bytes(bytes.try_into().ok()?).ok()
+}
+
+impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
+    async fn verdict(&self, tx: &X, part: &PartKey, principal: &PeerKey) -> Res<Verdict> {
+        // A part key that is no 32-byte identifier (a frontier-scope part, the access feed's) is
+        // no declared principal's.
+        let Some(subject) = identifier(part.as_bytes()) else {
+            return Ok(Verdict::UnknownPart);
+        };
+        let state = queries::declared_state(tx, subject.to_bytes().to_vec()).await?;
+        if state.map(PartitionState::from_sql) != Some(PartitionState::Ready) {
+            return Ok(Verdict::UnknownPart);
+        }
+        // A key that is no identifier holds no standing over anything.
+        let Some(audience) = identifier(principal.as_bytes()) else {
+            return Ok(Verdict::Denied);
+        };
+        let power = keyline_sqlite::effective_power(tx, subject, audience).await?;
+        Ok(if serves(power) {
+            Verdict::Granted(AccessLevel::Read)
+        } else {
+            Verdict::Denied
+        })
+    }
+
+    async fn object_verdict(&self, tx: &X, obj: &ObjKey, principal: &PeerKey) -> Res<Verdict> {
+        // An object whose key is no document's id (a frontier, an arrival marker) is no
+        // document's, and a key that is no identifier holds no standing over anything.
+        let (Some(document), Some(audience)) =
+            (identifier(obj.as_bytes()), identifier(principal.as_bytes()))
+        else {
+            return Ok(Verdict::Denied);
+        };
+        let power = keyline_sqlite::effective_power(tx, document, audience).await?;
+        Ok(if serves(power) {
+            Verdict::Granted(AccessLevel::Read)
+        } else {
+            Verdict::Denied
+        })
+    }
+}
+
+/// Write `state` as each principal's declaration (none retires it) in one part-store
+/// transaction, and tell the polls over their parts once it commits: they re-judge, since a part
+/// that turned served (or stopped being) moves the verdicts of every peer's route to it. A failure
+/// of the database is a panic.
+///
+/// A declaration starts at position 0 on both sources the worker walks, with the heads they have
+/// in this transaction, so a `Backfilling` part is `Ready` once its positions reach them. The
+/// facade declares `Backfilling`; a test that needs a part that is served at once declares
+/// `Ready`. Undeclaring retires the part: it is unserved at once, and the worker removes its
+/// membership and then the declaration.
+pub(crate) async fn write<D: SqliteDb>(
+    parts: &HivePartStore<D>,
+    principals: &[Identifier],
+    state: Option<PartitionState>,
+) {
+    let mut tx = parts.begin().await.expect("the part store begins");
+    let keyline_head = keyline_sqlite::SqliteKeyline::<(), D>::head_in(tx.executor())
+        .await
+        .expect("the keyline head reads");
+    let trees_head = crate::group_parts::arrivals_head(tx.executor()).await;
+    for principal in principals {
+        let bytes = principal.to_bytes().to_vec();
+        match state {
+            Some(state) => {
+                queries::declare_principal(
+                    tx.executor(),
+                    bytes,
+                    state.to_sql(),
+                    i64::try_from(keyline_head).expect("a head fits"),
+                    i64::try_from(trees_head).expect("a head fits"),
+                )
+                .await
+            }
+            None => queries::undeclare_principal(tx.executor(), bytes).await,
+        }
+        .expect("the declaration is written");
+    }
+    tx.policy_changed(PolicyChange::Parts(
+        principals
+            .iter()
+            .map(|principal| group_part(*principal))
+            .collect(),
+    ));
+    tx.commit().await.expect("the declaration commits");
+}
+
+#[cfg(test)]
+mod tests;

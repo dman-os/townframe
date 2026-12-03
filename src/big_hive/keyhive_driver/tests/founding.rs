@@ -13,7 +13,6 @@ use super::world::DOC;
 use super::world::World;
 use super::world::driven;
 use super::world::found;
-use super::world::partitions;
 use super::world::peer;
 use super::world::quick;
 use super::world::started;
@@ -26,10 +25,9 @@ use crate::keyhive_boundary::Step;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
-use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Ref;
-use big_automata::part_store::PartStoreRead;
 use keyhive_core::content::heads::ContentHeads;
 use sqlite_rs::SqliteDb;
 
@@ -81,20 +79,6 @@ async fn a_founded_document_is_named_and_usable_at_once_and_its_founding_is_idem
         let held = members(&world, id).await;
         assert_eq!(held.get(&world.identifier()), Some(&Power::Admin));
         assert_eq!(held.get(&third.id().into()), Some(&Power::Read));
-        // its readers' parts follow, in the same transaction
-        let state = world
-            .parts
-            .obj_states(&[(partitions().object)(id)])
-            .await
-            .unwrap()
-            .remove(0)
-            .expect("the founding wrote the document's part membership");
-        assert!(
-            state
-                .parts
-                .contains(&(partitions().part)(third.id().into()))
-        );
-
         // a retry (a crashed caller asking again) finds the document and changes nothing
         let before = epoch(&world, id).await;
         let again = handle
@@ -147,7 +131,7 @@ async fn a_refused_founding_leaves_nothing_and_names_nothing() {
                 },
             )
             .await;
-        assert_eq!(refused, Err(LockedError::Refused));
+        assert_eq!(refused, Err(MembershipError::Refused));
         assert!(
             dump(&world.db).await == before,
             "no row of the refused founding"
@@ -186,7 +170,7 @@ async fn a_store_failure_in_a_founding_traps_and_the_document_does_not_exist() {
         (result, dump(&db.inner).await == before)
     })
     .await;
-    assert_eq!(result.0, Err(LockedError::Trapped));
+    assert_eq!(result.0, Err(MembershipError::Draining));
     assert!(
         result.1,
         "the failed transaction left nothing of the document"
@@ -306,7 +290,7 @@ async fn a_founding_writes_the_hives_name_for_the_document_and_a_refused_one_lea
     })
     .await;
     let (refused, untouched, nameless, made, named, again, after) = outcome;
-    assert_eq!(refused, Err(LockedError::Refused));
+    assert_eq!(refused, Err(MembershipError::Refused));
     assert!(untouched && nameless, "a refused founding left no name");
     assert_eq!(made, Ok(Founded::Document { id, created: true }));
     let expected = vec![(i64::try_from(DOC).unwrap(), id.to_bytes().to_vec())];

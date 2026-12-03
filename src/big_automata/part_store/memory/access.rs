@@ -120,6 +120,16 @@ impl<'a> AccessPolicy<MemoryRead<'a>> for MemoryAccessRows {
         };
         std::future::ready(Ok(verdict))
     }
+
+    /// The stock rows grant parts, never an object on its own.
+    fn object_verdict(
+        &self,
+        _tx: &MemoryRead<'a>,
+        _obj: &ObjKey,
+        _principal: &PeerKey,
+    ) -> impl Future<Output = Res<Verdict>> + Send {
+        std::future::ready(Ok(Verdict::Denied))
+    }
 }
 
 impl State {
@@ -173,12 +183,18 @@ impl State {
         for part in routes.parts.keys() {
             parts.push(ReadVerdict::from(judge.verdict_now(part)?));
         }
-        // An object route is permitted by a live part, and carries its rows in every granted
-        // part, a removal included: so every part it has a row in is judged, and `judge` holds
-        // each verdict for the row filter below.
+        // An object route is permitted by the object's own grant, or by a live part, and the
+        // latter carries its rows in every granted part, a removal included: so every part it
+        // has a row in is judged, and `judge` holds each verdict for the row filter below. The
+        // object's own grant carries its rows in every part.
         objects.clear();
+        let mut owned_objects = BTreeSet::new();
         for obj in routes.objects.keys() {
-            let mut permitted = false;
+            let owned = judge.object_verdict_now(obj)?.is_granted();
+            if owned {
+                owned_objects.insert(obj);
+            }
+            let mut permitted = owned;
             for (part, live) in self.member_rows(obj) {
                 permitted |= judge.grants_now(part)? && live;
             }
@@ -213,8 +229,11 @@ impl State {
                 |key, rev, _value| match key {
                     LogKey::Member { obj, part } => {
                         let (on_part, on_object) = routes.carriers(obj, part, rev);
-                        (on_part || (on_object && readable_objects.contains(obj)))
-                            && judge.judged_grant(part)
+                        (on_part && judge.judged_grant(part))
+                            || (on_object
+                                && (owned_objects.contains(obj)
+                                    || (readable_objects.contains(obj)
+                                        && judge.judged_grant(part))))
                     }
                 },
                 log_row_bytes,

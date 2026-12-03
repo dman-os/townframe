@@ -7,8 +7,9 @@ impl PeerRpc for big_hive_iroh::IrohRpc
 impl ProtocolHandler for big_hive_iroh::SubductionHandler < D >
 impl std :: fmt :: Debug for big_hive_iroh::SubductionHandler < D >
 pub enum big_hive_iroh::DialError { # [doc = " The address's endpoint id is not a valid identity key, so nobody could have answered as it."] # [error ("the address names no identity: its endpoint id is not a valid key")] NotAnIdentity, # [doc = " The QUIC connection was not made."] # [error ("the connection to the peer failed: {0}")] Connect (# [from] iroh :: endpoint :: ConnectError), # [doc = " The connection was made and closed before its stream opened."] # [error ("the connection to the peer closed: {0}")] Closed (# [from] ConnectionError), # [doc = " The connection was made, and the node did not make it a session."] # [error (transparent)] Net (# [from] NetError) }
-pub impl big_hive_iroh::IrohConnection::async fn ended (& self) -> ConnectionError
+pub impl big_hive_iroh::IrohConnection::async fn ended (& self) -> big_hive :: Ended
 pub impl big_hive_iroh::IrohConnection::fn hive (& self) -> & big_hive :: Connection
+pub impl big_hive_iroh::IrohConnection::fn is_closed (& self) -> bool
 pub impl big_hive_iroh::IrohConnection::fn peer (& self) -> Identifier
 pub impl big_hive_iroh::IrohHive < D >::async fn close (& self , connection : & IrohConnection)
 pub impl big_hive_iroh::IrohHive < D >::async fn dial (& self , addr : EndpointAddr) -> Result < IrohConnection , DialError >

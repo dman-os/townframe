@@ -9,6 +9,11 @@ workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# `ServingNode::drop_session`, which tells a node what subduction tells it when it drops a session
+# with the transport up, for an embedder's tests of reacting to `Ended::SessionDropped`
+test-support = []
+
 [dependencies]
 sqlite_rs.workspace = true
 big_automata = { path = "../big_automata", default-features = false }

@@ -76,7 +76,7 @@ async fn every_cycle_of_connect_converge_and_part_converges() {
                 .sync_keyhive_with_peer(a.local_peer_id())
                 .await
                 .expect_err("b is not connected to a"),
-            SyncKeyhiveError::NotConnected
+            SyncKeyhiveError::Disconnected
         );
         if cycle < 3 {
             wire.heal().await;

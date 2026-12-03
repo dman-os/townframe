@@ -438,11 +438,12 @@ async fn a_founding_with_content_that_dies_at_any_write_leaves_nothing_and_a_ret
         // it, so a death there finds the document made: whole, never partial.
         let committed = died.is_ok();
         if !committed {
+            // the store fault ends the driver, whose supervisor panics the hive (a panic this
+            // test's runtime keeps to the task); the founding waiting on it is told the driver
+            // is gone
             assert_eq!(
                 died,
-                Err(CreateError::Locked(
-                    crate::keyhive_driver::LockedError::Trapped
-                )),
+                Err(CreateError::Draining),
                 "the founding dies at its write {at} of {total}"
             );
             assert!(

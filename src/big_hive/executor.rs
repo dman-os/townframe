@@ -113,6 +113,12 @@
 //!    being read in the transaction, which holds the writer. A publication in flight when the
 //!    scope narrows therefore cannot land after [`Executor::align_heads`] retracted what the
 //!    document had published.
+//! 8. **A tree is never without its arrival marker.** A tree that lives is a member of the local
+//!    arrivals part ([`arrivals_part`](crate::sedimentree::arrivals_part)) through its marker
+//!    object, written in the same transaction as the tree, here and in
+//!    [`SedimentreeStore::apply`](crate::sedimentree::SedimentreeStore::apply) (a remote ingest);
+//!    a retired tree's marker leaves with it. So a crash leaves no tree without its marker and no
+//!    marker without its tree. Nobody is granted the part.
 //!
 //! # Platforms
 //!
@@ -122,6 +128,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
 
+use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
@@ -129,7 +136,6 @@ use big_automata::PartKey;
 use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
@@ -437,7 +443,7 @@ pub struct Executor<D: SqliteDb, M, T, W> {
     trees: SedimentreeStore<D, M>,
     keyline: SqliteKeyline<W, D>,
     stores: Stores<T, D>,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     /// Which group parts' documents publish heads. [`GroupScope::All`] until the hive gives it
     /// its own ([`Executor::scoped`]).
     heads: ScopeWatch,
@@ -462,7 +468,7 @@ where
         trees: SedimentreeStore<D, M>,
         keyline: SqliteKeyline<W, D>,
         stores: Stores<T, D>,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
     ) -> Self {
         Self {
             trees,
@@ -680,7 +686,7 @@ where
             docs,
             certificates,
             keyhive,
-            parts,
+            mut parts,
         } = plan;
         let x = tx.executor();
         let store = (self.stores)(individual);
@@ -817,6 +823,10 @@ where
                 .await
                 .map_err(at(Stage::Tree))?,
         );
+        // each changed tree's local arrival marker, in this transaction like the heads above (law
+        // 8): additions join the plan's own, so the marker is a member before its payload lands
+        self.add_arrivals(x, &batch, &mut parts, &mut payloads)
+            .await?;
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
             reports[refused].frontier = FrontierOutcome::OutOfScope;
         }
@@ -826,6 +836,26 @@ where
             certificates: staged_certificates,
             docs: reports,
         })
+    }
+
+    /// Each changed tree's local arrival marker (law 8), joined to the plan's own part rows: the
+    /// additions make the marker a member before its payload lands in the same transaction.
+    async fn add_arrivals(
+        &self,
+        x: &impl sqlite_rs::Executor,
+        batch: &crate::sedimentree::Batch,
+        parts: &mut PartRows,
+        payloads: &mut Vec<(ObjKey, ObjPayload)>,
+    ) -> Result<(), Fault> {
+        let arrivals = self
+            .trees
+            .arrival_rows(x, batch)
+            .await
+            .map_err(at(Stage::Tree))?;
+        parts.add.extend(arrivals.add);
+        parts.remove.extend(arrivals.remove);
+        payloads.extend(arrivals.payloads);
+        Ok(())
     }
 
     /// The part store's rows of a plan: its own membership first (additions before removals), so

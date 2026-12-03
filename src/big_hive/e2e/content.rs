@@ -179,6 +179,8 @@ async fn a_revocation_stops_what_b_may_pull() {
     a.revoke_doc_access(doc, b.local_peer_id())
         .await
         .expect("a revokes b");
+    // the membership is the group-part worker's: it follows the revocation
+    a.group_parts_ready().await;
     let part = big_automata::PartKey::new(&b.local_peer_id().to_bytes());
     use big_automata::part_store::PartStoreRead as _;
     assert_eq!(
@@ -187,6 +189,63 @@ async fn a_revocation_stops_what_b_may_pull() {
         "b's part holds nothing of the document after the revocation"
     );
 
+    drop(handle);
+    pair.close().await;
+}
+
+/// A declared group's documents arrive at a peer that declared the same part: each node's part of
+/// the other's principal lists the document **it holds**, derived by its own worker from its own
+/// Keyline and trees (membership is local-only), and a node that holds nothing of a document lists
+/// nothing of it.
+#[tokio::test]
+async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
+    use big_automata::part_store::PartStoreRead as _;
+
+    let pair = Pair::open().await;
+    let (a, b) = (&pair.a, &pair.b);
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+
+    let doc = a.create_doc().await.expect("a founds a document");
+    let handle = a
+        .get_doc(&doc)
+        .await
+        .unwrap()
+        .into_ready(doc)
+        .expect("a holds it");
+    handle
+        .with_document(|tx| {
+            tx.put(ROOT, "k", "v")?;
+            Ok(())
+        })
+        .await
+        .expect("a writes");
+    let (part_of_a, part_of_b) = (
+        big_automata::PartKey::new(&a.local_peer_id().to_bytes()),
+        big_automata::PartKey::new(&b.local_peer_id().to_bytes()),
+    );
+    // b holds nothing of the document, and has no standing: its part lists nothing of it at a,
+    // and a's part lists nothing at b
+    a.group_parts_ready().await;
+    assert_eq!(a.node().part_store().member_count(&part_of_b).await.unwrap(), 0);
+    assert_eq!(b.node().part_store().member_count(&part_of_a).await.unwrap(), 0);
+
+    a.grant_doc_access(doc, b.local_peer_id(), Power::Read)
+        .await
+        .expect("a grants b");
+    assert_eq!(read(b, &doc, "k").await.as_deref(), Some("v"), "the document arrives at b");
+    a.group_parts_ready().await;
+    b.group_parts_ready().await;
+    assert_eq!(
+        a.node().part_store().member_count(&part_of_b).await.unwrap(),
+        1,
+        "a holds the document and b reads it"
+    );
+    assert_eq!(
+        b.node().part_store().member_count(&part_of_a).await.unwrap(),
+        1,
+        "b holds the document now, and a's standing over it is in b's Keyline"
+    );
     drop(handle);
     pair.close().await;
 }

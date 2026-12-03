@@ -1,0 +1,1125 @@
+//! The group-part worker: the membership of the parts a hive declared (ADR 071, decision 7).
+//!
+//! A declared part lists the documents **this node holds** whose effective standing from the part's
+//! principal is at least Relay, in two payload families: the tree objects in the group part (what
+//! peers replay) and the frontier objects in its frontier part (local, for documents whose heads the
+//! hive publishes; the frontier's payload lands in a separate transaction, so its membership is
+//! pre-created and stays pending until it does). The executor writes the frontier's membership too,
+//! when the payload lands, from the parts the document's object is in: the two writers converge on
+//! one function (`frontier member iff tree member and the heads scope admits the part`), pinned by
+//! a law in `tests`.
+//!
+//! # Two sources, hints, one mechanism
+//!
+//! Membership is derived from two sources, each walked by the walker kit
+//! ([`big_automata::kit::walk`]) with its own position per part, both from 0 for a new declaration:
+//!
+//! - the **Keyline** certificates by `seq` ([`keyline_sqlite::SqliteKeyline::certificates_after`]),
+//! - the **local arrivals** part ([`crate::sedimentree::arrivals_part`]): a marker per tree, written
+//!   in the transaction that writes the tree, tailed by part-store rev. A tree that arrives after
+//!   its standing, or standing that arrives after its tree, is caught by the other source.
+//!
+//! An item of either is a **hint** that a document may have moved. A job `(part, range)` names the
+//! documents the range may have moved and judges each from the Keyline as it stands in its read
+//! snapshot ([`work`]), so a job run twice, late, or merged with another is the same job.
+//!
+//! Parts at the same position share one walk ([`Cohorts`](big_automata::kit::walk::Cohorts)): the
+//! page is read once and a job per part is derived. A new part walks alone from 0 and joins the live
+//! walk when its position meets the walk's *issue* position.
+//!
+//! # State, readiness and rescans
+//!
+//! A declaration is `Backfilling`, with the heads of the two sources it saw. The write that takes
+//! both of its positions to those heads turns it `Ready` **in the same transaction** and tells the
+//! parked polls over its part ([`PolicyChange::Parts`](big_automata::part_store::PolicyChange)). A
+//! job whose range may move more than [`Tuning::rescan_over`] documents puts the part back to
+//! `Rescanning` until its Keyline position reaches the job's end, and a part that is not `Ready` is
+//! `UnknownPart` to a peer, so no stale membership of a large revocation is served. Positions and
+//! states are in the `hive_declared` row, so a restart resumes: every part not `Ready` simply
+//! walks from its stored positions.
+//!
+//! Undeclaring marks the row `Retiring` (unserved at once). The worker removes the part's members
+//! in chunks, tombstones left (the operator has not decided between tombstones and dropping the
+//! part), then the row.
+//!
+//! # The loop
+//!
+//! Hand-rolled over [`kit::calls`](big_automata::kit::calls): one loop owns the carriers (a
+//! [`Walk`](big_automata::kit::walk::Walk) with the parts it carries), reads, jobs and writes are
+//! calls of one pool, a write is the one transaction the batch names, and a restart loses at most
+//! uncommitted batches. It wakes on a declaration, on a part-store commit (an arrival) and on a
+//! change of policy (certificates).
+
+mod work;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_automata::kit::Clock;
+use big_automata::kit::calls::Event;
+use big_automata::kit::calls::Pool;
+use big_automata::kit::walk::Batch;
+use big_automata::kit::walk::CallId;
+use big_automata::kit::walk::Cohorts;
+use big_automata::kit::walk::Command;
+use big_automata::kit::walk::Done;
+use big_automata::kit::walk::Page;
+use big_automata::kit::walk::Pos;
+use big_automata::kit::walk::Start;
+use big_automata::kit::walk::Walk;
+use big_automata::kit::walk::WriteBatch;
+use big_automata::part_store::LogInterest;
+use big_automata::part_store::PartStoreServe;
+use big_automata::part_store::PartStoreWrite;
+use big_automata::rev::Limits;
+use big_automata::rev::Page as RevPage;
+use big_automata::rev::RevSource;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::SqliteDb;
+use futures::channel::oneshot;
+use tokio::sync::watch;
+
+use crate::declared::HivePartStore;
+use crate::declared::PartitionState;
+use crate::executor::frontier_part;
+use crate::facade::directory::frontier_key;
+use crate::facade::directory::object_key;
+use crate::scope::ScopeWatch;
+use crate::scope::group_part;
+use crate::sqlite::queries;
+use work::Intent;
+use work::Settling;
+use work::Source;
+pub use work::Tuning;
+pub(crate) use work::arrivals_head;
+
+/// What the worker is tuned by: the chunking of its jobs and the shape of its walks.
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub tuning: Tuning,
+    /// Pages a walk reads ahead of its position.
+    pub window: usize,
+    /// Jobs a walk runs at once.
+    pub max_jobs: usize,
+    /// When completed jobs are written: one write transaction per batch.
+    pub batch: Batch,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            tuning: Tuning::default(),
+            window: 4,
+            max_jobs: 4,
+            batch: Batch {
+                max_jobs: 8,
+                max_rows: 4_000,
+            },
+        }
+    }
+}
+
+impl Config {
+    fn walk(&self) -> big_automata::kit::walk::Config {
+        big_automata::kit::walk::Config {
+            limit: self.tuning.page,
+            window: self.window,
+            max_jobs: self.max_jobs,
+            batch: self.batch,
+            // reads and jobs are database reads: a failure of one is a crash, not a retry
+            min_backoff: std::time::Duration::from_millis(100),
+            max_backoff: std::time::Duration::from_secs(30),
+        }
+    }
+}
+
+/// What the worker has done, for [`GroupParts::ready`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Status {
+    /// Every walk is caught up with the heads below, every position is stored, and no job, write
+    /// or retirement is out.
+    quiet: bool,
+    /// The heads of the two sources the worker has worked through.
+    keyline: Pos,
+    trees: Pos,
+}
+
+/// The worker's loop ended (panicked) under a waiter.
+#[derive(Debug)]
+pub(crate) struct WorkerGone;
+
+/// The handle of a running worker.
+pub(crate) struct GroupParts<D: SqliteDb> {
+    wake: async_channel::Sender<()>,
+    status: watch::Receiver<Status>,
+    db: D,
+}
+
+impl<D: SqliteDb> GroupParts<D> {
+    /// Tell the worker the declarations changed. A wake already pending is enough: the worker
+    /// reads the table when it runs.
+    pub(crate) fn wake(&self) {
+        self.nudge()
+            .expect("the group-part worker outlives the hive's declarations");
+    }
+
+    fn nudge(&self) -> Result<(), WorkerGone> {
+        match self.wake.try_send(()) {
+            Ok(()) | Err(async_channel::TrySendError::Full(())) => Ok(()),
+            Err(async_channel::TrySendError::Closed(())) => Err(WorkerGone),
+        }
+    }
+
+    /// Wait until every declared part is `Ready` and the worker has worked through the heads of
+    /// both sources as they are now, so what a caller committed before this call is reflected in
+    /// the membership. Retiring parts are gone.
+    pub(crate) async fn ready(&self) {
+        self.ready_unless_gone()
+            .await
+            .expect("the worker outlives its waiters");
+    }
+
+    /// [`ready`](Self::ready), or the worker's end (a panic of its loop, which a test of a crash
+    /// provokes) as an error.
+    pub(crate) async fn ready_unless_gone(&self) -> Result<(), WorkerGone> {
+        let mut status = self.status.clone();
+        // the worker reads the tables again before it answers; one that is gone answers below
+        self.nudge()?;
+        loop {
+            let (keyline, trees, _) = self.snapshot().await;
+            status
+                .wait_for(|status| {
+                    status.quiet && status.keyline >= keyline && status.trees >= trees
+                })
+                .await
+                .map_err(|_| WorkerGone)?;
+            // the states are the database's: a part declared after the worker last looked is not
+            // `Ready` yet, and the wait goes on
+            if self.snapshot().await.2 {
+                return Ok(());
+            }
+            self.nudge()?;
+            status.changed().await.map_err(|_| WorkerGone)?;
+        }
+    }
+
+    /// The two heads now, and whether every declared part is `Ready` (none is retiring).
+    async fn snapshot(&self) -> (Pos, Pos, bool) {
+        let x = self.db.begin_read().await.expect("a read begins");
+        let keyline = SqliteKeyline::<(), D>::head_in(&x)
+            .await
+            .expect("the keyline head reads");
+        let trees = arrivals_head(&x).await;
+        let all = queries::declared_all(&x).await.expect("the declarations read");
+        D::end_read(x).await.expect("the read ends");
+        let settled = all
+            .iter()
+            .all(|row| PartitionState::from_sql(row.state) == PartitionState::Ready);
+        (keyline, trees, settled)
+    }
+}
+
+/// Start the worker: its handle, the sender that stops it, and the loop for the embedder to spawn.
+pub(crate) fn start<D: SqliteDb>(
+    config: Config,
+    clock: Clock,
+    db: D,
+    parts: HivePartStore<D>,
+    heads: ScopeWatch,
+) -> (
+    GroupParts<D>,
+    oneshot::Sender<()>,
+    impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    let (wake, wakes) = async_channel::bounded(1);
+    let (stop, stopped) = oneshot::channel();
+    let (status_tx, status) = watch::channel(Status::default());
+    let env = Arc::new(Env {
+        db: db.clone(),
+        parts: parts.clone(),
+        heads,
+        tuning: config.tuning,
+    });
+    // a first look at the table: the declarations of an earlier run resume
+    wake.try_send(()).expect("the first wake fits");
+    let handle = GroupParts {
+        wake,
+        status,
+        db,
+    };
+    (handle, stop, run(env, config, clock, wakes, stopped, status_tx))
+}
+
+/// What a call needs, shared.
+struct Env<D: SqliteDb> {
+    db: D,
+    parts: HivePartStore<D>,
+    heads: ScopeWatch,
+    tuning: Tuning,
+}
+
+/// The rows of `hive_declared`, as a call read them, with the heads of the two sources.
+struct Snapshot {
+    keyline: Pos,
+    trees: Pos,
+    declared: Vec<Declared>,
+}
+
+struct Declared {
+    principal: Identifier,
+    state: PartitionState,
+    keyline: Pos,
+    trees: Pos,
+    keyline_head: Pos,
+    trees_head: Pos,
+}
+
+/// A call the loop's pool runs.
+enum Call {
+    Refresh,
+    /// Wait for a part-store commit past this rev.
+    AwaitRev(big_automata::rev::Rev),
+    /// Wait for a change of policy (certificates committed).
+    AwaitPolicy,
+    Read {
+        carrier: u64,
+        source: Source,
+        call: CallId,
+        after: Pos,
+        limit: usize,
+        until: Pos,
+    },
+    Run {
+        carrier: u64,
+        source: Source,
+        call: CallId,
+        key: Identifier,
+        from: Pos,
+        through: Pos,
+        resume: Option<DocumentId>,
+    },
+    Write {
+        carrier: u64,
+        source: Source,
+        batch: Option<WriteBatch<Identifier>>,
+        jobs: Vec<Settling>,
+        carried: Vec<(Identifier, Pos)>,
+    },
+    /// Turn the parts that reached their heads while idle `Ready`.
+    Settle(Vec<Identifier>),
+    Retire(Identifier),
+}
+
+enum Outcome {
+    Refreshed(Snapshot),
+    Rev(big_automata::rev::Rev),
+    Policy,
+    Read {
+        carrier: u64,
+        call: CallId,
+        through: Pos,
+        items: bool,
+    },
+    Run {
+        carrier: u64,
+        source: Source,
+        call: CallId,
+        key: Identifier,
+        intent: Intent,
+        resume: Option<DocumentId>,
+    },
+    Wrote {
+        carrier: u64,
+        source: Source,
+        batch: Option<WriteBatch<Identifier>>,
+        carried: Vec<(Identifier, Pos)>,
+    },
+    Settled,
+    Retired(Identifier),
+}
+
+impl<D: SqliteDb> Env<D> {
+    /// The heads of both sources and the declaration rows, in one read transaction.
+    async fn snapshot(&self) -> Snapshot {
+        let x = self.db.begin_read().await.expect("a read begins");
+        let keyline = SqliteKeyline::<(), D>::head_in(&x)
+            .await
+            .expect("the keyline head reads");
+        let trees = arrivals_head(&x).await;
+        let rows = queries::declared_all(&x)
+            .await
+            .expect("the declarations read");
+        D::end_read(x).await.expect("the read ends");
+        Snapshot {
+            keyline,
+            trees,
+            declared: rows
+                .into_iter()
+                .map(|row| Declared {
+                    principal: Identifier::from_bytes(
+                        row.principal.as_slice().try_into().expect("32 bytes"),
+                    )
+                    .expect("a declared principal is an identifier"),
+                    state: PartitionState::from_sql(row.state),
+                    keyline: from_sql(row.keyline_through),
+                    trees: from_sql(row.trees_through),
+                    keyline_head: from_sql(row.keyline_head),
+                    trees_head: from_sql(row.trees_head),
+                })
+                .collect(),
+        }
+    }
+
+    /// One page of a source after `after`: where it reached and whether it held anything.
+    async fn read_page(
+        &self,
+        source: Source,
+        after: Pos,
+        limit: usize,
+        until: Pos,
+    ) -> (Pos, bool) {
+        match source {
+            Source::Keyline => {
+                let x = self.db.begin_read().await.expect("a read begins");
+                let page = SqliteKeyline::<(), D>::certificates_after_in(&x, after, limit)
+                    .await
+                    .expect("the certificates read");
+                D::end_read(x).await.expect("the read ends");
+                (page.through(limit), !page.entries.is_empty())
+            }
+            Source::Trees => {
+                let mut page = RevPage::default();
+                self.parts
+                    .read(
+                        &work::arrivals_selector(),
+                        after,
+                        until,
+                        Limits {
+                            max_entries: std::num::NonZeroUsize::new(limit)
+                                .expect("a page reads something"),
+                            max_bytes: None,
+                        },
+                        &mut page,
+                    )
+                    .await
+                    .expect("the arrivals read");
+                (page.through, !page.entries.is_empty())
+            }
+        }
+    }
+
+    /// Judge one chunk of the documents a source changed in `(from, through]` for the part
+    /// `key`, and the document to resume after if the range holds more than a chunk.
+    async fn judge_chunk(
+        &self,
+        source: Source,
+        key: Identifier,
+        from: Pos,
+        through: Pos,
+        resume: Option<DocumentId>,
+    ) -> (Intent, Option<DocumentId>) {
+        // The arrivals are read through the part store's own read connection **before** this
+        // job takes one: two jobs that each held a connection and waited for a second would
+        // starve each other of the pool (law 9).
+        let arrived = match source {
+            Source::Trees => {
+                Some(work::trees_candidates(&self.parts, from, through, self.tuning.page).await)
+            }
+            Source::Keyline => None,
+        };
+        let x = self.db.begin_read().await.expect("a read begins");
+        let candidates = match arrived {
+            Some(arrived) => arrived,
+            None => work::keyline_candidates::<D>(&x, from, through, self.tuning.page).await,
+        };
+        let total = candidates.len();
+        let chunk: Vec<DocumentId> = candidates
+            .into_iter()
+            .filter(|doc| resume.is_none_or(|after| *doc > after))
+            .take(self.tuning.chunk)
+            .collect();
+        let more = chunk.len() == self.tuning.chunk && total > self.tuning.chunk;
+        let next = if more { chunk.last().copied() } else { None };
+        let mut intent = work::judge(&x, &self.heads, key, chunk).await;
+        D::end_read(x).await.expect("the read ends");
+        if source == Source::Keyline && resume.is_none() && total > self.tuning.rescan_over {
+            intent.rescan_to = Some(through);
+        }
+        (intent, next)
+    }
+
+    /// Where the Keyline walk of each of these declared principals stands, from their rows.
+    async fn keyline_carried(&self, principals: Vec<Identifier>) -> Vec<(Identifier, Pos)> {
+        let x = self.db.begin_read().await.expect("a read begins");
+        let mut carried = Vec::new();
+        for principal in principals {
+            if let Some(row) = queries::declared_one(&x, principal.to_bytes().to_vec())
+                .await
+                .expect("the declaration reads")
+            {
+                carried.push((principal, from_sql(row.keyline_through)));
+            }
+        }
+        D::end_read(x).await.expect("the read ends");
+        carried
+    }
+}
+
+async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
+    match call {
+        Call::Refresh => Outcome::Refreshed(env.snapshot().await),
+        Call::AwaitRev(after) => {
+            let mut watch = RevSource::watch(&env.parts);
+            Outcome::Rev(watch.wait_past(after).await)
+        }
+        Call::AwaitPolicy => {
+            // parked until a change of policy pokes it, or a long deadline passes (which is
+            // only another look at the tables)
+            let hub = env.parts.long_poll();
+            let deadline = web_time::Instant::now() + std::time::Duration::from_secs(3600);
+            // parked after the rev it has seen, or the hub reads the park as a missed commit
+            // and wakes it at once
+            let seen = RevSource::latest_rev(&env.parts)
+                .await
+                .expect("the latest rev reads");
+            let waiting = hub.park(
+                &[LogInterest::Policy],
+                seen,
+                deadline,
+                big_automata::long_poll::Linger::NONE,
+            );
+            waiting.wait(&big_automata::long_poll::RuntimeTimer).await;
+            Outcome::Policy
+        }
+        Call::Read {
+            carrier,
+            source,
+            call,
+            after,
+            limit,
+            until,
+        } => {
+            let (through, items) = env.read_page(source, after, limit, until).await;
+            Outcome::Read {
+                carrier,
+                call,
+                through,
+                items,
+            }
+        }
+        Call::Run {
+            carrier,
+            source,
+            call,
+            key,
+            from,
+            through,
+            resume,
+        } => {
+            let (intent, next) = env.judge_chunk(source, key, from, through, resume).await;
+            Outcome::Run {
+                carrier,
+                source,
+                call,
+                key,
+                intent,
+                resume: next,
+            }
+        }
+        Call::Write {
+            carrier,
+            source,
+            batch,
+            jobs,
+            carried,
+        } => {
+            work::write(&env.parts, source, jobs, &carried)
+                .await
+                .expect("the batch writes");
+            Outcome::Wrote {
+                carrier,
+                source,
+                batch,
+                carried,
+            }
+        }
+        Call::Settle(principals) => {
+            let carried = env.keyline_carried(principals).await;
+            work::write(&env.parts, Source::Keyline, Vec::new(), &carried)
+                .await
+                .expect("the settlement writes");
+            Outcome::Settled
+        }
+        Call::Retire(principal) => {
+            retire(&env, principal).await;
+            Outcome::Retired(principal)
+        }
+    }
+}
+
+/// Remove an undeclared part's members, in chunks of `chunk` rows per transaction, tombstones
+/// left, and then its declaration. The frontier family goes with the tree objects.
+async fn retire<D: SqliteDb>(env: &Env<D>, principal: Identifier) {
+    let part = group_part(principal);
+    let selector = big_automata::part_store::LogSelector::Routes(
+        big_automata::part_store::LogRoutes {
+            parts: [(part.clone(), 0)].into_iter().collect(),
+            objects: BTreeMap::new(),
+        },
+    );
+    let mut cursor = 0;
+    let mut page = RevPage::default();
+    loop {
+        let until = RevSource::latest_rev(&env.parts)
+            .await
+            .expect("the latest rev reads");
+        if cursor >= until {
+            break;
+        }
+        env.parts
+            .read(
+                &selector,
+                cursor,
+                until,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::new(env.tuning.chunk)
+                        .expect("a chunk is something"),
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .expect("the part's rows read");
+        let mut remove = Vec::new();
+        for entry in &page.entries {
+            let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
+            if entry.value.is_some() {
+                remove.push((obj.clone(), part.clone()));
+                let doc = work::document_of_bytes(obj.as_bytes());
+                remove.push((frontier_key(doc), frontier_part(&part)));
+            }
+        }
+        if !remove.is_empty() {
+            let mut tx = env.parts.begin().await.expect("a write begins");
+            env.parts
+                .remove_members(&mut tx, &remove)
+                .await
+                .expect("the members are removed");
+            tx.commit().await.expect("the removal commits");
+        }
+        cursor = page.through;
+    }
+    let tx = env.parts.begin().await.expect("a write begins");
+    queries::delete_declared(tx.executor(), principal.to_bytes().to_vec())
+        .await
+        .expect("the declaration is deleted");
+    tx.commit().await.expect("the deletion commits");
+    // `object_key` names what the tree objects are keyed by, which `retire` reads back as bytes
+    let _ = object_key;
+}
+
+fn from_sql(position: i64) -> Pos {
+    Pos::try_from(position).expect("a stored position is not negative")
+}
+
+/// A walk and the parts it carries.
+struct Carrier {
+    source: Source,
+    walk: Walk<Identifier>,
+    members: BTreeSet<Identifier>,
+    /// The position every member's row holds in the database, which the walk's own position may
+    /// be ahead of (an empty page moves it with no batch).
+    persisted: Pos,
+    /// Calls of this carrier in the pool.
+    out: usize,
+    /// The batch being written.
+    writing: bool,
+}
+
+struct Worker {
+    config: Config,
+    clock: Clock,
+    carriers: BTreeMap<u64, Carrier>,
+    next_carrier: u64,
+    cohorts: [Cohorts<Identifier>; 2],
+    keyline_head: Pos,
+    trees_head: Pos,
+    /// The parts as the table last said, by state, for readiness.
+    states: BTreeMap<Identifier, PartitionState>,
+    /// What each job holds until its batch commits, by source and part.
+    held: BTreeMap<(Source, Identifier), Intent>,
+    /// Where a job that owes more resumes: after this document.
+    resume: BTreeMap<(Source, Identifier), DocumentId>,
+    retiring: BTreeSet<Identifier>,
+    /// A look at the tables is out, and one is owed (something moved since the last was asked).
+    refreshing: bool,
+    dirty: bool,
+    /// A call waits for a part-store commit past `rev_after`.
+    rev_awaited: bool,
+    rev_after: big_automata::rev::Rev,
+    policy_awaited: bool,
+    /// Parts to turn `Ready` that reached their heads with no write to say so.
+    to_settle: BTreeSet<Identifier>,
+    settling: bool,
+    seen: bool,
+}
+
+fn index(source: Source) -> usize {
+    match source {
+        Source::Keyline => 0,
+        Source::Trees => 1,
+    }
+}
+
+impl Worker {
+    fn head(&self, source: Source) -> Pos {
+        match source {
+            Source::Keyline => self.keyline_head,
+            Source::Trees => self.trees_head,
+        }
+    }
+
+    /// The table as a call read it: parts declared since are tracked from their stored
+    /// positions, parts undeclared are dropped (and removed, if retiring), heads move.
+    fn refreshed(&mut self, snapshot: Snapshot) {
+        self.refreshing = false;
+        self.seen = true;
+        self.keyline_head = self.keyline_head.max(snapshot.keyline);
+        self.trees_head = self.trees_head.max(snapshot.trees);
+        let live: BTreeSet<Identifier> = snapshot
+            .declared
+            .iter()
+            .filter(|row| row.state != PartitionState::Retiring)
+            .map(|row| row.principal)
+            .collect();
+        self.states = snapshot
+            .declared
+            .iter()
+            .map(|row| (row.principal, row.state))
+            .collect();
+        // parts that are no longer declared (or are retiring) leave their carriers
+        for source in [Source::Keyline, Source::Trees] {
+            let tracked: Vec<Identifier> = self.cohorts[index(source)]
+                .groups()
+                .flat_map(|(_, keys)| keys.iter().copied())
+                .collect();
+            for principal in tracked {
+                if !live.contains(&principal) {
+                    self.cohorts[index(source)].untrack(&principal);
+                    for carrier in self.carriers.values_mut().filter(|c| c.source == source) {
+                        carrier.members.remove(&principal);
+                    }
+                    // what a job of it holds stays until its batch is written, which leaves a part
+                    // that is no longer declared alone
+                }
+            }
+        }
+        // parts declared since: tracked at their stored positions
+        for row in &snapshot.declared {
+            if !live.contains(&row.principal) {
+                continue;
+            }
+            for (source, through) in [(Source::Keyline, row.keyline), (Source::Trees, row.trees)] {
+                if self.cohorts[index(source)].position(&row.principal).is_none() {
+                    self.track(source, row.principal, through);
+                }
+            }
+            // reached the heads it was declared against with no job left to say so
+            let reached = row.keyline >= row.keyline_head && row.trees >= row.trees_head;
+            if reached
+                && matches!(
+                    row.state,
+                    PartitionState::Backfilling | PartitionState::Rescanning
+                )
+            {
+                self.to_settle.insert(row.principal);
+            }
+        }
+        self.retire_idle_carriers();
+    }
+
+    /// Track `principal` at `position` in `source`: it joins the walk that has issued exactly
+    /// there, or walks alone.
+    fn track(&mut self, source: Source, principal: Identifier, position: Pos) {
+        self.cohorts[index(source)].track(principal, position);
+        // a declaration starts its jobs from the start of their candidates
+        self.resume.remove(&(source, principal));
+        let existing = self
+            .carriers
+            .iter_mut()
+            .find(|(_, carrier)| carrier.source == source && carrier.walk.issued() == position);
+        match existing {
+            Some((_, carrier)) => {
+                carrier.members.insert(principal);
+            }
+            None => {
+                let id = self.next_carrier;
+                self.next_carrier += 1;
+                self.carriers.insert(
+                    id,
+                    Carrier {
+                        source,
+                        walk: Walk::new(Start::At(position), self.config.walk()),
+                        members: BTreeSet::from([principal]),
+                        persisted: position,
+                        out: 0,
+                        writing: false,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Carriers with nobody to carry go, once nothing of theirs is out.
+    fn retire_idle_carriers(&mut self) {
+        self.carriers
+            .retain(|_, carrier| !carrier.members.is_empty() || carrier.out > 0 || carrier.writing);
+    }
+
+    /// A lagging carrier whose parts all stand where the leading one has issued up to joins it.
+    fn join(&mut self) {
+        for source in [Source::Keyline, Source::Trees] {
+            let lead = self
+                .carriers
+                .iter()
+                .filter(|(_, carrier)| carrier.source == source)
+                .max_by_key(|(_, carrier)| carrier.walk.issued())
+                .map(|(id, carrier)| (*id, carrier.walk.issued()));
+            let Some((lead, at)) = lead else { continue };
+            let joinable: BTreeSet<Identifier> =
+                self.cohorts[index(source)].joinable(at).copied().collect();
+            let joining: Vec<u64> = self
+                .carriers
+                .iter()
+                .filter(|(id, carrier)| {
+                    **id != lead
+                        && carrier.source == source
+                        && !carrier.members.is_empty()
+                        && carrier.members.is_subset(&joinable)
+                        && carrier.out == 0
+                        && !carrier.writing
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in joining {
+                let joined = self.carriers.remove(&id).expect("a carrier of the list");
+                self.carriers
+                    .get_mut(&lead)
+                    .expect("the lead stays")
+                    .members
+                    .extend(joined.members);
+            }
+        }
+    }
+
+    /// Everything the machines owe now, as calls: the looks at the tables the worker owes, the
+    /// reads and jobs of each walk, its one write, the parts to settle and the parts to retire.
+    fn drive<F: Future<Output = Outcome>>(
+        &mut self,
+        pool: &mut Pool<F>,
+        spawn: &impl Fn(Call) -> F,
+    ) {
+        if self.dirty && !self.refreshing {
+            self.dirty = false;
+            self.refreshing = true;
+            pool.extend([spawn(Call::Refresh)]);
+        }
+        if !self.rev_awaited {
+            self.rev_awaited = true;
+            pool.extend([spawn(Call::AwaitRev(self.rev_after))]);
+        }
+        if !self.policy_awaited {
+            self.policy_awaited = true;
+            pool.extend([spawn(Call::AwaitPolicy)]);
+        }
+        if !self.to_settle.is_empty() && !self.settling {
+            self.settling = true;
+            pool.extend([spawn(Call::Settle(std::mem::take(&mut self.to_settle).into_iter().collect()))]);
+        }
+        let retire: Vec<Identifier> = self
+            .states
+            .iter()
+            .filter(|(principal, state)| {
+                **state == PartitionState::Retiring && !self.retiring.contains(*principal)
+            })
+            .map(|(principal, _)| *principal)
+            .collect();
+        for principal in retire {
+            self.retiring.insert(principal);
+            pool.extend([spawn(Call::Retire(principal))]);
+        }
+        self.join();
+        let now = (self.clock)();
+        let ids: Vec<u64> = self.carriers.keys().copied().collect();
+        for id in ids {
+            let source = self.carriers[&id].source;
+            let head = self.head(source);
+            let carrier = self.carriers.get_mut(&id).expect("a carrier of the list");
+            carrier.walk.head(head);
+            let mut commands = Vec::new();
+            carrier.walk.flush(now, &mut commands);
+            carrier.out += commands.len();
+            let mut calls = Vec::new();
+            for command in commands {
+                calls.push(match command {
+                    Command::Read { call, after, limit } => Call::Read {
+                        carrier: id,
+                        source,
+                        call,
+                        after,
+                        limit: limit.get(),
+                        until: head,
+                    },
+                    Command::Run {
+                        call,
+                        key,
+                        from,
+                        through,
+                    } => Call::Run {
+                        carrier: id,
+                        source,
+                        call,
+                        key,
+                        from,
+                        through,
+                        resume: self.resume.get(&(source, key)).copied(),
+                    },
+                });
+            }
+            let carrier = self.carriers.get_mut(&id).expect("a carrier of the list");
+            if !carrier.writing {
+                if let Some(batch) = carrier.walk.next_batch() {
+                    carrier.writing = true;
+                    let jobs = batch
+                        .jobs
+                        .iter()
+                        .map(|written| Settling {
+                            principal: written.key,
+                            intent: self
+                                .held
+                                .remove(&(source, written.key))
+                                .expect("a job in a batch holds its intent"),
+                            complete: (!written.more).then_some(written.through),
+                        })
+                        .collect();
+                    let carried = batch
+                        .reaches
+                        .map(|reached| carrier.members.iter().map(|member| (*member, reached)).collect())
+                        .unwrap_or_default();
+                    calls.push(Call::Write {
+                        carrier: id,
+                        source,
+                        batch: Some(batch),
+                        jobs,
+                        carried,
+                    });
+                } else if carrier.walk.durable() > carrier.persisted {
+                    // an empty page moved the position with no batch to carry it
+                    carrier.writing = true;
+                    let reached = carrier.walk.durable();
+                    calls.push(Call::Write {
+                        carrier: id,
+                        source,
+                        batch: None,
+                        jobs: Vec::new(),
+                        carried: carrier.members.iter().map(|member| (*member, reached)).collect(),
+                    });
+                }
+            }
+            pool.extend(calls.into_iter().map(spawn));
+        }
+    }
+
+    /// Take an outcome in.
+    fn feed(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Refreshed(snapshot) => self.refreshed(snapshot),
+            Outcome::Rev(rev) => {
+                self.rev_after = rev;
+                self.rev_awaited = false;
+                self.dirty = true;
+            }
+            Outcome::Policy => {
+                self.policy_awaited = false;
+                self.dirty = true;
+            }
+            Outcome::Read {
+                carrier,
+                call,
+                through,
+                items,
+            } => {
+                if let Some(carrier) = self.carriers.get_mut(&carrier) {
+                    carrier.out -= 1;
+                    let jobs = if items {
+                        carrier.members.iter().copied().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    carrier.walk.page(call, Page { through, jobs });
+                }
+            }
+            Outcome::Run {
+                carrier,
+                source,
+                call,
+                key,
+                intent,
+                resume,
+            } => {
+                if let Some(carrier) = self.carriers.get_mut(&carrier) {
+                    carrier.out -= 1;
+                    let done = Done {
+                        rows: intent.rows(),
+                        more: resume.is_some(),
+                    };
+                    self.held.insert((source, key), intent);
+                    match resume {
+                        Some(after) => {
+                            self.resume.insert((source, key), after);
+                        }
+                        None => {
+                            self.resume.remove(&(source, key));
+                        }
+                    }
+                    carrier.walk.job_done(call, done);
+                }
+            }
+            Outcome::Wrote {
+                carrier,
+                source,
+                batch,
+                carried,
+            } => {
+                // a write may have turned a part `Ready`, which only the table says
+                self.dirty = true;
+                for (principal, position) in &carried {
+                    self.advance(source, *principal, *position);
+                }
+                if let Some(batch) = &batch {
+                    for written in batch.jobs.iter().filter(|written| !written.more) {
+                        self.advance(source, written.key, written.through);
+                    }
+                }
+                if let Some(carrier) = self.carriers.get_mut(&carrier) {
+                    carrier.writing = false;
+                    for (_, position) in &carried {
+                        carrier.persisted = carrier.persisted.max(*position);
+                    }
+                    if let Some(batch) = batch {
+                        carrier.walk.settled(batch);
+                    }
+                }
+            }
+            Outcome::Settled => {
+                self.settling = false;
+                self.dirty = true;
+            }
+            Outcome::Retired(principal) => {
+                self.retiring.remove(&principal);
+                self.states.remove(&principal);
+                self.dirty = true;
+            }
+        }
+        self.retire_idle_carriers();
+    }
+
+    /// A part's position in `source` moved to `position` (stored).
+    fn advance(&mut self, source: Source, principal: Identifier, position: Pos) {
+        let cohorts = &mut self.cohorts[index(source)];
+        if cohorts
+            .position(&principal)
+            .is_some_and(|current| current < position)
+        {
+            cohorts.settled(&principal, position);
+        }
+    }
+
+    fn status(&self) -> Status {
+        let quiet = self.seen
+            && !self.refreshing
+            && !self.dirty
+            && !self.settling
+            && self.to_settle.is_empty()
+            && self.retiring.is_empty()
+            && self.states.values().all(|state| *state == PartitionState::Ready)
+            && self.carriers.values().all(|carrier| {
+                carrier.walk.caught_up()
+                    && carrier.out == 0
+                    && !carrier.writing
+                    && carrier.persisted >= carrier.walk.durable()
+            });
+        Status {
+            quiet,
+            keyline: self.keyline_head,
+            trees: self.trees_head,
+        }
+    }
+}
+
+impl Worker {
+    fn new(config: Config, clock: Clock) -> Self {
+        Self {
+            config,
+            clock,
+            carriers: BTreeMap::new(),
+            next_carrier: 0,
+            cohorts: [Cohorts::default(), Cohorts::default()],
+            keyline_head: 0,
+            trees_head: 0,
+            states: BTreeMap::new(),
+            held: BTreeMap::new(),
+            resume: BTreeMap::new(),
+            retiring: BTreeSet::new(),
+            refreshing: false,
+            dirty: true,
+            rev_awaited: false,
+            rev_after: 0,
+            policy_awaited: false,
+            to_settle: BTreeSet::new(),
+            settling: false,
+            seen: false,
+        }
+    }
+}
+
+/// The loop. It ends when `stopped` fires or every waker is gone.
+async fn run<D: SqliteDb>(
+    env: Arc<Env<D>>,
+    config: Config,
+    clock: Clock,
+    wakes: async_channel::Receiver<()>,
+    mut stopped: oneshot::Receiver<()>,
+    status: watch::Sender<Status>,
+) {
+    let mut worker = Worker::new(config, clock);
+    let spawn = |what: Call| call(Arc::clone(&env), what);
+    let mut pool = Pool::default();
+    loop {
+        worker.drive(&mut pool, &spawn);
+        status.send_replace(worker.status());
+        let now = (worker.clock)();
+        let due = worker
+            .carriers
+            .values()
+            .filter_map(|carrier| carrier.walk.next_due())
+            .min();
+        match pool.wait(&wakes, &mut stopped, now, due).await {
+            Event::Done(outcome) => worker.feed(outcome),
+            // a declaration changed: read the table again
+            Event::Input(Some(())) => worker.dirty = true,
+            // the hive stops the worker, or has dropped every waker
+            Event::Input(None) | Event::Extra(_) => break,
+            // a walk's backoff ended: its flush runs at the top of the loop
+            Event::Timer => {}
+        }
+    }
+    // what is in the pool is dropped: a read or a job holds nothing, and a write that did not
+    // commit is rolled back with its transaction
+}

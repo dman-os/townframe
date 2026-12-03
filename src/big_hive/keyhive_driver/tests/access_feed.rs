@@ -8,7 +8,6 @@ use big_automata::PeerKey;
 use big_automata::part_store::LogKey;
 use big_automata::part_store::PartStoreRead;
 use big_automata::part_store::PartStoreServe;
-use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::Rev;
@@ -33,8 +32,8 @@ use crate::access_feed::access_selector;
 use crate::access_feed::access_subject;
 use crate::executor::suite::dump;
 use crate::executor::suite::fresh_db;
-use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::MembershipError;
 use sqlite_rs::SqliteDb;
 
 const SOURCE: u64 = 7;
@@ -196,7 +195,7 @@ async fn a_refused_admission_leaves_no_entry_and_a_committed_one_leaves_it() {
             .hive
             .refuse_runs
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(handle.membership(add).await, Err(LockedError::Refused));
+        assert_eq!(handle.membership(add).await, Err(MembershipError::Refused));
         world
             .hive
             .refuse_runs
@@ -284,19 +283,10 @@ async fn a_membership_of_a_group_moves_the_unnamed_documents_the_group_governs()
         .into_values()
         .map(keyhive_core::event::static_event::StaticEvent::from)
         .collect();
-    let object = (super::world::partitions().object)(doc);
     driven(&world, quick(), async |handle, _| {
-        // the document is never named to the driver; its tree object has a payload (the
-        // sedimentree's heads), which is what makes its part rows live
+        // the document is never named to the driver
         handle.ingest(SOURCE, &events).await.unwrap();
         handle.ingest(SOURCE, &intro).await.unwrap();
-        let mut tx = world.parts.begin().await.unwrap();
-        world
-            .parts
-            .set_payloads(&mut tx, vec![(object.clone(), serde_json::json!({}))])
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
         let (_, cursor) = walk(&world, 0).await;
 
         handle
@@ -308,18 +298,6 @@ async fn a_membership_of_a_group_moves_the_unnamed_documents_the_group_governs()
             .await
             .unwrap();
 
-        let parts = world
-            .parts
-            .obj_states(std::slice::from_ref(&object))
-            .await
-            .unwrap()
-            .remove(0)
-            .expect("the document's object has a payload")
-            .parts;
-        assert!(
-            parts.contains(&(super::world::partitions().part)(them)),
-            "the new member of the group reads the document: its object joins their part"
-        );
         let (deltas, _) = walk(&world, cursor).await;
         assert_eq!(
             of(&deltas, subject).last().and_then(|set| set.get(&them)),

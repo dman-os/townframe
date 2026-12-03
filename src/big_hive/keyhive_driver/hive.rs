@@ -18,14 +18,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use crate::HivePartStore;
+use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
 use big_automata::ObjKey;
 use big_automata::PartKey;
-use big_automata::PeerKey;
-use big_automata::part_store::AccessLevel;
-use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
@@ -51,6 +49,7 @@ use keyhive_core::listener::membership::MembershipListener;
 use keyhive_core::listener::prekey::PrekeyListener;
 use keyhive_core::principal::active::LocalPrekeySecret;
 use keyhive_core::principal::document::DecryptError;
+use keyhive_core::principal::document::EncryptError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::individual::op::KeyOp;
@@ -86,13 +85,11 @@ use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::executor::KeyhiveRows;
-use crate::executor::PartRows;
 use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
 use crate::keyhive_boundary::SessionId;
-use crate::scope::ScopeWatch;
 use crate::translate::Genesis;
 
 pub(super) mod ops;
@@ -294,24 +291,15 @@ pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
     fn committed(&self, written: Written, parts_rev: Option<big_automata::rev::Rev>);
 }
 
-/// How the part store names a document's tree object and a principal's group part. The key
-/// scheme is the embedder's; the driver only computes who gained or lost the document.
+/// How the part store names the access feed's object and part. The key scheme is the embedder's;
+/// group-part membership is not the driver's (the group-part worker derives it).
 #[derive(Clone, Copy)]
 pub struct Partitions {
-    pub object: fn(DocumentId) -> ObjKey,
-    /// The document's frontier object, which is a member of the local frontier-scope part
-    /// (`frontier_part`) of each part the document's object is in.
-    pub frontier: fn(DocumentId) -> ObjKey,
-    /// The frontier-scope part that stands for a group part: no peer is ever granted it.
-    pub frontier_part: fn(&PartKey) -> PartKey,
-    pub part: fn(Identifier) -> PartKey,
     /// The object that holds a subject's entry of the local access feed
     /// ([`access_feed`](crate::access_feed)).
     pub access: fn(Identifier) -> ObjKey,
     /// The access feed's one part: no peer is ever granted it.
     pub access_part: fn() -> PartKey,
-    /// The part-store principal of a keyhive principal, which the access to its part is granted to.
-    pub peer: fn(Identifier) -> PeerKey,
 }
 
 /// What keyhive announces to its listener: the events [`Deque`] queues, and the secret half of
@@ -550,7 +538,7 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// through its transaction.
     routed_keyline: SqliteKeyline<ContentHeads<Ref>, D>,
     db: D,
-    parts: SqlitePartStore<D>,
+    parts: HivePartStore<D>,
     shared: SharedTx<D::Write>,
     /// Where each individual's signing key and key-encryption keys come from.
     individuals: Arc<dyn Individuals<S>>,
@@ -559,8 +547,6 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// Where a founding's first history is written. A hive without one founds empty documents
     /// only: asking it for content is a programming error.
     founder: Option<Arc<dyn Founder<D>>>,
-    /// Which group parts' frontier objects are members of the frontier scope ([`crate::scope`]).
-    heads: ScopeWatch,
     /// The loop's bookkeeping (the open instances, the preparations, the open transaction). The
     /// driver's calls are futures in one pool of the loop, and the shared-lock ones run
     /// concurrently (see the module docs of [`super`]), so each reaches this through `&self`:
@@ -576,9 +562,6 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// did.
     #[cfg(test)]
     pub(crate) key_pairs_put: AtomicUsize,
-    /// The readers each document's part rows add up to, by the deltas the locked operations wrote.
-    #[cfg(test)]
-    pub(crate) written_readers: Mutex<BTreeMap<DocumentId, BTreeSet<Identifier>>>,
     /// Documents whose readers the locked operations have worked out.
     #[cfg(test)]
     pub(crate) readers_computed: AtomicUsize,
@@ -592,6 +575,11 @@ pub(crate) struct Hive<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08:
     /// catches it.
     #[cfg(test)]
     pub(crate) drop_rotation_secret: AtomicBool,
+    /// Preparations to apply as soon as the batch being prepared has made its first item: the
+    /// interleaving of another preparation's apply into a batch, which is a race in the loop, made
+    /// to happen on every run.
+    #[cfg(test)]
+    pub(crate) land_during_prepare: Mutex<Vec<u64>>,
 }
 
 /// Counts a shared keyhive call while it runs.
@@ -613,7 +601,7 @@ where
     /// ([`inst`](Self::inst)).
     pub(crate) fn open(
         db: D,
-        parts: SqlitePartStore<D>,
+        parts: HivePartStore<D>,
         Embedding {
             individuals,
             make_rng,
@@ -621,7 +609,6 @@ where
         }: Embedding<D, S, R>,
         partitions: Partitions,
         event_memory: usize,
-        heads: ScopeWatch,
     ) -> Self {
         let keyline = SqliteKeyline::new(db.clone());
         let shared = SharedTx::new();
@@ -636,7 +623,6 @@ where
             make_rng,
             partitions,
             founder,
-            heads,
             state: Mutex::new(State {
                 instances: BTreeMap::new(),
                 prepared: BTreeMap::new(),
@@ -657,11 +643,11 @@ where
             #[cfg(test)]
             readers_computed: AtomicUsize::new(0),
             #[cfg(test)]
-            written_readers: Mutex::new(BTreeMap::new()),
-            #[cfg(test)]
             refuse_runs: AtomicBool::new(false),
             #[cfg(test)]
             drop_rotation_secret: AtomicBool::new(false),
+            #[cfg(test)]
+            land_during_prepare: Mutex::new(Vec::new()),
         }
     }
 
@@ -850,32 +836,76 @@ where
     ) -> Result<(Vec<PreparedContent<Ref>>, Vec<Vec<u8>>, Vec<EventId>, Held), Fail> {
         let keyhive = &inst.keyhive;
         let mut contents: Vec<PreparedContent<Ref>> = Vec::with_capacity(items.len());
-        for Plain {
-            head,
-            parents,
-            bytes,
-            ..
-        } in items
-        {
-            let (head, parents) = (
-                *head.as_bytes(),
-                parents
-                    .iter()
-                    .map(|parent| *parent.as_bytes())
-                    .collect::<Vec<Ref>>(),
-            );
-            let earlier: Vec<&PreparedContent<Ref>> = contents.iter().collect();
-            let content = keyhive
-                .prepare_encrypt_content(doc, &head, &parents, bytes, &earlier)
-                .await
-                .map_err(|error| match error {
-                    EncryptContentError::Hydrate(error) => hydrate_fault(error),
-                    error => {
-                        tracing::warn!(?error, "keyhive refused an encryption");
-                        Fail::Refused
+        // Preparations are shared-lock calls, and so is the apply of another one: it may land
+        // between two items of this batch, growing the document's CGKA graph under the plans the
+        // batch has made so far. Keyhive then refuses the next item (`StaleWrite`: its `earlier`
+        // plans were made from the smaller graph) and says to prepare again. Nothing of a
+        // preparation is stored, so the batch is made again from its first item, on the graph
+        // that has landed. It cannot go on past the applies that are in flight: each pass is
+        // refused only by one that landed during it.
+        //
+        // Why a retry and not a lock (decided 2026-11-29, open to review): `StaleWrite` is
+        // keyhive's optimistic-concurrency answer, "your plans were made on an older graph, make
+        // them again", so re-preparing is the protocol's own path, not a recovery guess. The
+        // alternative is taking the exclusive lock for every checkpoint or rotation apply, which
+        // would serialize those applies against every batch being prepared on every document of
+        // the instance, to close a window that is milliseconds wide. The retry costs one wasted
+        // preparation per landed apply (CPU only: nothing is stored or sent before the batch
+        // finishes) and is bounded by the applies in flight, since a pass is refused only by an
+        // apply that landed during it. What would change the answer: a workload where applies
+        // land continuously during long batches (a relay rotating keys under a writer storm), so
+        // a batch keeps restarting; the bench's burst cases should count restarts to show it.
+        // Pinned by `tests/keys.rs` (an apply landed after the first item) and the shrunk
+        // proptest seed in `tests/generative.txt`.
+        'batch: loop {
+            contents.clear();
+            for Plain {
+                head,
+                parents,
+                bytes,
+                ..
+            } in items
+            {
+                let (head, parents) = (
+                    *head.as_bytes(),
+                    parents
+                        .iter()
+                        .map(|parent| *parent.as_bytes())
+                        .collect::<Vec<Ref>>(),
+                );
+                let earlier: Vec<&PreparedContent<Ref>> = contents.iter().collect();
+                match keyhive
+                    .prepare_encrypt_content(doc, &head, &parents, bytes, &earlier)
+                    .await
+                {
+                    Ok(content) => {
+                        contents.push(content);
+                        #[cfg(test)]
+                        if contents.len() == 1 {
+                            let landing = std::mem::take(
+                                &mut *self
+                                    .land_during_prepare
+                                    .lock()
+                                    .expect("never held across a panic"),
+                            );
+                            for token in landing {
+                                self.apply(token)
+                                    .await
+                                    .expect("the preparation that lands applies");
+                            }
+                        }
                     }
-                })?;
-            contents.push(content);
+                    Err(EncryptContentError::EncryptError(
+                        EncryptError::FailedToMakeAppSecret(CgkaError::StaleWrite),
+                    )) => continue 'batch,
+                    Err(EncryptContentError::Hydrate(error)) => return Err(hydrate_fault(error)),
+                    Err(error) => {
+                        tracing::warn!(?error, "keyhive refused an encryption");
+                        return Err(Fail::Refused);
+                    }
+                }
+            }
+            break;
         }
         let mut ciphertexts = Vec::with_capacity(contents.len());
         let mut pcs_update_hashes = Vec::with_capacity(contents.len());
@@ -1528,8 +1558,7 @@ where
             founded,
         } = ops::apply(keyhive, op).await?;
         // A founded document is named to the hive here, in the operation that makes it, so what the
-        // run reports of it (that it is loaded, that its epoch and readers moved, the part rows of
-        // its readers) is not missed. The name is kept once the commit lands.
+        // run reports of it (that it is loaded, that its epoch and readers moved) is not missed. The name is kept once the commit lands.
         let mut named = Cow::Borrowed(named);
         let mut naming = None;
         if let (Some(doc), Some(Founded::Document { id, .. })) = (found_doc, founded) {
@@ -1591,12 +1620,11 @@ where
             (durable, epochs_before, epochs_after)
         };
         let standings = [&standing_before, &standing_after];
-        self.write_parts(&mut tx, &inst, standings, &cgka_docs, &durable)
+        self.write_feed(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
         ops::write_name(&tx, who, naming, founded).await?;
         // The document's first history joins the transaction that makes the document, after the
-        // rows its readers' parts and its name make (which the frontier's parts and the tree's
-        // author check read in this transaction).
+        // name makes (which the tree's author check reads in this transaction).
         let written = match (sealed, found_doc, &self.founder) {
             (Some((genesis, prepared)), Some(doc), Some(founder)) => Some(
                 founder
@@ -1721,28 +1749,15 @@ where
         session.put_pending_events(&put).await.map_err(fault)
     }
 
-    /// Group-part membership and access of the documents whose readers changed, in the open
-    /// transaction. The principals that gained a document are added to its object's part, and the
-    /// ones that lost it removed. The object is the tree's: its payload is the sedimentree's heads
-    /// (the sedimentree store writes it with the tree), which is what a peer's replay of the
-    /// part names. The document's frontier object (automerge heads, local) follows its object into
-    /// the frontier scope's part of each group part **the heads scope admits** (when it has a
-    /// payload: the executor joins one that is published later to the parts the object is in
-    /// then), and into none a peer is
-    /// granted. "Readers" are the principals the hive serves ([`serves`](crate::sync::serves):
-    /// effective power of at least `Relay`, the floor of the subduction serving policy), so the
-    /// part store serves a principal exactly the documents the sedimentree policy would.
-    ///
-    /// A principal's access to its own part is written with its first membership and removed
-    /// with its last, so what the part store lets it read follows what keyhive lets it read, in
-    /// one transaction. A membership that lands waits for nothing and releases nothing: a
-    /// notification of the object was fetched when it arrived.
-    async fn write_parts(
+    /// What the run tells the part store besides the document's own rows: the change of policy,
+    /// and the entries of the local access feed ([`access_feed`](crate::access_feed)), in the open
+    /// transaction. Group-part membership is no longer written here: it is the group-part
+    /// worker's ([`crate::group_parts`]), local-only and derived from the Keyline.
+    async fn write_feed(
         &self,
         tx: &mut SqlitePartTx<D>,
         inst: &Inst<D, S, R>,
-        standings @ [standing_before, standing_after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>;
-            2],
+        standings: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
         cgka_docs: &BTreeSet<DocumentId>,
         durable: &[(Event<Ref>, Option<SessionId>)],
     ) -> Result<(), Fail> {
@@ -1766,112 +1781,10 @@ where
         crate::access_feed::write(&self.parts, tx, &self.partitions, standings, &documents)
             .await
             .map_err(fault)?;
-        let before = &ops::readers_of(standing_before);
-        let after = &ops::readers_of(standing_after);
-        // which of the documents that changed have a frontier payload: only those frontiers are
-        // members of parts
-        let changed: Vec<DocumentId> = after
-            .iter()
-            .filter(|(doc, readers)| before.get(*doc) != Some(*readers))
-            .map(|(doc, _)| *doc)
-            .collect();
-        let frontiers: Vec<ObjKey> = changed
-            .iter()
-            .map(|doc| (self.partitions.frontier)(*doc))
-            .collect();
-        let published: BTreeSet<DocumentId> = if frontiers.is_empty() {
-            BTreeSet::new()
-        } else {
-            self.parts
-                .obj_states_in(tx, &frontiers)
-                .await
-                .map_err(fault)?
-                .into_iter()
-                .zip(&changed)
-                .filter_map(|(state, doc)| state.map(|_| *doc))
-                .collect()
-        };
-
-        let mut rows = PartRows::default();
-        // the net change of each principal's part, in members, to know when it gains its first
-        // member or loses its last
-        let mut net: BTreeMap<Identifier, i64> = BTreeMap::new();
-        for (doc, readers) in after {
-            let was = before.get(doc).cloned().unwrap_or_default();
-            #[cfg(test)]
-            {
-                // what the rows written so far add up to, for a test to hold against the readers
-                let mut written = self
-                    .written_readers
-                    .lock()
-                    .expect("never held across a panic");
-                let held = written.entry(*doc).or_default();
-                held.extend(readers.difference(&was));
-                for lost in was.difference(readers) {
-                    held.remove(lost);
-                }
-            }
-            let object = (self.partitions.object)(*doc);
-            let frontier = (self.partitions.frontier)(*doc);
-            for gained in readers.difference(&was) {
-                let part = (self.partitions.part)(*gained);
-                rows.add.push((object.clone(), part.clone()));
-                if published.contains(doc) && self.heads.admits_part(&part) {
-                    rows.add
-                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
-                }
-                // the principal's part counts the tree object; the frontier is in the local scope
-                *net.entry(*gained).or_default() += 1;
-            }
-            for lost in was.difference(readers) {
-                let part = (self.partitions.part)(*lost);
-                rows.remove.push((object.clone(), part.clone()));
-                if published.contains(doc) && self.heads.admits_part(&part) {
-                    rows.remove
-                        .push((frontier.clone(), (self.partitions.frontier_part)(&part)));
-                }
-                *net.entry(*lost).or_default() -= 1;
-            }
-        }
-        let mut grants = Vec::new();
-        let mut revokes = Vec::new();
-        for (who, change) in net {
-            let part = (self.partitions.part)(who);
-            let held = i64::try_from(self.parts.member_count_in(tx, &part).await.map_err(fault)?)
-                .expect("a member count fits");
-            let peer = (self.partitions.peer)(who);
-            if held + change > 0 {
-                grants.push((part, peer, AccessLevel::Read));
-            } else if held > 0 && held + change <= 0 {
-                revokes.push((part, peer));
-            }
-        }
-        if !rows.add.is_empty() {
-            self.parts.add_members(tx, &rows.add).await.map_err(fault)?;
-        }
-        if !rows.remove.is_empty() {
-            self.parts
-                .remove_members(tx, &rows.remove)
-                .await
-                .map_err(fault)?;
-        }
-        // The stored grants are the policy the part store asks for now: a Keyline-backed one
-        // replaces these two writes. They wake the polls of the principals they change once the
-        // transaction commits.
-        if !grants.is_empty() {
-            self.parts
-                .policy()
-                .grant(tx, &grants)
-                .await
-                .map_err(fault)?;
-        }
-        if !revokes.is_empty() {
-            self.parts
-                .policy()
-                .revoke(tx, &revokes)
-                .await
-                .map_err(fault)?;
-        }
+        // Group-part membership is not written here: the group-part worker derives it from the
+        // Keyline and the trees this node holds ([`crate::group_parts`]), and who may read a part
+        // is the part store's question to `GroupPartPolicy`, which judges the Keyline this
+        // transaction has just moved.
         Ok(())
     }
 
@@ -1899,15 +1812,6 @@ where
             affected.extend(reached.into_iter().map(DocumentId::from));
         }
         Ok(affected)
-    }
-
-    /// The principals that may read each document, as of the open transaction.
-    #[cfg(test)]
-    pub(crate) async fn readers(
-        &self,
-        docs: impl Iterator<Item = DocumentId>,
-    ) -> Result<BTreeMap<DocumentId, BTreeSet<Identifier>>, Fail> {
-        Ok(ops::readers_of(&self.standing(docs).await?))
     }
 
     /// The resources `op` concerns, as keyline will see them: a membership change's resource, and

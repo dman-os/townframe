@@ -99,6 +99,8 @@ fn every_statement_is_served_by_an_index() {
         Keyline::<Local>::members_for_subset(&cold, [cert].into(), id(DOC))
             .await
             .unwrap();
+        cold.direct_members_of(&[id(DOC)]).await.unwrap();
+        cold.is_subject(id(DOC)).await.unwrap();
 
         let statements = log.lock().unwrap().clone();
         assert!(
