@@ -180,6 +180,16 @@ pub(super) struct Ledger {
     /// Per revoked node: the tokens the owner's copy held when it revoked, which is what the
     /// revocation's retain watermark names; the revoked node's other changes are withheld.
     pub(super) retained: BTreeMap<usize, BTreeSet<String>>,
+    /// Bursts whose writer was killed before it was answered. Their outcome is unknown (the commit
+    /// may have landed before the reply, or not), so no reader is owed them, but a burst is one
+    /// write: once the readers are quiet each holds all of its tokens or none of them.
+    pub(super) unknown: Vec<Unknown>,
+}
+
+/// A burst whose outcome the script never learned: see [`Ledger::unknown`].
+pub(super) struct Unknown {
+    pub(super) writer: usize,
+    pub(super) tokens: BTreeSet<String>,
 }
 
 impl Ledger {

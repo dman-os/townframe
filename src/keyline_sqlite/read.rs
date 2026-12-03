@@ -12,6 +12,8 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::delegation::Delegation;
 use keyline::power::Power;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::Reader;
+use sqlite_rs::SqliteDb;
 
 use crate::error::Error;
 use crate::rows;
@@ -164,4 +166,45 @@ pub async fn effective_power(
         Reply::Power(power) => Ok(power),
         other => unreachable!("effective_power answered with {other:?}"),
     }
+}
+
+/// How each of `audiences` stands over `subject`, in the order given, in one snapshot of `db`: its
+/// effective power now, and how many delegations over `subject` the set ever received for it,
+/// revoked and dead ones included. What a caller that explains a refusal asks of both the peer and
+/// itself, which through [`effective_power`](Keyline::effective_power) and
+/// [`delegations_to`](Keyline::delegations_to) is a snapshot each.
+pub async fn standing_of<D: SqliteDb>(
+    db: &D,
+    subject: Identifier,
+    audiences: &[Identifier],
+) -> Result<Vec<(Option<Power>, usize)>, Error> {
+    let tx = Reader::snapshot(db).await?;
+    let mut standing = Vec::with_capacity(audiences.len());
+    for audience in audiences {
+        let power = effective_power(&tx, subject, *audience).await?;
+        let delegations = queries::delegations_to(
+            &tx,
+            subject.to_bytes().to_vec(),
+            audience.to_bytes().to_vec(),
+        )
+        .await?
+        .len();
+        standing.push((power, delegations));
+    }
+    tx.end().await?;
+    Ok(standing)
+}
+
+/// Every subject `audience` has positive standing over, through `tx`, a transaction the caller
+/// owns, for a caller that reads it beside rows of other stores in one snapshot (see
+/// [`SqliteKeyline::positive_reach_of`](crate::SqliteKeyline::positive_reach_of)).
+pub async fn positive_reach_in(
+    tx: &impl QueryExecutor,
+    audience: Identifier,
+) -> Result<std::collections::BTreeSet<Identifier>, Error> {
+    Ok(queries::reach_subjects(tx, audience.to_bytes().to_vec())
+        .await?
+        .iter()
+        .map(|subject| rows::identifier_from_sql(subject))
+        .collect())
 }

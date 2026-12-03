@@ -104,6 +104,7 @@
 mod e2e;
 
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use big_automata::PeerKey;
 use big_automata::replay::wire::CloseSession;
@@ -247,11 +248,65 @@ impl IrohConnection {
 /// Who is told of each connection a peer dialed to us and the hive accepted.
 type Accepted = Arc<dyn Fn(IrohConnection) + Send + Sync>;
 
+/// The connections of an [`IrohHive`] that stand, in the order they were made, each with whether
+/// this side dialed it: what the one-transport-per-peer policy chooses among (see the crate docs'
+/// "Replacement policy").
+#[derive(Default)]
+struct Standing(Mutex<Vec<(IrohConnection, bool)>>);
+
+impl Standing {
+    /// Admit `connection`, which `serving` has made a session, and settle its peer: of the peer's
+    /// standing connections one survives, and each of the others is replaced by it
+    /// ([`ServingNode::replace`], so the peer has a session throughout), after which the replaced
+    /// connection's own watcher closes its QUIC connection.
+    ///
+    /// The survivor is chosen by a rule both ends compute from what they share: a connection
+    /// dialed by the endpoint with the smaller id beats one dialed by the other, and of two dialed
+    /// by the same side the newer wins. Two nodes dialing each other at once see the two
+    /// connections finish in orders of their own, so "the newer wins" alone would have each close
+    /// the connection the other kept and leave the pair with no session; the dialer is the same
+    /// fact at both ends, so they keep the same connection.
+    async fn admit<D: SqliteDb>(
+        &self,
+        serving: &ServingNode<D>,
+        connection: &IrohConnection,
+        dialed: bool,
+    ) {
+        let us = Identifier::from(serving.individual());
+        let peer = connection.peer();
+        // a connection dialed by the smaller id outranks the other's; arrival order breaks ties
+        let rank = |dialed: bool| u8::from(dialed == (us.to_bytes() < peer.to_bytes()));
+        let replacements = {
+            let mut standing = self.0.lock().expect("never held across a panic");
+            standing.retain(|(held, _)| !held.is_closed());
+            standing.push((connection.clone(), dialed));
+            let of_peer = || standing.iter().filter(|(held, _)| held.peer() == peer);
+            let survivor = of_peer()
+                .enumerate()
+                .max_by_key(|(arrival, (_, dialed))| (rank(*dialed), *arrival))
+                .map(|(_, (held, _))| held.clone())
+                .expect("the connection just admitted is of its peer");
+            of_peer()
+                .filter(|(held, _)| held.hive != survivor.hive)
+                .map(|(held, _)| (held.clone(), survivor.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (loser, survivor) in replacements {
+            // `Err` is a connection that ended on its own since the choice was made: it is gone
+            // already, which is what the replacement was for, and the survivor stands
+            if serving.replace(&loser.hive, &survivor.hive).await.is_err() {
+                tracing::debug!("a connection ended before its replacement was applied");
+            }
+        }
+    }
+}
+
 /// A [`ServingNode`] bound to the embedder's iroh endpoint. See the crate docs.
 pub struct IrohHive<D: SqliteDb> {
     endpoint: Endpoint,
     serving: Arc<ServingNode<D>>,
     accepted: Option<Accepted>,
+    standing: Arc<Standing>,
     replay: Replay<big_hive::HivePartStore<D>>,
     /// The part-store service's host, which outlives the router that serves its bindings.
     rpc_stop: StopToken,
@@ -274,6 +329,7 @@ impl<D: SqliteDb> IrohHive<D> {
             endpoint,
             serving,
             accepted,
+            standing: Arc::default(),
             replay,
             rpc_stop,
         })
@@ -285,6 +341,7 @@ impl<D: SqliteDb> IrohHive<D> {
             endpoint: self.endpoint.clone(),
             serving: Arc::clone(&self.serving),
             accepted: self.accepted.clone(),
+            standing: Arc::clone(&self.standing),
         }
     }
 
@@ -318,7 +375,9 @@ impl<D: SqliteDb> IrohHive<D> {
     /// peer, which needs its contact card
     /// ([`BigHive::receive_keyhive_contact_card`](big_hive::BigHive::receive_keyhive_contact_card)).
     pub async fn dial(&self, addr: EndpointAddr) -> Result<IrohConnection, DialError> {
-        open(&self.endpoint, &self.serving, addr).await
+        let connection = open(&self.endpoint, &self.serving, addr).await?;
+        self.standing.admit(&self.serving, &connection, true).await;
+        Ok(connection)
     }
 
     /// Close one connection of this node and only it: its end is applied to the node before this
@@ -357,6 +416,7 @@ pub struct SubductionHandler<D: SqliteDb> {
     endpoint: Endpoint,
     serving: Arc<ServingNode<D>>,
     accepted: Option<Accepted>,
+    standing: Arc<Standing>,
 }
 
 impl<D: SqliteDb> std::fmt::Debug for SubductionHandler<D> {
@@ -382,8 +442,10 @@ impl<D: SqliteDb> ProtocolHandler for SubductionHandler<D> {
             self.serving.close_connection(&hive).await;
             return Err(AcceptError::from_err(PeerIsNotItsEndpoint));
         }
+        let connection = IrohConnection::new(hive, quic);
+        self.standing.admit(&self.serving, &connection, false).await;
         if let Some(accepted) = &self.accepted {
-            accepted(IrohConnection::new(hive, quic));
+            accepted(connection);
         }
         Ok(())
     }

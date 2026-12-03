@@ -29,16 +29,16 @@ tracing.workspace = true
 # node must implement the very `Transport` trait `big_hive` names. The subduction rev contains
 # the fork's fix that makes `subduction_iroh`'s tokio a dev-dependency, without which tokio/net
 # (and mio) is unified into the wasm32-unknown-unknown build.
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "6f36c8ade3c77636f67b2ba472707c64fcbb792e", default-features = false, features = ["std"] }
-subduction_core = { git = "https://github.com/dman-os/subduction", rev = "029a0672fac8cad32d2db179eeeeb7f08b01a4f1" }
-subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "029a0672fac8cad32d2db179eeeeb7f08b01a4f1", default-features = false }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
+subduction_core = { git = "https://github.com/dman-os/subduction", rev = "420680b7732dae00d4ca17b5541334ea991c7a59" }
+subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "420680b7732dae00d4ca17b5541334ea991c7a59", default-features = false }
 
 [dev-dependencies]
 big_hive = { path = "../big_hive", features = ["test-support"] }
 big_automata = { path = "../big_automata", default-features = false, features = ["test-support"] }
 keyhive_sqlite = { path = "../keyhive_sqlite" }
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "6f36c8ade3c77636f67b2ba472707c64fcbb792e" }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "6f36c8ade3c77636f67b2ba472707c64fcbb792e", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
 automerge = "0.12.0"
 web-time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

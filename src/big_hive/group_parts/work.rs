@@ -148,7 +148,7 @@ pub(crate) async fn keyline_candidates<D: SqliteDb>(
     let mut documents = BTreeSet::new();
     for subject in subjects {
         documents.insert(DocumentId::from(subject));
-        let reached = SqliteKeyline::<(), D>::positive_reach_in(x, subject)
+        let reached = keyline_sqlite::positive_reach_in(x, subject)
             .await
             .expect("the reach reads");
         documents.extend(reached.into_iter().map(DocumentId::from));

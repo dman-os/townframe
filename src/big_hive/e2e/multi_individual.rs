@@ -166,7 +166,7 @@ impl Prober {
         let (node, listener, manager, ()) = SubductionBuilder::new()
             .signer(signer.clone())
             .storage(MemoryStorage::new(), Arc::new(OpenPolicy))
-            .spawner(NodeSpawn)
+            .spawner(NodeSpawn::default())
             .timer(Timer)
             .build_composed::<Sendable, ProbeConn, ProbeHandler, _>(|sync| {
                 (

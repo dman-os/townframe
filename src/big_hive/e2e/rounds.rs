@@ -175,3 +175,24 @@ async fn a_lost_connection_ends_its_session_and_the_peers_connect_again_and_keep
 
     pair.close().await;
 }
+
+/// Two connections of a pair (the second made while the first lives) and the older closed: the
+/// session stays on the newer, and a grant made afterwards is learned over it. Found by the
+/// simulated churn (seed 14), which judged it at a quiet point; the stress's retire move checked
+/// only that the session was still up.
+#[tokio::test]
+async fn the_survivor_of_two_connections_carries_the_rounds_when_the_older_is_closed() {
+    let pair = Pair::open().await;
+    let (ours, theirs) = ChannelTransport::pair();
+    let (older_a, older_b) = link_over(&pair.a, &pair.b, ours, theirs).await;
+    let (ours, theirs) = ChannelTransport::pair();
+    pair.connect(ours, theirs).await;
+    pair.a.node().close_connection(&older_a).await;
+    pair.b.node().close_connection(&older_b).await;
+    let (a, b) = (pair.a.local_peer_id(), pair.b.local_peer_id());
+    assert!(pair.a.node().has_session(b) && pair.b.node().has_session(a));
+
+    pair.a_grants_b_and_b_learns_it().await;
+
+    pair.close().await;
+}

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-mod sim;
+pub(super) mod sim;
 
 use future_form::Sendable;
 use futures::FutureExt;
@@ -312,10 +312,18 @@ impl Node {
     }
 
     pub(super) fn config() -> Config {
+        // INSTR: `BIG_HIVE_COSTS_BACKOFF_MS=min,max` runs a census with a deployment's backoff
+        let (min, max) = std::env::var("BIG_HIVE_COSTS_BACKOFF_MS") // INSTR
+            .ok() // INSTR
+            .map_or((20, 200), |value| {
+                // INSTR
+                let (min, max) = value.split_once(',').expect("min,max"); // INSTR
+                (min.parse().expect("ms"), max.parse().expect("ms")) // INSTR
+            }); // INSTR
         Config {
             backoff: crate::Backoff {
-                min: Duration::from_millis(20),
-                max: Duration::from_millis(200),
+                min: Duration::from_millis(min),
+                max: Duration::from_millis(max),
             },
             ..Config::default()
         }
@@ -370,6 +378,28 @@ impl Node {
         self.node = Some(node);
     }
 
+    /// Kill the node and open another hive on the same database: no `shutdown`, nothing drained
+    /// and no connection disconnected, every task ended where it stood ([`BigHive::crash`],
+    /// [`ServingNode::crash`]). What committed is what the new hive finds; the transports the old
+    /// one held are dropped with it, and its peers learn they are gone from the network or not at
+    /// all. The caller must have ended every task of its own that held a handle on the hive (an
+    /// operation it spawned), or this waits for them.
+    pub(super) async fn kill(&mut self) {
+        self.node.take().expect("the node is running").crash();
+        let hive = self.hive.take().expect("the node is running");
+        hive.crash();
+        // the aborted tasks are dropped when the runtime next schedules them, and the hive's
+        // last reference goes with the last of them
+        let gone = Arc::downgrade(&hive.hive);
+        drop(hive);
+        while gone.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let (hive, node) = Self::boot(&self.embedder, self.seed, self.config.clone()).await;
+        self.hive = Some(hive);
+        self.node = Some(node);
+    }
+
     pub(super) async fn shutdown(mut self) {
         self.stop().await;
     }
@@ -414,18 +444,23 @@ pub(super) async fn link_over<T>(a: &Node, b: &Node, ours: T, theirs: T) -> (Con
 where
     T: Transport<Sendable> + Send + Sync + 'static,
 {
-    link_through(a, b, ours, theirs, |client| client).await
+    try_link_through(a, b, ours, theirs, |client| client, |client| client)
+        .await
+        .expect("the nodes link")
 }
 
-/// [`link_over`] with each side's content RPC passed through `wrap` (the simulated network
-/// carries it over the same link as the transport).
-pub(super) async fn link_through<T, R>(
+/// [`link_over`] that reports a handshake that failed (a network is allowed to fail one), with
+/// each side's content RPC passed through its own wrapper: the dialer's (`a` calling `b`) and the
+/// acceptor's (`b` calling `a`), which the simulated network carries over the same link as the
+/// transport, each its own way.
+pub(super) async fn try_link_through<T, R>(
     a: &Node,
     b: &Node,
     ours: T,
     theirs: T,
-    wrap: impl Fn(Client) -> R,
-) -> (Connection, Connection)
+    wrap_dialer: impl FnOnce(Client) -> R,
+    wrap_acceptor: impl FnOnce(Client) -> R,
+) -> Result<(Connection, Connection), crate::facade::NetError>
 where
     T: Transport<Sendable> + Send + Sync + 'static,
     R: PeerRpc,
@@ -434,14 +469,16 @@ where
     let (dialed, accepted) = tokio::join!(
         a.node().connect(
             ours,
-            wrap(Client::to(b.node(), a.local_peer_id())),
+            wrap_dialer(Client::to(b.node(), a.local_peer_id())),
             b.local_peer_id()
         ),
-        b.node()
-            .accept(theirs, wrap(Client::to(a.node(), b.local_peer_id())))
+        b.node().accept(
+            theirs,
+            wrap_acceptor(Client::to(a.node(), b.local_peer_id()))
+        )
     );
-    let (dialed, accepted) = (dialed.expect("a dials b"), accepted.expect("b accepts"));
+    let (dialed, accepted) = (dialed?, accepted?);
     assert_eq!(dialed.peer, b.local_peer_id());
     assert_eq!(accepted.peer, a.local_peer_id());
-    (dialed, accepted)
+    Ok((dialed, accepted))
 }

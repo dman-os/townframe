@@ -225,6 +225,13 @@ impl<F: FutureForm, T: ContentRef, D: SqliteDb> KeyhiveStore<F, T> for SqliteKey
         F::from_future(async move { read!(self, s => s.load_prekey_ops(who)) })
     }
 
+    fn load_prekey_ops_of<'a>(
+        &'a self,
+        who: &'a [IndividualId],
+    ) -> F::Future<'a, Result<BTreeMap<IndividualId, Vec<Arc<KeyOp>>>, Self::Error>> {
+        F::from_future(async move { read!(self, s => s.load_prekey_ops_of(who)) })
+    }
+
     fn append_prekey_ops<'a>(
         &'a self,
         who: IndividualId,
@@ -261,6 +268,13 @@ impl<F: FutureForm, T: ContentRef, D: SqliteDb> KeyhiveStore<F, T> for SqliteKey
         doc: DocumentId,
     ) -> F::Future<'_, Result<Vec<Arc<Verified<CgkaOperation>>>, Self::Error>> {
         F::from_future(async move { read!(self, s => s.load_cgka_ops(doc)) })
+    }
+
+    fn load_cgka_ops_of<'a>(
+        &'a self,
+        docs: &'a [DocumentId],
+    ) -> F::Future<'a, Result<Vec<Arc<Verified<CgkaOperation>>>, Self::Error>> {
+        F::from_future(async move { read!(self, s => s.load_cgka_ops_of(docs)) })
     }
 
     fn load_cgka_ops_by_digest<'a>(

@@ -254,6 +254,31 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             .collect()
     }
 
+    /// [`load_prekey_ops`](Self::load_prekey_ops) of each of `who`, an individual with none left
+    /// out: one statement per `MAX_PARAMS` individuals, however many are asked.
+    pub async fn load_prekey_ops_of(
+        &self,
+        who: &[IndividualId],
+    ) -> Result<BTreeMap<IndividualId, Vec<Arc<KeyOp>>>, Error> {
+        let mut found: BTreeMap<IndividualId, Vec<Arc<KeyOp>>> = BTreeMap::new();
+        for chunk in who.chunks(MAX_PARAMS) {
+            let mut sql = Sql::new("SELECT individual_id\n     , digest\n     , signed\n  FROM kh_prekey_op\n WHERE individual_id IN ");
+            sql.bind_list(chunk.iter().map(|id| individual_bytes(*id)));
+            for (individual, digest, signed) in sql
+                .query(self.tx)
+                .await?
+                .all::<(Vec<u8>, Vec<u8>, Vec<u8>)>()?
+            {
+                let op = prekey_op(&individual, &digest, &signed)?;
+                let id = Identifier::decode_field(&individual, "individual_id")
+                    .map(IndividualId::from)
+                    .map_err(|e| stored(PREKEY_OP, &individual, e))?;
+                found.entry(id).or_default().push(op);
+            }
+        }
+        Ok(found)
+    }
+
     /// In the order of `digests`, a digest listed twice yielding its operation twice, as the
     /// in-memory store does.
     pub async fn load_prekey_ops_by_digest(
@@ -331,6 +356,23 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             .iter()
             .map(|row| cgka_op(&row.digest, &row.signed))
             .collect()
+    }
+
+    /// [`load_cgka_ops`](Self::load_cgka_ops) of each of `docs`, concatenated: one statement per
+    /// `MAX_PARAMS` documents, however many are asked.
+    pub async fn load_cgka_ops_of(
+        &self,
+        docs: &[DocumentId],
+    ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
+        let mut ops = Vec::new();
+        for chunk in docs.chunks(MAX_PARAMS) {
+            let mut sql = Sql::new("SELECT digest\n     , signed\n  FROM kh_cgka_op\n WHERE doc_id IN ");
+            sql.bind_list(chunk.iter().map(|doc| document_bytes(*doc)));
+            for (digest, signed) in sql.query(self.tx).await?.all::<(Vec<u8>, Vec<u8>)>()? {
+                ops.push(cgka_op(&digest, &signed)?);
+            }
+        }
+        Ok(ops)
     }
 
     /// In the order of `digests`, as [`load_prekey_ops_by_digest`](Self::load_prekey_ops_by_digest).
