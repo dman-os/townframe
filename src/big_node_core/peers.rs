@@ -42,6 +42,7 @@
 //! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
 //! when that connection ends.
 
+use crate::Db;
 use crate::blob_boot::BLOB_PARTS_ALPN;
 use crate::blob_boot::BlobTransfer;
 use big_automata_rpc_core::PeerKey;
@@ -57,14 +58,13 @@ use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use sqlite_rs::Database;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tokio::time::Instant;
+use n0_future::time::Instant;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
@@ -276,7 +276,7 @@ impl Peers {
 pub(crate) struct PeersStop {
     tasks: service_utils_rs::StopToken,
     router: iroh::protocol::Router,
-    iroh: Arc<IrohHive<Database>>,
+    iroh: Arc<IrohHive<Db>>,
     /// The individual added to `iroh`, removed before it stops.
     individual: IndividualId,
     /// The blob part store's service, which stops with the router and before the iroh half.
@@ -314,11 +314,11 @@ impl PeersStop {
 /// What the peers service serves and what it is built over.
 pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
-    pub serving: &'a Arc<ServingNode<Database>>,
+    pub serving: &'a Arc<ServingNode<Db>>,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
     /// The database of the blob part store, which the blob drivers keep their cursors in.
-    pub blob_parts: Database,
+    pub blob_parts: Db,
 }
 
 #[derive(Debug)]
@@ -357,11 +357,20 @@ async fn bind_endpoint(
     seed: [u8; 32],
     lookup: &iroh::address_lookup::MemoryLookup,
 ) -> Res<iroh::Endpoint> {
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(iroh::SecretKey::from_bytes(&seed))
         .address_lookup(lookup.clone());
-    let port = config.listen_port.unwrap_or(0);
-    if config.loopback_only {
+    // A browser has no sockets to bind: its endpoint reaches peers through the relay.
+    #[cfg(target_arch = "wasm32")]
+    eyre::ensure!(
+        !config.loopback_only && config.listen_port.is_none(),
+        "a browser node binds no sockets: loopback_only and listen_port are native settings"
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let port = config.listen_port.unwrap_or(0);
+        if config.loopback_only {
         builder = builder
             .clear_ip_transports()
             .bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?
@@ -371,6 +380,7 @@ async fn bind_endpoint(
             .clear_ip_transports()
             .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))?
             .bind_addr((std::net::Ipv6Addr::UNSPECIFIED, port))?;
+        }
     }
     Ok(builder.bind().await?)
 }
@@ -493,7 +503,7 @@ enum Internal {
 
 struct Actor {
     hive: Arc<Hive>,
-    iroh: Arc<IrohHive<Database>>,
+    iroh: Arc<IrohHive<Db>>,
     endpoint: iroh::Endpoint,
     /// Where the blob downloader and the blob drivers reach each connected peer.
     blob: BlobSyncBackend,
@@ -532,7 +542,7 @@ impl Actor {
         loop {
             let due = async {
                 match next_due {
-                    Some(due) => tokio::time::sleep_until(due).await,
+                    Some(due) => n0_future::time::sleep_until(due).await,
                     None => std::future::pending().await,
                 }
             };

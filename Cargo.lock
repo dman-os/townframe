@@ -2020,6 +2020,7 @@ dependencies = [
  "method_core",
  "method_lexicon",
  "micros_nodule",
+ "n0-future",
  "rand 0.8.8",
  "rand 0.9.5",
  "rustix",

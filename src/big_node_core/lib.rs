@@ -49,11 +49,21 @@ use big_hive::ServingNode;
 use futures::FutureExt;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
-use sqlite_rs::Database;
 use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
+
+/// The node's SQLite database: the native runtime's on every target but the browser, which has the
+/// OPFS-backed [`sqlite_rs::WebDb`] (one connection, in the node's dedicated worker).
+///
+/// A stand-in for the per-target alias `sqlite_rs` is to provide (automata's work): delete this when
+/// it lands, and do not add crate-local copies elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Db = sqlite_rs::Database;
+/// See the native alias above.
+#[cfg(target_arch = "wasm32")]
+pub type Db = sqlite_rs::WebDb;
 use utils_rs::prelude::eyre;
 
 /// What a nodule executor's factory returns: the executor and the token that stops it.
@@ -91,7 +101,7 @@ pub trait NodeComposition: Send {
     /// The blob store and the databases the blob service keeps its state in, built before the blob
     /// service boots. The state must not outlive the bytes: a composition whose store is lost on
     /// restart gives databases that are lost with it.
-    async fn boot_blobs(&mut self, node_sql: &Database) -> Res<BlobsBackend>;
+    async fn boot_blobs(&mut self, node_sql: &Db) -> Res<BlobsBackend>;
 
     /// The executor that hosts the nodules' handlers, built once the services it calls exist.
     async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor>;
@@ -103,11 +113,11 @@ pub struct BlobsBackend {
     pub storage: big_blobs::Storage,
     /// The blob service's own tables: the node's database on a node that keeps it, an in-memory one
     /// on a node whose store is in memory.
-    pub sql: Database,
+    pub sql: Db,
     /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
     /// part store's tables are named by its migrations, so the hive's database cannot hold a second
     /// one. One per node.
-    pub parts: Database,
+    pub parts: Db,
     /// How long an upload nothing references keeps its bytes; `None` is
     /// [`big_blobs::service::DEFAULT_UPLOAD_HOLD_GRACE`].
     pub upload_hold_grace: Option<std::time::Duration>,
@@ -129,7 +139,7 @@ pub struct Config {
     pub hive: big_hive::Config,
     /// The node's own database: authority, blobs, cabinet, indexes, cartridges and nodules. One per
     /// node.
-    pub sql: Database,
+    pub sql: Db,
     pub schemas: Arc<SchemaRepo>,
     /// The node's secret store. Every entry a node keeps in it is named by the node's id
     /// ([`node_id`]), so several nodes on one machine share the platform keyring without sharing
@@ -266,9 +276,9 @@ struct Attachments {
     /// The key the peers service's endpoint is built from: the node's own, when it has peers.
     endpoint_key: Option<[u8; 32]>,
     /// The node's serving node, which the peers service serves on its endpoint.
-    serving: Arc<ServingNode<Database>>,
+    serving: Arc<ServingNode<Db>>,
     /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
-    blob_parts: Database,
+    blob_parts: Db,
 }
 
 impl CoreNode {
@@ -652,7 +662,7 @@ async fn boot_consumers(
     (nodules_namespace, cartridges_namespace): (Namespace, Namespace),
     schemas: Arc<SchemaRepo>,
     allow_slot_takeover: bool,
-    sql: Database,
+    sql: Db,
     stop: &mut StopToken,
 ) -> Res<(Cartridges, Arc<dyn NoduleExecutor>, Nodules)> {
     let placement = Placement::new(
@@ -834,8 +844,8 @@ async fn attach_peers(
     node: &CoreNode,
     config: peers::PeersConfig,
     identity: [u8; 32],
-    serving: &Arc<ServingNode<Database>>,
-    blob_parts: Database,
+    serving: &Arc<ServingNode<Db>>,
+    blob_parts: Db,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
     let (peers, peers_stop) = peers::boot(
