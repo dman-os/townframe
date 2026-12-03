@@ -78,8 +78,6 @@ pub fn page() {
         if current.as_deref() == Some("running") {
             status(&format!("failed: {}", event.message()));
         }
-    });|event: ErrorEvent| {
-        status(&format!("failed: {}", event.message()));
     });
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
     on_error.forget();
