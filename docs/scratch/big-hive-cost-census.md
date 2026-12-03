@@ -247,6 +247,47 @@ not re-measured: nothing here changes it.)
   count). Both are caches of a pure function of monotone state and neither was needed to take the
   census row from 25.7 s to 13.6 s.
 
+## 7. Multi-document plans and roster changes (2026-12-02, release, alpha under load)
+
+Reproduce:
+
+```text
+cargo nextest run --release -p big_hive --no-capture -E 'test(/plan_census::|the_lock_a_new_drawer_holds|census_a_write_and_a_burst/)'
+BIG_HIVE_COSTS_ROSTER_MEMBERS=100 BIG_HIVE_COSTS_ROSTER_DOCS=1000 cargo nextest run --release --profile census -p big_hive --no-capture -E 'test(/roster_census/)'
+```
+
+**Baseline, one document:** a single write is p50 6.0 ms wall, 2 write leases, writer hold max 3.8 ms. A burst of 100 writes takes 0.80 s one after another (8.0 ms each) and 0.74 s all at once.
+
+**Batch plan against single operations** (`plan_census`, 5 documents):
+
+| Change | Batch plan | The same changes run singly |
+|---|---|---|
+| 10 members (20 changes) | 1 reconcile, 10 readers reads, 1 write lease, 129 ms | 20 reconciles, 200 reads, 21 leases, 359 ms |
+| 100 members (110 changes) | 1 reconcile, 10 reads, 1 lease, 694 ms | 110 reconciles, 1100 reads, 111 leases, 3.87 s |
+
+**Exclusive keyhive lock held by a batch plan, by document count:** 1 document 17 ms, 10 documents 26 ms, 50 documents 84 ms (about 1.4 ms per document past the first). **A new ADR 073 drawer** (6 groups, 3 documents, their grants, one plan) holds it for 77 to 83 ms.
+
+**Roster changes at drawer scale** (`roster_census`: one `Members` role, D documents rooted in it, each change one batch plan):
+
+| M × D | Op | Wall | Lock held | CGKA ops | Keyline rows |
+|---|---|---|---|---|---|
+| 8 × 50 | add | 0.45 s | 0.40 s | 50 | +103 reach |
+| 8 × 50 | remove | 0.48 s | 0.42 s | 50 | +1,078 live |
+| 8 × 50 | rotate | 0.70 s | 0.65 s | 100 | +103 reach |
+| 100 × 1000 | add | 14.2 s | 14.2 s | 1,000 | +2,003 reach |
+| 100 × 1000 | remove | 19.1 s | 18.9 s | 1,000 | +205,304 live |
+| 100 × 1000 | rotate | 25.1 s | 24.8 s | 2,000 | +2,003 reach |
+| 100 × 10000 | setup (found the documents) | 2,379 s | max 43.7 s per plan | 1,020,000 | +2,050,304 reach |
+
+Setup at 100 × 1000 took 92 s. Add, remove and rotate at 100 × 10000 were not measured: the run hit its 1 h kill during setup.
+
+What the rows say:
+
+- **A roster change costs about 14 ms per document, nearly all of it under the exclusive lock, which is also the single writer.** Every other write on the node waits for the whole change. The cost is one CGKA operation per document per member changed, independent of M.
+- **The first removal materialises the whole live set**: +205,304 `keyline_live` rows, the same count as the setup's reach rows. This is the disputed-closure cost the ADR 073 critique predicted. Adds after a removal, which the critique predicts recompute live sets, are not measured yet.
+- **Founding documents slows down as the hive holds more of them**: 10× the documents took 26× the time, and the longest single hold grew from 10.6 s to 43.7 s. Something proportional to the documents already held is paid on every founding. Not traced yet; ledger C90 suspects reconcile reading the members of every held document.
+- A batch plan does what it promises: one reconcile and one write lease, however many changes it carries.
+
 ## Dumb things found
 
 None that are local and obvious: no sleeps or timers on a critical path in any case above (the

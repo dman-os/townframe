@@ -71,3 +71,13 @@ flaky-result = "fail"
 path = "target/nextest/ci/results.xml"
 store-failure-output = true
 store-success-output = false
+
+# Manual scaled runs of the big_hive roster census (`--profile census`, see
+# `e2e/test2/roster_census.rs`): at BIG_HIVE_COSTS_ROSTER_MEMBERS=100 / _DOCS=1000 it takes minutes,
+# past the default kill. Default-size runs use the default profile and keep its kill.
+[profile.census]
+inherits = "default"
+
+[[profile.census.overrides]]
+filter = 'package(big_hive) and test(/roster_census::/)'
+slow-timeout = { period = "60s", terminate-after = 60 }

@@ -400,13 +400,12 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "8e077111e91f818af22cc549b52b7369110e59bb" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604" }
 
 
 #
 # actors
-irpc = { version = "0.17.0", features = ["derive"] }
-irpc-iroh = "0.17.0"
+irpc = { version = "1", default-features = false, features = ["derive"] }
 # Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
 # already depends on it.
 n0-future = "0.3.2"
@@ -432,14 +431,15 @@ blitz-dom = "=0.3.0-beta.4"
 [patch.crates-io]
 # The keyhive registry releases (`keyline_sqlite` and the newer subduction fork name them by
 # version) resolve to the fork's `townframe-changes` tip, which `big_hive` names directly. One
-# source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound.
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
-beekem = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
+# source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound. `big_repo`
+# takes the older keyhive by git rev and is unaffected.
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+beekem = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 # hyper 1.12.0 plus a fix: the h1 server refreshed its cached Date value on every connection even
 # with `auto_date_header(false)`, and the refresh reads `SystemTime::now()`, which panics on
 # wasm32-unknown-unknown, so a browser node could not serve HTTP/1. The fix skips the refresh when
