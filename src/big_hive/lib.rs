@@ -18,6 +18,7 @@ pub mod hub;
 pub mod keyhive_boundary;
 pub mod keyhive_driver;
 pub mod sedimentree;
+pub mod sync;
 pub mod translate;
 
 #[cfg(test)]
@@ -33,9 +34,6 @@ use sqlite_rs as sqlite_rs_alias;
 
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
-
-// Declared for the lanes that build on this skeleton; nothing here calls them yet.
-use subduction_keyhive as _;
 
 // Compile-time proof that the SQLite Keyline backend satisfies the fork's `Keyline` bound: the
 // `keyline` named here and the one `keyline_sqlite` implements are the same crate, so this fails

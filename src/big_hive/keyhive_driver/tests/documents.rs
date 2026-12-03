@@ -25,6 +25,7 @@ use super::world::peer;
 use super::world::quick;
 use crate::backend::Backend;
 use crate::document::Origin;
+use crate::e2e::Faulty;
 use crate::e2e::Out;
 use crate::e2e::TestDirectory;
 use crate::e2e::World as Hive;
@@ -244,8 +245,8 @@ fn a_burst_with_a_membership_change_landing_among_its_changes_reads_back() {
 
 /// A change a founder made and encrypted on its own keyhive, committed to our tree the way a
 /// remote commit arrives. Answers the tree's revision after it.
-async fn remote_commit(
-    hive: &Hive<Handle>,
+pub(crate) async fn remote_commit(
+    backend: &Faulty,
     scene: &Scene,
     key: &'static str,
     val: &'static str,
@@ -264,8 +265,7 @@ async fn remote_commit(
         // the keys of a remote commit are the founder's to give: we have none to store
         rows: KeyhiveRows::default(),
     };
-    let verdict = hive
-        .backend
+    let verdict = backend
         .commit(vec![Write {
             doc: DOC,
             change: Some((content.encode().into_bytes(), Box::new(extras))),
@@ -306,7 +306,7 @@ fn a_remote_commit_whose_key_has_not_arrived_parks_the_document_until_it_does() 
             // must hear of it whichever it is.
 
             // the founder writes, which leaves keyhive events we have not been sent
-            let rev = remote_commit(&hive, &scene, "remote", "1").await;
+            let rev = remote_commit(&hive.backend, &scene, "remote", "1").await;
             doc.send(crate::document::driver::Input::Notice(crate::hub::Notice {
                 tree: Some(rev),
                 ..Default::default()

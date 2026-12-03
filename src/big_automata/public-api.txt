@@ -4,8 +4,10 @@
 # exposed_external_crates: [async_channel, serde_json, web_time]
 
 impl BigSyncRpcClient for big_automata::bench::MeteredPeer
+impl BigSyncRpcClient for big_automata::sync::rpc::in_process::InProcessClient < S , T >
 impl Clone for big_automata::fingerprint::Fingerprint < T >
 impl Clone for big_automata::okv::memory::MemoryOkv < K , V >
+impl Clone for big_automata::sync::rpc::in_process::InProcessClient < S , T >
 impl Copy for big_automata::fingerprint::Fingerprint < T >
 impl Default for big_automata::durable_outbox::held::HeldConfig
 impl Default for big_automata::kit::calls::Aborts < Id >
@@ -375,6 +377,9 @@ pub impl big_automata::sessions::session::Sessions < P , L >::fn phase (& self ,
 pub impl big_automata::sessions::session::Sessions < P , L >::fn release (& mut self , peer : P , principal : L)
 pub impl big_automata::sessions::session::Sessions < P , L >::fn sessions (& self) -> impl Iterator < Item = (& P , & L , Phase) >
 pub impl big_automata::sync::rpc::bucket::BucketObjPageEntry::fn fingerprint (seed : & FingerprintSeed , obj_key : & ObjKey , digest : PayloadDigest ,) -> Fingerprint < (& 'static str , ObjKey , PayloadDigest) >
+pub impl big_automata::sync::rpc::in_process::InProcessClient < S , T >::fn new (server : Arc < InProcessServer < S , T > > , reader : PeerKey , clock : Clock) -> Self where S : Send + Sync + 'static , T : Send + Sync + 'static ,
+pub impl big_automata::sync::rpc::in_process::InProcessClient < S , T >::fn through (reach : impl Fn () -> BigSyncRpcResult < Arc < InProcessServer < S , T > > > + Send + Sync + 'static , reader : PeerKey , clock : Clock ,) -> Self
+pub impl big_automata::sync::rpc::in_process::InProcessServer < S , T >::fn new (store : S , timer : T) -> Self
 pub impl big_automata::sync::rpc::responder::RpcResponder < S >::async fn changed_buckets (& self , principal : & PeerKey , req : GetChangedBucketsRequest ,) -> Res < Result < GetChangedBucketsResponse , BucketsError > >
 pub impl big_automata::sync::rpc::responder::RpcResponder < S >::async fn leaf_buckets (& self , principal : & PeerKey , req : LeafBucketsRequest ,) -> Res < Result < LeafBucketsResponse , BucketsError > >
 pub impl big_automata::sync::rpc::responder::RpcResponder < S >::async fn part_summaries (& self , principal : & PeerKey , req : PartSummariesRequest ,) -> Res < Result < PartSummariesResponse , PartSummariesError > >
@@ -419,6 +424,7 @@ pub mod big_automata::sessions::session
 pub mod big_automata::sync
 pub mod big_automata::sync::rpc
 pub mod big_automata::sync::rpc::bucket
+pub mod big_automata::sync::rpc::in_process
 pub mod big_automata::sync::rpc::responder
 pub mod big_automata::sync::rpc::summary
 pub struct big_automata::bench::SyncReport  { objects: usize, rtt: Duration, elapsed: Duration, wall: Duration, calls: u64, rounds: u64, bytes_up: u64, bytes_down: u64, allocations: u64, alloc_bytes: u64 }
@@ -483,6 +489,8 @@ pub struct big_automata::sessions::session::Config  { grace: Duration, per_peer:
 pub struct big_automata::sessions::session::Sessions< P , L >  {  }
 pub struct big_automata::sync::PeerCursor  { generation: Generation, rev: Rev }
 pub struct big_automata::sync::rpc::bucket::GetChangedBucketsRequest  { part_key: PartKey, offset: BuckId, to_level: BuckLevel, since: Rev, limit_hint: u32 }
+pub struct big_automata::sync::rpc::in_process::InProcessClient< S , T >  {  }
+pub struct big_automata::sync::rpc::in_process::InProcessServer< S , T >  {  }
 pub struct big_automata::sync::rpc::responder::RpcResponder< S >  {  }
 pub struct big_automata::sync::rpc::summary::PartSummariesRequest  { parts: Map < PartKey , Rev > }
 pub trait big_automata::driver::PeerCursors { fn read (& self , peer : & PeerKey , backend : & str , parts : & [PartKey] ,) -> impl Future < Output = Res < Vec < Option < PeerCursor > > > >; fn write (& self , peer : & PeerKey , backend : & str , writes : & [(PartKey , PeerCursor)] ,) -> impl Future < Output = Res < () > > }

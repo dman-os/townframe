@@ -1,0 +1,106 @@
+//! [`Pull`]: fetch one sedimentree from one peer, and its subduction implementation.
+
+use std::sync::Arc;
+
+use big_automata::PeerKey;
+use future_form::Sendable;
+use sedimentree_core::depth::DepthMetric;
+use sedimentree_core::id::SedimentreeId;
+use subduction_core::connection::Connection;
+use subduction_core::connection::managed::ManagedCall;
+use subduction_core::connection::managed::ManagedConnection;
+use subduction_core::connection::message::SyncMessage;
+use subduction_core::effects::Effects;
+use subduction_core::handler::Handler;
+use subduction_core::peer::session::Session;
+use subduction_core::remote_heads::RemoteHeadsNotifier;
+use subduction_core::subduction::Subduction;
+use subduction_core::subduction::SubductionFutureForm;
+use subduction_core::subduction::error::ListenError;
+use subduction_core::timeout::call::CallTimeout;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
+
+/// "Fetch sedimentree `tree` from `peer`": what the outbox's fetch of a document is. No `Send`
+/// bound on the future, as for the drivers' other backends.
+pub trait Pull {
+    /// Bring the local copy of `tree` up to date with `peer`'s, storing what the peer has that
+    /// we lack in the hive's [`SedimentreeStore`](crate::sedimentree). Cancel-safe and
+    /// idempotent. An error is a network-level failure (no connection to the peer, the peer
+    /// refusing or not holding the tree, a timeout); the outbox tries the next provider and backs
+    /// off.
+    fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> impl Future<Output = Res<()>>;
+}
+
+/// The real [`Pull`]: a subduction batch sync of one tree over the session that reaches the peer
+/// (`Subduction::sync_with_peer`, see the [module docs](super)).
+///
+/// The node's `Storage` and `MinimizedTreeStore` are the hive's
+/// [`SedimentreeStore`](crate::sedimentree::SedimentreeStore), so what the pull ingests lands in
+/// the hive's database and moves the tree's `rev`.
+pub struct SubductionPull<Node, Sessions> {
+    node: Arc<Node>,
+    sessions: Sessions,
+}
+
+impl<Node, Sessions> SubductionPull<Node, Sessions> {
+    /// Pull through `node`. `sessions` names the session that reaches a peer (the connection's
+    /// remote and the local principal its handshake signed as), `None` while there is none.
+    pub fn new(node: Arc<Node>, sessions: Sessions) -> Self {
+        Self { node, sessions }
+    }
+}
+
+impl<E, Conn, Hdl, Metric, Sessions> Pull
+    for SubductionPull<Subduction<'static, Sendable, E, Conn, Hdl, Metric>, Sessions>
+where
+    E: Effects<Sendable>,
+    Conn: Connection<Sendable, Hdl::Message> + PartialEq + Clone + 'static,
+    Hdl: Handler<Sendable, Conn> + RemoteHeadsNotifier,
+    Metric: DepthMetric,
+    Sendable: SubductionFutureForm<'static, Conn, Hdl::Message>,
+    Hdl::Message: From<SyncMessage>,
+    Hdl::HandlerError: Into<ListenError<Sendable, E::Storage, Conn, Hdl::Message>>,
+    ManagedConnection<Conn, Sendable, E::Timer>: ManagedCall<
+            Sendable,
+            Hdl::Message,
+            SendError = <Conn as Connection<Sendable, Hdl::Message>>::SendError,
+        >,
+    Sessions: Fn(&PeerKey) -> Option<Session>,
+{
+    async fn pull(&self, peer: &PeerKey, tree: SedimentreeId) -> Res<()> {
+        let session = (self.sessions)(peer)
+            .ok_or_else(|| eyre::eyre!("no subduction session to the peer {peer}"))?;
+        // No subscription: a want is a one-shot catch-up, and a live subscription is the
+        // hub's decision about a session, not a fetch's.
+        let (succeeded, _stats, errors) = self
+            .node
+            .sync_with_peer(&session, tree, false, CallTimeout::Default)
+            .await
+            .map_err(|error| {
+                eyre::eyre!("the pull of {tree:?} from {session} failed: {error:?}")
+            })?;
+        if !succeeded && errors.is_empty() {
+            // Subduction answers a peer's refusal (`Unauthorized`), a peer that does not hold the
+            // tree (`NotFound`), our own policy withholding the request and a session with no
+            // connection all as `false` with no errors: they are one answer here, and a refusal
+            // is never an empty success.
+            return Err(NotServed { session, tree }.into());
+        }
+        eyre::ensure!(
+            succeeded,
+            "the pull of {tree:?} from {session} failed on every connection: {:?}",
+            errors.iter().map(|(_, error)| error).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+}
+
+/// A pull the peer did not serve, as far as subduction says: no tree came back and no
+/// connection failed. See [`SubductionPull`] for what that can mean.
+#[derive(Debug, thiserror::Error)]
+#[error("{session} did not serve {tree:?}: refused, not held, or no connection to it")]
+pub struct NotServed {
+    pub session: Session,
+    pub tree: SedimentreeId,
+}

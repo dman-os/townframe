@@ -122,6 +122,18 @@
 //! [`Config::event_memory`] events, so a session that is asked about an event older than that is
 //! not told of it.
 //!
+//! # Telling the hub of epoch moves
+//!
+//! A locked operation that commits sends [`Notice::EpochMoved`] with the named documents it moved.
+//! A document moved when the run inserted one of its CGKA operations (its epoch, which a trigger
+//! on the insert bumps, differs from the transaction's before the insert: an operation already held
+//! does not count) or when the principals that may read it changed (the diff the group-part rows
+//! are written from). The list is sent after the commit lands and never after a rollback, so what
+//! the hub reads in answer is committed state. The writer's own rotation is committed by the
+//! executor with the plan and is not reported here. A document must be named
+//! ([`Handle::name_doc`]) to be listed; one keyhive learns of before is not, and the hub reads its
+//! readability when it starts it.
+//!
 //! # Limits
 //!
 //! - A membership change names a person or group and a resource, and the driver hydrates both
@@ -186,7 +198,7 @@ use crate::keyhive_boundary::Step;
 mod codec;
 mod hive;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use hive::Decrypted;
 use hive::Fail;
@@ -234,6 +246,12 @@ pub enum Notice {
         session: SessionId,
         events: Vec<EventId>,
     },
+    /// A locked operation committed, and these documents' key epoch or readers moved with it:
+    /// a CGKA operation of the document was inserted (an operation already held does not count)
+    /// or the principals that may read it changed. Sent once per commit, after it landed, so
+    /// what the hub reads of keyhive in answer is at least this new. Only documents the machines
+    /// named ([`Handle::name_doc`]) are listed.
+    EpochMoved { docs: Vec<DocId> },
 }
 
 /// Why the loop ended.
@@ -350,6 +368,7 @@ impl Handle {
             principals: BTreeMap::new(),
             waiters: BTreeMap::new(),
             held: BTreeMap::new(),
+            moved: Vec::new(),
             next_ask: 0,
             aborts: Aborts::default(),
             cause: None,
@@ -569,7 +588,7 @@ enum Answer {
     Decrypt(Result<Decrypted, Fail>),
     Apply(Result<(), Fail>),
     Begin(Result<(), Fail>),
-    Run(Result<Report, Fail>),
+    Run(Result<(Report, Vec<DocId>), Fail>),
     Commit(Result<(), Fail>),
     Rollback(Result<(), Fail>),
     Reopen(Result<(), Fail>),
@@ -620,6 +639,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What each encryption left for its commit, by preparation token, from the call that made it
     /// until the answer that carries it to the asker.
     held: BTreeMap<u64, Held>,
+    /// The documents the locked operation that is committing moved (see [`Notice::EpochMoved`]),
+    /// from its run until its commit lands or fails.
+    moved: Vec<DocId>,
     /// The names the loop gives the callers' requests and tickets. The machine's own call ids
     /// are a separate space.
     next_ask: u64,
@@ -756,10 +778,21 @@ where
                 self.machine.began(call, ended);
             }
             Answer::Run(result) => {
+                let result = result.map(|(report, moved)| {
+                    self.moved = moved;
+                    report
+                });
                 let ended = self.ended(result);
                 self.machine.ran(call, ended);
             }
             Answer::Commit(result) => {
+                let moved = std::mem::take(&mut self.moved);
+                if result.is_ok() && !moved.is_empty() {
+                    // the hub outlives the driver, so a closed channel is a bug
+                    self.notices
+                        .try_send(Notice::EpochMoved { docs: moved })
+                        .expect("the hub outlives the keyhive driver");
+                }
                 let ended = self.ended(result);
                 self.machine.committed(call, ended);
             }

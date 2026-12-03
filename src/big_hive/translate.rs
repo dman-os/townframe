@@ -111,10 +111,16 @@ pub struct DocNames {
     pub object: ObjKey,
 }
 
-/// The hub's naming of its documents. Implemented by whatever owns the registry of documents.
+/// The hub's registry of its documents: the one place a document is told from its names, read
+/// by the translator and the Hub driver (through [`Catalog`](crate::hub::driver::Catalog)) and by
+/// sync's keyline policy. Implemented by whatever owns the registry of documents.
 pub trait Directory {
     /// The store's names for `doc`.
     fn names(&self, doc: DocId) -> DocNames;
+
+    /// The document whose sedimentree is `tree`, or `None` if this hive has no such document (yet).
+    /// A tree is named by [`DocNames::tree`], not assumed to be its document's own id.
+    fn doc_of(&self, tree: SedimentreeId) -> Option<DocId>;
 }
 
 /// What an encryption leaves for its commit, besides the ciphertext and the epoch the machines
