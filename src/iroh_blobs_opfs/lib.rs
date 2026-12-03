@@ -77,3 +77,10 @@ pub async fn open<F: BlobFiles>(files: F, db: Db, opts: Options) -> io::Result<O
         dropped,
     })
 }
+
+// The browser store is held by `big_blobs::Storage::keep_alive`, which needs this.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+const _: fn() = || {
+    fn is_keep_alive<T: std::any::Any + Send + Sync>() {}
+    is_keep_alive::<FilePersistence<OpfsFiles>>();
+};

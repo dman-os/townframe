@@ -1,8 +1,10 @@
 version = 1
 role = "runtime"
-dependency_reason = "The browser composition of the blob service: it builds the in-memory store a worker hands big_blobs."
+dependency_reason = "The browser composition of the blob service: it builds the stores a worker hands big_blobs, the in-memory one and the durable one on OPFS (iroh_blobs_opfs, with its database on sqlite_rs's WebDb)."
 allowed_dependencies = [
     "big_blobs",
+    "iroh_blobs_opfs",
+    "sqlite_rs",
     "utils_rs",
 ]
 allow_external_api_types = true

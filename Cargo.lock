@@ -1565,6 +1565,8 @@ version = "0.1.0"
 dependencies = [
  "big_blobs",
  "iroh-blobs",
+ "iroh_blobs_opfs",
+ "sqlite_rs",
  "utils_rs",
 ]
 
