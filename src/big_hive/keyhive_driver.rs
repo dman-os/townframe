@@ -455,6 +455,7 @@ pub(crate) use hive::LOCK_HOLDS;
 #[cfg(test)]
 pub(crate) use hive::PREPARE_RESTARTS;
 use hive::Ran;
+pub(crate) use hive::closure::WELCOME_MAX_EVENTS;
 use siblings::Siblings;
 
 pub(crate) use codec::BatchStep;
@@ -522,6 +523,10 @@ pub enum MembershipError {
     /// landed is for the next start to find out.
     #[error("the hive is draining")]
     Draining,
+    /// A welcome proof carried something besides the establishment of the group it was handed in
+    /// for (see [`Handle::welcome`]), or was too large. Nothing changed.
+    #[error("the proof is not only the establishment of its group")]
+    NotAProof,
 }
 
 /// What a locked operation answers its caller with once its transaction committed: what a
@@ -903,15 +908,22 @@ impl Handle {
         .map(|_| ())
     }
 
-    /// Ingest keyhive events the node's own user handed in to be known (an invitation's proof of a
-    /// group, [`Self::ingest`]'s counterpart for events no peer offered), as `by`. The closure
-    /// filter does not judge them: they concern something `by` is about to be connected to, which only
-    /// the admission that follows makes true. Keyhive still verifies them.
+    /// Ingest the proof of `group` that an invitation carried, as `by` ([`Self::ingest`]'s counterpart
+    /// for events no peer offered). The closure filter does not judge them: `group` is something `by` is
+    /// about to be connected to, which only the admission that follows makes true. The proof came from a
+    /// remote node, so unfiltered ingest would let it push anything into the graph (ADR 005 section 2):
+    /// only the establishment of `group` is taken, and a batch with anything else, or more than
+    /// [`WELCOME_MAX_EVENTS`](hive::closure::WELCOME_MAX_EVENTS) events, is refused whole with
+    /// [`MembershipError::NotAProof`]. Keyhive still verifies the signatures.
     pub async fn welcome(
         &self,
         by: IndividualId,
+        group: Identifier,
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
+        if !hive::closure::establishes(group, events) {
+            return Err(MembershipError::NotAProof);
+        }
         self.locked_plain(
             by,
             LockedOp::Ingest {

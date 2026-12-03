@@ -28,6 +28,8 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
@@ -36,8 +38,6 @@ use big_hive::Subject;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use sqlite_rs::Database;
-use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DrawerId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -77,7 +77,10 @@ pub(crate) async fn mirror(
     let tx = sql.begin_write().await?;
     let id = drawer.to_string();
     let mut changed = Changed::default();
-    if sqlite::queries::drawer_known(&tx, id.clone()).await?.is_empty() {
+    if sqlite::queries::drawer_known(&tx, id.clone())
+        .await?
+        .is_empty()
+    {
         changed.inventories = true;
     }
     sqlite::queries::insert_drawer(&tx, id.clone()).await?;
@@ -236,10 +239,7 @@ impl Follower {
 
     /// Follows the drawers until `shutdown`: a pass whenever the listing moves, and one for a
     /// drawer whose descriptor doc moved.
-    pub(crate) async fn run(
-        mut self,
-        shutdown: impl Future<Output = ()>,
-    ) -> Res<()> {
+    pub(crate) async fn run(mut self, shutdown: impl Future<Output = ()>) -> Res<()> {
         tokio::pin!(shutdown);
         let mut listing = self.drawers.listing().subscribe();
         loop {
@@ -316,15 +316,12 @@ impl Follower {
         for (drawer, (view, _)) in held {
             if !self.followed.contains_key(&drawer) {
                 let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
-                // the descriptor is read as the steward that writes it, through the node's realm in the drawer
+                // the interest in the descriptor is the steward's, through the node's realm in the drawer (the read itself is of no individual)
                 let by = self.drawers.realm(view.drawer.drawer).await?.steward;
-                let interest = self
-                    .hive
-                    .interest(by, Subject::Document(document))
-                    .await?;
+                let interest = self.hive.interest(by, Subject::Document(document)).await?;
                 let descriptor = self
                     .hive
-                    .get_doc(by, &document, big_hive::OpenOptions::default())
+                    .get_doc(&document, big_hive::OpenOptions::default())
                     .await?;
                 self.followed.insert(
                     drawer.clone(),
@@ -344,7 +341,9 @@ impl Follower {
                         .descriptor
                         .read(descriptor_doc::read)
                         .await
-                        .map_err(|rejected| eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}"))?
+                        .map_err(|rejected| {
+                            eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}")
+                        })?
                         .map_err(|error| eyre::eyre!("a drawer descriptor is unreadable: {error}"))?
                         .filter(|descriptor| descriptor.drawer_id() == view.drawer.drawer)
                 } else {
@@ -378,7 +377,6 @@ impl Follower {
         }
         Ok(())
     }
-
 }
 
 #[cfg(test)]
@@ -468,7 +466,11 @@ mod tests {
 /// they mirror. `None` when no mirrored drawer lists it: it is not this node's to write. (An
 /// inventory's drawer is the one whose descriptor names it: `KeylineDrawers::inventory_drawer`.)
 pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<DrawerId>> {
-    let Some(drawer) = sqlite::queries::doc_drawers(sql, doc.to_string()).await?.into_iter().next() else {
+    let Some(drawer) = sqlite::queries::doc_drawers(sql, doc.to_string())
+        .await?
+        .into_iter()
+        .next()
+    else {
         return Ok(None);
     };
     let drawer: DocId = drawer.parse()?;
@@ -481,7 +483,11 @@ pub(crate) async fn writing_drawer(sql: &Database, doc: &DocId) -> Res<Option<Dr
 pub(crate) async fn mirror_docs(sql: &Database, docs: &[DocId]) -> Res<()> {
     migrate(sql).await?;
     let drawer = DocId::new([9; 32]).to_string();
-    sql.execute("INSERT OR IGNORE INTO big_blobs_drawers (drawer_id) VALUES (?)", (drawer.clone(),)).await?;
+    sql.execute(
+        "INSERT OR IGNORE INTO big_blobs_drawers (drawer_id) VALUES (?)",
+        (drawer.clone(),),
+    )
+    .await?;
     for doc in docs {
         sql.execute(
             "INSERT OR IGNORE INTO big_blobs_drawer_docs (drawer_id, doc_id) VALUES (?, ?)",

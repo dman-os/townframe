@@ -22,8 +22,8 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
@@ -137,7 +137,14 @@ struct Admission {
 /// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
 /// node holds a realm in.
 async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
-    for drawer in node.drawers.drawers.listing().drawers_listing(doc).await.unwrap() {
+    for drawer in node
+        .drawers
+        .drawers
+        .listing()
+        .drawers_listing(doc)
+        .await
+        .unwrap()
+    {
         if node.drawers.drawers.realm(drawer).await.is_ok() {
             return drawer;
         }
@@ -396,7 +403,12 @@ impl Cluster {
 
     /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
     /// presented as the operator.
-    async fn drawer_capability(&self, index: usize, drawer: DrawerId, access: DrawerAccess) -> CapId {
+    async fn drawer_capability(
+        &self,
+        index: usize,
+        drawer: DrawerId,
+        access: DrawerAccess,
+    ) -> CapId {
         let node = self.node(index);
         node.drawers
             .mint_capability(
@@ -449,7 +461,8 @@ impl Cluster {
         level: MemberLevel,
     ) {
         self.invited.lock().unwrap().push((member, drawer.clone()));
-        self.admit_as(owner, member, drawer, AdmittedAs::Member(level)).await;
+        self.admit_as(owner, member, drawer, AdmittedAs::Member(level))
+            .await;
     }
 
     /// `owner` admits `relay` to `drawer`'s Relays role: the node is served the drawer and cannot
@@ -458,7 +471,13 @@ impl Cluster {
         self.admit_as(owner, relay, drawer, AdmittedAs::Relay).await;
     }
 
-    async fn admit_as(&self, owner: usize, member: usize, drawer: &SharedDrawer, admitted_as: AdmittedAs) {
+    async fn admit_as(
+        &self,
+        owner: usize,
+        member: usize,
+        drawer: &SharedDrawer,
+        admitted_as: AdmittedAs,
+    ) {
         self.admissions.lock().unwrap().push(Admission {
             owner,
             member,
@@ -501,13 +520,18 @@ impl Cluster {
                     let proof: Vec<Vec<u8>> = prepared
                         .proof
                         .iter()
-                        .map(|event| data_encoding::BASE32_NOPAD.decode(event.to_uppercase().as_bytes()).unwrap())
+                        .map(|event| {
+                            data_encoding::BASE32_NOPAD
+                                .decode(event.to_uppercase().as_bytes())
+                                .unwrap()
+                        })
                         .collect();
-                    owner.welcome_group(&proof).await.unwrap();
+                    owner.welcome_group(&prepared.group, &proof).await.unwrap();
                     let card = data_encoding::BASE32_NOPAD
                         .decode(prepared.card.to_uppercase().as_bytes())
                         .unwrap();
-                    admission.card = Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    admission.card =
+                        Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
                     self.realm_meets.lock().unwrap().push(RealmMeet {
                         owner: admission.owner,
                         member: admission.member,
@@ -543,7 +567,10 @@ impl Cluster {
             {
                 Ok(()) => {}
                 Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
-                Err(error) => panic!("admitting {}: {error:?}", self.members[admission.member].nickname),
+                Err(error) => panic!(
+                    "admitting {}: {error:?}",
+                    self.members[admission.member].nickname
+                ),
             }
         }
         self.admissions.lock().unwrap().extend(waiting);
@@ -559,17 +586,39 @@ impl Cluster {
             }
             let (owner, member) = (self.node(meet.owner), self.node(meet.member));
             let owner_card = owner.realm_card(meet.drawer).await.unwrap();
-            owner.peers.as_ref().unwrap().introduce_realm(meet.member_card.clone()).await.unwrap();
-            member.peers.as_ref().unwrap().introduce_realm(owner_card).await.unwrap();
+            owner
+                .peers
+                .as_ref()
+                .unwrap()
+                .introduce_realm(meet.member_card.clone())
+                .await
+                .unwrap();
+            member
+                .peers
+                .as_ref()
+                .unwrap()
+                .introduce_realm(owner_card)
+                .await
+                .unwrap();
             let linked = self.links.contains(&(meet.owner, meet.member))
                 || self.links.contains(&(meet.member, meet.owner));
             if linked {
-                let device = owner.drawers.drawers.realm(meet.drawer).await.unwrap().device;
+                let device = owner
+                    .drawers
+                    .drawers
+                    .realm(meet.drawer)
+                    .await
+                    .unwrap()
+                    .device;
                 owner
                     .peers
                     .as_ref()
                     .unwrap()
-                    .connect_realm(member.peers.as_ref().unwrap().addr(), device, meet.member_card.clone())
+                    .connect_realm(
+                        member.peers.as_ref().unwrap().addr(),
+                        device,
+                        meet.member_card.clone(),
+                    )
                     .await
                     .unwrap();
             }
@@ -702,7 +751,10 @@ impl Cluster {
         let capability = match minted {
             Ok(capability) => capability,
             Err(ClientError::Method(big_cabinet_core::doc::DocsError::Denied)) => return None,
-            Err(error) => panic!("minting a read of {doc} on {}: {error:?}", self.members[index].nickname),
+            Err(error) => panic!(
+                "minting a read of {doc} on {}: {error:?}",
+                self.members[index].nickname
+            ),
         };
         match node
             .docs
@@ -730,7 +782,6 @@ impl Cluster {
             ),
         }
     }
-
 
     /// Writes `field` on top of what node `index` currently has.
     pub(super) async fn update_note(&self, index: usize, doc: &DocId, field: &str, text: &str) {
@@ -918,5 +969,4 @@ impl Cluster {
         })
         .await;
     }
-
 }

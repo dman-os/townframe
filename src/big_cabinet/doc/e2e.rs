@@ -19,6 +19,7 @@ mod writes;
 
 use super::*;
 use crate::authority::Authority;
+use crate::hive::test_support::TestHive;
 use crate::index::DatumSetStore;
 use crate::schema::SchemaRegistration;
 use crate::schema::SchemaRegistrationGroup;
@@ -35,7 +36,6 @@ use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
-use crate::hive::test_support::TestHive;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -134,7 +134,8 @@ impl Node {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node", [7; 32],
+            "test-node",
+            [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await
@@ -171,14 +172,13 @@ impl Node {
         let (datum_stop, datum_tasks) = StopToken::new();
         {
             let store = Arc::clone(&datum_set);
-            let (hive, acting) = (Arc::clone(&hive.hive), hive.acting.clone());
+            let hive = Arc::clone(&hive.hive);
             let owner = datum_tasks.clone();
             datum_tasks
                 .spawn(async move {
                     store
                         .run_until(
                             hive,
-                            acting,
                             std::num::NonZeroUsize::new(4).unwrap(),
                             owner.cancelled(),
                             &mut None,
@@ -276,7 +276,6 @@ impl Node {
         let handle = hive
             .hive
             .get_doc(
-                hive.who,
                 &crate::hive::document_id(document).unwrap(),
                 big_hive::OpenOptions::default(),
             )
@@ -388,7 +387,9 @@ impl Node {
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32])),
+                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                        big_cabinet_core::drawer::GroupKey([0; 32]),
+                    ),
                     capability: self
                         .capability(
                             actor,

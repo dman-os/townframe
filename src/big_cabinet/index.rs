@@ -10,9 +10,8 @@ pub use datum_set::DatumRoute;
 pub use datum_set::DatumSetQuery;
 pub use datum_set::DatumSetStore;
 
-use crate::schema::SchemaRepo;
-use crate::hive::Acting;
 use crate::hive::Hive;
+use crate::schema::SchemaRepo;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken as ComponentStopToken;
 use sqlite_rs::Database;
@@ -34,7 +33,6 @@ pub struct Indexes {
 impl Indexes {
     pub async fn boot(
         hive: Arc<Hive>,
-        acting: Acting,
         schemas: Arc<SchemaRepo>,
         sql: Database,
         concurrency: NonZeroUsize,
@@ -49,7 +47,7 @@ impl Indexes {
             .spawn(async move {
                 let mut ready = Some(ready);
                 let result = store
-                    .run_until(hive, acting, concurrency, owner.cancelled(), &mut ready)
+                    .run_until(hive, concurrency, owner.cancelled(), &mut ready)
                     .await;
                 if let Some(ready) = ready {
                     ready.send(result).expect("index boot waits for readiness");
@@ -91,4 +89,3 @@ impl StopToken {
         self.set_stop.stop().await;
     }
 }
-

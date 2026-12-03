@@ -116,7 +116,6 @@ fn group(node: GroupKey) -> GroupId {
     GroupId::from(identifier(node))
 }
 
-
 impl OpenDrawer {
     /// Open the drawer `reference` names as `by`: read its descriptor doc and accept it only if it
     /// names the drawer it was found for. A reference whose descriptor names another drawer is
@@ -128,10 +127,8 @@ impl OpenDrawer {
     ) -> Result<Self, DrawerError> {
         let document = crate::hive::document_id(&reference.descriptor)
             .map_err(|_| DrawerError::NotADescriptor)?;
-        // The steward reads, as it writes the descriptor: a realm's two individuals are two views of
-        // the document, and a read through the device could trail the steward's own rewrite.
         let handle = hive
-            .get_doc(acting.steward, &document, OpenOptions::default())
+            .get_doc(&document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         if !handle.is_held().await {
@@ -164,9 +161,7 @@ impl OpenDrawer {
     }
 
     fn role(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
-        self.descriptor
-            .role(&role)
-            .ok_or(DrawerError::NoRole(role))
+        self.descriptor.role(&role).ok_or(DrawerError::NoRole(role))
     }
 
     /// The role's node, if `by` holds Admin over it.
@@ -205,13 +200,14 @@ impl OpenDrawer {
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = self
             .hive
-            .get_doc(self.acting.steward, &document, OpenOptions::default())
+            .get_doc(&document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         let written = next.clone();
         let mut plan = Plan::<_, Infallible>::new(&self.hive);
         plan.edit(
             &handle,
+            self.acting.steward,
             big_hive::DocEdit::<(), Infallible>::new(move |tx| {
                 // the descriptor is this crate's own datum: failing to write it is a bug
                 descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
@@ -374,7 +370,10 @@ impl OpenDrawer {
     /// Add a named blob inventory: a doc rooted in the Meta node (like the descriptor, so the roles
     /// that read metadata read it) and the descriptor's rewrite naming it, as one plan. Needs Admin
     /// over Owners, since only an owner may write the descriptor. Answers the inventory's doc.
-    pub async fn add_inventory(&mut self, name: &str) -> Result<big_cabinet_core::DocId, DrawerError> {
+    pub async fn add_inventory(
+        &mut self,
+        name: &str,
+    ) -> Result<big_cabinet_core::DocId, DrawerError> {
         if self.descriptor.inventory(name).is_some() {
             return Err(DrawerError::InventoryExists(name.to_owned()));
         }
@@ -392,13 +391,14 @@ impl OpenDrawer {
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = self
             .hive
-            .get_doc(self.acting.steward, &document, OpenOptions::default())
+            .get_doc(&document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
         let written = next.clone();
         let mut plan = Plan::<_, Infallible>::new(&self.hive);
         plan.edit(
             &handle,
+            self.acting.steward,
             big_hive::DocEdit::<(), Infallible>::new(move |tx| {
                 descriptor_doc::write(tx, &written).expect("a descriptor is a writable datum");
                 Ok(())
@@ -445,7 +445,10 @@ impl OpenDrawer {
         let curators = self.role(RoleKind::Curators)?;
         Ok(self
             .hive
-            .standing(identifier(curators), &[Identifier::from(self.acting.device)])
+            .standing(
+                identifier(curators),
+                &[Identifier::from(self.acting.device)],
+            )
             .await[0]
             .is_some())
     }
@@ -589,7 +592,8 @@ mod tests {
 
     /// What the realm's group holds over `node`.
     async fn power(hive: &Hive, realm: &Realm, node: GroupKey) -> Option<Power> {
-        hive.agent_access_on(identifier(realm.group), identifier(node)).await
+        hive.agent_access_on(identifier(realm.group), identifier(node))
+            .await
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -618,7 +622,10 @@ mod tests {
         let (hive, who) = people(2).await;
         let (reference, owner_realm, mut drawer) = drawer(&hive, who[0]).await;
         let (bob, bob_group) = invitee(&hive, who[1], reference.drawer).await;
-        let added = drawer.add_inventory("sensitive").await.expect("an owner adds one");
+        let added = drawer
+            .add_inventory("sensitive")
+            .await
+            .expect("an owner adds one");
         assert_eq!(drawer.descriptor().inventory("sensitive"), Some(&added));
         assert!(matches!(
             drawer.add_inventory("sensitive").await,
@@ -626,9 +633,14 @@ mod tests {
         ));
         drawer.add_member(bob_group, Level::Read).await.unwrap();
         let inventory = Identifier::from_bytes(added.to_bytes32().unwrap()).unwrap();
-        assert_eq!(hive.agent_access_on(bob_group, inventory).await, Some(Power::Read));
+        assert_eq!(
+            hive.agent_access_on(bob_group, inventory).await,
+            Some(Power::Read)
+        );
         // the rewrite reads back from the descriptor doc
-        let reopened = OpenDrawer::open(&hive, owner_realm, reference).await.unwrap();
+        let reopened = OpenDrawer::open(&hive, owner_realm, reference)
+            .await
+            .unwrap();
         assert_eq!(reopened.descriptor().inventory("sensitive"), Some(&added));
         assert!(reopened.descriptor().inventory("main").is_some());
         drop((reopened, drawer, bob));
@@ -640,13 +652,21 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty() {
         let (hive, who) = people(1).await;
-        let (reference, realm, mut drawer) = drawer(&hive, who[0]).await;
+        let (reference, _realm, mut drawer) = drawer(&hive, who[0]).await;
         let added = drawer.add_inventory("backup").await.unwrap();
-        let main = drawer.descriptor().inventory("main").expect("founded with the drawer").clone();
-        for (doc, inventory) in [(reference.descriptor.clone(), false), (main, true), (added, true)] {
+        let main = drawer
+            .descriptor()
+            .inventory("main")
+            .expect("founded with the drawer")
+            .clone();
+        for (doc, inventory) in [
+            (reference.descriptor.clone(), false),
+            (main, true),
+            (added, true),
+        ] {
             let id = crate::hive::document_id(&doc).unwrap();
             let handle = hive
-                .get_doc(realm.steward, &id, big_hive::OpenOptions::default())
+                .get_doc(&id, big_hive::OpenOptions::default())
                 .await
                 .unwrap();
             // a doc founded with no history never becomes ready, so the wait is bounded
@@ -654,7 +674,11 @@ mod tests {
                 .await
                 .unwrap_or_else(|_| panic!("{doc} is not ready"))
                 .unwrap();
-            assert_eq!(handle.availability().await, big_hive::Availability::Ready, "{doc}");
+            assert_eq!(
+                handle.availability().await,
+                big_hive::Availability::Ready,
+                "{doc}"
+            );
             if inventory {
                 let empty = handle
                     .read(|doc| {
@@ -686,10 +710,14 @@ mod tests {
         assert_eq!(power(&hive, &relay, drawer_node).await, Some(Power::Relay));
         // only an owner administers Relays
         open.add_member_manager(bob_group).await.unwrap();
-        let as_bob = OpenDrawer::open(&hive, bob, reference.clone()).await.unwrap();
+        let as_bob = OpenDrawer::open(&hive, bob, reference.clone())
+            .await
+            .unwrap();
         assert!(matches!(
             as_bob.add_relay(bob_group).await,
-            Err(DrawerError::Denied { needs: RoleKind::Relays })
+            Err(DrawerError::Denied {
+                needs: RoleKind::Relays
+            })
         ));
         open.remove_relay(relay_group).await.unwrap();
         assert_eq!(power(&hive, &relay, drawer_node).await, None);
@@ -698,7 +726,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite_provisionally() {
+    async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite_provisionally()
+    {
         let (hive, who) = people(5).await;
         let (reference, _, open) = drawer(&hive, who[0]).await;
         let drawer_id = reference.drawer;
@@ -710,28 +739,45 @@ mod tests {
 
         // an owner makes a member manager; only managers add people
         open.add_member_manager(manager_group).await.unwrap();
-        let as_manager = OpenDrawer::open(&hive, manager, reference.clone()).await.unwrap();
+        let as_manager = OpenDrawer::open(&hive, manager, reference.clone())
+            .await
+            .unwrap();
         as_manager.add_member(bob_group, Level::Edit).await.unwrap();
-        as_manager.add_member(carol_group, Level::Read).await.unwrap();
+        as_manager
+            .add_member(carol_group, Level::Read)
+            .await
+            .unwrap();
         assert!(power(&hive, &bob, drawer_node).await >= Some(Power::Edit));
         assert_eq!(power(&hive, &carol, drawer_node).await, Some(Power::Read));
 
         // a plain member may not add people by default, and invites only at or below their level
-        let as_bob = OpenDrawer::open(&hive, bob, reference.clone()).await.unwrap();
+        let as_bob = OpenDrawer::open(&hive, bob, reference.clone())
+            .await
+            .unwrap();
         assert!(matches!(
             as_bob.add_member(dana_group, Level::Read).await,
-            Err(DrawerError::Denied { needs: RoleKind::Members })
+            Err(DrawerError::Denied {
+                needs: RoleKind::Members
+            })
         ));
-        let as_carol = OpenDrawer::open(&hive, carol, reference.clone()).await.unwrap();
+        let as_carol = OpenDrawer::open(&hive, carol, reference.clone())
+            .await
+            .unwrap();
         assert!(matches!(
             as_carol.invite_provisionally(dana_group, Level::Edit).await,
             Err(DrawerError::Denied { .. })
         ));
-        as_bob.invite_provisionally(dana_group, Level::Read).await.unwrap();
+        as_bob
+            .invite_provisionally(dana_group, Level::Read)
+            .await
+            .unwrap();
         assert_eq!(power(&hive, &dana, drawer_node).await, Some(Power::Read));
 
         // a level change is one batch; removal is one certificate and keeps survivors
-        as_manager.set_level(carol_group, Level::Edit).await.unwrap();
+        as_manager
+            .set_level(carol_group, Level::Edit)
+            .await
+            .unwrap();
         assert!(power(&hive, &carol, drawer_node).await >= Some(Power::Edit));
         as_manager.remove_member(carol_group).await.unwrap();
         assert_eq!(power(&hive, &carol, drawer_node).await, None);
@@ -750,22 +796,44 @@ mod tests {
         let (bob, bob_group) = invitee(&hive, who[3], drawer_id).await;
         open.add_member_manager(alice_group).await.unwrap();
         open.add_member_manager(frank_group).await.unwrap();
-        let as_alice = OpenDrawer::open(&hive, alice, reference.clone()).await.unwrap();
+        let as_alice = OpenDrawer::open(&hive, alice, reference.clone())
+            .await
+            .unwrap();
         as_alice.add_member(bob_group, Level::Edit).await.unwrap();
         let old_members = open.descriptor().role(&RoleKind::Members).unwrap();
 
         open.rotate(frank_group).await.unwrap();
 
-        let rotated = OpenDrawer::open(&hive, open.acting, reference.clone()).await.unwrap();
+        let rotated = OpenDrawer::open(&hive, open.acting, reference.clone())
+            .await
+            .unwrap();
         let new_members = rotated.descriptor().role(&RoleKind::Members).unwrap();
-        assert_ne!(new_members, old_members, "the descriptor names the new generation");
+        assert_ne!(
+            new_members, old_members,
+            "the descriptor names the new generation"
+        );
         assert!(power(&hive, &bob, reference.drawer.node()).await >= Some(Power::Edit));
-        assert_eq!(power(&hive, &alice, new_members).await, Some(Power::Admin), "Alice still manages");
-        assert_eq!(power(&hive, &frank, new_members).await, None, "Frank is out of the new Members");
-        let new_managers = rotated.descriptor().role(&RoleKind::MemberManagers).unwrap();
+        assert_eq!(
+            power(&hive, &alice, new_members).await,
+            Some(Power::Admin),
+            "Alice still manages"
+        );
+        assert_eq!(
+            power(&hive, &frank, new_members).await,
+            None,
+            "Frank is out of the new Members"
+        );
+        let new_managers = rotated
+            .descriptor()
+            .role(&RoleKind::MemberManagers)
+            .unwrap();
         assert_eq!(power(&hive, &frank, new_managers).await, None);
         // the ex-manager reads no metadata any more, so cannot even open the drawer
-        assert!(OpenDrawer::open(&hive, frank, reference.clone()).await.is_err());
+        assert!(
+            OpenDrawer::open(&hive, frank, reference.clone())
+                .await
+                .is_err()
+        );
         // and what he still administers reaches nothing live: revoking Bob from the new Members is
         // refused
         let mut attempt = MembershipBatch::new();
@@ -783,21 +851,40 @@ mod tests {
         let (hive, who) = people(3).await;
         let (parent, _, parent_open) = drawer(&hive, who[0]).await;
         let (bob, bob_group) = invitee(&hive, who[2], parent.drawer).await;
-        parent_open.add_member(bob_group, Level::Edit).await.unwrap();
+        parent_open
+            .add_member(bob_group, Level::Edit)
+            .await
+            .unwrap();
         let (child, child_realm, mut child_open) = drawer(&hive, who[1]).await;
 
         // direct inclusion rides the includer's standing; a level above theirs is not theirs to give
-        child_open.include(parent.drawer, Level::Edit, false).await.unwrap();
+        child_open
+            .include(parent.drawer, Level::Edit, false)
+            .await
+            .unwrap();
         assert!(power(&hive, &bob, child.drawer.node()).await >= Some(Power::Edit));
         child_open.cut(parent.drawer, false).await.unwrap();
         assert_eq!(power(&hive, &bob, child.drawer.node()).await, None);
 
         // through Links: the child's managers include and cut, the parent cannot
         child_open.add_links_role().await.unwrap();
-        child_open.include(parent.drawer, Level::Read, true).await.unwrap();
-        assert_eq!(power(&hive, &bob, child.drawer.node()).await, Some(Power::Read));
-        let as_parent_owner = OpenDrawer::open(&hive, child_realm, child.clone()).await.unwrap();
-        assert!(as_parent_owner.descriptor().role(&RoleKind::Links).is_some());
+        child_open
+            .include(parent.drawer, Level::Read, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            power(&hive, &bob, child.drawer.node()).await,
+            Some(Power::Read)
+        );
+        let as_parent_owner = OpenDrawer::open(&hive, child_realm, child.clone())
+            .await
+            .unwrap();
+        assert!(
+            as_parent_owner
+                .descriptor()
+                .role(&RoleKind::Links)
+                .is_some()
+        );
         child_open.cut(parent.drawer, true).await.unwrap();
         assert_eq!(power(&hive, &bob, child.drawer.node()).await, None);
         drop((parent_open, child_open, as_parent_owner));

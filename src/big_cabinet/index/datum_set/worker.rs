@@ -53,14 +53,12 @@ use super::DocState;
 use super::Prepared;
 use super::Work;
 use super::queries;
-use crate::hive::Acting;
 use crate::hive::Hive;
 
 /// What a call needs, shared.
 struct Env {
     store: DatumSetStore,
     hive: Arc<Hive>,
-    acting: Acting,
     parts: HivePartStore<Database>,
 }
 
@@ -181,7 +179,7 @@ async fn call(env: Arc<Env>, call: Call) -> Res<Outcome> {
                 doc_id: crate::hive::doc_id(key),
                 state: env.state_of(key).await?,
             };
-            let prepared = env.store.prepare(&env.hive, &env.acting, work).await?;
+            let prepared = env.store.prepare(&env.hive, work).await?;
             Outcome::Run {
                 call,
                 key,
@@ -228,7 +226,6 @@ fn walk_config(concurrency: NonZeroUsize) -> Config {
 pub(super) async fn drive(
     store: &DatumSetStore,
     hive: Arc<Hive>,
-    acting: Acting,
     concurrency: NonZeroUsize,
     shutdown: impl std::future::Future<Output = ()> + Send,
     ready: &mut Option<tokio::sync::oneshot::Sender<Res<()>>>,
@@ -237,7 +234,6 @@ pub(super) async fn drive(
         store: store.clone(),
         parts: hive.automerge_heads_part_store(),
         hive,
-        acting,
     });
     let start = store.source_revision().await?;
     let mut walk = Walk::<DocumentId>::new(Start::At(start), walk_config(concurrency));

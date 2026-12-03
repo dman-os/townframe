@@ -2,9 +2,9 @@
 
 mod blob_boot;
 pub mod core_cartridge;
-mod hive;
 #[cfg(any(test, feature = "test-support"))]
 mod fixture;
+mod hive;
 mod info;
 mod listeners;
 pub mod peers;
@@ -13,8 +13,8 @@ mod realm_serving;
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
 pub use info::NodeInfo;
-pub use info::RealmInfo;
 pub use info::NodeInfoError;
+pub use info::RealmInfo;
 #[cfg(unix)]
 pub use listeners::FdClients;
 use listeners::Listener;
@@ -27,14 +27,10 @@ use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
 use big_cabinet::SchemaRepo;
-use big_cabinet::keyline_drawers::host_service::Drawers;
 use big_cabinet::hive::Acting;
 use big_cabinet::index::Indexes;
+use big_cabinet::keyline_drawers::host_service::Drawers;
 use big_cabinet::keyline_drawers::placement::Placement;
-use big_cartridges::CartridgesConfig;
-use big_cartridges_core::protocol::CartridgesScope;
-use big_cartridges_core::protocol::MintCartridgesCapability;
-use big_nodule::NodulesConfig;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
@@ -45,16 +41,20 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cartridges::Cartridges;
+use big_cartridges::CartridgesConfig;
 use big_cartridges_core::CartridgeId;
+use big_cartridges_core::protocol::CartridgesScope;
+use big_cartridges_core::protocol::MintCartridgesCapability;
 use big_dispatch::Dispatch;
 use big_dispatch::DispatchConfig;
 use big_dispatch::ServiceProvider;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
-use big_nodule::Nodules;
-use big_nodule::executor::NoduleExecutor;
 use big_hive::ServingNode;
+use big_nodule::Nodules;
+use big_nodule::NodulesConfig;
+use big_nodule::executor::NoduleExecutor;
 use futures::FutureExt;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
@@ -82,7 +82,7 @@ pub struct ExecutorDeps {
 }
 
 impl ExecutorDeps {
-        fn of(
+    fn of(
         blobs: &Arc<BlobService>,
         dispatch: &service_client_native_rs::Client<DispatchProtocol>,
         core_cartridge: CartridgeId,
@@ -220,7 +220,10 @@ pub async fn delete_secrets(
             .await?,
         big_cabinet::authority::delete_wrapping_key(secrets, &node_id).await?,
         secrets
-            .delete_secret(peers::ENDPOINT_KEY_SERVICE, &peers::endpoint_key_name(&node_id))
+            .delete_secret(
+                peers::ENDPOINT_KEY_SERVICE,
+                &peers::endpoint_key_name(&node_id),
+            )
             .await?,
         secrets
             .delete_secret(hive::KEK_SERVICE, &hive::kek_name(&node_id))
@@ -251,10 +254,7 @@ pub struct Bindings {
 impl Bindings {
     /// Opens the node's databases and blob store under `directory`: `node.sqlite` (the hive's tables
     /// are in it), `blob-parts.sqlite` and `blobs/`.
-    pub async fn in_directory(
-        runtime: &SqliteRuntime,
-        directory: &Path,
-    ) -> Res<Self> {
+    pub async fn in_directory(runtime: &SqliteRuntime, directory: &Path) -> Res<Self> {
         std::fs::create_dir_all(directory)?;
         Ok(Self {
             sql: runtime.database(directory.join("node.sqlite"), &[], "_sqlite_rs_migrations"),
@@ -340,10 +340,17 @@ impl BigNode {
 
     /// Take in the proof an invitee handed over with its prepared admission (the signed keyhive events
     /// that establish its group), for every individual of this node: the group is a stranger to their
-    /// keyhives until then, and an admission of it would be refused.
-    pub async fn welcome_group(&self, proof: &[Vec<u8>]) -> Res<()> {
+    /// keyhives until then, and an admission of it would be refused. The proof is a remote node's, so
+    /// only the establishment of `group` is taken and a proof of anything else is refused whole.
+    pub async fn welcome_group(
+        &self,
+        group: &big_cabinet_core::drawer::GroupKey,
+        proof: &[Vec<u8>],
+    ) -> Res<()> {
+        let group =
+            keyhive_crypto::identifier::Identifier::from_bytes(group.0).expect("a group is a key");
         for who in self.hive.individuals() {
-            self.hive.welcome_keyhive_events(who, proof).await?;
+            self.hive.welcome_keyhive_events(who, group, proof).await?;
         }
         Ok(())
     }
@@ -395,7 +402,8 @@ impl BigNode {
             );
         }
         let default_drawer = self.drawers.node_default_drawer().await?;
-        stop.stages.push(self.register_late_built_ins(default_drawer));
+        stop.stages
+            .push(self.register_late_built_ins(default_drawer));
         (self.listeners, self.unix_clients, self.fd_clients) =
             attach_listeners(self, attachments.listeners, stop).await?;
         Ok(())
@@ -473,7 +481,6 @@ impl BigNode {
             stop.stages.push(Stage::Service(blobs_stop));
             let (indexes, index_stop) = Indexes::boot(
                 Arc::clone(&hive),
-                acting.clone(),
                 Arc::clone(&schemas),
                 config.sql.clone(),
                 config.index_concurrency,
@@ -499,7 +506,8 @@ impl BigNode {
             // every realm this node holds, and every one it comes to hold, is served on the network
             drawers
                 .drawers
-                .observe_realms(Arc::clone(&attachments.realm_servings) as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
+                .observe_realms(Arc::clone(&attachments.realm_servings)
+                    as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
                 .await?;
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
@@ -722,13 +730,13 @@ fn register_built_ins(
 /// Boots the authority, whose wrapping key lives in the keyring under the node's id, and stages
 /// its stop.
 async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) -> Res<Authority> {
-    let (authority, authority_stop) =
-        big_cabinet::authority::boot(
-            &config.secrets,
-            node_id,
-            config.identity_seed,
-            config.sql.clone(),
-        ).await?;
+    let (authority, authority_stop) = big_cabinet::authority::boot(
+        &config.secrets,
+        node_id,
+        config.identity_seed,
+        config.sql.clone(),
+    )
+    .await?;
     stop.stages.push(Stage::Service(authority_stop));
     Ok(authority)
 }
@@ -744,7 +752,10 @@ async fn boot_authority(config: &Config, node_id: &str, stop: &mut StopToken) ->
 /// router claims (pushed before the executor and nodule stages, so shutdown unbinds them only after
 /// the nodule service, their consumer, has stopped); then the executor (`host`), which the nodule
 /// service calls and so stops after it; then the nodule service.
-#[expect(clippy::too_many_arguments, reason = "boot wiring of already-built services")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "boot wiring of already-built services"
+)]
 async fn boot_consumers<Host, Hosting>(
     authority: &Authority,
     docs: &DocsRepo,
@@ -794,7 +805,12 @@ where
     .await?;
     stop.stages.push(Stage::Service(cartridges_stop));
     stop.stages.push(register_built_ins(
-        dispatch, authority, docs, drawers, blobs, &cartridges,
+        dispatch,
+        authority,
+        docs,
+        drawers,
+        blobs,
+        &cartridges,
     ));
     let (executor, executor_stop) = host(ExecutorDeps::of(
         &blobs.service,

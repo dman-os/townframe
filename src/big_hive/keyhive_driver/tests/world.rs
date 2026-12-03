@@ -505,6 +505,14 @@ impl Mine {
         self.handle.ingest(self.us, from, peer, events).await
     }
 
+    pub(crate) async fn welcome(
+        &self,
+        group: Identifier,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), crate::keyhive_driver::MembershipError> {
+        self.handle.welcome(self.us, group, events).await
+    }
+
     pub(crate) async fn serve(
         &self,
         request: crate::keyhive_boundary::ServeRequest,

@@ -1779,22 +1779,34 @@ impl<D: SqliteDb> BigHive<D> {
         events.into_values().collect()
     }
 
-    /// Take in keyhive events the node's own user handed over to be known, as `by`: a proof from
-    /// [`Self::keyhive_events_of`]. Keyhive verifies each event; the closure filter that judges what a
-    /// peer offers does not (these came with an invitation, not from a peer).
+    /// Take in the proof of `group` an invitation carried, as `by`: events from [`Self::keyhive_events_of`]
+    /// that establish the group. Keyhive verifies each event; the closure filter that judges what a
+    /// peer offers does not (these came with an invitation, not from a peer), but the proof is a
+    /// remote node's, so only the establishment of `group` is taken (its own delegations and the
+    /// prekeys of the individuals they name) and a proof of anything else, one that does not decode,
+    /// or one past the bounds of a group's establishment is refused whole
+    /// ([`MembershipError::NotAProof`]) and changes nothing.
     pub async fn welcome_keyhive_events(
         &self,
         by: IndividualId,
+        group: Identifier,
         events: &[Vec<u8>],
     ) -> Result<(), MembershipError> {
-        let decoded: Vec<_> = events
+        /// An event is a signed delegation or a prekey operation, well under this.
+        const MAX_EVENT_BYTES: usize = 16 * 1024;
+        if events.len() > crate::keyhive_driver::WELCOME_MAX_EVENTS
+            || events.iter().any(|bytes| bytes.len() > MAX_EVENT_BYTES)
+        {
+            return Err(MembershipError::NotAProof);
+        }
+        let decoded = events
             .iter()
             .map(|bytes| {
                 <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(bytes)
-                    .expect("a proof is events the hive exported")
+                    .map_err(|_| MembershipError::NotAProof)
             })
-            .collect();
-        self.keyhive.welcome(self.acting(by), &decoded).await
+            .collect::<Result<Vec<_>, _>>()?;
+        self.keyhive.welcome(self.acting(by), group, &decoded).await
     }
 
     /// Take a peer's contact card as `by`, durably, whether or not the peer is connected. Keyhive

@@ -138,8 +138,8 @@ impl Polls {
                         policy,
                         cancel.cancelled(),
                     )
-                        .await
-                        .unwrap();
+                    .await
+                    .unwrap();
                 } else {
                     poll_document(docs, metadata, queue, document, policy, cancel.cancelled())
                         .await
@@ -561,7 +561,13 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
         policy_rx.clone(),
     );
     // the docs this test reconciles are listed in a mirrored drawer, which their writes go through
-    crate::drawers::mirror_docs(&sql, &(1..=6).map(|byte| DocId::new([byte; 32])).collect::<Vec<_>>()).await?;
+    crate::drawers::mirror_docs(
+        &sql,
+        &(1..=6)
+            .map(|byte| DocId::new([byte; 32]))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
     let retention = Retention::new(
         sql.clone(),
         Arc::clone(&blobs.service),
@@ -614,7 +620,6 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     let handle = hive
         .hive
         .get_doc(
-            hive.who,
             &big_cabinet::hive::document_id(&member)?,
             big_hive::OpenOptions::default(),
         )
@@ -634,7 +639,10 @@ async fn a_member_parked_before_its_content_arrives_is_read_again_when_it_materi
     let mut transaction = fork.transaction();
     automerge::transaction::Transactable::put(&mut transaction, automerge::ROOT, "content", true)?;
     transaction.commit();
-    handle.ingest(before.get_changes_added(&fork)).await.unwrap();
+    handle
+        .ingest(hive.who, before.get_changes_added(&fork))
+        .await
+        .unwrap();
     docs_stub.served.notified().await;
 
     stop.stop().await;
