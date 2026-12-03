@@ -199,12 +199,7 @@ impl NodeComposition for NativeComposition {
         })
     }
 
-    async fn executor(&mut self,         let allow_host_loopback = config.allow_host_loopback;
-        let mounts = Arc::clone(&config.blob_storage.mounts);
-        Self::boot_with(config, move |deps| async move {
-            let (wasm, stop) =
-                big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
-                    .await?;: ExecutorDeps) -> Res<HostedExecutor> {
+    async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
         (self.host.take().expect("the executor is built once"))(deps).await
     }
 }
@@ -213,9 +208,11 @@ impl BigNode {
     /// Boots a production node: its nodules' handlers are Wasm components.
     pub async fn boot(config: Config) -> Res<(Self, StopToken)> {
         let allow_host_loopback = config.allow_host_loopback;
+        let mounts = Arc::clone(&config.blob_storage.mounts);
         Self::boot_with(config, move |deps| async move {
             let (wasm, stop) =
-                big_nodule_wasm::boot(deps.blobs, deps.dispatch, allow_host_loopback).await?;
+                big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
+                    .await?;
             Ok((wasm as Arc<dyn big_nodule_exec::executor::NoduleExecutor>, stop))
         })
         .await

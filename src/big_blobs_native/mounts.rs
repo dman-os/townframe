@@ -73,6 +73,19 @@ impl WorkingMounts {
         })
     }
 
+    /// Mounts for a memory store, which has no directory of its own: they live in a scratch
+    /// directory removed with them.
+    pub fn scratch() -> Res<Self> {
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().join("mounts");
+        std::fs::create_dir(&root)?;
+        Ok(Self {
+            root,
+            store_root: None,
+            _scratch: Some(scratch),
+        })
+    }
+
     /// The directory every mount is created in. A host that preopens a mount allows exactly this
     /// path.
     pub fn root(&self) -> &Path {

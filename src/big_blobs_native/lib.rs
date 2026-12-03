@@ -32,10 +32,10 @@ pub struct NativeStorage {
 }
 
 /// A store that lives and dies with the process. Must be called inside a tokio runtime.
-pub async fn memory() -> Res<NativeStorage> {
+pub fn memory() -> Res<NativeStorage> {
     Ok(NativeStorage {
         storage: Storage::memory()?.with_descriptor_import(descriptor_body),
-        mounts: Arc::new(WorkingMounts::open(None).await?),
+        mounts: Arc::new(WorkingMounts::scratch()?),
     })
 }
 

@@ -24,7 +24,7 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
 }
 
 /// A node's blob service over a store in a fresh directory, which is also where its mounts are.
-async fn node(directory: &Path) -> (Blobs, WorkingMounts, StopToken) {
+async fn node(directory: &Path) -> (Blobs, Arc<WorkingMounts>, StopToken) {
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     let native = crate::filesystem(directory.join("store")).await.unwrap();
     let (blobs, stop) = boot(Config {

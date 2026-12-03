@@ -91,7 +91,7 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         blob_parts: SqliteRuntime::new(Default::default())
             .ephemeral(&[])
             .unwrap(),
-        blob_storage: big_blobs_native::memory().await.unwrap(),
+        blob_storage: big_blobs_native::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
         allow_slot_takeover: false,

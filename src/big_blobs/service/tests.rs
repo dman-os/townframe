@@ -776,6 +776,6 @@ async fn a_blob_that_is_not_local_is_waited_for_until_it_arrives_or_the_call_exp
 
     drop(blobs);
     drop(service);
-    stop.stop().await?;
+    stop.stop().await;
     Ok(())
 }
