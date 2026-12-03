@@ -269,10 +269,17 @@ impl BigNode {
                 },
                 stop,
             )),
-            Err(error) => match stop.stop().await {
-                Ok(()) => Err(error),
-                Err(shutdown) => Err(error.wrap_err(format!("boot cleanup failed: {shutdown:#}"))),
-            },
+            Err(error) => {
+                // The core stops only once nothing holds its services: the hive panics naming
+                // the references left otherwise.
+                drop(core);
+                match stop.stop().await {
+                    Ok(()) => Err(error),
+                    Err(shutdown) => {
+                        Err(error.wrap_err(format!("boot cleanup failed: {shutdown:#}")))
+                    }
+                }
+            }
         }
     }
 }

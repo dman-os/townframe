@@ -319,6 +319,9 @@ pub async fn boot(
     let stopper = spawner.clone();
     let stopping = Arc::clone(&host);
     let stopped_mounts = Arc::clone(&mounts);
+    // The working mounts (a memory store's live in a scratch directory the mounts own) must outlive
+    // the removal below, even when the executor itself has been dropped by then.
+    let mounts_root = Arc::clone(&working_mounts);
     spawner
         .spawn(async move {
             stopper.cancelled().await;
@@ -329,6 +332,7 @@ pub async fn boot(
             for mount in remaining.into_values() {
                 mount.remove().await.expect("removing a working mount");
             }
+            drop(mounts_root);
         })
         .expect("a fresh stop token accepts tasks");
 
