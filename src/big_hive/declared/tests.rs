@@ -454,7 +454,7 @@ async fn a_local_only_namespace_is_refused_to_a_remote_with_full_standing() {
     let who = PeerKey::new(&peer.to_bytes());
 
     let doc = big_automata_rpc_core::ObjKey::new(&principal.to_bytes());
-    for namespace in [&*HIVE_DOCS, &*HIVE_HEADS, &*HIVE_ACCESS] {
+    for namespace in [&*HIVE_DOCS, &*HIVE_HEADS, &*HIVE_ACCESS, &*HIVE_ARRIVALS] {
         let mut tx = rig.parts.begin().await.unwrap();
         let held = rig.parts.store().ns(namespace);
         held.set_payloads(&mut tx, vec![(doc.clone(), serde_json::json!(1))])
@@ -470,6 +470,7 @@ async fn a_local_only_namespace_is_refused_to_a_remote_with_full_standing() {
         (&*HIVE_DOCS, true),
         (&*HIVE_HEADS, false),
         (&*HIVE_ACCESS, false),
+        (&*HIVE_ARRIVALS, false),
     ] {
         let remote = rig.parts.store().serve(namespace);
         let head = PartStoreServe::latest_rev(&remote).await.unwrap();

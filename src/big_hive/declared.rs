@@ -12,8 +12,8 @@
 //!   the next read, never from raw positive reach.
 //! - `Denied` otherwise.
 //!
-//! The heads, frontier-scope and access-feed families are not parts of this namespace: they live
-//! in local-only namespaces ([`HIVE_HEADS`], [`HIVE_ACCESS`]), which the store refuses to every
+//! The heads, frontier-scope, access-feed and arrival families live in local-only namespaces
+//! ([`HIVE_HEADS`], [`HIVE_ACCESS`], [`HIVE_ARRIVALS`]). The store refuses those to every
 //! remote before any policy runs, so this policy is never asked about them.
 //!
 //! **An object route is judged on the object, not its parts**
@@ -48,8 +48,8 @@ use crate::scope::group_part;
 use crate::sqlite::queries;
 use crate::sync::serves;
 
-/// The hive's served namespace: its documents' parts (the group parts and the object lane), their
-/// memberships and the arrival markers. A peer is served from this namespace alone.
+/// The hive's served namespace: document objects and their memberships in group parts and the
+/// object lane. Local arrival markers are separate objects in [`HIVE_ARRIVALS`].
 pub static HIVE_DOCS: std::sync::LazyLock<Namespace> =
     std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.docs"));
 
@@ -68,6 +68,11 @@ pub static HIVE_HEADS: std::sync::LazyLock<Namespace> =
 pub static HIVE_ACCESS: std::sync::LazyLock<Namespace> =
     std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.access"));
 
+/// The local worker's log of tree arrivals and retirements. Its marker and the served document
+/// object have the same tree key, but independent payloads and memberships.
+pub static HIVE_ARRIVALS: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.arrivals"));
+
 /// The hive's part store as the hive reads and writes it: one namespace's handle, asked by
 /// [`GroupPartPolicy`] when the namespace is served. The store a peer is served from is the
 /// [`SqlitePartStore`] under it ([`NamespacedStore::store`]).
@@ -82,6 +87,8 @@ pub trait HiveNamespaces<D: SqliteDb> {
     fn heads(&self) -> HivePartStore<D>;
     /// The handle on [`HIVE_ACCESS`], which the store refuses to every remote.
     fn access(&self) -> HivePartStore<D>;
+    /// The handle on the worker's local-only [`HIVE_ARRIVALS`].
+    fn arrivals(&self) -> HivePartStore<D>;
 }
 
 impl<D: SqliteDb> HiveNamespaces<D> for HivePartStore<D> {
@@ -96,11 +103,14 @@ impl<D: SqliteDb> HiveNamespaces<D> for HivePartStore<D> {
     fn access(&self) -> HivePartStore<D> {
         self.store().ns(&HIVE_ACCESS)
     }
+
+    fn arrivals(&self) -> HivePartStore<D> {
+        self.store().ns(&HIVE_ARRIVALS)
+    }
 }
 
-/// Open `db`'s part store holding the hive's three namespaces, [`HIVE_DOCS`] served under the
-/// hive's policy and [`HIVE_HEADS`] and [`HIVE_ACCESS`] local-only, and hand back the handle on
-/// [`HIVE_DOCS`] (the others are [`HiveNamespaces`] of it).
+/// Open `db`'s part store with [`HIVE_DOCS`] served under the hive's policy and the worker
+/// feeds ([`HIVE_HEADS`], [`HIVE_ACCESS`], [`HIVE_ARRIVALS`]) local-only. Return the docs handle.
 pub async fn open_parts<D: SqliteDb>(
     db: D,
     clock: big_automata::kit::Clock,
@@ -117,6 +127,7 @@ pub async fn open_parts<D: SqliteDb>(
             ),
             (HIVE_HEADS.clone(), Holding::LocalOnly),
             (HIVE_ACCESS.clone(), Holding::LocalOnly),
+            (HIVE_ARRIVALS.clone(), Holding::LocalOnly),
         ],
     )
     .await?;
@@ -221,8 +232,8 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
     }
 
     async fn object_verdict(&self, tx: &X, obj: &ObjKey, principal: &PeerKey) -> Res<Verdict> {
-        // An object whose key is no document's id (a frontier, an arrival marker) is no
-        // document's, and a key that is no identifier holds no standing over anything.
+        // An object key that is not a document ID has no document route. A peer key that
+        // is not an identifier holds no standing.
         let (Some(document), Some(audience)) =
             (identifier(obj.as_bytes()), identifier(principal.as_bytes()))
         else {
@@ -240,8 +251,7 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
     }
 
     async fn lists(&self, tx: &X, obj: &ObjKey, _: &PeerKey) -> Res<bool> {
-        // The hive's own reads serve nobody and list everything, frontier and arrival rows of
-        // objects that are no document's included: only an endpoint filters by who it serves.
+        // The hive's local reads list everything; only a serving view filters by identity.
         if self.serving.is_none() {
             return Ok(true);
         }
@@ -278,7 +288,8 @@ pub(crate) async fn write<D: SqliteDb>(
     let keyline_head = keyline_sqlite::SqliteKeyline::<(), D>::head_in(tx.executor())
         .await
         .expect("the keyline head reads");
-    let trees_head = crate::group_parts::arrivals_head(tx.executor(), parts.namespace_id()).await;
+    let trees_head =
+        crate::group_parts::arrivals_head(tx.executor(), parts.arrivals().namespace_id()).await;
     for principal in principals {
         let bytes = principal.to_bytes().to_vec();
         let part = group_part(*principal);

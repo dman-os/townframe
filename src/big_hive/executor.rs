@@ -121,7 +121,7 @@
 //!    object, written in the same transaction as the tree, here and in
 //!    [`SedimentreeStore::apply`](crate::sedimentree::SedimentreeStore::apply) (a remote ingest);
 //!    a retired tree's marker leaves with it. So a crash leaves no tree without its marker and no
-//!    marker without its tree. Nobody is granted the part.
+//!    marker without its tree. The store refuses the arrivals namespace to every remote.
 //!
 //! # Platforms
 //!
@@ -137,6 +137,7 @@ use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::PolicyChange;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
@@ -780,25 +781,28 @@ where
             certificates,
             keyhive,
             content_heads,
-            mut parts,
+            parts,
             rows,
         } = plan;
-        let x = tx.executor();
-
         // Validation first, over the plan's own documents only.
-        self.check_epochs(x, &docs).await?;
+        self.check_epochs(tx.executor(), &docs).await?;
 
         let staged_certificates = if certificates.is_empty() {
             None
         } else {
-            Some(
-                self.keyline
-                    .insert_in(x, certificates)
-                    .await
-                    .map_err(at(Stage::Certificates))?,
-            )
+            let staged = self
+                .keyline
+                .insert_in(tx.executor(), certificates)
+                .await
+                .map_err(at(Stage::Certificates))?;
+            if staged.changed() {
+                // Standing can change without a tree arrival. Wake docs policy on commit.
+                tx.policy_changed(self.parts.namespace(), PolicyChange::Any);
+            }
+            Some(staged)
         };
 
+        let x = tx.executor();
         Self::put_heads(x, &content_heads).await?;
         for (individual, keyhive) in &keyhive {
             let store = (self.stores)(*individual);
@@ -844,7 +848,6 @@ where
         // The trees, all in one batch: one revision for the plan.
         let mut batch = self.trees.batch();
         let mut reports = Vec::with_capacity(docs.len());
-        let mut payloads = Vec::new();
         // the frontiers to write: the report each is of, the frontier object, the object whose
         // parts it joins, and its payload
         let mut heads = Vec::new();
@@ -905,16 +908,15 @@ where
 
         // the heads of every tree the plan changed, which peers replay (the store publishes
         // nothing for a store that was not made to)
-        payloads.extend(
-            self.trees
-                .head_payloads(x, &batch)
-                .await
-                .map_err(at(Stage::Tree))?,
-        );
-        // each changed tree's local arrival marker, in this transaction like the heads above (law
-        // 8): additions join the plan's own, so the marker is a member before its payload lands
-        self.add_arrivals(x, &batch, &mut parts, &mut payloads)
-            .await?;
+        let payloads = self
+            .trees
+            .head_payloads(x, &batch)
+            .await
+            .map_err(at(Stage::Tree))?;
+        self.trees
+            .publish_arrivals(tx, &self.parts, &batch)
+            .await
+            .map_err(at(Stage::Tree))?;
         for refused in self.write_parts(tx, parts, payloads, heads).await? {
             reports[refused].frontier = FrontierOutcome::OutOfScope;
         }
@@ -957,26 +959,6 @@ where
                 return Err(Stop::Stale(doc.doc));
             }
         }
-        Ok(())
-    }
-
-    /// Each changed tree's local arrival marker (law 8), joined to the plan's own part rows: the
-    /// additions make the marker a member before its payload lands in the same transaction.
-    async fn add_arrivals(
-        &self,
-        x: &impl sqlite_rs::Executor,
-        batch: &crate::sedimentree::Batch,
-        parts: &mut PartRows,
-        payloads: &mut Vec<(ObjKey, ObjPayload)>,
-    ) -> Result<(), Fault> {
-        let arrivals = self
-            .trees
-            .arrival_rows(x, batch)
-            .await
-            .map_err(at(Stage::Tree))?;
-        parts.add.extend(arrivals.add);
-        parts.remove.extend(arrivals.remove);
-        payloads.extend(arrivals.payloads);
         Ok(())
     }
 
