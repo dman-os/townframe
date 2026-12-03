@@ -210,7 +210,9 @@ impl DrawerService {
         params: AddDoc,
     ) -> Result<WriteReceipt, DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, metadata, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let actor = &caller.signer;
         // Conferring Admin on the doc takes Admin on the drawer; any other level takes Write.
         let needed = if params.access == Access::Admin {
@@ -265,7 +267,10 @@ impl Handler<AddDoc> for DrawerService {
         &self,
         request: Envelope<AddDoc>,
     ) -> Result<ResponseEnvelope<WriteReceipt>, DrawersError> {
-        Ok(self.add_doc(&request.context, &request.metadata, request.params).await?.into())
+        Ok(self
+            .add_doc(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }
 

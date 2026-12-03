@@ -44,10 +44,7 @@ async fn meta_doc_batches_rollback_together_and_notify_only_after_commit() {
     ))
     .await
     .unwrap();
-    let error = state
-        .replace_meta_docs(&drawer, &after)
-        .await
-        .unwrap_err();
+    let error = state.replace_meta_docs(&drawer, &after).await.unwrap_err();
     assert!(
         matches!(error, DrawersError::Storage(ref message) if message.contains("injected roster failure"))
     );
@@ -198,7 +195,10 @@ async fn metadata_reach_preserves_audiences_through_child_attenuation() {
             .unwrap();
     }
     state.put_doc(&leaf, &content, Access::Write).await.unwrap();
-    state.put_child(&leaf, &parent, Access::Admin).await.unwrap();
+    state
+        .put_child(&leaf, &parent, Access::Admin)
+        .await
+        .unwrap();
     state
         .replace_meta_docs(
             &leaf,

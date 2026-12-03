@@ -16,7 +16,9 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: ReadDatums,
     ) -> Result<DatumsRead, DocsError> {
-        let caller = self.invocation(context, metadata, params.capability).await?;
+        let caller = self
+            .invocation(context, metadata, params.capability)
+            .await?;
         let kinds = self
             .authorize_read(context, &caller.authority, &params.doc_id)
             .await?;
@@ -62,16 +64,18 @@ impl DocsService {
                 let verdicts: Vec<_> = verdicts
                     .into_iter()
                     .map(|(key, verdict)| {
-                        let version = crate::doc::gate::instr(crate::doc::gate::VERSION, || match &verdict { // INSTR
-                            Verdict::Accepted { datum_heads, .. }
-                            | Verdict::Pending { datum_heads, .. } => {
-                                datum_version(doc, datum_heads.clone())
-                            }
-                            Verdict::Rejected { .. } => DatumVersion {
-                                heads: Vec::new(),
-                                clock: 0,
-                            },
-                        }); // INSTR
+                        let version =
+                            crate::doc::gate::instr(crate::doc::gate::VERSION, || match &verdict {
+                                // INSTR
+                                Verdict::Accepted { datum_heads, .. }
+                                | Verdict::Pending { datum_heads, .. } => {
+                                    datum_version(doc, datum_heads.clone())
+                                }
+                                Verdict::Rejected { .. } => DatumVersion {
+                                    heads: Vec::new(),
+                                    clock: 0,
+                                },
+                            }); // INSTR
                         (key, verdict, version)
                     })
                     .collect();
@@ -94,7 +98,10 @@ impl DocsService {
                         Verdict::Accepted { native: None, .. } => DatumRead::Absent { version },
                         Verdict::Accepted { authors, .. } => {
                             let datums = present(&key).expect("an accepted value is present");
-                            match crate::doc::gate::instr(crate::doc::gate::HYDRATE_READ, || self.json(&tx, datums, &key)) { // INSTR
+                            match crate::doc::gate::instr(crate::doc::gate::HYDRATE_READ, || {
+                                self.json(&tx, datums, &key)
+                            }) {
+                                // INSTR
                                 Ok(value) => DatumRead::Accepted {
                                     value,
                                     version,
@@ -127,6 +134,9 @@ impl Handler<ReadDatums> for DocsService {
         &self,
         request: Envelope<ReadDatums>,
     ) -> Result<ResponseEnvelope<DatumsRead>, DocsError> {
-        Ok(self.read(&request.context, &request.metadata, request.params).await?.into())
+        Ok(self
+            .read(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }

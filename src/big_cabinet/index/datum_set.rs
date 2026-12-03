@@ -1451,7 +1451,8 @@ async fn apply_membership(
             crate::drawer::sqlite::remove_doc(db, drawer, target).await?;
         }
         (false, Some(access)) => {
-            crate::drawer::sqlite::put_child(db, drawer, target, access.as_str().to_owned()).await?;
+            crate::drawer::sqlite::put_child(db, drawer, target, access.as_str().to_owned())
+                .await?;
         }
         (false, None) => {
             crate::drawer::sqlite::remove_child(db, drawer, target).await?;

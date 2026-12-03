@@ -1571,7 +1571,7 @@ async fn a_drawer_reach_admits_only_its_datum_kinds_for_reads_and_writes() {
             RequestContext::root(),
             Authorization::identity(fx.alice.capability).metadata(),
             MintDocCapability {
- capability: None,
+                capability: None,
                 scope: parent_reach(&fx, Access::Write, note_only.clone(), note_only.clone()),
                 rights: Rights::USE | Rights::NARROW,
                 subject: None,
@@ -1590,7 +1590,7 @@ async fn a_drawer_reach_admits_only_its_datum_kinds_for_reads_and_writes() {
                 }
                 .metadata(),
                 MintDocCapability {
- capability: None,
+                    capability: None,
                     scope: parent_reach(&fx, access, read, write),
                     rights: Rights::USE,
                     subject: None,
@@ -1819,7 +1819,14 @@ async fn a_roster_change_written_outside_the_service_projects_membership_through
     let doc = node.create_doc(&alice, &home, "raw-doc").await.unwrap();
     wait_for_datum_set(&node, &alice, &doc).await;
     assert!(node.core().state.docs_of(&parent).await.unwrap().is_empty());
-    assert!(node.core().state.children_of(&parent).await.unwrap().is_empty());
+    assert!(
+        node.core()
+            .state
+            .children_of(&parent)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let mut changes = node.core().state.subscribe_changes();
     changes.borrow_and_update();
 
@@ -1872,10 +1879,7 @@ async fn a_roster_change_written_outside_the_service_projects_membership_through
     write_roster_raw(
         &node,
         &parent,
-        BTreeMap::from([(
-            doc_entry_key(&doc),
-            json!({"access": "Superuser"}),
-        )]),
+        BTreeMap::from([(doc_entry_key(&doc), json!({"access": "Superuser"}))]),
         BTreeSet::new(),
     )
     .await;
