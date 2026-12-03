@@ -268,7 +268,10 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         "the owner holds a frontier row for the peers to be refused"
     );
 
-    let parts = owner.node().part_store();
+    let parts = big_automata::part_store::PartStoreHost::serve(
+        &owner.node().part_store(),
+        &crate::HIVE_DOCS,
+    );
     for peer in [&reader, &admin] {
         let own = group_part(peer.local_peer_id());
         let reader_key = PeerKey::new(&peer.local_peer_id().to_bytes());

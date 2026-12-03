@@ -24,7 +24,6 @@ use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
-use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::keys::BlobKey as _;
 use future_form::Sendable;
 use futures::channel::oneshot;
@@ -48,7 +47,6 @@ use tokio::task::JoinHandle;
 mod costs;
 
 use super::*;
-use crate::declared::GroupPartPolicy;
 use crate::executor::suite::file_db;
 use crate::facade::directory::object_key;
 use crate::heads::key as automerge_heads_key;
@@ -117,14 +115,9 @@ impl<D: SqliteDb> World<D> {
     /// (a test that breaks the worker's writes gives it a handle of its own).
     async fn over(db: D, worker: D, scope: GroupScope, config: Config) -> Self {
         let open = |db: D| async move {
-            SqlitePartStore::open(
-                db,
-                Arc::new(web_time::Instant::now),
-                Rng::os(),
-                GroupPartPolicy::default(),
-            )
-            .await
-            .unwrap()
+            crate::declared::open_parts(db, Arc::new(web_time::Instant::now), Rng::os())
+                .await
+                .unwrap()
         };
         let parts = open(db.clone()).await;
         let trees = SedimentreeStore::unauthored(db.clone(), CountLeadingZeroBytes)
@@ -280,9 +273,10 @@ impl<D: SqliteDb> World<D> {
     /// The memberships a frontier object holds that are pending: written, but with no payload yet.
     async fn pending(&self, part: &PartKey) -> BTreeSet<ObjKey> {
         let x = self.db.begin_read().await.unwrap();
-        let rows = crate::sqlite::queries::pending_obj_keys(&x, part.blob())
-            .await
-            .unwrap();
+        let rows =
+            crate::sqlite::queries::pending_obj_keys(&x, self.parts.namespace_id(), part.blob())
+                .await
+                .unwrap();
         D::end_read(x).await.unwrap();
         rows.iter().map(|row| ObjKey::from_blob(row)).collect()
     }
@@ -290,9 +284,10 @@ impl<D: SqliteDb> World<D> {
     /// The part's generation, if the store holds the part.
     async fn generation(&self, part: &PartKey) -> Option<Vec<u8>> {
         let x = self.db.begin_read().await.unwrap();
-        let row = crate::sqlite::queries::part_generation(&x, part.blob())
-            .await
-            .unwrap();
+        let row =
+            crate::sqlite::queries::part_generation(&x, self.parts.namespace_id(), part.blob())
+                .await
+                .unwrap();
         D::end_read(x).await.unwrap();
         row
     }
@@ -300,9 +295,10 @@ impl<D: SqliteDb> World<D> {
     /// How many log rows (members live or removed) the part has.
     async fn rows(&self, part: &PartKey) -> usize {
         let x = self.db.begin_read().await.unwrap();
-        let rows = crate::sqlite::queries::part_member_count(&x, part.blob())
-            .await
-            .unwrap();
+        let rows =
+            crate::sqlite::queries::part_member_count(&x, self.parts.namespace_id(), part.blob())
+                .await
+                .unwrap();
         D::end_read(x).await.unwrap();
         usize::try_from(rows).unwrap()
     }
@@ -627,14 +623,10 @@ async fn undeclaring_drops_the_part_and_a_part_declared_again_is_a_new_generatio
 async fn a_large_change_rescans_the_part_and_it_is_ready_again_at_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let db = file_db(&dir.path().join("hive.sqlite")).await;
-    let parts = SqlitePartStore::open(
-        db.clone(),
-        Arc::new(web_time::Instant::now),
-        Rng::os(),
-        GroupPartPolicy::default(),
-    )
-    .await
-    .unwrap();
+    let parts =
+        crate::declared::open_parts(db.clone(), Arc::new(web_time::Instant::now), Rng::os())
+            .await
+            .unwrap();
     let principal = principals()[0];
     crate::declared::write(&parts, &[principal], Some(PartitionState::Ready)).await;
     let state = |db: Database| async move {

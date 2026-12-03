@@ -13,7 +13,7 @@ use std::hint::black_box;
 
 use big_automata::durable_outbox::Outbox;
 use big_automata::okv::memory::MemoryDb;
-use big_automata::part_store::memory::MemoryPartStore;
+use big_automata::part_store::memory::NamespacedMemoryStore;
 use big_automata::replay::server::ReplayServer;
 use gungraun::library_benchmark;
 use gungraun::library_benchmark_group;
@@ -44,7 +44,7 @@ fn rev_stream_replay(state: (MemoryDb, Table)) -> u64 {
 #[library_benchmark]
 #[bench::n1k(args = (1_000), setup = workloads::filled_part)]
 #[bench::n10k(args = (10_000), setup = workloads::filled_part)]
-fn part_store_page_the_log(store: MemoryPartStore) -> u64 {
+fn part_store_page_the_log(store: NamespacedMemoryStore) -> u64 {
     black_box(workloads::part_store_page_the_log(store))
 }
 

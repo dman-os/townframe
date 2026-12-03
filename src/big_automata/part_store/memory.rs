@@ -22,6 +22,7 @@ use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
+use crate::part_store::Holding;
 use crate::part_store::Judge;
 use crate::part_store::LeafPage;
 use crate::part_store::LogEntry;
@@ -30,6 +31,7 @@ use crate::part_store::LogKey;
 use crate::part_store::LogRoutes;
 use crate::part_store::LogSelector;
 use crate::part_store::ObjState;
+use crate::part_store::PartStoreHost;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreServe;
 use crate::part_store::PartStoreWrite;
@@ -40,6 +42,7 @@ use crate::rev::Page;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
 use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::bucket_summary::BucketSummaryState;
@@ -107,29 +110,88 @@ strike! {
     }
 }
 
-/// What a store and its transactions share.
-#[derive(Clone)]
-struct Shared {
-    state: Arc<surelock::mutex::Mutex<State>>,
-    /// The log's watch: moved after each stamping commit, outside the lock.
+/// One namespace's parts of the store that every clone, handle and transaction shares.
+struct Space {
+    name: Namespace,
+    /// Whether remote peers may read the namespace at all: fixed when the store is built.
+    served: bool,
+    /// The namespace's log watch: moved after each commit that stamped one of its rows, outside
+    /// the lock, so a write in another namespace never moves it.
     wakeups: watch::Sender<Rev>,
-    /// The long-poll hub: told after each stamping commit, outside the lock.
+    /// The namespace's long-poll hub: told after each commit that stamped one of its rows,
+    /// outside the lock, so a write in another namespace never wakes its polls.
     polls: LongPollHub<LogInterest>,
 }
 
-/// The in-memory part store, over its access policy `P`: [`MemoryAccessRows`] unless the embedder
-/// plugs in another. Clones share the store.
-#[derive(Clone)]
-pub struct MemoryPartStore<P = MemoryAccessRows> {
-    shared: Shared,
-    policy: P,
+impl Space {
+    fn new(name: Namespace, served: bool, clock: Clock, rev: Rev) -> Arc<Self> {
+        let (wakeups, _) = watch::channel(rev);
+        Arc::new(Self {
+            name,
+            served,
+            wakeups,
+            polls: LongPollHub::new(clock),
+        })
+    }
 }
 
-impl Default for MemoryPartStore {
-    /// A new, empty store over [`MemoryAccessRows`] whose
-    /// long-polls run on the wall clock.
-    fn default() -> Self {
-        Self::build(None, Arc::new(crate::kit::Instant::now), default())
+/// The state behind the lock: one [`State`] per namespace, and the one rev they share.
+struct Inner {
+    /// The rev of the last committed transaction that stamped anything in any namespace. Every
+    /// namespace's log is published at it, so a read up to it is valid in all of them.
+    rev: Rev,
+    states: BTreeMap<Namespace, State>,
+}
+
+/// What a store, its handles and its transactions share.
+#[derive(Clone)]
+struct Shared {
+    inner: Arc<surelock::mutex::Mutex<Inner>>,
+    spaces: Arc<BTreeMap<Namespace, Arc<Space>>>,
+    clock: Clock,
+    /// What [`PartStoreHost::serve`] answers for a namespace the store does not hold: it is never
+    /// written, and no commit ever moves it.
+    refusing: Arc<Space>,
+}
+
+/// The in-memory part store: a set of [namespaces](Namespace), each with its policy `P`
+/// ([`MemoryAccessRows`] unless the embedder plugs in another). Clones share the store. Its
+/// parts are read and written through a [handle](Self::ns) on one namespace.
+pub struct MemoryPartStore<P = MemoryAccessRows> {
+    shared: Shared,
+    /// Each namespace's policy; `None` for a local-only namespace.
+    policies: Arc<BTreeMap<Namespace, Option<Arc<P>>>>,
+}
+
+impl<P> Clone for MemoryPartStore<P> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            policies: Arc::clone(&self.policies),
+        }
+    }
+}
+
+/// A [`MemoryPartStore`] as it holds one namespace: the part store traits over that namespace
+/// alone. Clones share the store. Transactions are the store's ([`MemoryPartStore::begin`]), and
+/// one transaction can be written through the handles of several namespaces.
+///
+/// The handle [`MemoryPartStore::serve`] answers for a name the store does not hold serves
+/// refusals only and holds no namespace: using its other traits panics.
+pub struct NamespacedMemoryStore<P = MemoryAccessRows> {
+    store: MemoryPartStore<P>,
+    space: Arc<Space>,
+    /// `None` for a local-only namespace and for a refusing handle: nothing is asked.
+    policy: Option<Arc<P>>,
+}
+
+impl<P> Clone for NamespacedMemoryStore<P> {
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            space: Arc::clone(&self.space),
+            policy: self.policy.clone(),
+        }
     }
 }
 
@@ -145,71 +207,94 @@ enum Staged {
     DropPart(PartKey),
 }
 
+/// A policy's write, applied once its transaction commits; it says whether it moved any verdict.
+type PolicyWrite = Box<dyn FnOnce() -> Option<PolicyChange> + Send>;
+
 /// A transaction on one [`MemoryPartStore`]: staged batches, applied together at
 /// [`commit`](Self::commit). Dropping it rolls it back.
 pub struct MemoryPartTx {
     shared: Shared,
-    staged: Vec<Staged>,
-    /// The policy's writes, applied in order after the state commits; each says whether it moved
+    staged: Vec<(Namespace, Staged)>,
+    /// The policies' writes, applied in order after the state commits; each says whether it moved
     /// any verdict.
-    policy_writes: Vec<Box<dyn FnOnce() -> Option<PolicyChange> + Send>>,
+    policy_writes: Vec<(Namespace, PolicyWrite)>,
     /// Policy changes the embedder told, for the polls once the commit is in place.
-    told: Vec<PolicyChange>,
-}
-
-impl MemoryPartStore {
-    /// A new, empty store whose long-poll hub reads `clock`: for tests that own time.
-    pub fn with_clock(clock: Clock) -> Self {
-        Self::build(None, clock, default())
-    }
-
-    /// A new, empty store whose generations are `1`, `2`, ... drawn from `mints`, which
-    /// every store of one simulated peer shares. For deterministic simulations; a real store
-    /// mints random generations ([`Default`]).
-    pub fn deterministic(mints: Arc<std::sync::atomic::AtomicU64>) -> Self {
-        Self::build(Some(mints), Arc::new(crate::kit::Instant::now), default())
-    }
-
-    /// A copy of the store that shares nothing with it, the generations and the grants
-    /// included: the files of a backup. Restoring one is replacing the store with it; call
-    /// [`remint_generations`](PartStoreWrite::remint_generations) on the restored store to tell
-    /// its peers that the log went back.
-    pub fn snapshot(&self) -> Self {
-        let state = self.with_state(State::clone);
-        let (wakeups, _) = watch::channel(state.log.rev());
-        Self {
-            shared: Shared {
-                state: Arc::new(surelock::mutex::Mutex::new(state)),
-                wakeups,
-                polls: LongPollHub::new(self.shared.polls.clock()),
-            },
-            policy: self.policy.snapshot(),
-        }
-    }
+    told: Vec<(Namespace, PolicyChange)>,
 }
 
 impl<P> MemoryPartStore<P> {
-    /// A new, empty store over `policy`, whose long-polls run on the wall clock.
-    pub fn with_policy(policy: P) -> Self {
-        Self::build(None, Arc::new(crate::kit::Instant::now), policy)
-    }
-
-    fn build(mints: Option<Arc<std::sync::atomic::AtomicU64>>, clock: Clock, policy: P) -> Self {
-        let (wakeups, _) = watch::channel(0);
-        let state = State { mints, ..default() };
+    /// A store holding `namespaces`, each with its policy or local-only. Its long-poll hubs read
+    /// `clock`. `mints` is where generations come from: `None` mints random ones, as every real
+    /// store must (no two lives of a part may share one), `Some` counts up from a counter the
+    /// caller owns, so a simulation replays the same ones from the same seed; the counter is
+    /// shared by the store's snapshots, so a restored store never mints one an earlier one did.
+    pub fn new(
+        clock: Clock,
+        mints: Option<Arc<std::sync::atomic::AtomicU64>>,
+        namespaces: impl IntoIterator<Item = (Namespace, Holding<P>)>,
+    ) -> Self {
+        let (mut states, mut spaces, mut policies) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        for (name, holding) in namespaces {
+            let served = matches!(holding, Holding::Served(_));
+            let policy = match holding {
+                Holding::Served(policy) => Some(Arc::new(policy)),
+                Holding::LocalOnly => None,
+            };
+            assert!(
+                states
+                    .insert(
+                        name.clone(),
+                        State {
+                            mints: mints.clone(),
+                            ..default()
+                        }
+                    )
+                    .is_none(),
+                "the namespace {name} is held twice"
+            );
+            spaces.insert(
+                name.clone(),
+                Space::new(name.clone(), served, Arc::clone(&clock), 0),
+            );
+            policies.insert(name, policy);
+        }
         Self {
             shared: Shared {
-                state: Arc::new(surelock::mutex::Mutex::new(state)),
-                wakeups,
-                polls: LongPollHub::new(clock),
+                inner: Arc::new(surelock::mutex::Mutex::new(Inner { rev: 0, states })),
+                spaces: Arc::new(spaces),
+                refusing: Space::new(
+                    Namespace::literal("org.townframe.part.refused"),
+                    false,
+                    Arc::clone(&clock),
+                    0,
+                ),
+                clock,
             },
-            policy,
+            policies: Arc::new(policies),
         }
     }
 
-    /// The access policy the store asks.
-    pub fn policy(&self) -> &P {
-        &self.policy
+    /// A store holding `namespaces`, its long-polls running on the wall clock and its generations
+    /// random.
+    pub fn open(namespaces: impl IntoIterator<Item = (Namespace, Holding<P>)>) -> Self {
+        Self::new(Arc::new(crate::kit::Instant::now), None, namespaces)
+    }
+
+    /// The handle on `namespace`. A namespace the store does not hold is a programming error: the
+    /// embedder names its own namespaces. A name from a remote request goes through
+    /// [`PartStoreHost::serve`] instead.
+    pub fn ns(&self, namespace: &Namespace) -> NamespacedMemoryStore<P> {
+        let space = self
+            .shared
+            .spaces
+            .get(namespace)
+            .unwrap_or_else(|| panic!("the store does not hold the namespace {namespace}"));
+        NamespacedMemoryStore {
+            store: self.clone(),
+            space: Arc::clone(space),
+            policy: self.policies[namespace].clone(),
+        }
     }
 
     /// Start a transaction. It takes no lock.
@@ -221,82 +306,235 @@ impl<P> MemoryPartStore<P> {
             told: default(),
         }
     }
+}
+
+impl MemoryPartStore {
+    /// A store holding `namespaces`, each served under its own [`MemoryAccessRows`].
+    pub fn served(namespaces: impl IntoIterator<Item = Namespace>) -> Self {
+        Self::open(namespaces.into_iter().map(|name| {
+            let rows = MemoryAccessRows::new(name.clone());
+            (name, Holding::Served(rows))
+        }))
+    }
+
+    /// A copy of the store that shares nothing with it, the generations and the grants
+    /// included: the files of a backup. Restoring one is replacing the store with it; call
+    /// [`remint_generations`](PartStoreWrite::remint_generations) on each namespace of the restored
+    /// store to tell its peers that the log went back.
+    pub fn snapshot(&self) -> Self {
+        let inner = surelock::key::lock_scope(|key| {
+            let (inner, _key) = key.lock(&self.shared.inner);
+            Inner {
+                rev: inner.rev,
+                states: inner.states.clone(),
+            }
+        });
+        let spaces = self
+            .shared
+            .spaces
+            .iter()
+            .map(|(name, space)| {
+                (
+                    name.clone(),
+                    Space::new(
+                        name.clone(),
+                        space.served,
+                        Arc::clone(&self.shared.clock),
+                        inner.rev,
+                    ),
+                )
+            })
+            .collect();
+        Self {
+            shared: Shared {
+                inner: Arc::new(surelock::mutex::Mutex::new(inner)),
+                spaces: Arc::new(spaces),
+                clock: Arc::clone(&self.shared.clock),
+                refusing: Space::new(
+                    self.shared.refusing.name.clone(),
+                    false,
+                    Arc::clone(&self.shared.clock),
+                    0,
+                ),
+            },
+            policies: Arc::new(
+                self.policies
+                    .iter()
+                    .map(|(name, policy)| {
+                        (
+                            name.clone(),
+                            policy.as_ref().map(|policy| Arc::new(policy.snapshot())),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl NamespacedMemoryStore {
+    /// The handle on this namespace of a [snapshot](MemoryPartStore::snapshot) of the whole store.
+    pub fn snapshot(&self) -> Self {
+        self.store.snapshot().ns(&self.space.name)
+    }
+}
+
+impl<P> NamespacedMemoryStore<P> {
+    /// The namespace's access policy; `None` for a local-only namespace, which has none.
+    pub fn policy(&self) -> Option<&P> {
+        self.policy.as_deref()
+    }
+
+    /// The namespace this handle is on.
+    pub fn namespace(&self) -> &Namespace {
+        &self.space.name
+    }
 
     fn with_state<R>(&self, inspect: impl FnOnce(&State) -> R) -> R {
         surelock::key::lock_scope(|key| {
-            let (state, _key) = key.lock(&self.shared.state);
-            inspect(&state)
+            let (inner, _key) = key.lock(&self.store.shared.inner);
+            inspect(
+                inner
+                    .states
+                    .get(&self.space.name)
+                    .expect("a handle that is not the refusing one holds its namespace"),
+            )
         })
     }
 
     fn stage(&self, tx: &mut MemoryPartTx, staged: Staged) {
         assert!(
-            Arc::ptr_eq(&tx.shared.state, &self.shared.state),
+            Arc::ptr_eq(&tx.shared.inner, &self.store.shared.inner),
             "a transaction was used on another part store"
         );
-        tx.staged.push(staged);
+        tx.staged.push((self.space.name.clone(), staged));
+    }
+
+    /// Start a transaction of the store this handle is on. It is the store's, not the namespace's: the
+    /// handles of other namespaces of the same store can write through it too.
+    pub fn begin(&self) -> MemoryPartTx {
+        self.store.begin()
+    }
+
+    fn latest(&self) -> Rev {
+        surelock::key::lock_scope(|key| key.lock(&self.store.shared.inner).0.rev)
+    }
+
+    /// Whether this handle asks `policy` for a serving read: not when it is local-only, which the
+    /// store refuses itself.
+    fn serving(&self) -> Option<&P> {
+        if self.space.served {
+            self.policy.as_deref()
+        } else {
+            None
+        }
+    }
+}
+
+impl<P: Send + Sync + 'static + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreHost
+    for MemoryPartStore<P>
+{
+    type Serve = NamespacedMemoryStore<P>;
+
+    fn serve(&self, namespace: &Namespace) -> NamespacedMemoryStore<P> {
+        match self.shared.spaces.get(namespace) {
+            Some(_) => self.ns(namespace),
+            None => NamespacedMemoryStore {
+                store: self.clone(),
+                space: Arc::clone(&self.shared.refusing),
+                policy: None,
+            },
+        }
     }
 }
 
 impl MemoryPartTx {
-    /// Stage a write of the store's policy: `apply` runs when the transaction commits, after its
-    /// state is in place and before any poll is told, in the order staged; it says whether it
-    /// moved any verdict, and the change is told to the parked polls. A rolled-back transaction
-    /// never runs it.
-    pub fn stage_policy(&mut self, apply: impl FnOnce() -> Option<PolicyChange> + Send + 'static) {
-        self.policy_writes.push(Box::new(apply));
+    /// Stage a write of `namespace`'s policy: `apply` runs when the transaction commits, after
+    /// its state is in place and before any poll is told, in the order staged; it says whether it
+    /// moved any verdict, and the change is told to the namespace's parked polls. A rolled-back
+    /// transaction never runs it.
+    pub fn stage_policy(
+        &mut self,
+        namespace: &Namespace,
+        apply: impl FnOnce() -> Option<PolicyChange> + Send + 'static,
+    ) {
+        self.policy_writes
+            .push((namespace.clone(), Box::new(apply)));
     }
 
-    /// Tell the parked polls that the policy changed, once this transaction commits: for a
-    /// policy whose source is written elsewhere in the same commit.
-    pub fn policy_changed(&mut self, change: PolicyChange) {
-        self.told.push(change);
+    /// Tell `namespace`'s parked polls that the policy changed, once this transaction commits: for
+    /// a policy whose source is written elsewhere in the same commit.
+    pub fn policy_changed(&mut self, namespace: &Namespace, change: PolicyChange) {
+        self.told.push((namespace.clone(), change));
     }
 
-    /// Apply every staged batch at once. Returns the rev that stamped the changed log rows, or
-    /// `None` when no row changed (and then no rev is consumed and the watch stays put).
+    /// Apply every staged batch at once, in every namespace it touched, at one rev. Returns the rev
+    /// that stamped the changed log rows, or `None` when no row changed (and then no rev is
+    /// consumed and no watch moves).
     pub fn commit(self) -> Option<Rev> {
         let Self {
-            shared: store,
+            shared,
             staged,
             policy_writes,
             mut told,
         } = self;
         let stamped = surelock::key::lock_scope(|key| {
-            let (mut state, _key) = key.lock(&store.state);
-            let rev = state.log.rev() + 1;
-            let mut stamped = false;
-            for batch in staged {
-                stamped |= state.apply(rev, batch);
+            let (mut inner, _key) = key.lock(&shared.inner);
+            let rev = inner.rev + 1;
+            let mut wrote = false;
+            for (namespace, batch) in staged {
+                wrote |= inner
+                    .states
+                    .get_mut(&namespace)
+                    .expect("a staged batch names a namespace the store holds")
+                    .apply(rev, batch);
             }
             // A part dropped after rows of it were stamped leaves nothing stamped.
-            if !stamped || state.stamped.is_empty() {
-                assert!(state.stamped.is_empty(), "rows were stamped by no batch");
+            let stamped = inner
+                .states
+                .iter_mut()
+                .map(|(namespace, state)| (namespace.clone(), std::mem::take(&mut state.stamped)))
+                .filter(|(_, rows)| !rows.is_empty())
+                .collect::<Vec<_>>();
+            if !wrote || stamped.is_empty() {
+                assert!(stamped.is_empty(), "rows were stamped by no batch");
                 return None;
             }
-            state.log.publish(rev);
-            Some((rev, std::mem::take(&mut state.stamped)))
-        });
-        // After the lock is released: a woken reader must find the commit in place, the policy's
-        // writes included.
-        told.extend(policy_writes.into_iter().filter_map(|apply| apply()));
-        let rev = stamped.map(|(rev, rows)| {
-            store.wakeups.send_replace(rev);
-            // A transaction can stamp one key twice (an add then a remove): the log keeps one row.
-            let mut rows = rows;
-            rows.sort_unstable();
-            rows.dedup();
-            let mut changes = BTreeMap::<LogInterest, u64>::new();
-            for key in &rows {
-                for interest in LogInterest::of_row(key) {
-                    *changes.entry(interest).or_default() += 1;
-                }
+            // Every namespace's log moves to the new rev, the ones that wrote nothing too: the
+            // rev is the store's, and a read of any namespace up to it is valid.
+            for state in inner.states.values_mut() {
+                state.log.publish(rev);
             }
-            store.polls.committed(rev, changes);
+            inner.rev = rev;
+            Some((rev, stamped))
+        });
+        // After the lock is released: a woken reader must find the commit in place, the policies'
+        // writes included.
+        told.extend(
+            policy_writes
+                .into_iter()
+                .filter_map(|(namespace, apply)| Some((namespace, apply()?))),
+        );
+        let rev = stamped.map(|(rev, namespaces)| {
+            for (namespace, mut rows) in namespaces {
+                let space = &shared.spaces[&namespace];
+                space.wakeups.send_replace(rev);
+                // A transaction can stamp one key twice (an add then a remove): the log keeps
+                // one row.
+                rows.sort_unstable();
+                rows.dedup();
+                let mut changes = BTreeMap::<LogInterest, u64>::new();
+                for key in &rows {
+                    for interest in LogInterest::of_row(key) {
+                        *changes.entry(interest).or_default() += 1;
+                    }
+                }
+                space.polls.committed(rev, changes);
+            }
             rev
         });
-        for change in told {
-            store.polls.poked(change.interests());
+        for (namespace, change) in told {
+            shared.spaces[&namespace].polls.poked(change.interests());
         }
         rev
     }
@@ -365,7 +603,7 @@ impl State {
 
 // Every operation is one synchronous critical section, so the memory store does its work when
 // called and hands back a ready future. Staging only records the batch.
-impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
+impl<P: Send + Sync> PartStoreWrite for NamespacedMemoryStore<P> {
     type Tx = MemoryPartTx;
 
     fn ensure_parts(
@@ -430,7 +668,11 @@ impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
 
     fn remint_generations(&self) -> impl Future<Output = Res<()>> + Send {
         surelock::key::lock_scope(|key| {
-            let (mut state, _key) = key.lock(&self.shared.state);
+            let (mut inner, _key) = key.lock(&self.store.shared.inner);
+            let state = inner
+                .states
+                .get_mut(&self.space.name)
+                .expect("a handle that is not the refusing one holds its namespace");
             let parts = state.parts.keys().cloned().collect::<Vec<_>>();
             for part in parts {
                 let minted = state.mint_generation();
@@ -445,7 +687,7 @@ impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
     }
 }
 
-impl<P: Send + Sync> PartStoreRead for MemoryPartStore<P> {
+impl<P: Send + Sync> PartStoreRead for NamespacedMemoryStore<P> {
     fn obj_states(
         &self,
         objs: &[ObjKey],
@@ -480,13 +722,13 @@ impl<P: Send + Sync> PartStoreRead for MemoryPartStore<P> {
     }
 }
 
-impl<P: Send + Sync> RevSource for MemoryPartStore<P> {
+impl<P: Send + Sync> RevSource for NamespacedMemoryStore<P> {
     type Key = LogKey;
     type Value = LogEntry;
     type Selector = LogSelector;
 
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send {
-        std::future::ready(Ok(self.with_state(|state| state.log.rev())))
+        std::future::ready(Ok(self.latest()))
     }
 
     /// Copies one bounded page of the log out under the lock, applying the route rule for
@@ -516,27 +758,29 @@ impl<P: Send + Sync> RevSource for MemoryPartStore<P> {
     }
 
     fn watch(&self) -> RevWatch {
-        RevWatch::new(self.shared.wakeups.subscribe())
+        RevWatch::new(self.space.wakeups.subscribe())
     }
 }
 
-impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for MemoryPartStore<P> {
+impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe
+    for NamespacedMemoryStore<P>
+{
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send {
-        std::future::ready(Ok(self.with_state(|state| state.log.rev())))
+        std::future::ready(Ok(self.latest()))
     }
 
-    /// The log's own watch: the one [`RevSource::watch`] hands out.
+    /// The namespace's log watch: the one [`RevSource::watch`] hands out.
     fn watch(&self) -> RevWatch {
-        RevWatch::new(self.shared.wakeups.subscribe())
+        RevWatch::new(self.space.wakeups.subscribe())
     }
 
     fn long_poll(&self) -> LongPollHub<LogInterest> {
-        self.shared.polls.clone()
+        self.space.polls.clone()
     }
 
     /// Judges every route and copies the rows and their payloads out in one critical section,
     /// so a commit (a revocation included) lands either wholly before the read or wholly after
-    /// it.
+    /// it. A namespace that is not served refuses every route without asking a policy.
     fn read_authorized(
         &self,
         principal: &PeerKey,
@@ -546,9 +790,13 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         limits: Limits,
         page: &mut AuthorizedPage,
     ) -> impl Future<Output = Res<()>> + Send {
+        let Some(policy) = self.serving() else {
+            page.refuse(routes, until);
+            return std::future::ready(Ok(()));
+        };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(&self.policy, &view, principal);
+            let mut judge = Judge::new(policy, &view, principal);
             state.read_authorized(&mut judge, routes, after, until, limits, page)
         }))
     }
@@ -558,9 +806,12 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         principal: &PeerKey,
         parts: &[(PartKey, Rev)],
     ) -> impl Future<Output = Res<Vec<Option<PartSummary>>>> + Send {
+        let Some(policy) = self.serving() else {
+            return std::future::ready(Ok(vec![None; parts.len()]));
+        };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(&self.policy, &view, principal);
+            let mut judge = Judge::new(policy, &view, principal);
             parts
                 .iter()
                 .map(|(part, since)| {
@@ -577,9 +828,12 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         principal: &PeerKey,
         objs: &[ObjKey],
     ) -> impl Future<Output = Res<Vec<Option<ObjState>>>> + Send {
+        let Some(policy) = self.serving() else {
+            return std::future::ready(Ok(vec![None; objs.len()]));
+        };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(&self.policy, &view, principal);
+            let mut judge = Judge::new(policy, &view, principal);
             objs.iter()
                 .map(|obj| state.readable_obj_state(&mut judge, obj))
                 .collect()
@@ -595,9 +849,12 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         since: Rev,
         limit: usize,
     ) -> impl Future<Output = Res<Option<Vec<BucketSummary>>>> + Send {
+        let Some(policy) = self.serving() else {
+            return std::future::ready(Ok(None));
+        };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(&self.policy, &view, principal);
+            let mut judge = Judge::new(policy, &view, principal);
             Ok(judge
                 .grants_now(part)?
                 .then(|| state.bucket_list(part, from, to_level, since, limit)))
@@ -613,9 +870,12 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
         limit: usize,
         byte_budget: usize,
     ) -> impl Future<Output = Res<Option<Vec<LeafPage>>>> + Send {
+        let Some(policy) = self.serving() else {
+            return std::future::ready(Ok(None));
+        };
         std::future::ready(self.with_state(|state| {
             let view = MemoryRead(state);
-            let mut judge = Judge::new(&self.policy, &view, principal);
+            let mut judge = Judge::new(policy, &view, principal);
             Ok(judge.grants_now(part)?.then(|| {
                 bucks
                     .iter()

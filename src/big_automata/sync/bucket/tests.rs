@@ -10,7 +10,7 @@ use super::*;
 
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreServe;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketFingerprint;
 use std::collections::HashMap;
@@ -156,11 +156,10 @@ fn filter_buckets_equal_counts_different_watermark_is_clean() {
 #[test]
 fn filter_objects_compares_payloads_by_stored_digest() {
     use crate::part_store::PartStoreWrite;
-    use crate::part_store::memory::MemoryPartStore;
     use big_automata_rpc_core::part::PayloadDigest;
     use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry;
 
-    let store = MemoryPartStore::default();
+    let store = crate::part_store::laws::memory_store();
     let obj = ObjKey::new(&[7]);
     let payload = serde_json::json!({"held": "here"});
     let digest = PayloadDigest::of(&payload).expect(ERROR_IMPOSSIBLE);
@@ -224,12 +223,12 @@ fn filter_objects_compares_payloads_by_stored_digest() {
 /// - A part it may not read is refused before any listing: no bucket, leaf entry or object of
 ///   it leaves the responder, the requester's membership in it is untouched, and so is the
 ///   payload of every object live at the responder only in such parts.
-fn walk_converges(scenario: harness::Scenario) -> Res<harness::Driver<MemoryPartStore>> {
+fn walk_converges(scenario: harness::Scenario) -> Res<harness::Driver<NamespacedMemoryStore>> {
     use harness::*;
     futures::executor::block_on(async {
-        let responder = MemoryPartStore::default();
+        let responder = crate::part_store::laws::memory_store();
         build(&responder, &scenario.responder, &scenario.readable_parts()).await?;
-        let requester = MemoryPartStore::default();
+        let requester = crate::part_store::laws::memory_store();
         build(&requester, &scenario.requester, &[]).await?;
 
         let parts = scenario.parts();
@@ -533,9 +532,9 @@ fn a_large_part_walks_only_its_dirty_buckets() -> Res<()> {
         .collect::<Vec<_>>();
     futures::executor::block_on(async {
         let part = part(0);
-        let responder_store = MemoryPartStore::default();
+        let responder_store = crate::part_store::laws::memory_store();
         build(&responder_store, &responder, std::slice::from_ref(&part)).await?;
-        let requester_store = MemoryPartStore::default();
+        let requester_store = crate::part_store::laws::memory_store();
         build(&requester_store, &requester, &[]).await?;
 
         // The buckets at the working level whose summaries differ, and their members.

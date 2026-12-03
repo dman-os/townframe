@@ -640,9 +640,13 @@ async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
 async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
     let db = site.db();
     let x = db.begin_read().await.unwrap();
-    let rows = crate::sqlite::queries::members_restamped_since(&x, rev)
-        .await
-        .unwrap();
+    let rows = crate::sqlite::queries::members_restamped_since(
+        &x,
+        site.hive.automerge_heads_part_store().namespace_id(),
+        rev,
+    )
+    .await
+    .unwrap();
     let head = crate::sqlite::queries::automata_meta_rev(&x).await.unwrap();
     <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
         .await

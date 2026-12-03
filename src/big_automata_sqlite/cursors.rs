@@ -1,4 +1,4 @@
-//! The driver's peer cursors in the same database as the part store.
+//! The driver's peer cursors in the same database as the part store, one set per namespace.
 
 use big_automata::driver::PeerCursors;
 use big_automata::sync::PeerCursor;
@@ -9,17 +9,20 @@ use crate::keys::BlobKey;
 use crate::sql;
 use sqlite_rs::SqliteDb;
 
-/// [`PeerCursors`] over the `big_automata_peer_cursors` table. Clones share the database.
+/// [`PeerCursors`] over the `big_automata_peer_cursors` rows of one namespace: the cursors of a
+/// driver that syncs that namespace of its peers, which are positions in the peers' logs of it.
+/// Made by [`NamespacedStore::peer_cursors`](crate::NamespacedStore::peer_cursors). Clones share
+/// the database.
 #[derive(Clone)]
 pub struct SqlitePeerCursors<D: SqliteDb> {
     db: D,
+    /// The `namespace_id` of the namespace the cursors are of.
+    ns: i64,
 }
 
 impl<D: SqliteDb> SqlitePeerCursors<D> {
-    /// `db` must have been registered with [`MIGRATIONS`](crate::MIGRATIONS) under
-    /// [`MIGRATION_TABLE`](crate::MIGRATION_TABLE).
-    pub fn new(db: D) -> Self {
-        Self { db }
+    pub(crate) fn new(db: D, ns: i64) -> Self {
+        Self { db, ns }
     }
 }
 
@@ -32,15 +35,17 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
     ) -> Res<Vec<Option<PeerCursor>>> {
         let reader = self.db.begin_read().await?;
         let mut found = BTreeMap::new();
-        for chunk in sql::chunk_rows(parts.to_vec(), 1, 2) {
+        for chunk in sql::chunk_rows(parts.to_vec(), 1, 3) {
             let mut query = Sql::new(
                 "SELECT part_key
                       , cursor
                       , generation
                    FROM big_automata_peer_cursors
-                  WHERE peer = ",
+                  WHERE namespace_id = ",
             );
             query
+                .bind(self.ns)
+                .push(" AND peer = ")
                 .bind(peer.blob())
                 .push(" AND backend = ")
                 .bind(backend);
@@ -81,6 +86,7 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             .iter()
             .map(|(part, cursor)| {
                 (
+                    self.ns,
                     peer.blob(),
                     backend.to_owned(),
                     part.blob(),
@@ -93,7 +99,8 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             &tx,
             Sql::new(
                 "INSERT INTO big_automata_peer_cursors (
-                   peer
+                   namespace_id
+                 , peer
                  , backend
                  , part_key
                  , cursor
@@ -101,8 +108,8 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
              ) ",
             ),
             rows,
-            5,
-            " ON CONFLICT (peer, backend, part_key) DO UPDATE SET
+            6,
+            " ON CONFLICT (namespace_id, peer, backend, part_key) DO UPDATE SET
                   cursor = excluded.cursor
                 , generation = excluded.generation",
         )

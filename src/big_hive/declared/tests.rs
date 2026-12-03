@@ -13,7 +13,6 @@ use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
-use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -45,11 +44,10 @@ impl Rig {
     async fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             std::sync::Arc::new(web_time::Instant::now),
             Rng::os(),
-            GroupPartPolicy::default(),
         )
         .await
         .unwrap();

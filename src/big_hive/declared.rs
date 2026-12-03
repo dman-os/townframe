@@ -27,12 +27,15 @@
 
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AccessPolicy;
+use big_automata::part_store::Holding;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
 use big_automata::part_store::Verdict;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
+use big_automata_sqlite::NamespacedStore;
 use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::QueryExecutor;
@@ -44,8 +47,35 @@ use crate::scope::group_part;
 use crate::sqlite::queries;
 use crate::sync::serves;
 
-/// The part store of a hive: asked by [`GroupPartPolicy`].
-pub type HivePartStore<D> = SqlitePartStore<D, GroupPartPolicy>;
+/// The one served namespace of a hive's part store: its documents' parts, their memberships and
+/// the heads, frontier and access-feed families that still ride beside them under key prefixes.
+pub static HIVE_DOCS: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.hive.docs"));
+
+/// The hive's part store as the hive reads and writes it: its [`HIVE_DOCS`] namespace, asked by
+/// [`GroupPartPolicy`]. The store a peer is served from is the [`SqlitePartStore`] under it
+/// ([`NamespacedStore::store`]).
+pub type HivePartStore<D> = NamespacedStore<D, GroupPartPolicy>;
+
+/// Open `db`'s part store holding [`HIVE_DOCS`], served under the hive's policy, and hand back
+/// the namespace's handle.
+pub async fn open_parts<D: SqliteDb>(
+    db: D,
+    clock: big_automata::kit::Clock,
+    rng: big_automata::kit::Rng,
+) -> Res<HivePartStore<D>> {
+    let store = SqlitePartStore::open(
+        db,
+        clock,
+        rng,
+        [(
+            HIVE_DOCS.clone(),
+            Holding::Served(GroupPartPolicy::default()),
+        )],
+    )
+    .await?;
+    Ok(store.ns(&HIVE_DOCS))
+}
 
 /// How far the upkeep of a declared part has got. Only [`Ready`](Self::Ready) is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +233,7 @@ pub(crate) async fn write<D: SqliteDb>(
     let keyline_head = keyline_sqlite::SqliteKeyline::<(), D>::head_in(tx.executor())
         .await
         .expect("the keyline head reads");
-    let trees_head = crate::group_parts::arrivals_head(tx.executor()).await;
+    let trees_head = crate::group_parts::arrivals_head(tx.executor(), parts.namespace_id()).await;
     for principal in principals {
         let bytes = principal.to_bytes().to_vec();
         let part = group_part(*principal);
@@ -241,12 +271,15 @@ pub(crate) async fn write<D: SqliteDb>(
         }
         .expect("the declaration is written");
     }
-    tx.policy_changed(PolicyChange::Parts(
-        principals
-            .iter()
-            .map(|principal| group_part(*principal))
-            .collect(),
-    ));
+    tx.policy_changed(
+        parts.namespace(),
+        PolicyChange::Parts(
+            principals
+                .iter()
+                .map(|principal| group_part(*principal))
+                .collect(),
+        ),
+    );
     tx.commit().await.expect("the declaration commits");
 }
 

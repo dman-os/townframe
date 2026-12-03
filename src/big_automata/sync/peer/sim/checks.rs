@@ -339,7 +339,11 @@ impl Sim {
         let in_flight: BTreeSet<CallId> = self.sync.calls.keys().copied().collect();
         let sync = std::mem::replace(
             &mut self.sync,
-            PeerSync::new(self.shape.config.clone(), Uuid::from_u128(u128::MAX)),
+            PeerSync::new(
+                self.shape.config.clone(),
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(u128::MAX),
+            ),
         );
         let mut out = vec![];
         sync.disconnect(&mut out);

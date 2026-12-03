@@ -2183,7 +2183,7 @@ where
             .iter()
             .any(|(event, _)| matches!(event, Event::Delegated(_) | Event::Revoked(_)))
         {
-            tx.policy_changed(PolicyChange::Any);
+            tx.policy_changed(self.parts.namespace(), PolicyChange::Any);
         }
         // The access feed's entries follow the same diff, in the same transaction.
         let documents = crate::access_feed::documents::<D>(

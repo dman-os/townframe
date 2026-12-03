@@ -15,7 +15,7 @@ use super::Settle;
 use super::SyncBackend;
 use crate::part_store::PartStoreRead;
 use crate::part_store::laws;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use crate::sync::PeerCursor;
 use big_automata_rpc_core::part::ObjPayload;
@@ -178,7 +178,7 @@ impl LwwPayload {
 /// Where a [`MemoryBackend`] gets an object's payload.
 enum Payloads {
     /// From another store that stands in for the peer, on `fetch`.
-    Download(MemoryPartStore),
+    Download(NamespacedMemoryStore),
     /// From the job's own hint, on `record`: all the bytes there are when no peer store exists
     /// (a browser page).
     Hint,
@@ -186,10 +186,10 @@ enum Payloads {
 
 /// What the backends of one node share: its store.
 struct Node {
-    local: MemoryPartStore,
+    local: NamespacedMemoryStore,
 }
 
-/// A [`SyncBackend`] over a local [`MemoryPartStore`], in one of two modes. A backend serves
+/// A [`SyncBackend`] over a local [`NamespacedMemoryStore`], in one of two modes. A backend serves
 /// one peer.
 ///
 /// **Membership is the backend's own** (see [`SyncBackend`]): `record` never touches it, and
@@ -220,7 +220,7 @@ pub struct MemoryBackend {
 
 impl MemoryBackend {
     /// A backend of the node whose store is `local`, pulling from a peer whose store is `source`.
-    pub fn new(local: MemoryPartStore, source: MemoryPartStore) -> Self {
+    pub fn new(local: NamespacedMemoryStore, source: NamespacedMemoryStore) -> Self {
         Self {
             node: Arc::new(Node { local }),
             payloads: Payloads::Download(source),
@@ -228,7 +228,7 @@ impl MemoryBackend {
         }
     }
 
-    pub fn hinted(local: MemoryPartStore) -> Self {
+    pub fn hinted(local: NamespacedMemoryStore) -> Self {
         Self {
             node: Arc::new(Node { local }),
             payloads: Payloads::Hint,
@@ -238,7 +238,7 @@ impl MemoryBackend {
 
     /// A backend of the same node for another peer, whose store is `source`: one store, so what
     /// either peer's notifications fetch lands in it.
-    pub fn sibling(&self, source: MemoryPartStore) -> Self {
+    pub fn sibling(&self, source: NamespacedMemoryStore) -> Self {
         Self {
             node: Arc::clone(&self.node),
             payloads: Payloads::Download(source),
@@ -246,12 +246,12 @@ impl MemoryBackend {
         }
     }
 
-    pub fn local(&self) -> &MemoryPartStore {
+    pub fn local(&self) -> &NamespacedMemoryStore {
         &self.node.local
     }
 
     /// The store standing in for the peer; `None` for a [`hinted`](Self::hinted) backend.
-    pub fn source(&self) -> Option<&MemoryPartStore> {
+    pub fn source(&self) -> Option<&NamespacedMemoryStore> {
         match &self.payloads {
             Payloads::Download(source) => Some(source),
             Payloads::Hint => None,
@@ -311,7 +311,7 @@ impl MemoryBackend {
     }
 
     /// Copy `obj`'s payload from `source`, merging.
-    async fn download(&self, source: &MemoryPartStore, obj: &ObjKey) -> Res<()> {
+    async fn download(&self, source: &NamespacedMemoryStore, obj: &ObjKey) -> Res<()> {
         let state = source
             .obj_states(std::slice::from_ref(obj))
             .await?

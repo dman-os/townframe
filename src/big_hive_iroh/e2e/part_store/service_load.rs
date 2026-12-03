@@ -21,6 +21,7 @@ use big_automata::part_store::LeafPage;
 use big_automata::part_store::LogInterest;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::ObjState;
+use big_automata::part_store::PartStoreHost;
 use big_automata::part_store::PartStoreServe;
 use big_automata::replay::server::MAX_HOLD;
 use big_automata::rev::Limits;
@@ -29,6 +30,7 @@ use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::BuckLevel;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
@@ -40,13 +42,44 @@ use super::*;
 
 /// A [`MemoryPartStore`] that counts the long-poll hubs taken from it: one per started handler that
 /// builds a responder (an update, a round).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Watched {
-    inner: MemoryPartStore,
+    /// The namespace the tests write through.
+    inner: NamespacedMemoryStore,
+    host: MemoryPartStore,
     watches: Arc<AtomicUsize>,
 }
 
-impl PartStoreServe for Watched {
+impl Watched {
+    fn new() -> Self {
+        let host = MemoryPartStore::served([NAMESPACE.clone()]);
+        Self {
+            inner: host.ns(&NAMESPACE),
+            host,
+            watches: Arc::default(),
+        }
+    }
+}
+
+impl PartStoreHost for Watched {
+    type Serve = WatchedServe;
+
+    fn serve(&self, namespace: &Namespace) -> WatchedServe {
+        WatchedServe {
+            inner: self.host.serve(namespace),
+            watches: Arc::clone(&self.watches),
+        }
+    }
+}
+
+/// One namespace of a [`Watched`] store, as the service serves it.
+#[derive(Clone)]
+struct WatchedServe {
+    inner: <MemoryPartStore as PartStoreHost>::Serve,
+    watches: Arc<AtomicUsize>,
+}
+
+impl PartStoreServe for WatchedServe {
     fn latest_rev(&self) -> impl Future<Output = Res<Rev>> + Send {
         self.inner.latest_rev()
     }
@@ -132,7 +165,7 @@ async fn serve(handlers: usize) -> Served {
     let server = endpoint().await;
     let client_endpoint = endpoint().await;
     let allowed = EndpointId::from_bytes(*client_endpoint.id().as_bytes());
-    let store = Watched::default();
+    let store = Watched::new();
     let (replay, stop) = boot(store.clone(), principal_of(allowed));
     commit(
         &store.inner,
@@ -248,6 +281,7 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
             .call(
                 RequestContext::root(),
                 CloseSession {
+                    namespace: NAMESPACE.clone(),
                     session_id: other.machine.session_id(),
                 },
             )
@@ -260,6 +294,7 @@ async fn a_held_round_does_not_block_other_requests_on_its_connection() {
         .call(
             RequestContext::root(),
             PartSummariesRequest {
+                namespace: NAMESPACE.clone(),
                 parts: [(part(1), 0)].into_iter().collect(),
             },
         )

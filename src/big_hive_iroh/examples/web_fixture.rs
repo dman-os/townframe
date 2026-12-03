@@ -39,6 +39,7 @@ use big_automata::driver::memory::LwwPayload;
 use big_automata::driver::memory::MemoryBackend;
 use big_automata::driver::memory::MemoryPeerCursors;
 use big_automata::part_store::PartStoreRead;
+use big_automata::part_store::laws::NAMESPACE;
 use big_automata::part_store::laws::add;
 use big_automata::part_store::laws::grant;
 use big_automata::part_store::laws::obj;
@@ -46,6 +47,7 @@ use big_automata::part_store::laws::part;
 use big_automata::part_store::laws::principal;
 use big_automata::part_store::laws::stage;
 use big_automata::part_store::memory::MemoryPartStore;
+use big_automata::part_store::memory::NamespacedMemoryStore;
 use big_automata::part_store::oracle::PartWrite;
 use big_automata_rpc::PeerRpcClient;
 use big_automata_rpc::serve::ReplayBinding;
@@ -111,7 +113,7 @@ async fn pull_part(
 ) -> Result<u64, String> {
     let addr = iroh::EndpointAddr::new(target).with_relay_url(relay_url.clone());
     let rpc = PeerRpcClient::over_wire(IrohHttp::new(node.clone(), addr, 1 << 20));
-    let local = MemoryPartStore::default();
+    let local = MemoryPartStore::served([NAMESPACE.clone()]).ns(&NAMESPACE);
     let peer = PeerKey::new(target.as_bytes());
     let facts = Facts::new();
     // The page's own membership source (its keyhive stream) makes the published objects
@@ -124,7 +126,12 @@ async fn pull_part(
             .map_err(|err| format!("member_added: {err:?}"))?;
     }
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(peer.clone(), "memory", big_automata::kit::Rng::os()),
+        DriverConfig::new(
+            peer.clone(),
+            NAMESPACE.clone(),
+            "memory",
+            big_automata::kit::Rng::os(),
+        ),
         Arc::new(std::time::Instant::now),
         facts.clone(),
         backend,
@@ -154,7 +161,7 @@ const OBJECTS: u8 = 7;
 
 /// Commits `writes`, answering the rev that stamped their rows: `None` for a commit that changed no
 /// row, as a grant (policy) is.
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
+async fn commit(store: &NamespacedMemoryStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write).await.unwrap();
@@ -179,7 +186,8 @@ async fn main() {
     // The home relay is connected: `addr()` below carries it, which is all a browser dials by.
     node.online().await;
 
-    let store = MemoryPartStore::default();
+    let host = MemoryPartStore::served([NAMESPACE.clone()]);
+    let store = host.ns(&NAMESPACE);
     assert_eq!(
         commit(&store, vec![grant(&[(1, 0)])]).await,
         None,
@@ -198,7 +206,7 @@ async fn main() {
     let principal_of = |_: &RequestContext,
                         _: &TransportContext|
      -> Result<PeerKey, ContextError> { Ok(principal(0)) };
-    let (replay, stop) = boot(store, principal_of);
+    let (replay, stop) = boot(host, principal_of);
     let mut router = XrpcRouter::new(1 << 20);
     <ReplayBinding<_> as ServerBinding<ReplayProtocol>>::mount(
         &mut router,
