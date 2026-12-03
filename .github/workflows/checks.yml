@@ -44,8 +44,10 @@ on:
         default: true
 
 concurrency:
-  # On-demand dispatches with different arguments must not cancel each other.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.nextest_filter }}-${{ inputs.command }}
+  # On-demand dispatches never cancel each other: each gets its own group (its run id). The inputs
+  # can't name the group, because a long `command` pushes the group past its length limit and
+  # the dispatch is refused.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
