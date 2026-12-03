@@ -360,6 +360,7 @@ impl Follower {
             };
             let docs: BTreeSet<DocId> = view.docs.iter().map(|listed| listed.doc.clone()).collect();
             let changed = mirror(&self.sql, &drawer, &docs, named.as_ref()).await?;
+            tracing::info!(%drawer, listed = docs.len(), moved_docs = changed.docs.len(), moved_inventories = changed.inventories, descriptor_read = named.is_some(), "INSTR follower mirrored drawer"); // INSTR
             // A moved inventory set moves where every doc's pins are written.
             let touched = if changed.inventories {
                 &docs | &changed.docs

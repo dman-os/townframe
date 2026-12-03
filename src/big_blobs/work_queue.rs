@@ -104,6 +104,7 @@ impl WorkQueue {
     }
 
     pub async fn enqueue(&self, document: &DocId) -> Res<()> {
+        tracing::info!(%document, "INSTR work queue enqueue"); // INSTR
         sqlite::queries::enqueue(&self.sql, document.to_string()).await?;
         self.changed.notify_one();
         Ok(())
