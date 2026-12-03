@@ -92,8 +92,20 @@ pub enum HostError {
     NoRealm(DrawerId),
 }
 
+/// What a node does about each realm it comes to hold: the network layer serves the realm's device
+/// (a keyhive session endpoint of its own) from the moment it exists.
+pub trait RealmObserver: Send + Sync {
+    /// A realm of this node exists (founded, prepared for an admission, or held from an earlier run);
+    /// its individuals are registered with the hive.
+    fn minted<'a>(&'a self, realm: &'a Realm) -> futures::future::BoxFuture<'a, ()>;
+
+    /// The realm was given up; its keys are gone.
+    fn forgotten<'a>(&'a self, realm: &'a Realm) -> futures::future::BoxFuture<'a, ()>;
+}
+
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
+    observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
     listing: Listing,
     /// The stewards of this node's realms, which sign admin acts only ([`crate::hive::DocRealms::is_steward`]).
     stewards: std::sync::RwLock<std::collections::BTreeSet<IndividualId>>,
@@ -168,6 +180,7 @@ impl KeylineDrawers {
         realms.register_all(hive).await?;
         let this = Self {
             hive: Arc::clone(hive),
+            observer: std::sync::OnceLock::new(),
             listing,
             stewards: Default::default(),
             pending: Default::default(),
@@ -183,6 +196,31 @@ impl KeylineDrawers {
             }
         }
         Ok(this)
+    }
+
+    /// Tell `observer` about every realm this node holds now and every one it comes to hold. Once.
+    pub async fn observe_realms(&self, observer: Arc<dyn RealmObserver>) -> Result<(), HostError> {
+        assert!(
+            self.observer.set(Arc::clone(&observer)).is_ok(),
+            "the realms are observed once"
+        );
+        for entry in self.realms.realm_entries().await? {
+            observer.minted(&entry.realm).await;
+        }
+        Ok(())
+    }
+
+    async fn minted(&self, realm: &Realm) {
+        if let Some(observer) = self.observer.get() {
+            observer.minted(realm).await;
+        }
+    }
+
+    /// The contact card of this node's realm device in `drawer`: what a peer needs to run a keyhive
+    /// round with the realm, and the identity a session to it is dialed at.
+    pub async fn realm_card(&self, drawer: DrawerId) -> Result<keyhive_core::contact_card::ContactCard, HostError> {
+        let realm = self.entry(drawer).await?.realm;
+        Ok(self.hive.local_keyhive_contact_card(realm.device).await)
     }
 
     /// Found a drawer through a new realm of this node and remember it. The realm's keys are made
@@ -203,6 +241,7 @@ impl KeylineDrawers {
         self.stewards.write().expect("never held across a panic").insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
+            self.minted(&realm).await;
             Ok::<_, HostError>(
                 found_drawer(
                     &self.hive,
@@ -221,6 +260,9 @@ impl KeylineDrawers {
         let founded = match founded {
             Ok(founded) => founded,
             Err(error) => {
+                if let Some(observer) = self.observer.get() {
+                    observer.forgotten(&realm).await;
+                }
                 self.realms.forget(drawer).await?;
                 return Err(error);
             }
@@ -233,7 +275,10 @@ impl KeylineDrawers {
     /// Make this node's realm in a drawer it is about to be admitted to, and found its group: the
     /// principal the inviter admits (a member manager's `add_member`, an owner's seat). The
     /// drawer is followed once its descriptor reaches this node ([module docs](self)).
-    pub async fn prepare_admission(&self, reference: DrawerRef) -> Result<GroupKey, HostError> {
+    pub async fn prepare_admission(
+        &self,
+        reference: DrawerRef,
+    ) -> Result<(GroupKey, keyhive_core::contact_card::ContactCard), HostError> {
         let reservation = self.hive.reserve_group();
         let group = super::found::key(reservation.id());
         let realm = self
@@ -243,18 +288,24 @@ impl KeylineDrawers {
         self.stewards.write().expect("never held across a panic").insert(realm.steward);
         let founded = async {
             Realms::register(&self.hive, &realm).await?;
+            self.minted(&realm).await;
             found_proxy(&self.hive, reservation, &realm)
                 .await
                 .map_err(HostError::Proxy)
         }
         .await;
         if let Err(error) = founded {
+            if let Some(observer) = self.observer.get() {
+                observer.forgotten(&realm).await;
+            }
             self.realms.forget(reference.drawer).await?;
             return Err(error);
         }
         let entry = self.entry(reference.drawer).await?;
         self.await_admission(&entry).await;
-        Ok(group)
+        // the realm device's card: the inviter takes it to run keyhive rounds with the realm
+        let card = self.hive.local_keyhive_contact_card(realm.device).await;
+        Ok((group, card))
     }
 
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
@@ -438,6 +489,9 @@ impl KeylineDrawers {
         if let Some(entry) = self.realms.realm_entry(drawer).await?
             && entry.lapsed_at.is_some()
         {
+            if let Some(observer) = self.observer.get() {
+                observer.forgotten(&entry.realm).await;
+            }
             self.realms.forget(drawer).await?;
             self.pending.lock().expect("never held across a panic").remove(&drawer);
         }
@@ -616,7 +670,7 @@ mod tests {
         let test = node(1).await;
         let drawers = service(&test).await;
         let (reference, owner) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(reference.clone()).await.unwrap();
+        let (group, _) = drawers.prepare_admission(reference.clone()).await.unwrap();
         // admission has not happened: the drawer is pending, neither listed nor lapsed
         assert!(drawers.list_drawers().await.unwrap().is_empty());
         assert!(drawers.held_drawers().await.unwrap().is_empty());
@@ -652,7 +706,7 @@ mod tests {
 
         // as a curator and member: a doc created in the drawer is owned and listed at once
         let (curated, owner) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(curated.clone()).await.unwrap();
+        let (group, _) = drawers.prepare_admission(curated.clone()).await.unwrap();
         owner.add_curator(group_id(group)).await.unwrap();
         owner.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
         let by_curator = drawers
@@ -683,7 +737,7 @@ mod tests {
 
         // as a plain member: the doc is owned, and is not listed until a curator attests it
         let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
-        let group = drawers.prepare_admission(plain.clone()).await.unwrap();
+        let (group, _) = drawers.prepare_admission(plain.clone()).await.unwrap();
         owner_of_plain.add_member(group_id(group), MemberLevel::Edit).await.unwrap();
         let by_member = drawers
             .add_doc(AddDoc { drawer: plain.clone(), doc: None })

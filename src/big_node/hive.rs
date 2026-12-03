@@ -108,6 +108,8 @@ pub(crate) struct NodeHive {
     /// Shared with the network attachment, which holds its clone until it stops; `stop` takes
     /// the last one.
     pub serving: Arc<ServingNode<Database>>,
+    /// The node's realm devices, each served on the network from the moment its realm exists.
+    pub realm_servings: Arc<crate::realm_serving::RealmServing>,
 }
 
 impl NodeHive {
@@ -148,10 +150,12 @@ impl NodeHive {
         hive.register_individual(individual).await?;
         realms.register_all(&hive).await?;
         let serving = Arc::new(hive.serve(individual).await?);
+        let realm_servings = crate::realm_serving::RealmServing::new(Arc::clone(&hive));
         Ok(Self {
             hive,
             acting: Acting::node(individual),
             serving,
+            realm_servings,
         })
     }
 
@@ -159,13 +163,14 @@ impl NodeHive {
     /// something still holds them: the network attachment stops before this, and everything else
     /// that holds the hive (the node's own handles) must have been dropped.
     pub(crate) async fn stop(self) {
-        let Self { hive, serving, acting } = self;
+        let Self { hive, serving, acting, realm_servings } = self;
         // the realms bound to the acting individual hold the hive
         acting.unbind();
         Arc::into_inner(serving)
             .expect("the network attachment stopped before the serving node")
             .shutdown()
             .await;
+        realm_servings.shutdown().await;
         hive.shutdown().await;
     }
 }

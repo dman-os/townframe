@@ -130,6 +130,8 @@ struct Admission {
     admitted_as: AdmittedAs,
     /// The group the member's node prepared, once it has.
     group: Option<GroupKey>,
+    /// The card of the member's realm device, which comes with the group.
+    card: Option<keyhive_core::contact_card::ContactCard>,
 }
 
 /// The drawer a write to `doc` on `node` goes through: the first drawer that lists it and that the
@@ -141,6 +143,15 @@ async fn written_drawer(node: &BigNode, doc: &DocId) -> DrawerId {
         }
     }
     panic!("no drawer this node holds a realm in lists {doc}")
+}
+
+/// Two realms of one drawer that met through an admission: the inviter's and the invitee's.
+#[derive(Clone)]
+struct RealmMeet {
+    owner: usize,
+    member: usize,
+    drawer: DrawerId,
+    member_card: keyhive_core::contact_card::ContactCard,
 }
 
 /// A document as one node reads it.
@@ -193,6 +204,8 @@ pub(super) struct Cluster {
     /// The admissions not committed yet: the owner admits the member's realm group once the group's
     /// founding has reached it, which needs the nodes connected, so [`Cluster::until`] retries them.
     admissions: std::sync::Mutex<Vec<Admission>>,
+    /// The realm pairs the admissions introduced, redialed whenever their nodes are linked.
+    realm_meets: std::sync::Mutex<Vec<RealmMeet>>,
     nicknames: Nicknames,
     commands: AtomicU64,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
@@ -213,6 +226,7 @@ impl Cluster {
             followed: Default::default(),
             invited: Default::default(),
             admissions: Default::default(),
+            realm_meets: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
             wake: Arc::default(),
@@ -315,6 +329,7 @@ impl Cluster {
     async fn link(&mut self, from: usize, to: usize) {
         network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
+        self.dial_realms().await;
     }
 
     pub(super) fn is_running(&self, index: usize) -> bool {
@@ -450,6 +465,7 @@ impl Cluster {
             drawer: drawer.clone(),
             admitted_as,
             group: None,
+            card: None,
         });
         self.settle_admissions().await;
     }
@@ -482,11 +498,22 @@ impl Cluster {
                         .await
                         .unwrap();
                     admission.group = Some(prepared.group);
+                    let card = data_encoding::BASE32_NOPAD
+                        .decode(prepared.card.to_uppercase().as_bytes())
+                        .unwrap();
+                    admission.card = Some(keyhive_core::contact_card::ContactCard::from_bytes(&card).unwrap());
+                    self.realm_meets.lock().unwrap().push(RealmMeet {
+                        owner: admission.owner,
+                        member: admission.member,
+                        drawer: admission.drawer.id(),
+                        member_card: admission.card.clone().unwrap(),
+                    });
                     prepared.group
                 }
             };
-            let card = member.contact_card().await;
-            owner.receive_contact_card(&card).await.unwrap();
+            // the two realms meet: the inviter's realm learns the invitee's group (and takes its card), as
+            // the invitee's realm takes the inviter's; the inviter's device dials the invitee's
+            self.dial_realms().await;
             let capability = self
                 .drawer_capability(admission.owner, admission.drawer.id(), DrawerAccess::Admin)
                 .await;
@@ -516,6 +543,33 @@ impl Cluster {
         self.admissions.lock().unwrap().extend(waiting);
     }
 
+    /// Dials every realm pair the admissions have introduced, between nodes that are running and
+    /// linked: the inviter's realm device for the drawer to the invitee's. Idempotent.
+    async fn dial_realms(&self) {
+        let meets = self.realm_meets.lock().unwrap().clone();
+        for meet in meets {
+            if !self.is_running(meet.owner) || !self.is_running(meet.member) {
+                continue;
+            }
+            let (owner, member) = (self.node(meet.owner), self.node(meet.member));
+            let owner_card = owner.realm_card(meet.drawer).await.unwrap();
+            owner.peers.as_ref().unwrap().introduce_realm(meet.member_card.clone()).await.unwrap();
+            member.peers.as_ref().unwrap().introduce_realm(owner_card).await.unwrap();
+            let linked = self.links.contains(&(meet.owner, meet.member))
+                || self.links.contains(&(meet.member, meet.owner));
+            if linked {
+                let device = owner.drawers.drawers.realm(meet.drawer).await.unwrap().device;
+                owner
+                    .peers
+                    .as_ref()
+                    .unwrap()
+                    .connect_realm(member.peers.as_ref().unwrap().addr(), device, meet.member_card.clone())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
     fn command(&self, what: &str) -> CommandId {
         let ordinal = self.commands.fetch_add(1, Ordering::Relaxed);
         CommandId::try_from(format!("{what}-{ordinal}")).unwrap()
@@ -536,7 +590,7 @@ impl Cluster {
     /// Whether node `index` follows `drawer` in its listing: a node follows a drawer once its
     /// admission and the descriptor have reached it, which its drawer service notices on its own
     /// (it holds an interest in the descriptor from [`PrepareAdmission`]). `false` until then.
-    async fn follows(&self, index: usize, drawer: &SharedDrawer) -> bool {
+    pub(super) async fn follows(&self, index: usize, drawer: &SharedDrawer) -> bool {
         if index == drawer.owner
             || self
                 .followed

@@ -44,6 +44,7 @@ automerge.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true
+data-encoding.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 atproto-dasl.workspace = true
 jiff.workspace = true

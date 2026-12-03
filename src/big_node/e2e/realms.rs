@@ -14,6 +14,8 @@ async fn an_invitee_writes_through_its_own_realm_and_the_inviter_reads_it() {
     let mut cluster = Cluster::boot(&["alice", "bob"]).await;
     cluster.connect(Topology::Pair).await;
     let drawer = cluster.share_drawer(0, &[1]).await;
+    // Bob's realm is admitted once Alice's graph and Bob's descriptor have met over the realm session
+    cluster.until(async |cluster| cluster.follows(1, &drawer).await).await;
     let note = cluster.create_note(1, &drawer, "written by bob's device").await;
     cluster.note_is(0, &note, "main", "written by bob's device").await;
 

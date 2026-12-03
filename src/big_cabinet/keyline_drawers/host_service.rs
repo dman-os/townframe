@@ -327,12 +327,15 @@ impl DrawersService {
     ) -> Result<PreparedAdmission, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.names(params.drawer.drawer, DrawerAccess::Write)?;
-        let group = self
+        let (group, card) = self
             .drawers
             .prepare_admission(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
-        Ok(PreparedAdmission { group })
+        Ok(PreparedAdmission {
+            group,
+            card: data_encoding::BASE32_NOPAD.encode(&card.to_bytes()).to_lowercase(),
+        })
     }
 
     async fn dismiss(

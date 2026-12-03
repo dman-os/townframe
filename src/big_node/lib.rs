@@ -8,6 +8,7 @@ mod fixture;
 mod info;
 mod listeners;
 pub mod peers;
+mod realm_serving;
 
 pub use info::GET_NODE_INFO;
 pub use info::GetNodeInfo;
@@ -319,6 +320,8 @@ struct Attachments {
     endpoint_key: Option<[u8; 32]>,
     /// The node's serving node, which the peers service serves on its endpoint.
     serving: Arc<ServingNode<Database>>,
+    /// The node's realm devices, served on the same endpoint.
+    realm_servings: Arc<realm_serving::RealmServing>,
     /// The database of the blob part store, which the peers service's blob drivers keep their cursors in.
     blob_parts: Database,
 }
@@ -326,6 +329,16 @@ struct Attachments {
 impl BigNode {
     /// This node's keyhive contact card: what another node must receive before it can dial or
     /// grant this one. Out of band today.
+    /// The contact card of this node's realm device in `drawer`, which names the realm to a peer: what a
+    /// peer takes to run keyhive rounds with it and to dial it (it travels with the admission).
+    pub async fn realm_card(
+        &self,
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    ) -> Res<keyhive_core::contact_card::ContactCard> {
+        Ok(self.drawers.drawers.realm_card(drawer).await?)
+    }
+
+    /// The node's identity individual's contact card (see [`big_cabinet::hive::Acting::identity`]).
     pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
         self.hive
             .local_keyhive_contact_card(self.acting.identity())
@@ -364,6 +377,7 @@ impl BigNode {
                         .endpoint_key
                         .expect("a node with peers config has an endpoint key"),
                     &attachments.serving,
+                    &attachments.realm_servings,
                     attachments.blob_parts,
                     stop,
                 )
@@ -434,6 +448,7 @@ impl BigNode {
                     None => None,
                 },
                 serving: Arc::clone(&node_hive.serving),
+                realm_servings: Arc::clone(&node_hive.realm_servings),
                 blob_parts: config.blob_parts.clone(),
             };
             stop.stages.push(Stage::Hive(node_hive));
@@ -471,6 +486,11 @@ impl BigNode {
             // From here on a document is acted on by the realm device of the drawer that lists it
             // (or is being placed in), through the node's realms.
             acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
+            // every realm this node holds, and every one it comes to hold, is served on the network
+            drawers
+                .drawers
+                .observe_realms(Arc::clone(&attachments.realm_servings) as Arc<dyn big_cabinet::keyline_drawers::host::RealmObserver>)
+                .await?;
             let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
                 hive: Arc::clone(&hive),
                 acting: acting.clone(),
@@ -960,6 +980,7 @@ async fn attach_peers(
     config: peers::PeersConfig,
     identity: [u8; 32],
     serving: &Arc<ServingNode<Database>>,
+    realms: &Arc<realm_serving::RealmServing>,
     blob_parts: Database,
     stop: &mut StopToken,
 ) -> Res<peers::Peers> {
@@ -967,6 +988,7 @@ async fn attach_peers(
         peers::Node {
             hive: &node.hive,
             serving,
+            realms,
             blobs: &node.blobs,
             blob_workers: &node.blob_workers,
             blob_parts,

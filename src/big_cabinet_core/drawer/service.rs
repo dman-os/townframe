@@ -165,6 +165,9 @@ pub struct PrepareAdmission {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedAdmission {
     pub group: GroupKey,
+    /// The keyhive contact card of the realm's device, in lowercase base32: what the inviter takes to
+    /// run keyhive rounds with the realm and to dial it. A realm card names no identity of the node.
+    pub card: String,
 }
 
 /// Stop showing a drawer the acting individual lost standing in.
