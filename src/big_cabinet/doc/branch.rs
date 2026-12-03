@@ -213,7 +213,7 @@ impl DocsService {
                         .map_err(repository)
                     })
                     .await??;
-                let individual = self.acting.for_doc(&origin).await;
+                let individual = self.acting.for_doc(&self.hive, &origin).await;
                 let plan = Plan {
                     document: origin.clone(),
                     doc_uuid: Uuid7::new(),

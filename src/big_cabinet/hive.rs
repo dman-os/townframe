@@ -30,10 +30,6 @@ pub type DocHandle = BigDocHandle<Database>;
 /// ([`KeylineDrawers`](crate::keyline_drawers::host::KeylineDrawers)) and bound to [`Acting`] once
 /// it is booted.
 pub trait DocRealms: Send + Sync {
-    /// The realm device of the drawer that lists `doc`, if a drawer this node holds a realm in
-    /// lists it.
-    fn for_doc<'a>(&'a self, doc: &'a DocId) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
-
     /// The realm device of `drawer`, which a write names explicitly.
     fn for_drawer(
         &self,
@@ -53,6 +49,19 @@ pub trait DocRealms: Send + Sync {
         who: IndividualId,
         message: &'a [u8],
     ) -> futures::future::BoxFuture<'a, Result<[u8; 64], big_hive::KeyUnavailable>>;
+}
+
+/// The most senior local individual that reads `doc`: the one holding the most power over it, the
+/// lowest id among equals so every node picks alike. The node's individuals are perfectly
+/// connected, so any of them reads the same doc; a read names no realm.
+pub async fn senior_reader(hive: &Hive, doc: &DocId) -> Option<IndividualId> {
+    let document = document_id(doc).ok()?;
+    let mut readers = hive
+        .individuals_with_access(&[document], keyline::power::Power::Read)
+        .await
+        .remove(0);
+    readers.sort_by_key(|(who, power)| (std::cmp::Reverse(*power), Identifier::from(*who).to_bytes()));
+    readers.first().map(|(who, _)| *who)
 }
 
 /// Which individual of the hive acts on a document ([module docs](self)).
@@ -95,13 +104,11 @@ impl Acting {
         self.realms.lock().expect("never held across a panic").clone()
     }
 
-    /// The individual that acts on `doc`: the realm device of the drawer that lists it, the
-    /// node's identity individual when no drawer does.
-    pub async fn for_doc(&self, doc: &DocId) -> IndividualId {
-        match self.bound() {
-            Some(realms) => realms.for_doc(doc).await.unwrap_or(self.node),
-            None => self.node,
-        }
+    /// The individual a read of `doc` opens as: the most senior local individual with access
+    /// ([`senior_reader`]), the node's identity individual when none has any (a doc this node holds
+    /// for others, or one still being admitted to). A read carries no realm.
+    pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> IndividualId {
+        senior_reader(hive, doc).await.unwrap_or(self.node)
     }
 
     /// The individual a write through `drawer` is made as: this node's realm device there.
@@ -145,8 +152,10 @@ impl Acting {
         self.node
     }
 
-    /// The individual that acts when no document is named: group and membership operations.
-    pub fn for_node(&self) -> IndividualId {
+    /// The node's identity individual: the one the network serves (the subduction handshake signer, the
+    /// contact card a peer is introduced to) and the authority's node key. It founds no drawer and
+    /// holds no doc under realms; it is only the fallback reader of a doc no local individual reads.
+    pub fn identity(&self) -> IndividualId {
         self.node
     }
 }

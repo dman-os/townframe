@@ -1192,20 +1192,9 @@ impl RevisionedStore for DatumSetStore {
 /// must not do.
 async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
     let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
-    // The index boots before the drawer service (which it feeds), so it cannot ask the node's realms
-    // which individual acts on a doc. It reads as one of the hive's individuals that reads the doc (a
-    // read is the same whoever reads), and as the node's own when none does: a doc held for others,
-    // which reads as unreadable.
-    let readers = hive
-        .individuals_with_access(&[document], keyline::power::Power::Read)
-        .await
-        .remove(0);
-    let reader = match readers.first() {
-        Some((who, _)) => *who,
-        None => acting.for_node(),
-    };
+    // a read carries no realm: it opens as the most senior local individual with access
     let handle = hive
-        .get_doc(reader, &document, OpenOptions::default())
+        .get_doc(acting.for_doc(hive, doc_id).await, &document, OpenOptions::default())
         .await
         .map_err(|error| ferr!("{error:?}"))?;
     Ok(handle.is_held().await.then_some(handle))

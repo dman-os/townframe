@@ -122,7 +122,7 @@ impl DocsService {
         actor: &Actor,
         individual: IndividualId,
     ) -> Result<Actor, DocsError> {
-        if individual == self.acting.for_node() {
+        if individual == self.acting.identity() {
             return Ok(actor.clone());
         }
         let attribution = Attribution {

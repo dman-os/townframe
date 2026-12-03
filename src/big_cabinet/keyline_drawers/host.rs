@@ -103,24 +103,6 @@ pub struct KeylineDrawers {
 }
 
 impl crate::hive::DocRealms for KeylineDrawers {
-    fn for_doc<'a>(&'a self, doc: &'a DocId) -> futures::future::BoxFuture<'a, Option<IndividualId>> {
-        Box::pin(async move {
-            // the first drawer that lists the doc and that this node holds a realm in; the
-            // listing's order is every node's the same
-            for drawer in self
-                .listing
-                .drawers_listing(doc)
-                .await
-                .expect("the listing reads")
-            {
-                if let Some(realm) = self.realms.get(drawer).await.expect("the realm index reads") {
-                    return Some(realm.device);
-                }
-            }
-            None
-        })
-    }
-
     fn for_drawer(&self, drawer: DrawerId) -> futures::future::BoxFuture<'_, Option<IndividualId>> {
         Box::pin(async move {
             self.realms
@@ -507,7 +489,7 @@ impl KeylineDrawers {
                     .map_err(|_| HostError::NotADoc(existing.clone()))?;
                 // the doc's own individual signs the supply (it holds the standing over the doc); a
                 // doc of another realm of this node is listed here by this realm's curator attesting it
-                let by = crate::hive::DocRealms::for_doc(self, &existing)
+                let by = crate::hive::senior_reader(&self.hive, &existing)
                     .await
                     .unwrap_or(realm.device);
                 open.supply(document, by).await?;

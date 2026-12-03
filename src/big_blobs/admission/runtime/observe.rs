@@ -91,7 +91,7 @@ impl InventoryMirrors {
                     .projection
                     .hive
                     .interest(
-                        self.projection.acting.for_node(),
+                        self.projection.acting.for_doc(&self.projection.hive, &document).await,
                         Subject::Document(big_cabinet::hive::document_id(&document)?),
                     )
                     .await?;

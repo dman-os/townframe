@@ -328,7 +328,7 @@ impl BigNode {
     /// grant this one. Out of band today.
     pub async fn contact_card(&self) -> keyhive_core::contact_card::ContactCard {
         self.hive
-            .local_keyhive_contact_card(self.acting.for_node())
+            .local_keyhive_contact_card(self.acting.identity())
             .await
     }
 
@@ -337,9 +337,12 @@ impl BigNode {
         &self,
         card: &keyhive_core::contact_card::ContactCard,
     ) -> Res<()> {
-        self.hive
-            .receive_keyhive_contact_card(self.acting.for_node(), card)
-            .await?;
+        // every local individual takes the card: the node's individuals are perfectly connected, and
+        // any of them (a realm's steward or device, not only the identity individual) may be the one
+        // that admits or syncs with the card's owner
+        for who in self.hive.individuals() {
+            self.hive.receive_keyhive_contact_card(who, card).await?;
+        }
         Ok(())
     }
 

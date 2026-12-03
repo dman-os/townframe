@@ -85,7 +85,7 @@ impl Handler<PollDatums> for DocsService {
                 interests.push(
                     self.hive
                         .interest(
-                            self.acting.for_doc(doc_id).await,
+                            self.acting.for_doc(&self.hive, doc_id).await,
                             big_hive::Subject::Document(crate::hive::document_id(doc_id)?),
                         )
                         .await
