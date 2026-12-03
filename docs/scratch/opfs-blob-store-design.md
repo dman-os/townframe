@@ -250,3 +250,30 @@ to take from it.
 is the page's job, before it starts the node worker (`iroh_blobs_opfs_web`'s page does, and shows the answer). The
 store never depends on the answer: an evicted blob is found by `FilePersistence::open` (`Opened::dropped`) either way.
 Section 3's and section 7's "request `storage.persist()` at boot" is superseded by this.
+
+## 10. Evicted blobs: what the store reports and what the node must do (design call open)
+
+`iroh_blobs_opfs::open` drops entries whose files are gone or short and returns their hashes (`Opened::dropped`).
+`big_blobs_web::opfs` hands them on through the returned `Storage` (`Storage::with_lost`, read as
+`Blobs::lost_at_boot()`): no second constructor, and a store that loses nothing never calls it. The reconcile itself
+is not written; this is what it has to touch, and the one call that is not mine to make.
+
+- **The retraction machinery exists.** `Admission::available(inventory, digest, false)` sets the pair's `bytes` to 0
+  and marks it dirty; the projection (`admission/project.rs::apply`) then recomputes `state.bytes` from the store
+  (`local_bytes`), withdraws the pair's part (so the node stops advertising it) and claims bytes only for a pair that
+  `retains_bytes()`. The workers' normal selection fetches a selected pair whose bytes are absent. So for a pair an
+  inventory still pins, "retract" and "re-fetch" are one path: flip `bytes`, and the existing loop re-fetches it.
+- **What is missing is the lookup from a lost store hash to the pairs.** A pair is keyed by `(inventory, digest)` and the
+  store hash of a plaintext blob is `Hash::from(digest)`, but an encrypted blob's store entry is its ciphertext, found
+  by the `ct:<hash>` tags (themselves persisted, their target now lost). A lost hash therefore maps to the digest equal
+  to it and to every digest whose ciphertext tag names it. A bulk `UPDATE ... SET bytes = 0, dirty = 1 WHERE digest IN
+  (...) AND bytes = 1` plus one wake-up is the whole write.
+- **The call:** claims that are not pins. `ByteOwnership` also holds claims for owners that are not inventories (an
+  upload staged by `put`, until something references it). Bytes of those cannot be fetched again, so for them the
+  choices are to release the claim (the uploader's `reach` then fails as for any absent blob) or to keep it and surface a
+  typed error on the next read. This is the retract-versus-refetch question; pins re-fetch, uploads cannot.
+- **Native parity:** the filesystem store has no equivalent report today (it fails or treats a missing file as an
+  error); if it should drop and report like OPFS, `big_blobs_native` calls `with_lost` the same way and the reconcile is
+  shared.
+
+Needs a decision on the upload claims before the reconcile is written; the plumbing above is in place for it.

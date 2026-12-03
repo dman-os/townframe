@@ -185,9 +185,8 @@ pub trait DownloadLedger: Send + Sync {
 }
 
 /// A spill's bytes in order. `Sync`, because the streaming import asks for it.
-pub type SpillStream = std::pin::Pin<
-    Box<dyn futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Sync>,
->;
+pub type SpillStream =
+    std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Sync>>;
 
 /// The open end of a ledger's spill: plaintext records appended as they are verified.
 #[async_trait::async_trait]

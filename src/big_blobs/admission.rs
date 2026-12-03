@@ -1,7 +1,7 @@
-use big_blobs_core::BlobId;
-use big_cabinet_core::DocId;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
+use big_blobs_core::BlobId;
+use big_cabinet_core::DocId;
 use sqlite_rs::Database;
 use sqlite_rs::Tx;
 use std::collections::BTreeMap;

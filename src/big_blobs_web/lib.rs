@@ -29,8 +29,9 @@ pub fn memory() -> Res<Storage> {
 /// store that forgets would claim blobs it no longer has (`durability(sql) <= durability(store)`).
 ///
 /// The caller holds the worker's leader Web Lock before calling, so no other worker opens the same
-/// files. Blobs the browser evicted since the last run are dropped from the store at open (and
-/// logged); the node's reconcile re-fetches what it still wants.
+/// files. Blobs the browser evicted since the last run are dropped from the store at open and
+/// reported through the returned [`Storage`] (`big_blobs::Blobs::lost_at_boot`): the node still
+/// claims them until its workers reconcile, which decides what to retract and what to fetch again.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub async fn opfs(directory: &str, db: sqlite_rs::WebDb) -> Res<Storage> {
     use utils_rs::prelude::eyre::WrapErr as _;
@@ -40,7 +41,11 @@ pub async fn opfs(directory: &str, db: sqlite_rs::WebDb) -> Res<Storage> {
     let opened = iroh_blobs_opfs::open(files, db, Default::default())
         .await
         .wrap_err("the durable blob store opens")?;
-    // The persistence outlives the store's actor handle only through this guard.
-    Storage::new(Store::from(opened.store), &opened.providers)
-        .map(|storage| storage.keep_alive(opened.persistence))
+    // Blobs the browser evicted are gone from the store; the node still claims them until its workers
+    // reconcile (`Blobs::lost_at_boot`). The persistence lives as long as the store, through the guard.
+    Storage::new(Store::from(opened.store), &opened.providers).map(|storage| {
+        storage
+            .with_lost(opened.dropped)
+            .keep_alive(opened.persistence)
+    })
 }
