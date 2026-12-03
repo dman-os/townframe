@@ -5,6 +5,7 @@ expression: request
 {
   "capability": "01010101-0101-0101-0101-010101010101",
   "command": "merge-1",
+  "drawer": "z11111111111111111111111111111111",
   "sourceId": "z8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
   "at": {
     "at": "heads",
