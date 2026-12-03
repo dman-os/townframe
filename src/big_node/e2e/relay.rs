@@ -12,8 +12,8 @@ use service_utils_rs::ClientError;
 /// Whether `node` holds the document's history, readable or not.
 async fn holds(node: &BigNode, doc: &DocId) -> bool {
     let document = big_cabinet::hive::document_id(doc).unwrap();
-    node.hive
-        .get_doc(node.acting.for_doc(doc), &document, OpenOptions::default())
+    node.core.hive
+        .get_doc(node.core.acting.for_doc(doc), &document, OpenOptions::default())
         .await
         .unwrap()
         .is_held()
@@ -39,7 +39,7 @@ async fn a_relay_member_holds_a_drawer_it_cannot_read() {
     // its entries: it cannot even mint a handle that reads it.
     let minted = try_mint_capability(
         relay,
-        Authorization::identity(relay.drawers_actor.capability),
+        Authorization::identity(relay.core.drawers_actor.capability),
         DocScope {
             read: DocScope::read_all([note.clone()]),
             ..DocScope::default()

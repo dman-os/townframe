@@ -1,0 +1,31 @@
+[package]
+name = "service_port_host_rs"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+service_port_rs.workspace = true
+
+#
+# misc
+axum = { workspace = true, default-features = false }
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+tower = { workspace = true, features = ["util"] }
+
+[dev-dependencies]
+method_core.workspace = true
+serde_json.workspace = true
+service_client_core_rs.workspace = true
+service_core_rs.workspace = true
+service_utils_rs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

@@ -3,7 +3,7 @@
 //! introduced to the dialer's contact card so it can run a keyhive round back.
 
 use super::*;
-use crate::peers::PeersConfig;
+use big_node_core::peers::PeersConfig;
 use keyhive_crypto::identifier::Identifier;
 
 /// The network attachment of an e2e node: loopback only and no dial list, so nodes meet only when
@@ -19,20 +19,20 @@ pub(crate) fn peers() -> Option<PeersConfig> {
 /// connection when it returns.
 pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
     let dialer_peers = dialer
-        .peers
+        .core.peers
         .as_ref()
         .expect("the dialer has a peers attachment");
     let listener_peers = listener
-        .peers
+        .core.peers
         .as_ref()
         .expect("the listener has a peers attachment");
-    let dialer_key = Identifier::from(dialer.contact_card().await.id());
-    let listener_key = Identifier::from(listener.contact_card().await.id());
+    let dialer_key = Identifier::from(dialer.core.contact_card().await.id());
+    let listener_key = Identifier::from(listener.core.contact_card().await.id());
     // A connection the listener still holds for a dialer that went away is replaced only once its
     // end is seen; dialing before that would be answered by the stale one.
     listener_peers.wait_disconnected(&dialer_key).await;
     listener_peers
-        .introduce(dialer.contact_card().await)
+        .introduce(dialer.core.contact_card().await)
         .await
         .unwrap();
     let mut events = listener_peers.subscribe();
@@ -48,7 +48,7 @@ pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
         .contains(&dialer_key)
     {
         loop {
-            if let crate::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
+            if let big_node_core::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
                 && peer == dialer_key
             {
                 break;

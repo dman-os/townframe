@@ -37,7 +37,7 @@ async fn mirrored_inventories(sql: &Database, drawer: &DocId) -> Vec<String> {
 async fn a_node_boots_its_blob_workers_over_its_default_drawer() {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, sql) = boot(&runtime).await;
-    let default = node.drawers.node_default_drawer().await.unwrap();
+    let default = node.core.drawers.node_default_drawer().await.unwrap();
     let drawer = DocId::new(default.drawer.node().0);
     assert_eq!(mirrored_inventories(&sql, &drawer).await, ["main"]);
     stop_node(node, stop).await;
@@ -49,9 +49,9 @@ async fn a_node_boots_its_blob_workers_over_its_default_drawer() {
 async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot() {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, sql) = boot(&runtime).await;
-    let by = node.acting.for_node();
+    let by = node.core.acting.for_node();
     let reference = node
-        .drawers
+        .core.drawers
         .drawers
         .create(by, DocKind::everything(), false)
         .await
@@ -60,7 +60,7 @@ async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot(
     while mirrored_inventories(&sql, &drawer).await != ["main"] {
         tokio::task::yield_now().await;
     }
-    node.drawers
+    node.core.drawers
         .drawers
         .get(by, reference)
         .await
@@ -99,10 +99,10 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     const NOTE: &str = "org.example.note";
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (node, stop, _sql) = boot(&runtime).await;
-    let by = node.acting.for_node();
-    let followed = node.drawers.node_default_drawer().await.unwrap();
+    let by = node.core.acting.for_node();
+    let followed = node.core.drawers.node_default_drawer().await.unwrap();
     let other = node
-        .drawers
+        .core.drawers
         .drawers
         .create(by, DocKind::everything(), false)
         .await
@@ -115,11 +115,11 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     let capability = |scope: DocScope| {
         let node = &node;
         async move {
-            node.docs
+            node.core.docs
                 .client
                 .call_with(
                     RequestContext::root(),
-                    Authorization::identity(node.drawers_actor.capability).metadata(),
+                    Authorization::identity(node.core.drawers_actor.capability).metadata(),
                     MintDocCapability {
                         capability: None,
                         scope,
@@ -167,7 +167,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
         limit: 0,
         hold_ms,
     };
-    let docs = &node.docs.client;
+    let docs = &node.core.docs.client;
     let replay = docs
         .call(RequestContext::root(), poll(0, 0))
         .await
@@ -224,7 +224,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     through = quiet.through;
     assert!(quiet.events.is_empty(), "{:?}", quiet.events);
 
-    node.drawers
+    node.core.drawers
         .drawers
         .add_doc(
             by,

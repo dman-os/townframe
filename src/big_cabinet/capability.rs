@@ -18,7 +18,7 @@ use big_cabinet_core::dmeta::Uuid7;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
@@ -550,7 +550,7 @@ mod tests {
     use crate::authority::{self};
     use big_cabinet_core::authority::AttenuateCapability;
     use big_cabinet_core::authority::OpenActor;
-    use secrets_rs::SecretStore;
+    use secret_utils_rs::SecretStore;
     use std::sync::Arc;
 
     /// A domain recognizes the operator by the root capability alone: an actor under the operator

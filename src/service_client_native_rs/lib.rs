@@ -1,26 +1,21 @@
-//! The native transports of the typed service client: in-process routing to a host, irpc channels,
-//! XRPC over HTTP (TCP or a Unix socket), and with the `iroh` feature XRPC over iroh streams
-//! (`service_client_iroh_rs`, which also builds for the browser).
+//! The native transports of the typed service client: XRPC over HTTP (TCP or a Unix socket,
+//! with the `xrpc` feature) and the descriptor socket.
 //!
-//! [`Transport<Proto>`] is the one concrete transport service code stores, whatever carries its
-//! calls, and [`Client<Proto>`] is the client over it:
-//! `Client::new(Transport::direct(host, origin))`. The client core and the XRPC envelope codec live in
-//! `service_client_core_rs`, which also builds for wasm guests.
+//! [`service_client_core_rs::transport::Transport`] is the one concrete transport service code
+//! stores, whatever carries its calls, and lives in the core crate so that wasm builds share
+//! it. [`XrpcClient`] is what plugs reqwest and tokio's sockets into it:
+//! `Transport::remote(XrpcClient::new(..)?)`.
 //!
-//! The crate builds for `wasm32-unknown-unknown` without the `xrpc` feature, which adds the
-//! transport that needs reqwest and tokio's sockets (`XrpcClient` and `Transport::Xrpc`).
+//! The crate builds for `wasm32-unknown-unknown` without the `xrpc` feature, where it is the
+//! websocket framing only.
 
 #[cfg(unix)]
 pub mod fd;
-mod transport;
 pub mod xrpc;
 
 #[cfg(unix)]
 pub use fd::DescriptorClient;
 #[cfg(unix)]
 pub use fd::DescriptorClientError;
-pub use transport::Client;
-pub use transport::InlineRoute;
-pub use transport::Transport;
 #[cfg(feature = "xrpc")]
 pub use xrpc::XrpcClient;

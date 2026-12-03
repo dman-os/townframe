@@ -45,8 +45,8 @@ use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -577,7 +577,7 @@ mod tests {
     use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::drawer::views::Standing;
     use keyline::power::Power;
-    use secrets_rs::SecretStore;
+    use secret_utils_rs::SecretStore;
     use sqlite_rs::SqliteRuntime;
 
     #[tokio::test(flavor = "multi_thread")]

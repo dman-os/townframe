@@ -1,0 +1,35 @@
+[package]
+name = "big_nodule_exec"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+# Constructors of what only the nodule service can make (a `Reensure`, a `MissingAuthorityLookup`),
+# for tests of an executor in another crate.
+test-support = []
+
+[dependencies]
+#
+# internal
+big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_cartridges_core.workspace = true
+big_dispatch_core.workspace = true
+big_dispatch_router.workspace = true
+big_nodule_core.workspace = true
+method_core.workspace = true
+service_client_core_rs.workspace = true
+service_core_rs.workspace = true
+
+#
+# misc
+async-trait.workspace = true
+http.workspace = true
+serde_json.workspace = true
+# `Notify` for the re-ensure wakeup; no runtime, so it builds for a browser.
+tokio = { workspace = true, features = ["sync"] }

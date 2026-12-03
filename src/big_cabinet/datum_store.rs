@@ -28,7 +28,7 @@ use futures::FutureExt;
 use futures::StreamExt;
 use method_core::ContextError;
 use service_client_core_rs::ClientStream;
-use service_client_native_rs::Client;
+use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;

@@ -1,0 +1,80 @@
+[package]
+name = "big_node_core"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+# Publishing cartridge fixtures through a booted node (`CoreNode::publish_fixture`).
+test-support = ["big_cartridges_core/test-support"]
+
+[dependencies]
+#
+# internal
+big_hive.workspace = true
+big_hive_iroh.workspace = true
+big_automata.workspace = true
+big_automata_rpc_core.workspace = true
+big_automata_sqlite.workspace = true
+big_blobs.workspace = true
+big_blobs_core.workspace = true
+big_cabinet.workspace = true
+big_cabinet_core = { workspace = true, features = ["manifest"] }
+big_dispatch_router.workspace = true
+big_dispatch.workspace = true
+big_dispatch_core.workspace = true
+method_lexicon.workspace = true
+micros_nodule.workspace = true
+big_nodule.workspace = true
+big_nodule_exec.workspace = true
+big_cartridges.workspace = true
+big_cartridges_core.workspace = true
+big_nodule_core.workspace = true
+method_core.workspace = true
+secret_utils_rs.workspace = true
+service_client_core_rs.workspace = true
+service_utils_rs = { workspace = true, features = ["net"] }
+sqlite_rs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
+futures.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "rt", "time", "macros"] }
+async-trait.workspace = true
+bytes.workspace = true
+iroh.workspace = true
+iroh-tickets.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+data-encoding.workspace = true
+iroh-blobs.workspace = true
+tracing.workspace = true
+ed25519-dalek.workspace = true
+keyhive_sqlite.workspace = true
+rand08 = { package = "rand", version = "0.8" }
+web-time.workspace = true
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+#
+# internal
+big_cartridges_core = { workspace = true, features = ["test-support"] }
+# The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
+big_sync_core.workspace = true
+tracing-subscriber.workspace = true
+
+#
+# misc
+keyring-core = { version = "1.0", default-features = false }
+tempfile.workspace = true
+rand.workspace = true
+rustix = { workspace = true, features = ["pipe"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

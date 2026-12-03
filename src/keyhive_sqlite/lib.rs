@@ -76,7 +76,7 @@
 //!
 //! Two columns hold plaintext secrets: `kh_key_pair` (secret keys) and `kh_content_key`
 //! (content keys). Each is sealed with ChaCha20-Poly1305 under a **data-encryption key** (DEK),
-//! the construction of `secrets_rs::encrypt_blob` (random 12-byte nonce, the row's key as
+//! the construction of `secret_utils_rs::encrypt_blob` (random 12-byte nonce, the row's key as
 //! associated data), so a sealed value cannot be moved to another row and still open. There is one DEK
 //! per kind of column (`key_pair`, `content_key`), so a kind can be re-keyed independently, and a
 //! row records the `(kind, version)` of the DEK that sealed it.
@@ -94,9 +94,9 @@
 //! What is not sealed: public keys, signed operations and events, content heads and the content
 //! references are plaintext. A pending event carries no secret (a CGKA operation's secrets are
 //! encrypted to leaf keys inside it). A file copy therefore shows which documents and individuals
-//! exist, and who holds a key, but no key. This crate does not depend on `secrets_rs`, whose
+//! exist, and who holds a key, but no key. This crate does not depend on `secret_utils_rs`, whose
 //! platform keyring and tokio dependencies do not build for the browser; it reuses the same AEAD
-//! and layout directly, and an embedder with a `secrets_rs::SecretStore` can implement
+//! and layout directly, and an embedder with a `secret_utils_rs::SecretStore` can implement
 //! [`KekSource`] over it.
 //!
 //! # Platforms

@@ -4,6 +4,8 @@
 //! same shape as the host's XRPC router.
 
 use crate::client::UnaryTransport;
+use futures::StreamExt;
+use futures::stream::BoxStream;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Method;
@@ -13,6 +15,7 @@ use method_core::ByteBody;
 use method_core::HttpInput;
 use method_core::HttpMethod;
 use method_core::MethodKind;
+use method_core::Subscription;
 use method_core::Unary;
 use method_core::XrpcMethod;
 use serde::Serialize;
@@ -20,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use service_core_rs::ClientError;
 use service_core_rs::Envelope;
+use service_core_rs::EventFrame;
 use service_core_rs::HttpMetadata;
 use service_core_rs::RequestContext;
 use service_core_rs::ResponseEnvelope;
@@ -154,31 +158,43 @@ impl<H: HttpTransport, P: Unary> UnaryTransport<P> for Xrpc<H> {
         &self,
         request: Envelope<P>,
     ) -> Result<ResponseEnvelope<P::Output>, ClientError<P::Error>> {
-        let Envelope {
-            context,
-            metadata,
-            params,
-            ..
-        } = request;
-        let encoded = encode_request(P::XRPC, &context, &metadata, &params)
-            .map_err(XrpcClientError::<P::Error>::Encode)?;
-        let outcome_unknown = P::XRPC.kind == MethodKind::Procedure;
-        let response =
-            self.0
-                .send(encoded)
-                .await
-                .map_err(|error| XrpcClientError::<P::Error>::Transport {
-                    message: error.message,
-                    outcome_unknown,
-                })?;
-        Ok(decode_response(
-            P::XRPC,
-            context.request_id,
-            response.status,
-            &response.headers,
-            &response.body,
-        )?)
+        exchange(request, |encoded| self.0.send(encoded)).await
     }
+}
+
+/// One unary call: encodes `request`, has `send` move it, and decodes the response. [`Xrpc`]
+/// runs it over an [`HttpTransport`]; the client's `Transport` runs it over its
+/// [`crate::transport::RemoteXrpc`] directly, because a call through the generic [`Xrpc`] hides
+/// the future's `Send` from the compiler there.
+pub(crate) async fn exchange<P: Unary, F>(
+    request: Envelope<P>,
+    send: impl FnOnce(XrpcRequest) -> F,
+) -> Result<ResponseEnvelope<P::Output>, ClientError<P::Error>>
+where
+    F: Future<Output = Result<XrpcResponse, HttpTransportError>>,
+{
+    let Envelope {
+        context,
+        metadata,
+        params,
+        ..
+    } = request;
+    let encoded = encode_request(P::XRPC, &context, &metadata, &params)
+        .map_err(XrpcClientError::<P::Error>::Encode)?;
+    let outcome_unknown = P::XRPC.kind == MethodKind::Procedure;
+    let response = send(encoded)
+        .await
+        .map_err(|error| XrpcClientError::<P::Error>::Transport {
+            message: error.message,
+            outcome_unknown,
+        })?;
+    Ok(decode_response(
+        P::XRPC,
+        context.request_id,
+        response.status,
+        &response.headers,
+        &response.body,
+    )?)
 }
 
 /// Writes the headers every XRPC hop carries from a call's context: `x-request-id`,
@@ -371,4 +387,78 @@ fn response_request_id(headers: &HeaderMap, expected: uuid::Uuid) -> Result<(), 
         return Err("XRPC response x-request-id did not match the request".to_owned());
     }
     Ok(())
+}
+
+/// The request that opens a subscription: a GET of `xrpc/<nsid>?<params>` carrying the call's
+/// request id and authorization. A [`crate::transport::RemoteXrpc`] opens the event stream with
+/// it. The remaining context headers are left out: the server's budget for a unary call would
+/// end a stream that is meant to live on, and the client enforces the deadline between frames.
+pub fn encode_subscription<P: Serialize>(
+    operation: XrpcMethod,
+    context: &RequestContext,
+    metadata: &HttpMetadata,
+    params: &P,
+) -> Result<XrpcRequest, String> {
+    let query = serde_urlencoded::to_string(params).map_err(|error| error.to_string())?;
+    let mut path = format!("xrpc/{}", operation.nsid);
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query);
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        REQUEST_ID_HEADER,
+        HeaderValue::from_str(&context.request_id.to_string())
+            .map_err(|error| error.to_string())?,
+    );
+    if let Some(value) = &metadata.authorization {
+        headers.insert(
+            AUTHORIZATION_HEADER,
+            HeaderValue::from_str(value).map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(XrpcRequest {
+        method: Method::GET,
+        path,
+        headers,
+        body: XrpcBody::json(Vec::new()),
+    })
+}
+
+/// Decodes the text frames a subscription's server sends (`{"open":..}`, `{"event":..}`,
+/// `{"error":..}`) into the typed event frames. The server closing the stream ends it with
+/// [`EventFrame::End`]; a frame that does not decode, or an error frame, ends it without one so
+/// the client reports a truncated subscription.
+pub fn decode_event_frames<P: Subscription>(
+    texts: BoxStream<'static, String>,
+) -> BoxStream<'static, Result<EventFrame<P::Event>, ClientError<P::Error>>> {
+    futures::stream::unfold(Some(texts), |texts| async move {
+        let mut texts = texts?;
+        loop {
+            let Some(text) = texts.next().await else {
+                return Some((Ok(EventFrame::End), None));
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                return None;
+            };
+            if let Some(open) = value.get("open") {
+                let metadata: ResponseMetadata = open
+                    .get("metadata")
+                    .cloned()
+                    .and_then(|metadata| serde_json::from_value(metadata).ok())
+                    .unwrap_or_default();
+                return Some((Ok(EventFrame::Open(metadata)), Some(texts)));
+            } else if let Some(event) = value.get("event") {
+                return match serde_json::from_value::<P::Event>(event.clone()) {
+                    Ok(event) => Some((Ok(EventFrame::Event(event)), Some(texts))),
+                    Err(_) => None,
+                };
+            } else if let Some(error) = value.get("error") {
+                return serde_json::from_value::<P::Error>(error.clone())
+                    .ok()
+                    .map(|error| (Err(ClientError::Method(error)), None));
+            }
+        }
+    })
+    .boxed()
 }

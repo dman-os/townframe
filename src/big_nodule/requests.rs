@@ -7,12 +7,11 @@
 //! polls.
 
 use crate::state::Command;
-use big_cabinet_core::authority::CapId;
+use async_trait::async_trait;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::drawer::protocol::DrawerId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Permbind;
-use big_cartridges_core::PermbindNet;
 use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::config::NetTarget;
@@ -21,19 +20,17 @@ use big_cartridges_core::protocol::FiledGrantRequest;
 use big_cartridges_core::protocol::GrantRequestRecord;
 use big_cartridges_core::protocol::GrantRequestState;
 use big_cartridges_core::protocol::RequestedAccess;
-use big_dispatch_core::DispatchError;
 use big_nodule_core::config::CartridgeConfig;
 use big_nodule_core::config::DatumSlot;
 use big_nodule_core::config::NoduleResolution;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesError;
-use method_core::ContextError;
-use service_utils_rs::RequestContext;
+use big_nodule_exec::authority::AuthorityHost;
+use big_nodule_exec::authority::MissingAuthorityLookup;
+use service_core_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::RwLock;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
@@ -74,56 +71,33 @@ pub(crate) struct Declared {
     pub(crate) nets: BTreeSet<NetTarget>,
 }
 
-/// What one routine's `uses` leave to be refused for want of a grant someone may still give.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RoutineUses {
-    /// The methods its method permbinds declare that the cartridge's grants do not cover,
-    /// and the permbind of each. A method absent here was never declared (or is granted,
-    /// in which case dispatch did not refuse it for want of the handle).
-    pub(crate) ungranted: BTreeMap<String, String>,
-    /// Every `#net` permbind it takes.
-    pub(crate) nets: Vec<NetUse>,
-}
-
-/// One `#net` permbind a routine takes, and whether the cartridge holds a matching `grant/net`.
-#[derive(Debug, Clone)]
-pub(crate) struct NetUse {
-    pub(crate) binding: String,
-    pub(crate) permbind: PermbindNet,
-    pub(crate) target: NetTarget,
-    pub(crate) granted: bool,
-}
-
-/// How the nodule host tells a refusal of "nobody has said yes yet" from one of "the rules forbid
-/// it" (ADR 049 §4.3), for one cartridge. Dispatch alone cannot: it sees a method outside the
-/// handle, and only the runtime knows the routine's `uses` and the grants.
-///
-/// The state actor rewrites [`Self::set`] at each reconcile, so every clone, which an executor
-/// keeps for the cartridge's life, sees the routines' current handles.
-#[derive(Clone)]
-pub struct MissingAuthorityLookup {
-    cartridge_id: CartridgeId,
-    /// The state actor's inbox, which a drawer a routine created is reported to
-    /// ([`Self::drawer_created`]). Weak: the executors that hold this outlive the service.
+/// The grant requests and the state actor's inbox, as a cartridge's
+/// [`MissingAuthorityLookup`] reaches them.
+pub(crate) struct StateAuthority {
+    /// The state actor's inbox, which a drawer a routine created is reported to. Weak: the
+    /// executors that hold a lookup outlive the service.
     commands: mpsc::WeakSender<Command>,
-    /// Per routine, by the dispatch handle it was delivered: what its `uses` leave refused for
-    /// want of a grant, as of the last reconcile.
-    routines: Arc<RwLock<HashMap<CapId, RoutineUses>>>,
     requests: watch::Receiver<Requests>,
 }
 
-impl MissingAuthorityLookup {
-    pub(crate) fn set(&self, routines: HashMap<CapId, RoutineUses>) {
-        *self.routines.write().expect("routine uses lock") = routines;
+#[async_trait]
+impl AuthorityHost for StateAuthority {
+    fn pending_request(&self, cartridge_id: &CartridgeId, permbind: &str) -> Option<String> {
+        self.requests
+            .borrow()
+            .values()
+            .find(|entry| {
+                entry.state == GrantRequestState::Pending
+                    && entry.record.cartridge_id == *cartridge_id
+                    && entry.record.permbind == permbind
+            })
+            .map(|entry| entry.record.id.to_string())
     }
 
-    /// Reports that the routine holding the dispatch handle `capability` created `drawer` through
-    /// its own call, which the acting individual therefore owns (ADR 073). Answers once the
-    /// runtime has written the cartridge's grant datum for it at Admin, the level of an owner, and re-minted the cartridge's handles to include it, so the
-    /// routine's next invocation reaches the drawer. `Ok(false)` when the service has shut down.
-    pub async fn drawer_created(
+    async fn drawer_created(
         &self,
         context: &RequestContext,
+        cartridge_id: &CartridgeId,
         drawer: DrawerId,
     ) -> Result<bool, NodulesError> {
         let Some(commands) = self.commands.upgrade() else {
@@ -135,7 +109,7 @@ impl MissingAuthorityLookup {
         if commands
             .send(Command::DrawerCreated {
                 context: context.clone(),
-                cartridge_id: self.cartridge_id.clone(),
+                cartridge_id: cartridge_id.clone(),
                 drawer,
                 reply,
             })
@@ -149,90 +123,6 @@ impl MissingAuthorityLookup {
             Err(_) => Ok(false),
         }
     }
-
-    /// The pending request filed for `permbind` of this cartridge, if any (nothing files one
-    /// here: only the routine decides to ask).
-    fn filed(&self, permbind: &str) -> Option<String> {
-        self.requests
-            .borrow()
-            .values()
-            .find(|entry| {
-                entry.state == GrantRequestState::Pending
-                    && entry.record.cartridge_id == self.cartridge_id
-                    && entry.record.permbind == permbind
-            })
-            .map(|entry| entry.record.id.to_string())
-    }
-
-    fn missing(&self, permbind: String) -> DispatchError {
-        DispatchError::Context(ContextError::MissingAuthority {
-            cartridge: self.cartridge_id.to_string(),
-            request: self.filed(&permbind),
-            permbind,
-        })
-    }
-
-    /// Whether the routine holding the dispatch handle `capability` may send a `method` request
-    /// to `host` on `port` (the URL's own or its scheme's default): its `uses` take a `#net`
-    /// permbind naming that host and port (or the host on every port) and allowing the verb, and
-    /// the cartridge holds a matching `grant/net`. Declared but not granted is the cartridge's `MissingAuthority`,
-    /// carrying the request already filed for the permbind; anything else, which no grant could
-    /// change, is [`DispatchError::Denied`] (ADR 049 §4.3). The one check every executor puts a
-    /// guest's non-dispatch request through.
-    pub fn authorize_net(
-        &self,
-        capability: CapId,
-        method: &str,
-        host: &str,
-        port: u16,
-    ) -> Result<(), DispatchError> {
-        let routines = self.routines.read().expect("routine uses lock");
-        let mut ungranted = None;
-        for net in routines
-            .get(&capability)
-            .into_iter()
-            .flat_map(|uses| &uses.nets)
-        {
-            if !net.target.reaches(host, port) || !net.permbind.allows_method(method) {
-                continue;
-            }
-            if net.granted {
-                return Ok(());
-            }
-            ungranted.get_or_insert(&net.binding);
-        }
-        Err(match ungranted {
-            Some(binding) => self.missing(binding.clone()),
-            None => DispatchError::Denied,
-        })
-    }
-
-    /// `error`, as the routine holding the dispatch handle `capability` should see it for a call
-    /// of `operation`: a [`DispatchError::Denied`] for a declared but ungranted method becomes
-    /// the cartridge's `MissingAuthority`, carrying the request already filed for its permbind
-    /// (nothing files one here: only the routine decides to ask). Any other refusal is returned
-    /// as it was.
-    pub fn refine(
-        &self,
-        capability: CapId,
-        operation: &str,
-        error: DispatchError,
-    ) -> DispatchError {
-        if error != DispatchError::Denied {
-            return error;
-        }
-        let Some(permbind) = self
-            .routines
-            .read()
-            .expect("routine uses lock")
-            .get(&capability)
-            .and_then(|uses| uses.ungranted.get(operation))
-            .cloned()
-        else {
-            return error;
-        };
-        self.missing(permbind)
-    }
 }
 
 impl GrantRequests {
@@ -242,12 +132,13 @@ impl GrantRequests {
         cartridge_id: CartridgeId,
         commands: mpsc::WeakSender<Command>,
     ) -> MissingAuthorityLookup {
-        MissingAuthorityLookup {
+        MissingAuthorityLookup::new(
             cartridge_id,
-            commands,
-            routines: Arc::default(),
-            requests: self.queue.subscribe(),
-        }
+            Arc::new(StateAuthority {
+                commands,
+                requests: self.queue.subscribe(),
+            }),
+        )
     }
 
     /// The requests, and the receivers of the queue and of the grants feed the service follows.

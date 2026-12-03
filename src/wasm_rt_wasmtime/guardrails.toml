@@ -1,0 +1,12 @@
+version = 1
+role = "runtime"
+dependency_reason = "The wasmtime backend of the wasm runtime layer: one wash-runtime host runs each nodule handler component as a workload and serves calls through wash's in-process ingress."
+allowed_dependencies = ["wasm_rt", "utils_rs"]
+allow_external_api_types = false
+
+[api]
+target = "x86_64-unknown-linux-gnu"
+default_features = true
+features = []
+
+[builds.native]

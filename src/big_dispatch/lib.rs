@@ -8,22 +8,8 @@
 //! (2) the NSID resolves to a provider that is ready, (3) the provider is called under the
 //! caller's deadline. Nothing is persisted and the routing lookup touches no database or disk.
 
-mod router;
-mod service;
 mod xrpc;
 
-pub use router::Caller;
-pub use router::Contract;
-pub use router::ContractError;
-pub use router::LexiconSource;
-pub use router::Operation;
-pub use router::Provider;
-pub use router::ProviderEntry;
-pub use router::ProviderError;
-pub use router::ProviderKind;
-pub use router::ProviderState;
-pub use router::Router;
-pub use service::ServiceProvider;
 pub use xrpc::Anonymous;
 pub use xrpc::Edge;
 pub use xrpc::xrpc_router;
@@ -49,14 +35,20 @@ use big_dispatch_core::Invoke;
 use big_dispatch_core::InvokeOutput;
 use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::NotReadyReason;
+use big_dispatch_router::Caller;
+use big_dispatch_router::Contract;
+use big_dispatch_router::ProviderEntry;
+use big_dispatch_router::ProviderError;
+use big_dispatch_router::ProviderState;
+use big_dispatch_router::Router;
 use method_core::ByteBody;
 use method_core::CollectError;
 use method_core::ContextError;
 use method_core::Encoding;
 use method_lexicon::MethodContract;
 use serde_json::Value;
-use service_client_native_rs::Client;
-use service_client_native_rs::Transport;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;

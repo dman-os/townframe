@@ -2,16 +2,8 @@
 //! minted-handle admission, built-in providers, deadlines and the [`ServiceProvider`] adapter.
 //! Routing a node's services and nodules through one router is tested in `big_node`.
 
-use crate::Caller;
 use crate::Dispatch;
 use crate::DispatchConfig;
-use crate::LexiconSource;
-use crate::Operation;
-use crate::Provider;
-use crate::ProviderError;
-use crate::ProviderKind;
-use crate::ProviderState;
-use crate::ServiceProvider;
 use async_trait::async_trait;
 use big_cabinet::Authority;
 use big_cabinet_core::authority::Authorization;
@@ -26,13 +18,21 @@ use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::Origin;
+use big_dispatch_router::Caller;
+use big_dispatch_router::LexiconSource;
+use big_dispatch_router::Operation;
+use big_dispatch_router::Provider;
+use big_dispatch_router::ProviderError;
+use big_dispatch_router::ProviderKind;
+use big_dispatch_router::ProviderState;
+use big_dispatch_router::ServiceProvider;
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::StreamExt;
 use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Encoding;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
