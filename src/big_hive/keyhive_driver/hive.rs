@@ -88,11 +88,9 @@ use crate::keyhive_boundary::EventId;
 use crate::keyhive_boundary::LockedOp;
 use crate::keyhive_boundary::Prepared;
 use crate::keyhive_boundary::Report;
-use crate::keyhive_boundary::ServeRequest;
-use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 
-mod ops;
+pub(super) mod ops;
 use ops::Applied;
 use ops::Operation;
 
@@ -711,11 +709,16 @@ where
         Ok(Decrypted::Plain(envelope.plaintext))
     }
 
-    /// Serve one read of a peer's keyhive round (see [`ops::serve`]), under the shared lock.
-    pub(crate) async fn serve(&self, request: ServeRequest) -> Result<Served, Fail> {
+    /// Run `read`, a read of keyhive that changes none of it (a peer's round reading what it
+    /// serves, an ephemeral key), under the shared lock; `what` names it in the trace.
+    pub(crate) async fn read<T>(
+        &self,
+        what: &'static str,
+        read: impl AsyncFnOnce(&Kh<D, S, R>) -> T,
+    ) -> T {
         let _call = self.shared();
-        self.note("serve");
-        ops::serve(&self.keyhive(), request).await
+        self.note(what);
+        read(&self.keyhive()).await
     }
 
     /// Whether the instance holds `doc` loaded.
@@ -1390,6 +1393,9 @@ where
         }
         D::end_read(reader).await.map_err(fault)?;
         for (doc, heads) in published {
+            // A restarted instance holds no document until it is hydrated, and the heads have
+            // nowhere to go in one it does not hold.
+            keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
             keyhive
                 .set_content_heads(doc, heads)
                 .await

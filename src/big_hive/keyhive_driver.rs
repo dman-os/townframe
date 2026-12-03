@@ -27,7 +27,7 @@
 //!
 //! | command | what the loop does |
 //! |---|---|
-//! | `Hydrate`, `Decrypt`, `Encrypt`, `ApplyEncrypt`, `Serve` | the keyhive call, under the shared lock |
+//! | `Hydrate`, `Decrypt`, `EpochKey`, `Encrypt`, `ApplyEncrypt`, `Serve` | the keyhive call, under the shared lock |
 //! | `DropEncrypt`, `Evict` | forget a preparation, or a document's keyhive state; no answer |
 //! | `AcquireLock` | take the exclusive lock |
 //! | `Begin` | open the write transaction and route keyhive's stores into it |
@@ -35,7 +35,7 @@
 //! | `Commit`, `Rollback`, `Reopen` | end the transaction; open a new instance |
 //! | `ReleaseLock` | release the exclusive lock |
 //! | `Eligible` | ask Keyline which of a session's events its principal may see |
-//! | `Notify`, `Encrypted`, `Decrypted`, `Served`, `Reply` | answer the caller or the hub; no call |
+//! | `Notify`, `Encrypted`, `Decrypted`, `EpochKeyed`, `Served`, `Reply` | answer the caller or the hub; no call |
 //! | `Trap` | end the loop, reporting the cause |
 //!
 //! # The shared lock and the exclusive lock
@@ -237,6 +237,7 @@ use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
+use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyhive_sqlite::KekSource;
 use sqlite_rs::SqliteDb;
 
@@ -283,6 +284,8 @@ use hive::Held;
 use hive::Hive;
 use hive::Ran;
 
+pub use codec::EpochId;
+pub use codec::EpochKey;
 pub use codec::Founded;
 pub use codec::Founding;
 pub use codec::Membership;
@@ -363,6 +366,12 @@ enum Input {
         payload: Vec<u8>,
         reply: oneshot::Sender<Result<Opened, crate::cipher::Refused>>,
     },
+    EpochKey {
+        doc: DocId,
+        /// The epoch asked for, or the current one.
+        epoch: Option<EpochId>,
+        reply: oneshot::Sender<Option<EpochKey>>,
+    },
     Serve {
         request: ServeRequest,
         reply: oneshot::Sender<Result<Served, crate::cipher::Refused>>,
@@ -387,6 +396,35 @@ enum Input {
 #[derive(Clone)]
 pub struct Handle {
     inputs: async_channel::Sender<Input>,
+}
+
+/// A [`Handle`] that does not keep the loop alive, for what outlives the hive: the loop ends when
+/// the last [`Handle`] drops, and a node's ephemeral subscriptions, which a caller may hold past the
+/// node's shutdown, must not be what it waits for. Once the loop has ended every read answers
+/// `None`, which is "no key here".
+#[derive(Clone)]
+pub struct WeakHandle {
+    inputs: async_channel::WeakSender<Input>,
+}
+
+impl WeakHandle {
+    /// [`Handle::epoch_key`], or `None` if the loop has ended.
+    pub async fn epoch_key(&self, doc: DocId) -> Option<EpochKey> {
+        let handle = self.upgrade()?;
+        handle.epoch_key(doc).await
+    }
+
+    /// [`Handle::epoch_key_for`], or `None` if the loop has ended.
+    pub async fn epoch_key_for(&self, doc: DocId, epoch: EpochId) -> Option<SymmetricKey> {
+        let handle = self.upgrade()?;
+        handle.epoch_key_for(doc, epoch).await
+    }
+
+    fn upgrade(&self) -> Option<Handle> {
+        Some(Handle {
+            inputs: self.inputs.upgrade()?,
+        })
+    }
 }
 
 impl Handle {
@@ -454,6 +492,9 @@ impl Handle {
             principals: BTreeMap::new(),
             waiters: BTreeMap::new(),
             held: BTreeMap::new(),
+            keys: EpochKeys::default(),
+            rotating: BTreeMap::new(),
+            applying: BTreeMap::new(),
             moved: Vec::new(),
             running: false,
             deferred: Vec::new(),
@@ -467,6 +508,13 @@ impl Handle {
 
     /// A request that waits for an answer. `false` if the loop is gone, which only a trap or a
     /// panic in it causes.
+    /// A handle that does not keep the loop alive (see [`WeakHandle`]).
+    pub fn downgrade(&self) -> WeakHandle {
+        WeakHandle {
+            inputs: self.inputs.downgrade(),
+        }
+    }
+
     fn request(&self, input: Input) -> bool {
         self.inputs.try_send(input).is_ok()
     }
@@ -660,6 +708,35 @@ impl Handle {
         Ok(opened)
     }
 
+    /// The key `doc`'s members seal ephemeral messages under in its current epoch, with the
+    /// epoch's id; `None` while keyhive holds no secret for the document's current epoch (the
+    /// first write after a membership change is what makes one). A read: it rotates and commits
+    /// nothing, under the shared lock like a decryption. Like a [`Cipher`] call it is never
+    /// answered after a trap.
+    pub async fn epoch_key(&self, doc: DocId) -> Option<EpochKey> {
+        self.ask(|reply| Input::EpochKey {
+            doc,
+            epoch: None,
+            reply,
+        })
+        .await
+    }
+
+    /// The key of `epoch` for `doc`'s ephemeral messages, or `None` if keyhive cannot derive that
+    /// epoch's secret: this replica never held it, or the CGKA update that made it has not
+    /// arrived. A past epoch still opens, as the content written in it does.
+    pub async fn epoch_key_for(&self, doc: DocId, epoch: EpochId) -> Option<SymmetricKey> {
+        let keyed = self
+            .ask(|reply| Input::EpochKey {
+                doc,
+                epoch: Some(epoch),
+                reply,
+            })
+            .await?;
+        assert_eq!(keyed.epoch, epoch, "the key answered is the epoch's asked");
+        Some(keyed.key)
+    }
+
     /// Serve one read of a peer's keyhive round, under the shared lock: the answer is the
     /// [`Served`] variant that names the request. Refused only if keyhive could not do what was
     /// asked (signing). Like a [`Cipher`] call it is never answered after a trap.
@@ -704,6 +781,14 @@ impl Cipher for Handle {
 enum Waiter {
     Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
     Decrypt(oneshot::Sender<Result<Opened, crate::cipher::Refused>>),
+    EpochKey {
+        doc: DocumentId,
+        /// The read is of the current epoch.
+        current: bool,
+        /// The document's generation in [`EpochKeys`] when it was asked.
+        generation: u64,
+        reply: oneshot::Sender<Option<EpochKey>>,
+    },
     Serve(oneshot::Sender<Result<Served, crate::cipher::Refused>>),
     Locked(oneshot::Sender<Result<Option<Founded>, Refused>>),
 }
@@ -734,6 +819,10 @@ enum Call {
         doc: DocumentId,
         payload: Vec<u8>,
     },
+    EpochKey {
+        doc: DocumentId,
+        epoch: Option<Vec<u8>>,
+    },
     Apply(u64),
     Serve(ServeRequest),
     Begin,
@@ -755,6 +844,7 @@ enum Answer {
     Hydrate(Result<(), Fail>),
     Encrypt(Result<(Prepared, Held), Fail>),
     Decrypt(Result<Decrypted, Fail>),
+    EpochKey(Result<Option<Vec<u8>>, Fail>),
     Serve(Result<Served, Fail>),
     Apply(Result<(), Fail>),
     Begin(Result<(), Fail>),
@@ -785,7 +875,18 @@ where
             Answer::Encrypt(hive.encrypt(id, doc, &items).await)
         }
         Call::Decrypt { doc, payload } => Answer::Decrypt(hive.decrypt(doc, payload).await),
-        Call::Serve(request) => Answer::Serve(hive.serve(request).await),
+        Call::EpochKey { doc, epoch } => Answer::EpochKey(
+            hive.read("epoch_key", async |keyhive| {
+                hive::ops::epoch_key(keyhive, doc, epoch).await
+            })
+            .await,
+        ),
+        Call::Serve(request) => Answer::Serve(
+            hive.read("serve", async |keyhive| {
+                hive::ops::serve(keyhive, request).await
+            })
+            .await,
+        ),
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Begin => Answer::Begin(hive.begin().await),
         Call::Run { op, refill, named } => Answer::Run(hive.run(op, refill, &named).await),
@@ -799,6 +900,73 @@ where
     Done { call: id, answer }
 }
 
+/// The ephemeral keys the loop has read, so a presence message is no keyhive call.
+///
+/// A key of a past epoch never changes, and a document's members can always derive it, so those
+/// are remembered for good (up to [`Self::CAPACITY`], then forgotten at once and read again as
+/// asked). The *current* epoch moves, and sealing under a stale one after a revocation would
+/// give the removed member the message, so what is remembered of it is forgotten whenever the
+/// document's epoch or readers may have moved: a locked operation that moved it commits (before
+/// the caller of that operation is answered, since both are the loop's), a rotation this
+/// replica's own write made is prepared and again when it is applied or dropped, the document is
+/// evicted, or the instance is reopened. A read that began before such a moment does not fill
+/// the current epoch (its answer may be of the epoch that moved): that is what a document's
+/// generation is for.
+#[derive(Default)]
+struct EpochKeys {
+    current: BTreeMap<DocumentId, EpochId>,
+    keys: BTreeMap<(DocumentId, EpochId), SymmetricKey>,
+    generations: BTreeMap<DocumentId, u64>,
+}
+
+impl EpochKeys {
+    const CAPACITY: usize = 256;
+
+    fn of(&self, doc: DocumentId, epoch: EpochId) -> Option<EpochKey> {
+        let key = self.keys.get(&(doc, epoch))?;
+        Some(EpochKey {
+            epoch,
+            key: key.clone(),
+        })
+    }
+
+    fn current(&self, doc: DocumentId) -> Option<EpochKey> {
+        self.of(doc, *self.current.get(&doc)?)
+    }
+
+    fn generation(&self, doc: DocumentId) -> u64 {
+        self.generations.get(&doc).copied().unwrap_or(0)
+    }
+
+    /// Remember what keyhive answered for `doc`, asked at `generation`.
+    fn fill(&mut self, doc: DocumentId, keyed: &EpochKey, current: bool, generation: u64) {
+        if self.keys.len() >= Self::CAPACITY {
+            self.keys.clear();
+            self.current.clear();
+        }
+        self.keys.insert((doc, keyed.epoch), keyed.key.clone());
+        if current && self.generation(doc) == generation {
+            self.current.insert(doc, keyed.epoch);
+        }
+    }
+
+    /// The current epoch of `doc` may have moved.
+    fn forget(&mut self, doc: DocumentId) {
+        self.current.remove(&doc);
+        *self.generations.entry(doc).or_default() += 1;
+    }
+
+    fn forget_all(&mut self) {
+        for doc in std::mem::take(&mut self.current).into_keys() {
+            *self.generations.entry(doc).or_default() += 1;
+        }
+        // a read in flight for a document that was not remembered must not fill it either
+        for generation in self.generations.values_mut() {
+            *generation += 1;
+        }
+    }
+}
+
 struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRng> {
     machine: KeyhiveBoundary,
     clock: Clock,
@@ -810,6 +978,12 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What each encryption left for its commit, by preparation token, from the call that made it
     /// until the answer that carries it to the asker.
     held: BTreeMap<u64, Held>,
+    /// The ephemeral keys read (see [`EpochKeys`]).
+    keys: EpochKeys,
+    /// The documents a prepared encryption rotates, by its token, until it is applied or dropped.
+    rotating: BTreeMap<u64, Vec<DocumentId>>,
+    /// The documents the apply in flight rotates, by its call.
+    applying: BTreeMap<CallId, Vec<DocumentId>>,
     /// What the founding that is running made, and the name its document will be known by once the
     /// commit lands, from its run until its reply.
     founding: Option<(Founded, Option<(DocId, DocumentId)>)>,
@@ -949,12 +1123,45 @@ where
                 self.waiters.insert(call, Waiter::Decrypt(reply));
                 self.machine.decrypt(call, doc, payload);
             }
+            Input::EpochKey { doc, epoch, reply } => {
+                let keyhive_doc = self.names.keyhive(doc);
+                let hit = match epoch {
+                    None => self.keys.current(keyhive_doc),
+                    Some(epoch) => self.keys.of(keyhive_doc, epoch),
+                };
+                if hit.is_some() {
+                    // a key the loop already holds is no keyhive call
+                    if reply.send(hit).is_err() {
+                        tracing::debug!(doc, "the asker dropped its epoch-key read");
+                    }
+                    return;
+                }
+                let call = self.ask();
+                self.waiters.insert(
+                    call,
+                    Waiter::EpochKey {
+                        doc: keyhive_doc,
+                        current: epoch.is_none(),
+                        generation: self.keys.generation(keyhive_doc),
+                        reply,
+                    },
+                );
+                self.machine
+                    .epoch_key(call, doc, epoch.map(|epoch| epoch.as_bytes().to_vec()));
+            }
             Input::Serve { request, reply } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Serve(reply));
                 self.machine.serve(call, request);
             }
-            Input::Settle { token, applied } => self.machine.settle_encrypt(token, applied),
+            Input::Settle { token, applied } => {
+                if !applied {
+                    for doc in self.rotating.remove(&token).unwrap_or_default() {
+                        self.keys.forget(doc);
+                    }
+                }
+                self.machine.settle_encrypt(token, applied);
+            }
             Input::Locked { op, reply } => {
                 let ticket = self.ask();
                 self.waiters.insert(ticket, Waiter::Locked(reply));
@@ -995,11 +1202,20 @@ where
                 let ended = self.ended(result.map(codec::encode_decrypted));
                 self.machine.decrypted(call, ended);
             }
+            Answer::EpochKey(result) => {
+                let ended = self.ended(result);
+                self.machine.epoch_keyed(call, ended);
+            }
             Answer::Serve(result) => {
                 let ended = self.ended(result);
                 self.machine.served(call, ended);
             }
             Answer::Apply(result) => {
+                // the rotation is the document's current epoch now, applied or refused (a refused
+                // apply reloads the document from rows that hold it)
+                for doc in self.applying.remove(&call).unwrap_or_default() {
+                    self.keys.forget(doc);
+                }
                 let ended = self.ended(result);
                 self.machine.applied(call, ended);
             }
@@ -1025,6 +1241,11 @@ where
                     // from here the machines may ask about the document
                     self.names.by_id.insert(*doc, *keyhive_doc);
                 }
+                if result.is_ok() {
+                    for doc in &moved {
+                        self.keys.forget(self.names.keyhive(*doc));
+                    }
+                }
                 if result.is_ok() && !moved.is_empty() {
                     // the hub outlives the driver, so a closed channel is a bug
                     self.notices
@@ -1042,6 +1263,10 @@ where
                 self.machine.rolled_back(call, ended);
             }
             Answer::Reopen(result) => {
+                // the instance is new: whatever was prepared on the old one is gone, and the keys it
+                // read are of an epoch that may not be current
+                self.rotating.clear();
+                self.keys.forget_all();
                 let ended = self.ended(result);
                 self.machine.reopened(call, ended);
             }
@@ -1081,6 +1306,17 @@ where
                             .held
                             .remove(&batch.token)
                             .expect("an encryption that is done left its rows");
+                        // a rotation changes the document's current epoch once it is applied; a read
+                        // before then answers the old one, so the current key is forgotten now and
+                        // again when the apply ends
+                        let rotates: Vec<DocumentId> =
+                            held.rows.cgka_ops.iter().map(|(doc, _)| *doc).collect();
+                        for doc in &rotates {
+                            self.keys.forget(*doc);
+                        }
+                        if !rotates.is_empty() {
+                            self.rotating.insert(batch.token, rotates);
+                        }
                         Ok(crate::cipher::Prepared {
                             token: batch.token,
                             ciphertexts: batch.ciphertexts,
@@ -1111,6 +1347,30 @@ where
                 // a dropped asker has no use for the plaintext
                 if reply.send(answer).is_err() {
                     tracing::debug!(call, "the asker dropped its decryption");
+                }
+            }
+            Command::EpochKeyed { call, outcome } => {
+                let Some(Waiter::EpochKey {
+                    doc,
+                    current,
+                    generation,
+                    reply,
+                }) = self.waiters.remove(&call)
+                else {
+                    panic!("an epoch-key read is answered to its asker");
+                };
+                let answer = match outcome {
+                    Outcome::Done(key) => key.map(|bytes| {
+                        let keyed = codec::decode_epoch_key(&bytes);
+                        self.keys.fill(doc, &keyed, current, generation);
+                        keyed
+                    }),
+                    Outcome::Failed => panic!("keyhive never refuses an epoch-key read"),
+                    other => panic!("an epoch-key read is done or failed: {other:?}"),
+                };
+                // a dropped asker has no use for the key
+                if reply.send(answer).is_err() {
+                    tracing::debug!(call, "the asker dropped its epoch-key read");
                 }
             }
             Command::Served { call, outcome } => {
@@ -1177,13 +1437,25 @@ where
                             payload,
                         },
                     ),
+                    Command::EpochKey { call, doc, epoch } => (
+                        call,
+                        Call::EpochKey {
+                            doc: self.names.keyhive(doc),
+                            epoch,
+                        },
+                    ),
                     Command::Serve { call, request } => (call, Call::Serve(request)),
-                    Command::ApplyEncrypt { call, token } => (call, Call::Apply(token)),
+                    Command::ApplyEncrypt { call, token } => {
+                        self.applying
+                            .insert(call, self.rotating.remove(&token).unwrap_or_default());
+                        (call, Call::Apply(token))
+                    }
                     Command::DropEncrypt { token } => {
                         self.hive.drop_prepared(token);
                         continue;
                     }
                     Command::Evict { doc } => {
+                        self.keys.forget(self.names.keyhive(doc));
                         evictions.push(self.names.keyhive(doc));
                         continue;
                     }
@@ -1248,6 +1520,7 @@ where
                     }
                     answer @ (Command::Encrypted { .. }
                     | Command::Decrypted { .. }
+                    | Command::EpochKeyed { .. }
                     | Command::Served { .. }
                     | Command::Reply { .. }) => {
                         self.answer(answer);

@@ -28,15 +28,6 @@ default_features = true
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"
 path = "src/big_hive/document/driver.rs"
-symbol = "module::Driver < B , C , O >::input"
-ceiling = 1
-class = "ARCHITECTURAL_EXCEPTION"
-reason = "a handle's open request is answered through a oneshot; a closed receiver means the caller stopped waiting before the loop answered, so there is nobody to tell and no handle to close (a handle that nobody holds is closed by its owner's drop, which is an input like any other)"
-reference = "docs/scratch/big-hive-runtime.md"
-
-[[exemptions]]
-code = "ERROR_SEND_DISCARDED"
-path = "src/big_hive/document/driver.rs"
 symbol = "module::Driver < B , C , O >::flush"
 ceiling = 3
 class = "ARCHITECTURAL_EXCEPTION"

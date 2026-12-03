@@ -168,6 +168,40 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
             .map(|mut tree| tree.heads(&self.shared.depth)))
     }
 
+    /// Whether the tree `id` holds every one of `heads`: each is a loose commit it stores, the
+    /// head of a covering fragment it stores, or a commit a covering fragment absorbed
+    /// (`Stored::absorbs`). A commit that is only referred to (a parent, a fragment's boundary)
+    /// is not held, and neither is anything under a fragment that does not cover.
+    ///
+    /// One indexed lookup of the primary keys per head, in one snapshot; the fragments are read
+    /// only for a head the lookups did not find, which is a head that was folded into a fragment
+    /// or one that is missing.
+    pub async fn holds_heads(
+        &self,
+        id: SedimentreeId,
+        heads: &[sedimentree_core::loose_commit::id::CommitId],
+    ) -> Result<bool, Error> {
+        let tx = self.db.begin_read().await?;
+        let held = async {
+            let mut unfound = Vec::new();
+            for head in heads {
+                if !queries::holds_head(&tx, id.as_bytes().to_vec(), head.as_bytes().to_vec())
+                    .await?
+                {
+                    unfound.push(*head);
+                }
+            }
+            if unfound.is_empty() {
+                return Ok::<_, Error>(true);
+            }
+            let stored = Stored::read(&tx, id.as_bytes()).await?;
+            Ok(unfound.into_iter().all(|head| stored.absorbs(head)))
+        }
+        .await;
+        D::end_read(tx).await?;
+        held
+    }
+
     fn cached(&self, id: SedimentreeId, rev: i64) -> Option<Arc<MinimizedSedimentree>> {
         if planted(Plant::StaleCache) {
             return self.shared.cache.latest(id);
@@ -290,4 +324,16 @@ impl<D: SqliteDb, M: DepthMetric + Send + Sync + 'static> SharedMinimizedTreeSto
 impl<D: SqliteDb, M: DepthMetric + Send + Sync + 'static> SharedMinimizedTreeStore<Local>
     for SedimentreeStore<D, M>
 {
+}
+
+impl<D: SqliteDb, M: DepthMetric> crate::sync::Holds for SedimentreeStore<D, M> {
+    async fn holds(
+        &self,
+        tree: SedimentreeId,
+        heads: &[sedimentree_core::loose_commit::id::CommitId],
+    ) -> bool {
+        self.holds_heads(tree, heads)
+            .await
+            .expect("the sedimentree store reads")
+    }
 }

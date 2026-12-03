@@ -41,10 +41,12 @@
 //!
 //! The hive's own node is `SubductionBuilder::build_composed` over the hive's sedimentree store, served by
 //! [`KeylinePolicy`], with a [`WireHandler`] of three families: sync, keyhive and ephemeral. The
-//! hive speaks the first two; the third is [`Ignore`], so a peer that sends an ephemeral frame
-//! gets no answer. The keyhive handler runs the fork's `KeyhiveProtocol` over [`Access`], the
-//! keyhive driver's [`KeyhiveAccess`], with [`NoStorage`]: the hive's database is the durable copy
-//! of what a round ingests, so the protocol keeps no second one.
+//! keyhive handler runs the fork's `KeyhiveProtocol` over [`Access`], the keyhive driver's
+//! [`KeyhiveAccess`], with [`NoStorage`]: the hive's database is the durable copy of what a round
+//! ingests, so the protocol keeps no second one. The ephemeral handler runs the
+//! [`KeylineEphemeralPolicy`] and its [`Ephemeral`] handle is [`ServingNode::ephemeral`]: it is
+//! per node because it rides the node's connections and signs as the node's identity, and the
+//! node tells each new session our subscriptions ([`Ephemeral::peer_connected`]).
 //!
 //! # Sessions and introductions
 //!
@@ -95,11 +97,11 @@ use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use futures::stream::AbortHandle;
 use keyhive_core::contact_card::ContactCard;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
-use subduction_composed::Ignore;
 use subduction_composed::Shared;
 use subduction_composed::WireHandler;
 use subduction_core::authenticated::Authenticated;
@@ -121,7 +123,7 @@ use subduction_core::transport::Transport;
 use subduction_core::transport::message::MessageTransport;
 use subduction_crypto::nonce::Nonce;
 use subduction_crypto::signer::memory::MemorySigner as SubductionSigner;
-use subduction_ephemeral::message::EphemeralMessage;
+use subduction_ephemeral::handler::EphemeralHandler;
 use subduction_keyhive::KeyhiveAccess;
 use subduction_keyhive::KeyhivePeerId;
 use subduction_keyhive::MessageOutcome;
@@ -137,6 +139,15 @@ use super::content::Content;
 use super::content::PeerRpc;
 use super::directory::DocDirectory;
 use crate::document::Outcome;
+use crate::ephemeral;
+use crate::ephemeral::Ephemeral;
+use crate::ephemeral::EphemeralConfig;
+use crate::ephemeral::Filter;
+use crate::ephemeral::KeylineEphemeralPolicy;
+use crate::ephemeral::PublishError;
+use crate::ephemeral::Subscription;
+use crate::ephemeral::Topic;
+use crate::ephemeral::WallClock;
 use crate::hub::driver::HubHandle;
 use crate::hub::driver::Network;
 use crate::hub::driver::Peering;
@@ -148,6 +159,7 @@ use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::LockedError;
 use crate::keyhive_driver::Sessions;
+use crate::keyhive_driver::WeakHandle;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
 use crate::sync::Timer;
@@ -295,10 +307,13 @@ type Effects<D> = NodeConfig<
 >;
 type Conn = MessageTransport<Link>;
 type KeyhiveStack = KeyhiveHandler<Sendable, Access, NoStorage, Conn, Waits>;
+type EphemeralPolicy<D> =
+    KeylineEphemeralPolicy<keyline_sqlite::SqliteKeyline<(), D>, DocDirectory<D>>;
+type EphemeralStack<D> = EphemeralHandler<Sendable, Conn, EphemeralPolicy<D>, WallClock, NodeSpawn>;
 type Composed<D> = WireHandler<
     Shared<SyncHandler<Sendable, Effects<D>, Conn, CountLeadingZeroBytes>>,
     KeyhiveStack,
-    Ignore<EphemeralMessage>,
+    EphemeralStack<D>,
 >;
 type Stack<D> = Hooked<Composed<D>>;
 pub(super) type Node<D> =
@@ -330,6 +345,13 @@ where
         message: Self::Message,
     ) -> BoxFuture<'a, Result<(), Self::HandlerError>> {
         self.inner.handle(conn, message)
+    }
+
+    /// The node's own wrapper must say what the handler under it says: the listener asks the
+    /// outermost handler, and an answer that is not forwarded leaves ordering off, which is how
+    /// a listener dropped and replaced at once came to be deaf one time in three.
+    fn is_ordered(&self, message: &Self::Message) -> bool {
+        self.inner.is_ordered(message)
     }
 
     fn on_peer_disconnect(&self, session: Session) -> BoxFuture<'_, ()> {
@@ -508,6 +530,9 @@ struct Active<D: SqliteDb> {
 pub(super) enum Event {
     /// The documents whose key epoch or readers moved: who may serve them may have changed.
     Standing(Vec<DocId>),
+    /// The documents whose members may have changed: the ephemeral subscriptions refused on their
+    /// topics are judged again. Every node hears it, each has its own ephemeral handler.
+    Reevaluate(Vec<DocId>),
     /// Events were committed that the peer of the session may be interested in.
     Notified(SessionId),
 }
@@ -632,6 +657,7 @@ pub(super) struct Peers<D: SqliteDb> {
     keyline: keyline_sqlite::SqliteKeyline<(), D>,
     directory: DocDirectory<D>,
     parts: SqlitePartStore<D>,
+    ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
 }
 
 impl<D: SqliteDb> Clone for Peers<D> {
@@ -649,24 +675,48 @@ impl<D: SqliteDb> Clone for Peers<D> {
             keyline: self.keyline.clone(),
             directory: self.directory.clone(),
             parts: self.parts.clone(),
+            ephemeral: self.ephemeral.clone(),
         }
     }
 }
 
 /// A node's own tasks, which end when it is shut down.
-pub(super) struct NodeTasks(Vec<n0_future::task::JoinHandle<()>>);
+pub(super) struct NodeTasks {
+    tasks: Vec<n0_future::task::JoinHandle<()>>,
+    /// The ephemeral router, which is not ended by the node's shutdown: a [`Subscription`] a caller
+    /// still holds keeps its command channel open, so it is aborted.
+    router: Option<AbortHandle>,
+}
 
 impl NodeTasks {
+    /// Run the ephemeral router until [`stop`](Self::stop) aborts it.
+    fn route(&mut self, router: impl Future<Output = ()> + Send + 'static) {
+        let (router, abort) = futures::future::abortable(router);
+        self.router = Some(abort);
+        // an abort is how the router ends
+        self.tasks.push(n0_future::task::spawn(async move {
+            router.await.ok();
+        }));
+    }
+
+    /// End the ephemeral router, which a node's shutdown does before its connections go.
+    fn stop_router(&mut self) {
+        self.router
+            .take()
+            .expect("the router runs until the node stops")
+            .abort();
+    }
+
     /// Run a node's listener and its connection manager, which both end when it shuts down.
     fn spawn(
         &mut self,
         listener: impl Future<Output = Result<(), impl fmt::Debug>> + Send + 'static,
         manager: impl Future<Output = Result<(), impl fmt::Debug>> + Send + 'static,
     ) {
-        self.0.push(n0_future::task::spawn(async move {
+        self.tasks.push(n0_future::task::spawn(async move {
             listener.await.expect("the node's listener ended cleanly");
         }));
-        self.0.push(n0_future::task::spawn(async move {
+        self.tasks.push(n0_future::task::spawn(async move {
             manager.await.expect("the node's manager ended cleanly");
         }));
     }
@@ -712,35 +762,53 @@ impl<D: SqliteDb> Peers<D> {
         ));
         let waits = Waits::default();
         let (lost, lost_rx) = async_channel::unbounded();
-        let (node, listener, manager, handler) = SubductionBuilder::new()
-            .signer(signer.clone())
-            .storage(trees.clone(), Arc::new(policy))
-            .minimized_tree_store(trees)
-            .spawner(NodeSpawn)
-            .timer(Timer)
-            .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
-                let keyhive_handler: KeyhiveStack =
-                    KeyhiveHandler::new(protocol, sync.connections(), waits.clone());
-                (
-                    Arc::new(Hooked {
-                        inner: WireHandler::new(
-                            Shared(sync),
-                            keyhive_handler.clone(),
-                            Ignore::new(),
-                        ),
-                        lost,
-                    }),
-                    keyhive_handler,
-                )
-            });
-        let mut tasks = NodeTasks(Vec::new());
+        let ephemeral_policy = KeylineEphemeralPolicy::new(
+            keyline_sqlite::SqliteKeyline::new(db.clone()),
+            directory.clone(),
+        );
+        let (node, listener, manager, (handler, ephemeral, ephemeral_events)) =
+            SubductionBuilder::new()
+                .signer(signer.clone())
+                .storage(trees.clone(), Arc::new(policy))
+                .minimized_tree_store(trees.clone())
+                .spawner(NodeSpawn)
+                .timer(Timer)
+                .build_composed::<Sendable, Conn, Stack<D>, _>(|sync| {
+                    let keyhive_handler: KeyhiveStack =
+                        KeyhiveHandler::new(protocol, sync.connections(), waits.clone());
+                    let (ephemeral_handler, events) = EphemeralHandler::new(
+                        sync.connections(),
+                        ephemeral_policy,
+                        EphemeralConfig::default(),
+                        WallClock,
+                        NodeSpawn,
+                    );
+                    (
+                        Arc::new(Hooked {
+                            inner: WireHandler::new(
+                                Shared(sync),
+                                keyhive_handler.clone(),
+                                ephemeral_handler.clone(),
+                            ),
+                            lost,
+                        }),
+                        (keyhive_handler, ephemeral_handler, events),
+                    )
+                });
+        let (ephemeral, router) = Ephemeral::new(ephemeral, signer.clone(), ephemeral_events);
+        let mut tasks = NodeTasks {
+            tasks: Vec::new(),
+            router: None,
+        };
         tasks.spawn(listener, manager);
+        tasks.route(router);
         let content = Content::start(
             db.clone(),
             parts.clone(),
             clock,
             directory.clone(),
             Arc::clone(&node),
+            trees,
             us,
             PartKey::new(us.as_bytes()),
             primary,
@@ -766,6 +834,7 @@ impl<D: SqliteDb> Peers<D> {
                 keyline: keyline_sqlite::SqliteKeyline::new(db),
                 directory,
                 parts,
+                ephemeral,
             },
             rounds,
             tasks,
@@ -796,6 +865,7 @@ impl<D: SqliteDb> Peers<D> {
             .add_peer(session)
             .await
             .expect("the keyhive handler speaks for the node's principal");
+        self.ephemeral.peer_connected(session).await;
         self.content.attach(peer, rpc).await;
         hub.peering(Peering::Connected {
             peer,
@@ -873,6 +943,16 @@ impl<D: SqliteDb> Peers<D> {
         }
     }
 
+    /// Judge again the subscriptions to the topics of `docs` that the policy refused: a grant that
+    /// had not reached us when the peer subscribed has now, and the peer is not told to ask again.
+    async fn reevaluate(&self, docs: &[DocId]) {
+        let topics: Vec<Topic> = docs
+            .iter()
+            .map(|doc| Topic::from(self.directory.names(*doc).tree))
+            .collect();
+        self.ephemeral.reevaluate(topics).await;
+    }
+
     /// Our keyhive committed events the keyhive driver judged the peer of `session` may be
     /// interested in: the Hub should run a round with it. A session that is gone is stale news.
     pub(super) fn notified(
@@ -886,7 +966,8 @@ impl<D: SqliteDb> Peers<D> {
     }
 
     /// Disconnect every peer and stop the node's tasks, waiting for them to end.
-    pub(super) async fn stop(self, tasks: NodeTasks) {
+    pub(super) async fn stop(self, mut tasks: NodeTasks) {
+        tasks.stop_router();
         Arc::try_unwrap(self.content)
             .unwrap_or_else(|_| panic!("the content path outlived the hive's other holders"))
             .stop()
@@ -895,7 +976,7 @@ impl<D: SqliteDb> Peers<D> {
             tracing::warn!(%error, "a peer could not be disconnected cleanly at shutdown");
         }
         self.node.shutdown();
-        for task in tasks.0 {
+        for task in tasks.tasks {
             task.await.expect("a node task ended cleanly");
         }
     }
@@ -1050,6 +1131,7 @@ async fn node_pump<D: SqliteDb>(
         futures::select! {
             event = events.recv().fuse() => match event.expect("the slot holds the sender until the pump has stopped") {
                 Event::Standing(docs) => peers.standing(&hub, &docs).await,
+                Event::Reevaluate(docs) => peers.reevaluate(&docs).await,
                 Event::Notified(session) => peers.notified(&hub, session),
             },
             session = lost.recv().fuse() => {
@@ -1078,6 +1160,113 @@ struct NodePumped {
     lost: async_channel::Receiver<Session>,
 }
 
+/// A node's ephemeral topics (see [`ephemeral`](crate::ephemeral)): publish to the peers connected
+/// to the node and listen to what they publish, as the identity the node serves as. Cheap to
+/// clone. It is `big_repo`'s `BigEphemeral`, gated by the hive's Keyline: a topic that is a
+/// document's [`document_topic`](Self::document_topic) is its members'.
+pub struct NodeEphemeral<D: SqliteDb> {
+    ephemeral: Ephemeral<Conn, EphemeralPolicy<D>, NodeSpawn>,
+    directory: DocDirectory<D>,
+    keyhive: WeakHandle,
+}
+
+impl<D: SqliteDb> Clone for NodeEphemeral<D> {
+    fn clone(&self) -> Self {
+        Self {
+            ephemeral: self.ephemeral.clone(),
+            directory: self.directory.clone(),
+            keyhive: self.keyhive.clone(),
+        }
+    }
+}
+
+impl<D: SqliteDb> NodeEphemeral<D> {
+    /// The topic of the document `doc`: its sedimentree id, which the hive's ephemeral policy
+    /// reads as "the document's members only". `None` if the hive holds no such document.
+    pub fn document_topic(&self, doc: DocumentId) -> Option<Topic> {
+        let doc = self.directory.lookup(doc)?;
+        Some(Topic::from(self.directory.names(doc).tree))
+    }
+
+    /// Send `payload` on `topic` to the connected peers subscribed to it. Nothing says whether
+    /// any heard it.
+    ///
+    /// On a document's topic the payload is sealed for the document's members under the key of
+    /// its current epoch before it leaves, so a relay (which may subscribe and forward) carries
+    /// ciphertext it cannot open; if this hive holds no key for the epoch the payload is not sent
+    /// ([`PublishError::NoKey`]) and never goes out in the clear. Any other topic is sent as is.
+    pub async fn publish(&self, topic: Topic, payload: Vec<u8>) -> Result<(), PublishError> {
+        let Some(doc) = self.directory.doc_of(topic.into()) else {
+            self.ephemeral.publish(topic, payload).await;
+            return Ok(());
+        };
+        let keyed = self
+            .keyhive
+            .epoch_key(doc)
+            .await
+            .ok_or(PublishError::NoKey { topic })?;
+        self.ephemeral
+            .publish(topic, ephemeral::seal(topic, &keyed, &payload))
+            .await;
+        Ok(())
+    }
+
+    /// Publish `payload` exactly as given, as a peer that does not seal would (a modified relay
+    /// that holds no key, say), to show that members drop it.
+    #[cfg(test)]
+    pub(crate) async fn publish_unsealed(&self, topic: Topic, payload: Vec<u8>) {
+        self.ephemeral.publish(topic, payload).await;
+    }
+
+    /// Listen to `filter`: yields what peers publish on its topic (from its sender, if it names
+    /// one) until dropped. On a document's topic a publication is opened with the key of the epoch
+    /// it names, and one that does not open (no key for the epoch yet, or never; not sealed by a
+    /// member; altered on the way) is dropped.
+    pub async fn subscribe(&self, filter: Filter) -> NodeSubscription<D> {
+        NodeSubscription {
+            inner: self.ephemeral.subscribe(filter).await,
+            directory: self.directory.clone(),
+            keyhive: self.keyhive.clone(),
+        }
+    }
+}
+
+/// The events of one [`Filter`] at a node, document payloads opened (see
+/// [`NodeEphemeral::subscribe`]). Dropping it unsubscribes.
+pub struct NodeSubscription<D: SqliteDb> {
+    inner: Subscription,
+    directory: DocDirectory<D>,
+    keyhive: WeakHandle,
+}
+
+impl<D: SqliteDb> NodeSubscription<D> {
+    /// The next event that opens, or `None` once the router has ended.
+    pub async fn recv(&self) -> Option<ephemeral::Event> {
+        loop {
+            let mut event = self.inner.recv().await?;
+            // a topic that names no document of this hive is open (see the policy), and its
+            // payload is what the sender made it
+            let Some(doc) = self.directory.doc_of(event.topic.into()) else {
+                return Some(event);
+            };
+            let Some(epoch) = ephemeral::epoch_of(&event.payload) else {
+                tracing::debug!(topic = %event.topic, "dropped an unsealed payload on a document topic");
+                continue;
+            };
+            let Some(key) = self.keyhive.epoch_key_for(doc, epoch).await else {
+                tracing::debug!(topic = %event.topic, "dropped a payload of an epoch with no key here");
+                continue;
+            };
+            let Some(payload) = ephemeral::open(event.topic, epoch, &key, &event.payload) else {
+                tracing::debug!(topic = %event.topic, "dropped a payload that does not open");
+                continue;
+            };
+            event.payload = payload;
+            return Some(event);
+        }
+    }
+}
+
 /// A node serving as one identity of the hive ([`BigHive::serve`], [`BigHive::serve_as`]): its
 /// endpoint. The embedder makes the transports ([`connect`](Self::connect),
 /// [`accept`](Self::accept)) and the node makes them sessions. Stop it with
@@ -1104,6 +1293,16 @@ impl<D: SqliteDb> ServingNode<D> {
     /// [`Relay`](keyline::power::Power::Relay) only (see [`BigHive::serve_as`]).
     pub fn contact_card(&self) -> &ContactCard {
         &self.card
+    }
+
+    /// The node's ephemeral topics: publish and subscribe to the peers connected to this node.
+    /// A hive that is not served has none.
+    pub fn ephemeral(&self) -> NodeEphemeral<D> {
+        NodeEphemeral {
+            ephemeral: self.peers.ephemeral.clone(),
+            directory: self.peers.directory.clone(),
+            keyhive: self.peers.keyhive.downgrade(),
+        }
     }
 
     /// The part store, for the embedder to bind to its RPC server (`big_automata_iroh` hosts a

@@ -5,23 +5,77 @@
 //!
 //! # The surface
 //!
-//! [`Ephemeral::publish`] sends a payload on a [`Topic`] (an opaque 32 bytes, not tied to any
-//! document); [`Ephemeral::subscribe`] opens a [`Subscription`] on a [`Filter`], which is a topic
-//! and optionally one sender, and yields the matching [`Event`]s. A sender is the peer that
-//! signed the message, not the peer that relayed it, and the signature is verified before
-//! anything is delivered. Our own publications are never delivered back to us.
+//! [`Ephemeral::publish`] sends a payload on a [`Topic`] (an opaque 32 bytes);
+//! [`Ephemeral::subscribe`] opens a [`Subscription`] on a [`Filter`], which is a topic and
+//! optionally one sender, and yields the matching [`Event`]s. A sender is the peer that signed
+//! the message, not the peer that relayed it, and the signature is verified before anything is
+//! delivered. Our own publications are never delivered back to us.
 //!
-//! # Who may publish and receive: the same rule as `big_repo`
+//! A hive's callers reach it through [`ServingNode::ephemeral`](crate::ServingNode::ephemeral),
+//! which is a [`NodeEphemeral`](crate::NodeEphemeral) over the one [`Ephemeral`] the node runs.
+//! It lives on the serving node and not on [`BigHive`](crate::BigHive) because ephemeral rides the
+//! connections of a node, and a hive that is opened and not served has none: it has no peers to
+//! publish to and nothing to subscribe at. A hive that serves several identities has a node per
+//! identity and each speaks as its own, so the node is also the only place that can say who a
+//! publication is signed by.
 //!
-//! `big_repo` ran its ephemeral handler with `OpenEphemeralPolicy` and nothing else: there was no
-//! check tied to a document's members. The hive keeps that rule, so the answer is: **any peer
-//! that holds an authenticated connection to us may subscribe to and publish on any topic**, and
-//! a connection itself is gated only by [`KeylinePolicy::authorize_connect`](crate::sync::KeylinePolicy)
-//! (any valid identifier). The rule is a type parameter of [`Ephemeral`] (`P`,
-//! subduction's `EphemeralPolicy`), asked when a peer subscribes and again before every fan-out,
-//! so a stricter rule is one more policy and not a change here; [`OpenEphemeralPolicy`] is the
-//! one the hive runs today. Because a topic names no document, a Keyline standing cannot be
-//! asked of it without first deciding what a topic is, which is not decided here.
+//! # Who may publish and receive: [`KeylineEphemeralPolicy`]
+//!
+//! The rule is a type parameter of [`Ephemeral`] (`P`, subduction's `EphemeralPolicy`), asked
+//! when a peer subscribes, when a publication arrives from it, and again before every fan-out
+//! (which is what makes a revocation stop delivery on connections that stay up). The hive runs
+//! [`KeylineEphemeralPolicy`]; [`OpenEphemeralPolicy`] (`big_repo`'s rule: any authenticated peer
+//! on any topic) is the other one the type admits.
+//!
+//! A topic **names a document when it is the document's sedimentree id** ([`DocNames::tree`](
+//! crate::translate::DocNames), which is what `Topic::from(SedimentreeId)` makes), so a caller
+//! publishes on a document with `Topic::from(names.tree)` (or [`NodeEphemeral::document_topic`](
+//! crate::NodeEphemeral::document_topic), which is that). For such a topic a peer may subscribe,
+//! publish and be fanned out to only while its **current** standing over the document in our
+//! Keyline is [`serves`](crate::sync::serves)-level: the one floor sync serves a tree at, asked
+//! of the same effective power, so a revocation counts. A topic that names no document of this
+//! hive (any other 32 bytes, or a document this hive has not learned of yet) is open to every
+//! authenticated peer, because there is nothing to be a member of.
+//!
+//! Three consequences a caller should know:
+//!
+//! - The floor is `Relay`, not `Read`: a relay may subscribe to a document's topic as it may
+//!   fetch its tree, to forward what it carries. What it carries on a document's topic is
+//!   **sealed** (see "Sealing" below), so it forwards what it cannot read.
+//! - A subscribe is judged when it arrives, and again when the document's epoch or readers move
+//!   here. A peer whose grant has not reached us yet (the keyhive round that carries it is still
+//!   running) is refused, remembered as refused, and admitted when the grant lands
+//!   ([`EphemeralHandler::reevaluate`](subduction_ephemeral::handler::EphemeralHandler::reevaluate)),
+//!   so it need not subscribe again. A document we have not learned of is open until we do, and
+//!   the fan-out check covers the gap.
+//! - Publishing is not checked at the publisher; its peers refuse what its standing does not
+//!   allow, so a non-member's publication is dropped by every hive that knows the document.
+//!
+//! # Sealing
+//!
+//! [`Ephemeral`] itself moves bytes. [`NodeEphemeral`](crate::NodeEphemeral), which is what a caller
+//! holds, seals every payload on a document's topic for the document's members before it is
+//! handed to [`Ephemeral::publish`], and opens it before a subscriber sees it; a relay, which is
+//! not in the document's CGKA group, holds no key and carries ciphertext. The key is keyhive's
+//! *ephemeral key* of the document's current epoch ([`Handle::epoch_key`](crate::keyhive_driver::Handle::epoch_key)):
+//! derived from the group secret under a context of its own, so it is no content block's key,
+//! and named by the epoch (the secret's hash and the update that made it) that travels in the
+//! clear in front of the sealed bytes. A receiver derives the key of the epoch a message names, so
+//! a message sealed in an epoch that has since moved still opens; a message of an epoch whose
+//! secret it cannot derive (it never held it, or the update has not arrived) is dropped, like one
+//! that does not authenticate. A payload is bound to its topic and epoch, salted, and padded to a
+//! multiple of 256 bytes.
+//!
+//! A message is **not a CGKA operation**: sealing reads the current secret and rotates nothing, so
+//! presence costs no more than a lookup (the loop keeps the key of an epoch it has read, and
+//! forgets the current one whenever the document's epoch or readers may have moved, so a revoked
+//! member is never sealed to again). The consequence is the limit a caller must know: right after a
+//! membership change of the document the group secret is not derivable until a member writes the
+//! document (the write is what rotates it), and until then [`NodeEphemeral::publish`](crate::NodeEphemeral::publish)
+//! answers [`PublishError::NoKey`] and sends nothing. Presence on a document is therefore absent
+//! from a membership change to the next content write, and **never in the clear**. (A publish
+//! that triggered the one reconciling write itself was considered and not built: that write is a
+//! CGKA operation committed with a transaction, which a read of the key cannot make.)
 //!
 //! # Delivery
 //!
@@ -33,27 +87,43 @@
 //! no retry here and production code must not add one (an ephemeral message is stale by the time
 //! a retry would land); a caller that needs delivery wants sync, not this.
 //!
+//! A peer handles the frames of a connection concurrently, except that the subscription frames
+//! (subscribe, unsubscribe, rejection) of one session are handled one after another in the order
+//! they were sent (`Handler::is_ordered`), so a listener that is dropped and replaced at once
+//! leaves the peer subscribed. Publications are not ordered with them: one sent right after a
+//! subscribe can still be handled first and dropped, as above.
+//!
+//! Only directly connected peers are told of a publication, with one relaying rule of
+//! subduction's: a hive that has *itself* subscribed to a topic forwards what it receives on it
+//! to the other peers that subscribed to it at that hive, never back to the peer it came from
+//! nor to the peer that signed it, and a nonce cache drops a message already seen. A hive that
+//! has not subscribed forwards nothing, and a subscription is never passed on to our other
+//! peers. A hive that has itself subscribed to a topic also publishes its own messages on it to
+//! every connection it has, not only to the peers that subscribed at it.
+//!
 //! # Wiring
 //!
-//! Ephemeral messages share the connection with sync messages, so the node speaks [`Wire`], an
-//! envelope of the two, and its handler is a [`ComposedHandler`] of the sync handler and the
-//! ephemeral one, built inside `SubductionBuilder::build_composed` (which hands out the sync
-//! handler's `connections`, the map the ephemeral handler fans out over):
+//! Ephemeral messages share the connection with sync and keyhive messages, so the node speaks
+//! `subduction_composed`'s `Wire` (the envelope of the three families) and its handler is a
+//! `WireHandler` of the sync handler, the keyhive handler and the ephemeral one, built inside
+//! `SubductionBuilder::build_composed` (which hands out the sync handler's `connections`, the
+//! map the ephemeral handler fans out over):
 //!
-//! 1. `build_composed` with `|sync| { let (handler, events) = EphemeralHandler::new(
-//!    sync.connections(), policy, EphemeralConfig::default(), WallClock, spawner); (Arc::new(
-//!    ComposedHandler::new(Shared(sync), handler.clone())), (handler, events)) }`;
-//! 2. [`Ephemeral::new`] over that handler, the node's signer and the events, which returns the
-//!    handle and the future that routes events to subscriptions: the embedder spawns it, as it
-//!    does the node's listener and manager futures (this crate owns no runtime);
+//! 1. the node builds an [`EphemeralHandler`] over the connections, the policy,
+//!    [`EphemeralConfig::default`] and [`WallClock`], and slots it into the `WireHandler`;
+//! 2. [`Ephemeral::new`] over that handler, the node's signer and the handler's events returns
+//!    the handle and the future that routes events to subscriptions: the node spawns it with its
+//!    other tasks and aborts it when it stops;
 //! 3. after every `add_connection`, [`Ephemeral::peer_connected`] with the new session, which
-//!    sends that peer our current subscriptions (the Hub's session wiring calls it).
+//!    sends that peer our current subscriptions.
 //!
 //! # Shutdown
 //!
-//! The routing future ends when the handler's event channel closes or every handle is dropped. A
-//! [`Subscription`] unsubscribes its topic by command to that future when dropped, so one that
-//! outlives the future has nothing left to tell, which is not an error.
+//! The routing future ends when the handler's event channel closes or every handle is dropped, or
+//! when its owner aborts it (a node does, since a [`Subscription`] a caller still holds keeps the
+//! command channel open). A [`Subscription`] unsubscribes its topic by command to that future when
+//! dropped, so one that outlives the future has nothing left to tell, which is not an error, and
+//! its `recv` answers `None`.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -66,25 +136,15 @@ use async_channel::Receiver;
 use async_channel::Sender;
 use future_form::Sendable;
 use futures::FutureExt;
+use futures::future::BoxFuture;
 use futures::select_biased;
+use keyhive_crypto::symmetric_key::SymmetricKey;
+use keyline::contract::Keyline;
 use nonempty::nonempty;
-use sedimentree_core::codec::decode::Decode;
-use sedimentree_core::codec::encode::Encode;
-use sedimentree_core::codec::error::DecodeError;
-use sedimentree_core::codec::error::InvalidSchema;
 use sedimentree_core::id::SedimentreeId;
-use subduction_core::authenticated::Authenticated;
 use subduction_core::connection::Connection;
-use subduction_core::connection::message::BatchSyncResponse;
-use subduction_core::connection::message::MESSAGE_SCHEMA;
-use subduction_core::connection::message::SyncMessage;
-use subduction_core::connection::message::TryAsBatchSyncResponse;
-use subduction_core::connection::message::TryAsSubscribeRequest;
-use subduction_core::handler::Handler;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
-use subduction_core::remote_heads::RemoteHeads;
-use subduction_core::remote_heads::RemoteHeadsNotifier;
 use subduction_core::spawn::Spawn;
 use subduction_core::timestamp::TimestampSeconds;
 use subduction_crypto::signed::Signed;
@@ -92,13 +152,16 @@ use subduction_crypto::signer::memory::MemorySigner;
 use subduction_ephemeral::clock::Clock;
 use subduction_ephemeral::config::EphemeralEvent;
 use subduction_ephemeral::handler::EphemeralHandler;
-use subduction_ephemeral::message::EPHEMERAL_SCHEMA;
 use subduction_ephemeral::message::EphemeralMessage;
 use subduction_ephemeral::message::EphemeralPayload;
 use subduction_ephemeral::policy::EphemeralPolicy;
+use subduction_keyhive::policy::peer_identifier;
 use tokio::sync::oneshot;
 
-pub use subduction_ephemeral::composed::ComposedHandler;
+use crate::keyhive_driver::EpochId;
+use crate::keyhive_driver::EpochKey;
+use crate::translate::Directory;
+
 pub use subduction_ephemeral::config::EphemeralConfig;
 pub use subduction_ephemeral::policy::OpenEphemeralPolicy;
 pub use subduction_ephemeral::topic::Topic;
@@ -154,127 +217,187 @@ impl Clock for WallClock {
     }
 }
 
-/// The two message families a hive's connection carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Wire {
-    Sync(Box<SyncMessage>),
-    Ephemeral(EphemeralMessage),
+/// Why a peer was refused a topic: it holds no [`serves`](crate::sync::serves)-level standing
+/// over the document the topic names (or is not a valid identifier at all).
+#[derive(Debug, thiserror::Error)]
+#[error("{peer:?} holds no standing over the document of topic {topic}")]
+pub struct NoStanding {
+    pub peer: PeerId,
+    pub topic: Topic,
 }
 
-impl From<SyncMessage> for Wire {
-    fn from(message: SyncMessage) -> Self {
-        Self::Sync(Box::new(message))
+/// The hive's ephemeral rule, decided from its Keyline (see the module docs): a topic that is a
+/// document's sedimentree id is the document's members' (peers whose *effective* power over it
+/// is [`serves`](crate::sync::serves)-level, so a revocation counts), and every other topic is
+/// open to an authenticated peer. It is the same query [`KeylinePolicy`](crate::sync::KeylinePolicy)
+/// asks of a fetch, over the same Keyline handle and document registry.
+#[derive(Clone)]
+pub struct KeylineEphemeralPolicy<K, N> {
+    keyline: K,
+    docs: N,
+}
+
+impl<K, N> KeylineEphemeralPolicy<K, N> {
+    pub fn new(keyline: K, docs: N) -> Self {
+        Self { keyline, docs }
     }
 }
 
-impl From<EphemeralMessage> for Wire {
-    fn from(message: EphemeralMessage) -> Self {
-        Self::Ephemeral(message)
-    }
-}
-
-impl TryAsBatchSyncResponse for Wire {
-    fn try_as_batch_sync_response(&self) -> Option<&BatchSyncResponse> {
-        match self {
-            Self::Sync(message) => message.try_as_batch_sync_response(),
-            Self::Ephemeral(_) => None,
-        }
-    }
-}
-
-impl TryAsSubscribeRequest for Wire {
-    fn try_as_subscribe_request(&self) -> Option<SedimentreeId> {
-        match self {
-            Self::Sync(message) => message.try_as_subscribe_request(),
-            Self::Ephemeral(_) => None,
-        }
-    }
-}
-
-impl Encode for Wire {
-    fn encode(&self) -> Vec<u8> {
-        match self {
-            Self::Sync(message) => Encode::encode(message.as_ref()),
-            Self::Ephemeral(message) => message.encode(),
-        }
-    }
-
-    fn encoded_size(&self) -> usize {
-        match self {
-            Self::Sync(message) => message.encoded_size(),
-            Self::Ephemeral(message) => message.encoded_size(),
-        }
-    }
-}
-
-impl Decode for Wire {
-    /// The schema (4 bytes) and the total size (4 bytes).
-    const MIN_SIZE: usize = 8;
-
-    fn try_decode(buf: &[u8]) -> Result<Self, DecodeError> {
-        let schema: [u8; 4] = buf
-            .get(0..4)
-            .and_then(|schema| schema.try_into().ok())
-            .ok_or(DecodeError::MessageTooShort {
-                type_name: "Wire schema",
-                need: 4,
-                have: buf.len(),
-            })?;
-        match schema {
-            MESSAGE_SCHEMA => SyncMessage::try_decode(buf).map(Self::from),
-            EPHEMERAL_SCHEMA => EphemeralMessage::try_decode(buf).map(Self::from),
-            got => Err(InvalidSchema {
-                expected: MESSAGE_SCHEMA,
-                got,
-            }
-            .into()),
-        }
-    }
-}
-
-impl subduction_ephemeral::composed::WireEnvelope for Wire {
-    fn dispatch(self) -> subduction_ephemeral::composed::Dispatched {
-        match self {
-            Self::Sync(message) => subduction_ephemeral::composed::Dispatched::Sync(message),
-            Self::Ephemeral(message) => {
-                subduction_ephemeral::composed::Dispatched::Ephemeral(message)
-            }
-        }
-    }
-}
-
-/// The sync handler `build_composed` hands out is an `Arc`, which is not itself a `Handler`: this
-/// is the `Handler` that [`ComposedHandler`] can hold.
-pub struct Shared<H>(pub Arc<H>);
-
-impl<H, C> Handler<Sendable, C> for Shared<H>
+impl<K, N> KeylineEphemeralPolicy<K, N>
 where
-    H: Handler<Sendable, C, Message = SyncMessage> + Send + Sync,
-    C: Clone + 'static,
+    K: Keyline<Sendable>,
+    K::Error: std::fmt::Debug,
+    N: Directory,
 {
-    type Message = SyncMessage;
-    type HandlerError = H::HandlerError;
-
-    fn handle<'a>(
-        &'a self,
-        conn: &'a Authenticated<C, Sendable>,
-        message: SyncMessage,
-    ) -> <Sendable as future_form::FutureForm>::Future<'a, Result<(), Self::HandlerError>> {
-        self.0.handle(conn, message)
+    /// The peers of `peers` that may take part in `topic`, in order.
+    ///
+    /// A failed Keyline query is a storage failure of the hive's database, which traps (as in
+    /// [`KeylinePolicy`](crate::sync::KeylinePolicy)'s filtering) rather than reading as "no
+    /// standing": a broken store must not look like a revocation.
+    async fn admitted(&self, topic: Topic, peers: impl IntoIterator<Item = PeerId>) -> Vec<PeerId> {
+        let peers = peers.into_iter();
+        let Some(doc) = self.docs.doc_of(SedimentreeId::from(topic)) else {
+            return peers.collect();
+        };
+        let subject = self.docs.names(doc).keyhive.into();
+        let mut admitted = Vec::with_capacity(peers.size_hint().0);
+        for peer in peers {
+            let Ok(audience) = peer_identifier(peer) else {
+                continue;
+            };
+            let power = self
+                .keyline
+                .effective_power(subject, audience)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "a keyline query failed while authorizing {peer:?} on {topic}: {error:?}"
+                    )
+                });
+            if crate::sync::serves(power.value) {
+                admitted.push(peer);
+            }
+        }
+        admitted
     }
 
-    fn on_peer_disconnect(
-        &self,
-        session: Session,
-    ) -> <Sendable as future_form::FutureForm>::Future<'_, ()> {
-        self.0.on_peer_disconnect(session)
+    async fn authorize(&self, peer: PeerId, topic: Topic) -> Result<(), NoStanding> {
+        if self.admitted(topic, [peer]).await.is_empty() {
+            Err(NoStanding { peer, topic })
+        } else {
+            Ok(())
+        }
     }
 }
 
-impl<H: RemoteHeadsNotifier> RemoteHeadsNotifier for Shared<H> {
-    fn notify_remote_heads(&self, id: SedimentreeId, peer: PeerId, heads: RemoteHeads) {
-        self.0.notify_remote_heads(id, peer, heads);
+impl<K, N> EphemeralPolicy<Sendable> for KeylineEphemeralPolicy<K, N>
+where
+    K: Keyline<Sendable> + Send + Sync,
+    K::Error: std::fmt::Debug,
+    N: Directory + Send + Sync,
+{
+    type SubscribeDisallowed = NoStanding;
+    type PublishDisallowed = NoStanding;
+
+    fn authorize_subscribe(
+        &self,
+        peer: PeerId,
+        id: Topic,
+    ) -> BoxFuture<'_, Result<(), NoStanding>> {
+        self.authorize(peer, id).boxed()
     }
+
+    fn authorize_publish(&self, peer: PeerId, id: Topic) -> BoxFuture<'_, Result<(), NoStanding>> {
+        self.authorize(peer, id).boxed()
+    }
+
+    fn filter_authorized_subscribers(
+        &self,
+        id: Topic,
+        peers: Vec<PeerId>,
+    ) -> BoxFuture<'_, Vec<PeerId>> {
+        self.admitted(id, peers).boxed()
+    }
+}
+
+/// What a document topic's payload is on the wire: the epoch it is sealed in, then the sealed
+/// bytes (see [`seal`]).
+const ENVELOPE_VERSION: u8 = 1;
+
+/// A sealed payload is padded to a multiple of this, so the ciphertext's length says the payload
+/// is "a few hundred bytes" and no more (a cursor and a typing indicator are alike).
+const PAD_TO: usize = 256;
+
+/// The bytes the sealed payload is bound to: a payload moved to another topic or another epoch
+/// does not open.
+fn associated_data(topic: Topic, epoch: EpochId) -> Vec<u8> {
+    let mut data = Vec::with_capacity(32 + EpochId::LEN);
+    data.extend_from_slice(topic.as_bytes());
+    data.extend_from_slice(epoch.as_bytes());
+    data
+}
+
+/// Seal `payload` for the members of the document `topic` names, under `keyed`, the key of its
+/// current epoch: `version(1) ‖ epoch(64) ‖ nonce(24) ‖ ciphertext ‖ tag(16)`. What is sealed is
+/// a random salt, the payload's length and the payload, zero padded to a multiple of [`PAD_TO`].
+/// The salt makes two sealings of one payload differ, which the cipher's synthetic nonce
+/// (derived from what it seals) would not.
+pub(crate) fn seal(topic: Topic, keyed: &EpochKey, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len()).expect("a payload is under 4 GiB");
+    let mut plain = Vec::with_capacity(16 + 4 + payload.len() + PAD_TO);
+    plain.extend_from_slice(&rand08::random::<[u8; 16]>());
+    plain.extend_from_slice(&length.to_le_bytes());
+    plain.extend_from_slice(payload);
+    plain.resize(plain.len().next_multiple_of(PAD_TO), 0);
+    let sealed = keyed
+        .key
+        .try_seal(&plain, &associated_data(topic, keyed.epoch))
+        .expect("sealing under a fresh key does not fail");
+    let mut envelope = Vec::with_capacity(1 + EpochId::LEN + sealed.len());
+    envelope.push(ENVELOPE_VERSION);
+    envelope.extend_from_slice(keyed.epoch.as_bytes());
+    envelope.extend_from_slice(&sealed);
+    envelope
+}
+
+/// The epoch an envelope says it is sealed in, or `None` if it is not an envelope. Nothing is
+/// authenticated yet: the id is what names the key [`open`] needs.
+pub(crate) fn epoch_of(envelope: &[u8]) -> Option<EpochId> {
+    let (&version, rest) = envelope.split_first()?;
+    if version != ENVELOPE_VERSION {
+        return None;
+    }
+    let epoch = rest.get(..EpochId::LEN)?;
+    Some(EpochId::from_bytes(
+        epoch.try_into().expect("a slice of the epoch's length"),
+    ))
+}
+
+/// The payload `envelope` seals, opened with `key`, the key of the epoch [`epoch_of`] named; or
+/// `None` if it does not authenticate under it for this topic, or is not one [`seal`] made.
+pub(crate) fn open(
+    topic: Topic,
+    epoch: EpochId,
+    key: &SymmetricKey,
+    envelope: &[u8],
+) -> Option<Vec<u8>> {
+    let sealed = envelope.get(1 + EpochId::LEN..)?;
+    let plain = key.try_open(sealed, &associated_data(topic, epoch)).ok()?;
+    let length = u32::from_le_bytes(plain.get(16..20)?.try_into().ok()?);
+    let payload = plain.get(20..20 + usize::try_from(length).ok()?)?;
+    Some(payload.to_vec())
+}
+
+/// Why a payload on a document's topic was not sent.
+#[derive(Debug, thiserror::Error)]
+pub enum PublishError {
+    /// This hive holds no key for the document's current epoch, so a payload cannot be sealed
+    /// for its members, and one is never sent in the clear. A hive that has just been through a
+    /// membership change of the document has none until someone writes the document again (the
+    /// write is what rotates the group secret); a hive that has not joined the document has none
+    /// either. Publishing is best effort and not retried: try again after the next write.
+    #[error("no key for the current epoch of the document of topic {topic}")]
+    NoKey { topic: Topic },
 }
 
 enum Command {
@@ -381,6 +504,12 @@ where
         }
     }
 
+    /// Judge again the inbound subscriptions to `topics` that the policy refused (see
+    /// [`EphemeralHandler::reevaluate`]).
+    pub async fn reevaluate(&self, topics: Vec<Topic>) {
+        self.handler.reevaluate(topics).await;
+    }
+
     /// Send the newly connected `session` our current subscriptions, so that it relays to us.
     pub async fn peer_connected(&self, session: Session) {
         self.handler.subscribe_peer(session).await;
@@ -478,5 +607,109 @@ async fn route<C, P, Sp>(
                 handler.unsubscribe(nonempty![filter.topic]).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyed(byte: u8, epoch: u8) -> EpochKey {
+        EpochKey {
+            epoch: EpochId::from_bytes([epoch; EpochId::LEN]),
+            key: SymmetricKey::from([byte; 32]),
+        }
+    }
+
+    #[test]
+    fn a_payload_opens_with_the_key_of_the_epoch_it_names_and_only_there() {
+        let topic = Topic::new([7; 32]);
+        let keyed = keyed(1, 2);
+        let envelope = seal(topic, &keyed, b"cursor at 12");
+
+        let epoch = epoch_of(&envelope).expect("an envelope names its epoch");
+        assert_eq!(epoch, keyed.epoch);
+        assert_eq!(
+            open(topic, epoch, &keyed.key, &envelope).as_deref(),
+            Some(&b"cursor at 12"[..])
+        );
+        assert_eq!(
+            open(topic, epoch, &SymmetricKey::from([9; 32]), &envelope),
+            None,
+            "another epoch's key does not open it"
+        );
+        assert_eq!(
+            open(Topic::new([8; 32]), epoch, &keyed.key, &envelope),
+            None,
+            "a payload moved to another topic does not open"
+        );
+        assert_eq!(
+            open(
+                topic,
+                EpochId::from_bytes([3; EpochId::LEN]),
+                &keyed.key,
+                &envelope
+            ),
+            None,
+            "nor does one that claims another epoch"
+        );
+    }
+
+    #[test]
+    fn a_tampered_or_truncated_envelope_does_not_open() {
+        let topic = Topic::new([7; 32]);
+        let keyed = keyed(1, 2);
+        let envelope = seal(topic, &keyed, b"typing");
+        for at in 1 + EpochId::LEN..envelope.len() {
+            let mut altered = envelope.clone();
+            altered[at] ^= 1;
+            assert_eq!(open(topic, keyed.epoch, &keyed.key, &altered), None, "{at}");
+        }
+        assert_eq!(
+            open(
+                topic,
+                keyed.epoch,
+                &keyed.key,
+                &envelope[..envelope.len() - 1]
+            ),
+            None
+        );
+        assert_eq!(epoch_of(&[]), None);
+        assert_eq!(epoch_of(&[ENVELOPE_VERSION; 10]), None, "too short");
+        let mut other_version = envelope;
+        other_version[0] = 2;
+        assert_eq!(epoch_of(&other_version), None);
+    }
+
+    #[test]
+    fn payloads_are_padded_and_salted_and_say_nothing_of_their_content() {
+        let topic = Topic::new([7; 32]);
+        let keyed = keyed(1, 2);
+        let short = seal(topic, &keyed, b"a");
+        let longer = seal(topic, &keyed, &[b'a'; 200]);
+        assert_eq!(
+            short.len(),
+            longer.len(),
+            "two payloads of a few bytes are the same size"
+        );
+        assert_eq!(
+            (short.len() - 1 - EpochId::LEN - 24 - 16) % PAD_TO,
+            0,
+            "the sealed plaintext is a whole number of pads"
+        );
+        assert_ne!(
+            seal(topic, &keyed, b"a"),
+            short,
+            "the same payload sealed twice differs"
+        );
+        assert!(
+            !longer.windows(8).any(|w| w == [b'a'; 8]),
+            "the payload is not in the envelope"
+        );
+        let empty = seal(topic, &keyed, b"");
+        assert_eq!(
+            open(topic, keyed.epoch, &keyed.key, &empty).as_deref(),
+            Some(&b""[..])
+        );
     }
 }

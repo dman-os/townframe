@@ -20,11 +20,14 @@
 
 use keyhive_codec::traits::Encode;
 use keyhive_codec::traits::StreamDecode;
+use keyhive_core::cgka::EphemeralEpoch;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
+use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyline::power::Power;
 
 use super::Ref;
@@ -315,6 +318,63 @@ pub(crate) fn decode_decrypted(mut payload: Vec<u8>) -> Opened {
             Opened::NoKey
         }
         other => panic!("a decryption payload has a tag, not {other}"),
+    }
+}
+
+/// A document's key epoch, as peers name it to each other: the hash of the group secret and the
+/// hash of the CGKA update that produced it, 64 bytes. Neither is secret, so it travels in the
+/// clear beside what is sealed under the epoch's key (see [`Handle::epoch_key`](super::Handle::epoch_key)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EpochId([u8; Self::LEN]);
+
+impl EpochId {
+    pub const LEN: usize = 64;
+
+    pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+
+    fn of(epoch: &EphemeralEpoch) -> Self {
+        let mut bytes = [0; Self::LEN];
+        bytes[..32].copy_from_slice(epoch.pcs_key_hash.as_slice());
+        bytes[32..].copy_from_slice(epoch.origin.as_slice());
+        Self(bytes)
+    }
+
+    pub(super) fn to_keyhive(self) -> EphemeralEpoch {
+        let (pcs_key_hash, origin) = self.0.split_at(32);
+        EphemeralEpoch {
+            pcs_key_hash: Digest::from(<[u8; 32]>::try_from(pcs_key_hash).expect("32 bytes")),
+            origin: Digest::from(<[u8; 32]>::try_from(origin).expect("32 bytes")),
+        }
+    }
+}
+
+/// The key a document's members seal ephemeral messages under in one epoch. Wiped when dropped.
+#[derive(Clone)]
+pub struct EpochKey {
+    pub epoch: EpochId,
+    pub key: SymmetricKey,
+}
+
+/// What the machine carries of an epoch-key answer, in the place of the key: the epoch's 64 bytes
+/// and the key's 32.
+pub(crate) fn encode_epoch_key(epoch: &EphemeralEpoch, key: &SymmetricKey) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(EpochId::LEN + 32);
+    bytes.extend_from_slice(EpochId::of(epoch).as_bytes());
+    bytes.extend_from_slice(key.as_slice());
+    bytes
+}
+
+pub(crate) fn decode_epoch_key(bytes: &[u8]) -> EpochKey {
+    let (epoch, key) = bytes.split_at(EpochId::LEN);
+    EpochKey {
+        epoch: EpochId::from_bytes(epoch.try_into().expect("an epoch is 64 bytes")),
+        key: SymmetricKey::try_from_slice(key).expect("a key is 32 bytes"),
     }
 }
 
