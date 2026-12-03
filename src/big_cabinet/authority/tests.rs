@@ -36,7 +36,7 @@ use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
 use method_core::Method;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_client_native_rs::XrpcClient;
@@ -73,7 +73,7 @@ struct TestAuthority {
 
 async fn boot_authority() -> TestAuthority {
     let sql = test_support::db(&[]).expect("authority database");
-    let (authority, stop) = boot(&keyring().await, "test-node", sql.clone())
+    let (authority, stop) = boot(&keyring().await, "test-node", [7; 32], sql.clone())
         .await
         .expect("authority boot");
     TestAuthority { authority, stop }
@@ -931,7 +931,7 @@ async fn reboot_loses_handles_but_preserves_actors_and_keys() {
     let path = directory.path().join("authority.sqlite");
     let runtime = SqliteRuntime::new(RuntimeConfig::default());
     let sql = runtime.database(&path, &[], "_test_migrations");
-    let (authority, stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+    let (authority, stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
     let first = TestAuthority { authority, stop };
     let docs = first.subsystem("docs").await;
     let plugin = first.subsystem("plugin").await;
@@ -962,7 +962,7 @@ async fn reboot_loses_handles_but_preserves_actors_and_keys() {
     drop(runtime);
     let runtime = SqliteRuntime::new(RuntimeConfig::default());
     let sql = runtime.database(&path, &[], "_test_migrations");
-    let (authority, stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+    let (authority, stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
     let reopened = TestAuthority { authority, stop };
     assert_ne!(reopened.root(), root);
     assert_eq!(reopened.authority.service.operator_uuid(), operator);
@@ -1033,7 +1033,7 @@ async fn reboot_loses_handles_but_preserves_actors_and_keys() {
 
     // The sealed keys open only under the wrapping key that sealed them, so a
     // keyring that lost it is refused rather than given fresh identities.
-    let refused = boot(&keyring().await, "test-node", sql).await;
+    let refused = boot(&keyring().await, "test-node", [7; 32], sql).await;
     assert!(
         matches!(refused, Err(AuthorityError::StateCorrupt(_))),
         "{:?}",
@@ -1603,8 +1603,8 @@ async fn simultaneous_service_instances_share_identities_not_handles() {
     let sql = first_runtime.database(&path, &[], "_test_migrations");
     let second_sql = second_runtime.database(&path, &[], "_test_migrations");
     let (first, second) = tokio::join!(
-        boot(&secrets, "test-node", sql.clone()),
-        boot(&secrets, "test-node", second_sql)
+        boot(&secrets, "test-node", [7; 32], sql.clone()),
+        boot(&secrets, "test-node", [7; 32], second_sql)
     );
     let (authority, stop) = first.unwrap();
     let first = TestAuthority { authority, stop };
@@ -1643,7 +1643,7 @@ async fn simultaneous_service_instances_share_identities_not_handles() {
             .await,
         AuthorityServiceError::InvalidCapability
     );
-    let (third, third_stop) = boot(&secrets, "test-node", sql).await.unwrap();
+    let (third, third_stop) = boot(&secrets, "test-node", [7; 32], sql).await.unwrap();
     assert_eq!(
         first
             .call(InspectCapability {
@@ -1696,7 +1696,7 @@ async fn obsolete_schemas_are_refused_without_destroying_durable_data() {
     ] {
         let secrets = keyring().await;
         let sql = test_support::db(&[]).unwrap();
-        let (authority, stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+        let (authority, stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
         let first = TestAuthority { authority, stop };
         let subject = first.subsystem("subject").await;
         sql.execute_batch(
@@ -1775,7 +1775,7 @@ async fn obsolete_schemas_are_refused_without_destroying_durable_data() {
             tables
         };
         let before = snapshot().await;
-        let result = boot(&secrets, "test-node", sql.clone()).await;
+        let result = boot(&secrets, "test-node", [7; 32], sql.clone()).await;
         let required = if statement.is_some() {
             "legacy durable capability schema requires explicit migration"
         } else {
@@ -1813,7 +1813,7 @@ async fn unversioned_identities_gain_migration_history_without_replacing_keys() 
     );
     let wrapping = zeroize::Zeroizing::new(<[u8; 32]>::try_from(wrapping.as_slice()).unwrap());
     let transaction = sql.begin_write().await.unwrap();
-    let node = super::AuthorityService::first_boot(&transaction, &wrapping)
+    let node = super::AuthorityService::first_boot(&transaction, &wrapping, [7; 32])
         .await
         .unwrap();
     transaction.commit().await.unwrap();
@@ -1824,7 +1824,7 @@ async fn unversioned_identities_gain_migration_history_without_replacing_keys() 
     let claim = datum_claim(node.operator, 11);
     let signed = super::signer::sign_claim(&wrapping, &operator, claim.clone()).unwrap();
     let before = sql.query("SELECT * FROM authority_node", ()).await.unwrap();
-    let (authority, stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+    let (authority, stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
     let test = TestAuthority { authority, stop };
     assert_eq!(test.authority.service.operator_uuid(), node.operator);
     assert_eq!(
@@ -1875,7 +1875,7 @@ async fn obsolete_schemas_are_refused_before_recording_migrations() {
         let sql = test_support::db(&[]).unwrap();
         sql.execute_batch(schema).await.unwrap();
         let before = sql.query("SELECT * FROM sqlite_schema", ()).await.unwrap();
-        let result = boot(&secrets, "test-node", sql.clone()).await;
+        let result = boot(&secrets, "test-node", [7; 32], sql.clone()).await;
         assert!(matches!(result, Err(AuthorityError::StateCorrupt(_))));
         assert_eq!(
             sql.query("SELECT * FROM sqlite_schema", ()).await.unwrap(),
@@ -1895,7 +1895,7 @@ async fn obsolete_schemas_are_refused_before_recording_migrations() {
 async fn an_empty_central_grant_table_does_not_block_boot_or_get_dropped() {
     let secrets = keyring().await;
     let sql = test_support::db(&[]).unwrap();
-    let (first, first_stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+    let (first, first_stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
     let schema = "CREATE TABLE authority_grants (
          issuer TEXT NOT NULL
        , subject TEXT NOT NULL REFERENCES authority_actors (uuid)
@@ -1904,7 +1904,7 @@ async fn an_empty_central_grant_table_does_not_block_boot_or_get_dropped() {
        , PRIMARY KEY (issuer, subject, object)
      )";
     sql.execute_batch(schema).await.unwrap();
-    let (second, second_stop) = boot(&secrets, "test-node", sql.clone()).await.unwrap();
+    let (second, second_stop) = boot(&secrets, "test-node", [7; 32], sql.clone()).await.unwrap();
     assert_ne!(first.root, second.root);
     assert_eq!(
         first.service.operator_uuid(),
@@ -2151,8 +2151,8 @@ async fn nodes_sharing_a_keyring_keep_separate_wrapping_keys() {
         test_support::db(&[]).unwrap(),
         test_support::db(&[]).unwrap(),
     );
-    let (_first, first_stop) = boot(&secrets, "node-a", first_sql.clone()).await.unwrap();
-    let (_second, second_stop) = boot(&secrets, "node-b", second_sql.clone()).await.unwrap();
+    let (_first, first_stop) = boot(&secrets, "node-a", [7; 32], first_sql.clone()).await.unwrap();
+    let (_second, second_stop) = boot(&secrets, "node-b", [7; 32], second_sql.clone()).await.unwrap();
     first_stop.stop().await;
     second_stop.stop().await;
 
@@ -2166,9 +2166,9 @@ async fn nodes_sharing_a_keyring_keep_separate_wrapping_keys() {
             .await
             .unwrap()
     );
-    let refused = boot(&secrets, "node-a", first_sql.clone()).await;
+    let refused = boot(&secrets, "node-a", [7; 32], first_sql.clone()).await;
     assert!(matches!(refused, Err(AuthorityError::StateCorrupt(_))));
-    let (_again, again_stop) = boot(&secrets, "node-b", second_sql.clone()).await.unwrap();
+    let (_again, again_stop) = boot(&secrets, "node-b", [7; 32], second_sql.clone()).await.unwrap();
     again_stop.stop().await;
 }
 

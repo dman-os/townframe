@@ -268,7 +268,7 @@ fn without_core(
     node: &BigNode,
     cartridges: Vec<big_cartridges_core::protocol::CartridgeRecord>,
 ) -> Vec<big_cartridges_core::protocol::CartridgeRecord> {
-    let core = crate::core_cartridge::id(&node.cartridges.publisher);
+    let core = big_node_core::core_cartridge::id(&node.cartridges.publisher);
     cartridges
         .into_iter()
         .filter(|record| record.id != core)
@@ -801,15 +801,15 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             .installs
             .into_iter()
             .find(|record| {
-                record.cartridge_id == crate::core_cartridge::id(&node.cartridges.publisher)
+                record.cartridge_id == big_node_core::core_cartridge::id(&node.cartridges.publisher)
             })
             .expect("the core cartridge is installed")
             .install
     };
 
     let (node, stop) = boot().await;
-    let core = crate::core_cartridge::id(&node.cartridges.publisher);
-    let version: Version = crate::core_cartridge::VERSION.parse().unwrap();
+    let core = big_node_core::core_cartridge::id(&node.cartridges.publisher);
+    let version: Version = big_node_core::core_cartridge::VERSION.parse().unwrap();
     let installed = core_install(&node).await;
     assert_eq!(
         installed.cartridge.location().reference().key(),
@@ -851,7 +851,7 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
         nodule.actor.map(|actor| actor.actor_id),
         Some(micros.actor.actor_id)
     );
-    get_version(&node, &core.to_string(), crate::core_cartridge::VERSION)
+    get_version(&node, &core.to_string(), big_node_core::core_cartridge::VERSION)
         .await
         .unwrap();
     // Its manifest declares the methods the micros nodule calls, and the node made the grants
@@ -921,7 +921,7 @@ async fn the_watch_observes_publish_and_remove_from_a_cursor() {
     // With no cursor the answer is the current state, flagged as a reset, at once rather than
     // holding: here only the node's own core cartridge (ADR 053).
     let start = watch(&node, None, 10_000).await.unwrap();
-    let core = crate::core_cartridge::id(&node.cartridges.publisher);
+    let core = big_node_core::core_cartridge::id(&node.cartridges.publisher);
     assert!(start.reset && start.caught_up);
     assert!(
         start
@@ -1472,7 +1472,7 @@ async fn micro_pair(
 ) -> Result<PublishedCartridgeVersion, big_cartridges::import::ImportError> {
     big_cartridges::import::micro_pair(
         &node.cartridges.client,
-        &node.blobs.service,
+        &*node.artifacts,
         operator(node),
         component.to_vec(),
         manifest.as_bytes(),
@@ -2061,7 +2061,7 @@ async fn the_core_nodules_requests_for_nodules_methods_resolve_after_boot() {
 
     let secrets = secrets().await;
     let (node, stop, _) = boot_memory(&secrets).await;
-    let core = crate::core_cartridge::id(&node.cartridges.publisher);
+    let core = big_node_core::core_cartridge::id(&node.cartridges.publisher);
     let record = node
         .nodules
         .client

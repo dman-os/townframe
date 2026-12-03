@@ -25,7 +25,7 @@ use big_cabinet_core::doc::DatumPatch;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use crate::hive::test_support::TestHive;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use sqlite_rs::Database;
@@ -151,7 +151,7 @@ impl TestHarness {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node",
+            "test-node", [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await

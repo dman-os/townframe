@@ -60,7 +60,7 @@ use executor::Hosting;
 use executor::NativeExecutor;
 use executor::Registered;
 use method_core::Unary;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
@@ -166,7 +166,7 @@ impl TestNodeBuilder {
             _runtime: runtime,
         };
         for cartridge in cartridges {
-            let pin = node.node.publish_fixture(&cartridge).await;
+            let pin = node.node.core.publish_fixture(&cartridge).await;
             node.nodules(InstallCartridge { cartridge: pin }).await;
         }
         node
@@ -253,8 +253,8 @@ impl TestNode {
     pub fn caller(&self) -> NodeCaller {
         NodeCaller(
             big_dispatch::xrpc_router(
-                self.node.dispatch.client.clone(),
-                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.authority.root)),
+                self.node.core.dispatch.client.clone(),
+                big_dispatch::Anonymous::Acts(Authorization::identity(self.node.core.authority.root)),
                 big_dispatch::Edge::Embedded,
             )
             .into_router(),
@@ -307,11 +307,11 @@ impl TestNode {
         request: RequestContext,
     ) -> Result<Value, DispatchError> {
         self.node
-            .dispatch
+            .core.dispatch
             .client
             .call_with(
                 request,
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 Invoke::json(operation, input, context),
             )
             .await
@@ -400,11 +400,11 @@ impl TestNode {
             service_client_core_rs::UnaryTransport<M>,
     {
         self.node
-            .nodules
+            .core.nodules
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(self.node.authority.root).metadata(),
+                Authorization::identity(self.node.core.authority.root).metadata(),
                 method,
             )
             .await
@@ -429,6 +429,9 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: Arc::new(SchemaRepo::open([]).expect("an empty schema repo")),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
+        blob_parts: sqlite_rs::SqliteRuntime::new(Default::default())
+            .ephemeral(&[])
+            .expect("an in-memory database"),
         blob_storage: big_blobs::Storage::memory().unwrap(),
         listeners: Default::default(),
         peers: None,

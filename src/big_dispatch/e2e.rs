@@ -32,7 +32,7 @@ use futures::StreamExt;
 use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Encoding;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
@@ -104,7 +104,7 @@ async fn harness() -> Harness {
         .expect("mock keyring");
     let sql = sqlite_rs::test_support::db(&[]).expect("database");
     let (authority, authority_stop) =
-        big_cabinet::authority::boot(&secrets, "test-node", sql.clone())
+        big_cabinet::authority::boot(&secrets, "test-node", [7; 32], sql.clone())
             .await
             .expect("authority boot");
     let actor = authority

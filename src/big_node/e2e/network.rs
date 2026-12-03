@@ -1,12 +1,13 @@
 //! Joins two e2e nodes through their peers attachments (`big_node::peers`), the way an embedder
-//! would, instead of wiring endpoints by hand.
+//! would: the dialer holds the listener's node ticket, and the listener, which is only dialed, is
+//! introduced to the dialer's contact card so it can run a keyhive round back.
 
 use super::*;
-use crate::peers::PeersConfig;
-use big_sync_core::PeerKey;
+use big_node_core::peers::PeersConfig;
+use keyhive_crypto::identifier::Identifier;
 
-/// The network attachment of an e2e node: loopback only, the default mirroring policy and no
-/// dial list, so nodes meet only when a test links them.
+/// The network attachment of an e2e node: loopback only and no dial list, so nodes meet only when
+/// a test links them.
 pub(crate) fn peers() -> Option<PeersConfig> {
     Some(PeersConfig {
         loopback_only: true,
@@ -14,62 +15,44 @@ pub(crate) fn peers() -> Option<PeersConfig> {
     })
 }
 
-/// A connection `source` opened to `puller`. Both nodes register the other; the puller's workers
-/// pull from the source, as the hand-wired helper this replaces arranged.
-pub(crate) struct Link {
-    pub source: PeerKey,
-    pub puller: PeerKey,
-}
-
-pub(crate) async fn link(source: &BigNode, puller: &BigNode) -> Link {
-    let source_peers = source
-        .peers
+/// Joins `dialer` to `listener`: both hold the other's contact card and have registered the
+/// connection when it returns.
+pub(crate) async fn link(dialer: &BigNode, listener: &BigNode) {
+    let dialer_peers = dialer
+        .core.peers
         .as_ref()
-        .expect("the source has a peers attachment");
-    let puller_peers = puller
-        .peers
+        .expect("the dialer has a peers attachment");
+    let listener_peers = listener
+        .core.peers
         .as_ref()
-        .expect("the puller has a peers attachment");
-    let source_key = source.repo.local_peer_id();
-    let puller_key = puller.repo.local_peer_id();
-    // A connection the source still holds for a puller that went away is replaced only once its
+        .expect("the listener has a peers attachment");
+    let dialer_key = Identifier::from(dialer.core.contact_card().await.id());
+    let listener_key = Identifier::from(listener.core.contact_card().await.id());
+    // A connection the listener still holds for a dialer that went away is replaced only once its
     // end is seen; dialing before that would be answered by the stale one.
-    source_peers.wait_disconnected(&puller_key).await;
-    let mut events = puller_peers.subscribe();
-    let connected = source_peers.connect(puller_peers.addr()).await.unwrap();
-    assert_eq!(connected, puller_key);
-    if !puller_peers
+    listener_peers.wait_disconnected(&dialer_key).await;
+    listener_peers
+        .introduce(dialer.core.contact_card().await)
+        .await
+        .unwrap();
+    let mut events = listener_peers.subscribe();
+    let connected = dialer_peers
+        .connect(listener_peers.node_ticket())
+        .await
+        .unwrap();
+    assert_eq!(connected, listener_key);
+    if !listener_peers
         .connected()
         .await
         .unwrap()
-        .contains(&source_key)
+        .contains(&dialer_key)
     {
         loop {
-            if let crate::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
-                && peer == source_key
+            if let big_node_core::peers::PeersEvent::Connected { peer, .. } = events.recv().await.unwrap()
+                && peer == dialer_key
             {
                 break;
             }
         }
-    }
-    Link {
-        source: source_key,
-        puller: puller_key,
-    }
-}
-
-impl Link {
-    /// One keyhive round each way, so both sides hold the other's membership changes.
-    pub(crate) async fn sync_keyhive(&self, source: &BigNode, puller: &BigNode) {
-        source
-            .repo
-            .sync_keyhive_with_peer(self.puller.clone())
-            .await
-            .unwrap();
-        puller
-            .repo
-            .sync_keyhive_with_peer(self.source.clone())
-            .await
-            .unwrap();
     }
 }

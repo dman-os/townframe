@@ -62,6 +62,7 @@ impl Fleet {
         let mut config = if IN_DIRECTORY.contains(&index) {
             let bindings = Bindings::in_directory(&runtime, &home).await.unwrap();
             let mut config = config(Arc::clone(&self.secrets[index]), bindings.sql);
+            config.blob_parts = bindings.blob_parts;
             config.blob_storage = bindings.blobs;
             config
         } else if ON_DISK.contains(&index) {
@@ -159,8 +160,8 @@ async fn long_test_twenty_nodes_boot_stop_and_reboot_in_one_process_without_leak
     let mut identities = BTreeSet::new();
     for running in &running {
         identities.insert((
-            running.node.contact_card().await.id().to_bytes(),
-            format!("{:?}", running.node.authority.service.node_public_key()),
+            running.node.core.contact_card().await.id().to_bytes(),
+            format!("{:?}", running.node.core.authority.service.node_public_key()),
         ));
     }
     assert_eq!(identities.len(), NODES);

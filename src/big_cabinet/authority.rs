@@ -48,8 +48,8 @@ use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::dmeta::SignedDatumClaim;
 use big_cabinet_core::dmeta::Uuid7;
 use ed25519_dalek::SigningKey;
-use secrets_rs::SecretStore;
-use secrets_rs::SecretsError;
+use secret_utils_rs::SecretStore;
+use secret_utils_rs::SecretsError;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
@@ -236,9 +236,13 @@ impl AuthorityService {
         release
     }
 
+    /// `node_seed` is the node key: the node's one identity, which is also its hive individual's key and
+    /// the issuer of its attribution certificates. A database that already holds a node key keeps it,
+    /// and a seed that is not that key is refused.
     pub async fn boot(
         secrets: &SecretStore,
         node_id: &str,
+        node_seed: [u8; 32],
         sql: Database,
     ) -> Result<(Arc<Self>, StopToken), AuthorityError> {
         let wrapping_name = wrapping_key_name(node_id);
@@ -270,9 +274,14 @@ impl AuthorityService {
         })?);
         let node = match existing {
             Some(node) => node,
-            None => Self::first_boot(&transaction, &wrapping).await?,
+            None => Self::first_boot(&transaction, &wrapping, node_seed).await?,
         };
         let node_key = actor::unseal(&wrapping, NODE_KEY_OWNER, &node.sealed, &node.public_key)?;
+        if node_key.to_bytes() != node_seed {
+            return Err(AuthorityError::StateCorrupt(
+                "the node database holds another node key than the identity it was booted with".into(),
+            ));
+        }
         transaction.commit().await?;
         let mut state = cap::State::default();
         let actors_namespace = state.open_namespace(node.actors_issuer);
@@ -311,8 +320,12 @@ impl AuthorityService {
         ))
     }
 
-    async fn first_boot(transaction: &Tx, wrapping: &[u8; 32]) -> Result<NodeRow, AuthorityError> {
-        let node_key = actor::generate_key();
+    async fn first_boot(
+        transaction: &Tx,
+        wrapping: &[u8; 32],
+        node_seed: [u8; 32],
+    ) -> Result<NodeRow, AuthorityError> {
+        let node_key = SigningKey::from_bytes(&node_seed);
         let node_public_key = node_key.verifying_key().to_bytes();
         let operator = Uuid7::new();
         let operator_key = actor::generate_key();
@@ -479,9 +492,10 @@ pub struct Authority {
 pub async fn boot(
     secrets: &SecretStore,
     node_id: &str,
+    node_seed: [u8; 32],
     sql: Database,
 ) -> Result<(Authority, StopToken), AuthorityError> {
-    let (service, service_stop) = AuthorityService::boot(secrets, node_id, sql).await?;
+    let (service, service_stop) = AuthorityService::boot(secrets, node_id, node_seed, sql).await?;
     let (host, host_stop) = Host::new(Arc::clone(&service) as AuthorityHandler);
     let client = Client::new(Transport::direct(
         AuthorityBinding::new(Arc::clone(&host)),

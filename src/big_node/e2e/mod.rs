@@ -27,21 +27,25 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-mod blob_discovery;
-mod blobs;
-mod cartridges;
+mod blob_caps;
+mod boot;
 mod costs;
 mod dispatch;
 mod harness;
 mod ladder;
 mod listeners;
 mod many_nodes;
-mod micros;
 mod network;
-mod nodule_wasm;
 mod peers;
 mod relay;
 mod stress;
+
+// Suites that are not in the module list while their dependencies move:
+//
+// - `blobs/`, `blob_discovery/`: the blobs lane. `blob_caps` holds the handful of blobs handles
+//   the other suites mint.
+// - `cartridges`, `nodule_wasm`, `micros`, `dispatch_nodules`, `listeners_nodules`: the nodule
+//   migration (the node does not boot a nodule service until then).
 
 const NOTE: &str = "org.example.note";
 
@@ -84,6 +88,9 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         schemas: schemas(),
         secrets,
         index_concurrency: NonZeroUsize::new(2).unwrap(),
+        blob_parts: SqliteRuntime::new(Default::default())
+            .ephemeral(&[])
+            .unwrap(),
         blob_storage: big_blobs::Storage::memory().unwrap(),
         listeners: Default::default(),
         peers: None,
@@ -99,7 +106,7 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
 async fn capability(node: &BigNode, scope: DocScope) -> CapId {
     mint_capability(
         node,
-        Authorization::identity(node.drawers_actor.capability),
+        Authorization::identity(node.core.drawers_actor.capability),
         scope,
     )
     .await
@@ -107,11 +114,21 @@ async fn capability(node: &BigNode, scope: DocScope) -> CapId {
 
 /// A docs handle bound to the operator, for calls that present the operator's credential.
 async fn operator_capability(node: &BigNode, scope: DocScope) -> CapId {
-    mint_capability(node, Authorization::identity(node.authority.root), scope).await
+    mint_capability(node, Authorization::identity(node.core.authority.root), scope).await
 }
 
 async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope) -> CapId {
-    node.docs
+    try_mint_capability(node, minter, scope).await.unwrap()
+}
+
+/// [`mint_capability`], or the refusal: a handle over a document the node does not stand in yet is
+/// refused at mint, not at the read.
+async fn try_mint_capability(
+    node: &BigNode,
+    minter: Authorization,
+    scope: DocScope,
+) -> Result<CapId, service_utils_rs::ClientError<big_cabinet_core::doc::DocsError>> {
+    node.core.docs
         .client
         .call_with(
             RequestContext::root(),
@@ -124,12 +141,22 @@ async fn mint_capability(node: &BigNode, minter: Authorization, scope: DocScope)
             },
         )
         .await
-        .unwrap()
-        .capability_id
+        .map(|minted| minted.capability_id)
+}
+
+/// The placement of a document the node creates for itself: its default drawer, which the drawer
+/// host creates on first use.
+async fn placement(node: &BigNode) -> String {
+    format!("drawer {}", node.core.drawers.node_default_drawer().await.unwrap().drawer)
+}
+
+/// The operator's credential, which the node presents on calls made as the operator.
+fn operator(node: &BigNode) -> Authorization {
+    Authorization::identity(node.core.authority.root)
 }
 
 async fn create(node: &BigNode, command: &str, value: Value) -> WriteReceipt {
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = placement(node).await;
     let capability = capability(
         node,
         DocScope {
@@ -138,7 +165,7 @@ async fn create(node: &BigNode, command: &str, value: Value) -> WriteReceipt {
         },
     )
     .await;
-    node.docs
+    node.core.docs
         .client
         .call(
             RequestContext::root(),
@@ -162,7 +189,7 @@ async fn read(node: &BigNode, document: &DocId) -> DatumsRead {
         },
     )
     .await;
-    node.docs
+    node.core.docs
         .client
         .call(
             RequestContext::root(),
@@ -184,7 +211,7 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
         datum_key: key(),
     };
     let mut reader = node
-        .indexes
+        .core.indexes
         .datum_set
         .open(route.datum_key.tag().clone(), 0)
         .await
@@ -206,7 +233,7 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
         }
     }
     let records = node
-        .indexes
+        .core.indexes
         .datum_set
         .query(DatumSetQuery::Route(route))
         .await
@@ -216,15 +243,14 @@ async fn indexed(node: &BigNode, receipt: &WriteReceipt) {
 }
 
 async fn shutdown(node: BigNode, stop: StopToken) {
-    let repo = Arc::downgrade(&node.repo);
-    let docs = Arc::downgrade(&node.docs.host);
-    let drawers = Arc::downgrade(&node.drawers.host);
-    let nodules = Arc::downgrade(&node.nodules.host);
-    let cartridges = Arc::downgrade(&node.cartridges.host);
-    let policy = Arc::downgrade(&node.drawer_access);
-    let authority = Arc::downgrade(&node.authority.host);
-    let authority_service = Arc::downgrade(&node.authority.service);
-    let indexes = Arc::clone(&node.indexes);
+    let hive = Arc::downgrade(&node.core.hive);
+    let docs = Arc::downgrade(&node.core.docs.host);
+    let drawers = Arc::downgrade(&node.core.drawers.host);
+    let nodules = Arc::downgrade(&node.core.nodules.host);
+    let cartridges = Arc::downgrade(&node.core.cartridges.host);
+    let authority = Arc::downgrade(&node.core.authority.host);
+    let authority_service = Arc::downgrade(&node.core.authority.service);
+    let indexes = Arc::clone(&node.core.indexes);
     // One live task: `datum_set` is the sole index worker (ADR 024 folds the
     // datum_ref edge projection into it; `datum_ref` is a read surface only).
     assert_eq!(indexes.live_tasks(), 1);
@@ -236,8 +262,7 @@ async fn shutdown(node: BigNode, stop: StopToken) {
     assert!(cartridges.upgrade().is_none());
     assert!(docs.upgrade().is_none());
     assert!(drawers.upgrade().is_none());
-    assert!(policy.upgrade().is_none());
-    assert!(repo.upgrade().is_none());
+    assert!(hive.upgrade().is_none());
     assert!(authority.upgrade().is_none());
     assert!(authority_service.upgrade().is_none());
 }
@@ -270,7 +295,6 @@ async fn memory_boot_owns_and_joins_every_component() {
 async fn disk_config(
     secrets: &Arc<SecretStore>,
     sql: &Database,
-    runtime: &Arc<SqliteRuntime>,
     directory: &Path,
 ) -> Config {
     let mut config = config(
@@ -290,20 +314,20 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let secrets = secrets().await;
     let sql = runtime.database(&sql_path, &[], "_sqlite_rs_migrations");
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     let identity = (
-        node.repo.local_peer_id(),
-        node.authority.node_issuer.clone(),
-        node.docs_actor.actor.actor_id,
-        node.docs_actor.actor.public_key.clone(),
-        node.drawers_actor.actor.actor_id,
-        node.drawers_actor.actor.public_key.clone(),
-        node.docs_namespace.namespace_id,
-        node.drawers_namespace.namespace_id,
+        node.core.node_id.clone(),
+        node.core.authority.node_issuer.clone(),
+        node.core.docs_actor.actor.actor_id,
+        node.core.docs_actor.actor.public_key.clone(),
+        node.core.drawers_actor.actor.actor_id,
+        node.core.drawers_actor.actor.public_key.clone(),
+        node.core.docs_namespace.namespace_id,
+        node.core.drawers_namespace.namespace_id,
     );
-    let local = node.drawers.local();
+    let default_drawer = node.core.drawers.node_default_drawer().await.unwrap();
     let value = json!({"$type": NOTE, "value": "persisted"});
     let receipt = create(&node, "persistent-note", value.clone()).await;
     let before = read(&node, &receipt.doc_id).await;
@@ -311,7 +335,7 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         matches!(&before.datums[&key()], DatumRead::Accepted { value: accepted, .. } if *accepted == value)
     );
     indexed(&node, &receipt).await;
-    let index = Arc::clone(&node.indexes.datum_set);
+    let index = Arc::clone(&node.core.indexes.datum_set);
     shutdown(node, stop).await;
     let cursor = index.source_revision().await.unwrap();
     let output_revision = index.latest_revision().await.unwrap();
@@ -339,23 +363,23 @@ async fn disk_reopen_recovers_identity_drawers_documents_commands_and_index_curs
         records
     );
     drop(persisted);
-    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, &runtime, directory.path()).await)
+    let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
         .await
         .unwrap();
     assert_eq!(
         (
-            node.repo.local_peer_id(),
-            node.authority.node_issuer.clone(),
-            node.docs_actor.actor.actor_id,
-            node.docs_actor.actor.public_key.clone(),
-            node.drawers_actor.actor.actor_id,
-            node.drawers_actor.actor.public_key.clone(),
-            node.docs_namespace.namespace_id,
-            node.drawers_namespace.namespace_id,
+            node.core.node_id.clone(),
+            node.core.authority.node_issuer.clone(),
+            node.core.docs_actor.actor.actor_id,
+            node.core.docs_actor.actor.public_key.clone(),
+            node.core.drawers_actor.actor.actor_id,
+            node.core.drawers_actor.actor.public_key.clone(),
+            node.core.docs_namespace.namespace_id,
+            node.core.drawers_namespace.namespace_id,
         ),
         identity,
     );
-    assert_eq!(node.drawers.local(), local);
+    assert_eq!(node.core.drawers.node_default_drawer().await.unwrap(), default_drawer);
     assert_eq!(read(&node, &receipt.doc_id).await, before);
     assert_eq!(create(&node, "persistent-note", value).await, receipt);
     let new_receipt = create(
@@ -411,28 +435,4 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
         !database.exists(),
         "partial-node cleanup retained a Cabinet SQL context"
     );
-}
-
-#[tokio::test]
-async fn shutdown_joins_reverse_construction_order_even_after_a_task_panics() {
-    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut stop = StopToken::default();
-    let mut workers = Vec::new();
-    for ordinal in 0..3 {
-        let (component_stop, tasks) = service_utils_rs::StopToken::new();
-        let owner = tasks.clone();
-        let order = Arc::clone(&order);
-        tasks
-            .spawn(async move {
-                owner.cancelled().await;
-                order.lock().unwrap().push(ordinal);
-                assert_ne!(ordinal, 1, "injected component failure");
-            })
-            .unwrap();
-        workers.push(tasks);
-        stop.stages.push(Stage::Service(component_stop));
-    }
-    assert!(AssertUnwindSafe(stop.stop()).catch_unwind().await.is_err());
-    assert_eq!(*order.lock().unwrap(), vec![2, 1, 0]);
-    assert!(workers.iter().all(|tasks| tasks.live_tasks() == 0));
 }

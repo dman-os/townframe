@@ -9,6 +9,7 @@
 
 pub(crate) use sqlite_rs as sqlite_rs_alias;
 mod admission;
+mod drawers;
 pub mod documents;
 pub mod encrypt;
 mod interlude;
@@ -31,6 +32,7 @@ pub use admission::Coverage;
 pub use admission::CoverageGap;
 pub use admission::InventoryMirrors;
 pub use admission::InventorySelection;
+pub use admission::RouteSink;
 pub use service::BlobService;
 pub use service::Blobs;
 pub use service::Config;

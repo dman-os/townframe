@@ -1,0 +1,17 @@
+version = 1
+role = "foundation"
+dependency_reason = "initial guardrail baseline"
+allowed_dependencies = ["utils_rs"]
+allow_external_api_types = false
+
+# Everything but the OS keyring store builds for the browser: the KEK provider trait, the
+# envelopes, and the WebCrypto backend, which is the only wasm code.
+[builds.native]
+features = ["test-support"]
+required_features = []
+default_features = true
+
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true

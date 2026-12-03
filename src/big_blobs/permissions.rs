@@ -56,12 +56,7 @@ pub(crate) async fn run(
                 // node knows, and the document's own reconcile reads under standing either way.
                 Some(SubjectKind::Document) => {
                     let document = DocId::new(subject.to_bytes());
-                    let known = crate::admission::sqlite::queries::known_inventory(
-                        &sql,
-                        document.to_string(),
-                        crate::workers::INVENTORY_KIND.to_owned(),
-                    )
-                    .await?;
+                    let known = crate::admission::sqlite::queries::known_inventory(&sql, document.to_string()).await?;
                     if !known.is_empty() {
                         queue.rearm().await?;
                     }

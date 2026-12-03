@@ -13,6 +13,7 @@ use sqlite_rs::SqliteRuntime;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 fn route(document: u8, name: &str) -> DatumRoute {
     DatumRoute {
@@ -102,9 +103,9 @@ impl DocsStub {
 fn docs(
     route: &DatumRoute,
     response: Result<DatumRead, DocsError>,
-) -> (Client<DocsProtocol>, CapId) {
+) -> (Client<DocsProtocol>, watch::Receiver<CapId>) {
     let stub = DocsStub::new(route, At::Heads(vec![ChangeHash([9; 32])]), response);
-    let capability = stub.expected.capability;
+    let capability = watch::channel(stub.expected.capability).1;
     (
         Client::new(Transport::direct(Arc::new(stub), CallOrigin::LocalNode)),
         capability,
@@ -546,7 +547,7 @@ async fn consumer_parks_unavailable_work_and_retries_it_after_restart() -> Res<(
             ),
         ],
     );
-    let capability = CapId::from_bytes([7; 16]);
+    let capability = watch::channel(CapId::from_bytes([7; 16])).1;
     let (mut reader, shutdown) = ScriptedReader::new(reads);
     projection
         .consume(
@@ -666,7 +667,7 @@ async fn rearm_retries_unavailable_work_without_stopping_or_blocking_other_route
             Arc::clone(&scripted),
             CallOrigin::LocalNode,
         ));
-        let capability = CapId::from_bytes([7; 16]);
+        let capability = watch::channel(CapId::from_bytes([7; 16])).1;
         let (mut reader, exhausted) = ScriptedReader::new([RevisionRead::Entries {
             revision: 2,
             entries: vec![
@@ -754,7 +755,7 @@ async fn a_later_source_revision_retries_parked_current_signed_state() -> Res<()
         Arc::clone(&scripted),
         CallOrigin::LocalNode,
     ));
-    let capability = CapId::from_bytes([7; 16]);
+    let capability = watch::channel(CapId::from_bytes([7; 16])).1;
     let (mut reader, shutdown) = ScriptedReader::new([
         RevisionRead::Entries {
             revision: 2,
@@ -1043,7 +1044,7 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
         )),
         CallOrigin::LocalNode,
     ));
-    let capability = CapId::from_bytes([7; 16]);
+    let capability = watch::channel(CapId::from_bytes([7; 16])).1;
     let mut shutdown = std::future::pending();
     let mut frontier = projection.open(1).await?;
     assert_eq!(
@@ -1133,7 +1134,7 @@ async fn cancellation_during_typed_read_leaves_projection_unchanged() -> Res<()>
         }),
         CallOrigin::LocalNode,
     ));
-    let capability = CapId::from_bytes([7; 16]);
+    let capability = watch::channel(CapId::from_bytes([7; 16])).1;
     let (mut reader, _exhausted) = ScriptedReader::new([RevisionRead::Entries {
         revision: 2,
         entries: vec![entry(&route, 2)],

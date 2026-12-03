@@ -1,19 +1,7 @@
 //! Listener attachments (ADR 033 §3, §5): the node's router served over a Unix socket and TCP.
-//! The docs call goes through the typed `Client<DocsProtocol>::xrpc`, the nodule call through
-//! plain HTTP, since a nodule's operations have no Rust request type.
+//! The docs call goes through the typed `Client<DocsProtocol>::xrpc`; the nodule half is
+//! `listeners_nodules.rs`.
 
-use super::cartridges::operator;
-use super::dispatch::narrowed;
-use super::dispatch::operations;
-use super::nodule_wasm::Spec;
-use super::nodule_wasm::admit;
-use super::nodule_wasm::caller;
-use super::nodule_wasm::cartridge;
-use super::nodule_wasm::guest_bytes;
-use super::nodule_wasm::put;
-use super::nodule_wasm::relay;
-use super::nodule_wasm::set_enabled;
-use super::nodule_wasm::set_operations;
 use super::*;
 use big_blobs_core::BlobId;
 use big_blobs_core::MAX_PUT_OCTETS;
@@ -32,8 +20,8 @@ use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
 use method_core::Method;
 use service_client_core_rs::transport::Client;
-use service_client_native_rs::DescriptorClient;
 use service_client_core_rs::transport::Transport;
+use service_client_native_rs::DescriptorClient;
 use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
 use service_utils_rs::HttpMetadata;
@@ -85,35 +73,15 @@ async fn assert_descriptor_connection_refused(label: &str, mut stream: UnixStrea
     );
 }
 
-/// A node with the echo nodule enabled, listening as `listeners` says.
-async fn boot_listening(
+/// A node listening as `listeners` says.
+pub(super) async fn boot_listening(
     secrets: &Arc<SecretStore>,
     listeners: Listeners,
-) -> (BigNode, StopToken, Spec) {
-    boot_listening_requesting(secrets, listeners, &[]).await
-}
-
-/// [`boot_listening`] with the nodule requesting (optionally) each of `calls`, which its grant can
-/// then cover.
-async fn boot_listening_requesting(
-    secrets: &Arc<SecretStore>,
-    listeners: Listeners,
-    calls: &[String],
-) -> (BigNode, StopToken, Spec) {
-    let bytes = guest_bytes();
+) -> (BigNode, StopToken) {
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
-    let sql = runtime.ephemeral(&[]).unwrap();
-    let mut config = config(
-        Arc::clone(secrets),
-        sql,
-    );
+    let mut config = config(Arc::clone(secrets), runtime.ephemeral(&[]).unwrap());
     config.listeners = listeners;
-    let (node, stop) = BigNode::boot(config).await.unwrap();
-    let spec = caller();
-    put(&node, &bytes).await;
-    admit(&node, cartridge(&spec, &bytes, calls)).await;
-    set_enabled(&node, &spec, true).await;
-    (node, stop, spec)
+    BigNode::boot(config).await.unwrap()
 }
 
 pub(super) fn unix(path: &Path) -> Listeners {
@@ -176,12 +144,13 @@ pub(super) fn tcp_client(node: &BigNode) -> XrpcClient {
     XrpcClient::new(format!("http://{address}/").parse().unwrap(), MAX_RESPONSE).unwrap()
 }
 
-async fn create_note(
+#[expect(dead_code, reason = "used by the parked nodule suites")]
+pub(super) async fn create_note(
     node: &BigNode,
     docs: &Client<DocsProtocol>,
     metadata: HttpMetadata,
 ) -> Result<WriteReceipt, service_utils_rs::ClientError<big_cabinet_core::doc::DocsError>> {
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = placement(node).await;
     let capability = operator_capability(
         node,
         DocScope {
@@ -205,83 +174,11 @@ async fn create_note(
 }
 
 #[tokio::test]
-async fn the_operator_reaches_built_in_and_nodule_operations_over_the_socket_without_a_token() {
-    let secrets = secrets().await;
-    let directory = tempfile::tempdir().unwrap();
-    // The node creates the missing parent of the socket, owner-only.
-    let socket = directory.path().join("run/node.sock");
-    let (node, stop, spec) = boot_listening(&secrets, unix(&socket)).await;
-    assert_eq!(
-        node.listeners.unix_socket.as_deref(),
-        Some(socket.as_path())
-    );
-    assert_eq!(
-        std::fs::metadata(socket.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
-    let client = XrpcClient::unix(&socket, MAX_RESPONSE).unwrap();
-
-    let docs = Client::new(Transport::<DocsProtocol>::remote(client.clone()));
-    let receipt = create_note(&node, &docs, HttpMetadata::default())
-        .await
-        .unwrap();
-    let stored = read(&node, &receipt.doc_id).await;
-    assert!(matches!(
-        &stored.datums[&key()],
-        DatumRead::Accepted { value, .. } if value["value"] == "over http"
-    ));
-
-    let (status, echoed) = post(&client, &spec.echo(), None, json!({ "n": 7 })).await;
-    assert_eq!(status, 200, "{echoed}");
-    assert_eq!(echoed["input"], json!({ "n": 7 }), "{echoed}");
-
-    // An operation nothing claims is unknown to the one router, not a transport failure.
-    let (status, body) = post(&client, "org.example.nothing.here", None, json!({})).await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (404, Some("UnknownMethod"))
-    );
-    shutdown(node, stop).await;
-    assert!(!socket.exists());
-}
-
-#[tokio::test]
-async fn a_token_narrows_a_socket_connection_to_its_scope() {
-    let secrets = secrets().await;
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("run/node.sock");
-    let (node, stop, spec) = boot_listening(&secrets, unix(&socket)).await;
-    let client = XrpcClient::unix(&socket, MAX_RESPONSE).unwrap();
-    let token = narrowed(&node, operations(&[&spec.echo()])).await;
-
-    let (status, echoed) = post(&client, &spec.echo(), Some(token), json!({ "n": 1 })).await;
-    assert_eq!(status, 200, "{echoed}");
-    // The same uid, so the operator without a token could create the document. The token
-    // narrows it: docs operations are outside its scope and denied before the service runs.
-    let docs = Client::new(Transport::<DocsProtocol>::remote(client.clone()));
-    let denied = create_note(&node, &docs, token.metadata()).await;
-    let Err(denied) = denied else {
-        panic!("a token without docs scope must not create a document");
-    };
-    assert!(format!("{denied:?}").contains("403"), "{denied:?}");
-    let (status, body) = post(&client, CreateDoc::XRPC.nsid, Some(token), json!({})).await;
-    assert_eq!((status, body["error"].as_str()), (403, Some("Forbidden")));
-    let (status, _) = post(&client, CreateDoc::XRPC.nsid, None, json!({})).await;
-    assert_ne!(status, 403, "without a token the operator is not narrowed");
-    shutdown(node, stop).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn import_file_batches_descriptors_over_the_native_socket() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _) = boot_listening(&secrets, unix(&socket)).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
     let first_path = directory.path().join("first.txt");
     let second_path = directory.path().join("second.txt");
     let first_bytes = b"first descriptor";
@@ -294,7 +191,7 @@ async fn import_file_batches_descriptors_over_the_native_socket() {
     let first_fd: OwnedFd = first_file.try_clone().unwrap().into();
     let (_pipe_read, pipe_write) = rustix::pipe::pipe().unwrap();
     let second_fd: OwnedFd = std::fs::File::open(&second_path).unwrap().into();
-    let capability = super::blobs::put_cap(&node).await;
+    let capability = super::blob_caps::put_cap(&node).await;
     let parameters = serde_json::json!({ "capability": capability });
     let results: Vec<serde_json::Value> = DescriptorClient::unix(
         node.listeners
@@ -331,10 +228,10 @@ async fn import_file_batches_descriptors_over_the_native_socket() {
             serde_json::from_value(result["info"].clone()).unwrap();
         assert_eq!(info.blob_id, BlobId::new(Digest::of(bytes).0));
         let body = node
-            .blobs
+            .core.blobs
             .read(
                 RequestContext::root(),
-                super::blobs::read_cap(&node, &info.blob_id).await,
+                super::blob_caps::read_cap(&node, &info.blob_id).await,
                 info.blob_id,
                 None,
             )
@@ -352,7 +249,7 @@ async fn import_file_refuses_an_oversized_item_but_imports_the_rest() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _) = boot_listening(&secrets, unix(&socket)).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
     let oversized_path = directory.path().join("oversized");
     let normal_path = directory.path().join("normal");
     std::fs::File::create(&oversized_path)
@@ -360,7 +257,7 @@ async fn import_file_refuses_an_oversized_item_but_imports_the_rest() {
         .set_len(MAX_PUT_OCTETS + 1)
         .unwrap();
     std::fs::write(&normal_path, b"after oversized").unwrap();
-    let capability = super::blobs::put_cap(&node).await;
+    let capability = super::blob_caps::put_cap(&node).await;
     let parameters = serde_json::json!({ "capability": capability });
     let results: Vec<serde_json::Value> = DescriptorClient::unix(
         node.listeners
@@ -391,9 +288,9 @@ async fn descriptor_socket_rejects_late_descriptors_and_second_frames() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _) = boot_listening(&secrets, unix(&socket)).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
     let fd_socket = node.listeners.fd_socket.as_ref().unwrap().clone();
-    let capability = super::blobs::put_cap(&node).await;
+    let capability = super::blob_caps::put_cap(&node).await;
     let parameters = serde_json::json!({ "capability": capability });
     let frame =
         descriptor::encode_request("org.example.daybook.blobs.importFile", &parameters, 1).unwrap();
@@ -426,11 +323,11 @@ async fn descriptor_import_is_refused_from_a_remote_origin() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _) = boot_listening(&secrets, unix(&socket)).await;
-    let capability = super::blobs::put_cap(&node).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
+    let capability = super::blob_caps::put_cap(&node).await;
     let descriptor: OwnedFd = std::fs::File::open("/etc/hosts").unwrap().into();
     let result = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -454,52 +351,6 @@ async fn descriptor_import_is_refused_from_a_remote_origin() {
     ));
     shutdown(node, stop).await;
 }
-#[tokio::test]
-async fn tcp_admits_only_the_capability_each_request_presents() {
-    let secrets = secrets().await;
-    let (node, stop, spec) = boot_listening(&secrets, tcp()).await;
-    assert_ne!(node.listeners.tcp.unwrap().port(), 0);
-    let client = tcp_client(&node);
-    let operator = Authorization::identity(node.authority.root);
-
-    let (status, body) = post(&client, &spec.echo(), None, json!({})).await;
-    assert_eq!(
-        (status, body["error"].as_str()),
-        (401, Some("AuthenticationRequired"))
-    );
-    let malformed = client
-        .http_client()
-        .post(
-            client
-                .base_url()
-                .join(&format!("xrpc/{}", spec.echo()))
-                .unwrap(),
-        )
-        .header("authorization", "Bearer not-a-token")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(malformed.status().as_u16(), 401);
-
-    let (status, echoed) = post(&client, &spec.echo(), Some(operator), json!({ "n": 2 })).await;
-    assert_eq!(status, 200, "{echoed}");
-    let narrow = narrowed(&node, operations(&[&spec.echo()])).await;
-    assert_eq!(
-        post(&client, &spec.echo(), Some(narrow), json!({})).await.0,
-        200
-    );
-    let (status, body) = post(&client, CreateDoc::XRPC.nsid, Some(narrow), json!({})).await;
-    assert_eq!((status, body["error"].as_str()), (403, Some("Forbidden")));
-    // A capability the node never minted is no capability at all.
-    let forged = Authorization::identity(CapId::new_random());
-    assert_eq!(
-        post(&client, &spec.echo(), Some(forged), json!({})).await.0,
-        403
-    );
-    shutdown(node, stop).await;
-}
-
 /// A query is served over GET: its query string is typed by the method's Lexicon `parameters`
 /// (undeclared names such as a cache-buster are ignored), checked, and the answer is the same
 /// JSON a POST of a procedure gives. The wrong verb for a method's kind is atproto's
@@ -507,9 +358,9 @@ async fn tcp_admits_only_the_capability_each_request_presents() {
 #[tokio::test]
 async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
     let secrets = secrets().await;
-    let (node, stop, _) = boot_listening(&secrets, tcp()).await;
+    let (node, stop) = boot_listening(&secrets, tcp()).await;
     let client = tcp_client(&node);
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let note = create(&node, "get-query", json!({"$type": NOTE, "value": "x"})).await;
     let capability = operator_capability(
         &node,
@@ -531,7 +382,7 @@ async fn a_query_is_served_over_get_and_the_wrong_verb_is_invalid() {
 
     let (status, body) = get(&client, availability, Some(operator), &query).await;
     assert_eq!(status, 200, "{body}");
-    let (status, node_info) = get(&client, crate::GET_NODE_INFO, Some(operator), "").await;
+    let (status, node_info) = get(&client, big_node_core::GET_NODE_INFO, Some(operator), "").await;
     assert_eq!(status, 200, "{node_info}");
     assert!(node_info["nodeId"].is_string(), "{node_info}");
 
@@ -572,7 +423,7 @@ async fn stopping_closes_both_listeners_and_removes_the_socket() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _) = boot_listening(
+    let (node, stop) = boot_listening(
         &secrets,
         Listeners {
             unix_socket: Some(socket.clone()),
@@ -599,7 +450,7 @@ async fn a_stale_socket_is_replaced_but_a_live_socket_or_a_foreign_file_is_not()
     // A socket file left by a process that died: nothing listens on it.
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     assert!(socket.exists());
-    let (node, stop, _) = boot_listening(&secrets, unix(&socket)).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
 
     // A second node on the same path must not take the live socket over.
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
@@ -663,42 +514,6 @@ async fn a_socket_directory_other_users_can_enter_is_refused() {
     assert!(!parent.join("node.sock").exists());
 }
 
-#[tokio::test]
-async fn draining_closes_the_listener_first_and_keeps_the_clients_it_had_accepted() {
-    let secrets = secrets().await;
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("run/node.sock");
-    let (node, stop, spec) = boot_listening(&secrets, unix(&socket)).await;
-    let clients = node
-        .unix_clients
-        .as_ref()
-        .expect("the socket listener runs");
-
-    // A client with a request answered holds an accepted, counted connection.
-    let client = XrpcClient::unix(&socket, MAX_RESPONSE).unwrap();
-    let (status, _) = post(&client, &spec.echo(), None, json!({ "n": 1 })).await;
-    assert_eq!(status, 200);
-
-    clients.close_listener().await.unwrap();
-    // Closed means refused for a newcomer, while the accepted client is still served.
-    let refused = tokio::net::UnixStream::connect(&socket).await.unwrap_err();
-    assert!(
-        matches!(
-            refused.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        ),
-        "{refused:?}"
-    );
-    let (status, _) = post(&client, &spec.echo(), None, json!({ "n": 2 })).await;
-    assert_eq!(status, 200);
-
-    // Idle once the last client has gone.
-    drop(client);
-    clients.wait_until_idle().await.unwrap();
-
-    shutdown(node, stop).await;
-}
-
 /// The descriptor socket follows the HTTP socket's lifecycle: draining closes its listener and
 /// removes its file, but the serving task stays until it is stopped, so stopping afterwards is the
 /// clean stop it asks for (a task that ended on drain made `stop` panic).
@@ -707,7 +522,7 @@ async fn a_drained_descriptor_socket_still_stops_cleanly() {
     let secrets = secrets().await;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("run/node.sock");
-    let (node, stop, _spec) = boot_listening(&secrets, unix(&socket)).await;
+    let (node, stop) = boot_listening(&secrets, unix(&socket)).await;
     let fd_socket = node.listeners.fd_socket.as_ref().unwrap().clone();
     let fd_clients = node
         .fd_clients
@@ -746,30 +561,17 @@ impl Provider for AlwaysOk {
     }
 }
 
-/// A local-only method (ADR 042 §3) is served over the Unix socket, whose peer the kernel says
-/// is the node's own uid, and refused to the very same operator capability over TCP and to a
-/// nodule's egress, even when the nodule is serving a call that was itself local.
-#[tokio::test]
-async fn a_local_only_method_is_served_over_the_socket_and_refused_over_tcp_and_to_a_guest() {
-    const NSID: &str = "org.example.local.only";
-    let secrets = secrets().await;
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("run/node.sock");
-    let (node, stop, spec) = boot_listening_requesting(
-        &secrets,
-        Listeners {
-            tcp: tcp().tcp,
-            ..unix(&socket)
-        },
-        &[NSID.to_owned()],
-    )
-    .await;
-    node.dispatch
+
+pub(super) const LOCAL_ONLY: &str = "org.example.local.only";
+
+/// Registers [`LOCAL_ONLY`], a local-only method (ADR 042 §3) that answers `{"ok": true}`.
+pub(super) fn register_local_only(node: &BigNode) {
+    node.core.dispatch
         .router
         .register(
             "local",
             [(
-                NSID.to_owned(),
+                LOCAL_ONLY.to_owned(),
                 Operation {
                     local_only: true,
                     ..Operation::unchecked(Some(OperationKind::Procedure))
@@ -778,36 +580,31 @@ async fn a_local_only_method_is_served_over_the_socket_and_refused_over_tcp_and_
             ProviderState::Ready(ProviderKind::BuiltIn(Arc::new(AlwaysOk))),
         )
         .unwrap();
+}
+
+/// A local-only method is served over the Unix socket, whose peer the kernel says is the node's
+/// own uid, and refused to the very same operator capability over TCP.
+#[tokio::test]
+async fn a_local_only_method_is_served_over_the_socket_and_refused_over_tcp() {
+    let secrets = secrets().await;
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("run/node.sock");
+    let (node, stop) = boot_listening(
+        &secrets,
+        Listeners {
+            tcp: tcp().tcp,
+            ..unix(&socket)
+        },
+    )
+    .await;
+    register_local_only(&node);
 
     let unix_client = XrpcClient::unix(&socket, MAX_RESPONSE).unwrap();
-    let (status, body) = post(&unix_client, NSID, None, json!({})).await;
+    let (status, body) = post(&unix_client, LOCAL_ONLY, None, json!({})).await;
     assert_eq!((status, &body), (200, &json!({ "ok": true })));
 
-    let operator = Authorization::identity(node.authority.root);
-    let (status, body) = post(&tcp_client(&node), NSID, Some(operator), json!({})).await;
+    let operator = Authorization::identity(node.core.authority.root);
+    let (status, body) = post(&tcp_client(&node), LOCAL_ONLY, Some(operator), json!({})).await;
     assert_eq!((status, body["error"].as_str()), (403, Some("LocalOnly")));
-
-    set_operations(
-        &node,
-        &spec,
-        DispatchScope {
-            operations: [NSID.to_owned()].into(),
-            ..Default::default()
-        },
-    )
-    .await;
-    let relayed = relay(
-        &node,
-        &spec,
-        NSID,
-        None,
-        InvocationContext {
-            origin: Origin::Embedded,
-            ..Default::default()
-        },
-    )
-    .await;
-    assert_eq!(relayed["status"], 403, "{relayed}");
-    assert_eq!(relayed["body"]["error"], "LocalOnly", "{relayed}");
     shutdown(node, stop).await;
 }

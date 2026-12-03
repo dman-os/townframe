@@ -36,7 +36,7 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
 use crate::hive::test_support::TestHive;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
@@ -134,7 +134,7 @@ impl Node {
         let secrets = SecretStore::boot_with_store(keyring).await.unwrap();
         let (authority, authority_stop) = crate::authority::boot(
             &secrets,
-            "test-node",
+            "test-node", [7; 32],
             sqlite_rs::test_support::db(&[]).unwrap().clone(),
         )
         .await

@@ -98,7 +98,7 @@ pub(super) fn seal(
     key: &SigningKey,
 ) -> Result<SealedKey, AuthorityError> {
     let (ciphertext, nonce) =
-        secrets_rs::encrypt_blob(wrapping, &seal_label(owner), key.as_bytes())?;
+        secret_utils_rs::encrypt_blob(wrapping, &seal_label(owner), key.as_bytes())?;
     Ok(SealedKey { ciphertext, nonce })
 }
 
@@ -110,7 +110,7 @@ pub(super) fn unseal(
     sealed: &SealedKey,
     public_key: &ActorPublicKey,
 ) -> Result<SigningKey, AuthorityError> {
-    let seed = Zeroizing::new(secrets_rs::decrypt_blob(
+    let seed = Zeroizing::new(secret_utils_rs::decrypt_blob(
         wrapping,
         &seal_label(owner),
         &sealed.ciphertext,

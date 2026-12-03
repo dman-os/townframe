@@ -105,7 +105,7 @@ use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
 use method_core::Method;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;
@@ -363,7 +363,7 @@ async fn node_with_takeover(
     let sql = test_support::db(&[]).expect("database");
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));
     let (authority, authority_stop) =
-        big_cabinet::authority::boot(&secrets, "test-node", sql.clone())
+        big_cabinet::authority::boot(&secrets, "test-node", [7; 32], sql.clone())
             .await
             .expect("authority boot");
     let open = |path: &str| {

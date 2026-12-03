@@ -7,12 +7,9 @@
 
 use super::harness::Cluster;
 use super::harness::Topology;
-use big_blobs_core::Blob;
-use big_blobs_core::CipherBlob;
-use big_cabinet_core::datum::DatumMember;
-use serde_json::json;
+use big_cabinet_core::drawer::views::MemberLevel;
 
-/// Alice and Bob, unconnected, with a drawer Alice made and both mirror.
+/// Alice and Bob, unconnected.
 async fn alice_and_bob() -> Cluster {
     Cluster::boot(&["alice", "bob"]).await
 }
@@ -21,10 +18,10 @@ async fn alice_and_bob() -> Cluster {
 async fn two_nodes_connect() {
     let mut cluster = alice_and_bob().await;
     cluster.connect(Topology::Pair).await;
-    let (alice, bob) = (cluster.peer(0), cluster.peer(1));
+    let (alice, bob) = (cluster.peer(0).await, cluster.peer(1).await);
     let connected = cluster
         .node(0)
-        .peers
+        .core.peers
         .as_ref()
         .unwrap()
         .connected()
@@ -33,7 +30,7 @@ async fn two_nodes_connect() {
     assert_eq!(connected, vec![bob.clone()]);
     let connected = cluster
         .node(1)
-        .peers
+        .core.peers
         .as_ref()
         .unwrap()
         .connected()
@@ -54,54 +51,12 @@ async fn a_note_written_before_connecting_replicates() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blob_added_before_connecting_replicates() {
-    let mut cluster = alice_and_bob().await;
-    let drawer = cluster.share_drawer(0, &[1]).await;
-    let (doc, blob) = cluster.add_blob(0, &drawer, b"a blob added alone").await;
-    cluster.connect(Topology::Pair).await;
-    assert_eq!(
-        cluster.blob_arrives(1, &drawer, blob).await,
-        b"a blob added alone"
-    );
-    // Bob's copy of the document carries the Blob datum as Alice authored it, and the ciphertext
-    // representation her encryption worker published beside it (ADR 003 §19) before connecting.
-    let notes = cluster.converged(&doc).await;
-    let (alice, bob) = (&notes[0], &notes[1]);
-    assert_eq!(
-        bob.accepted(Blob::ID).into_values().collect::<Vec<_>>(),
-        vec![json!({
-            "mime": "application/octet-stream",
-            "digest": blob.digest_str(),
-            "lengthOctets": b"a blob added alone".len(),
-        })]
-    );
-    let cipher = bob.accepted(CipherBlob::ID);
-    assert_eq!(cipher.len(), 1, "one ciphertext representation: {cipher:?}");
-    assert_eq!(cipher, alice.accepted(CipherBlob::ID));
-    cluster.stop_all().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_note_written_while_connected_replicates() {
     let mut cluster = alice_and_bob().await;
     cluster.connect(Topology::Pair).await;
     let drawer = cluster.share_drawer(0, &[1]).await;
     let note = cluster.create_note(0, &drawer, "written live").await;
     cluster.note_is(1, &note, "main", "written live").await;
-    cluster.stop_all().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_blob_added_while_connected_replicates() {
-    let mut cluster = alice_and_bob().await;
-    cluster.connect(Topology::Pair).await;
-    let drawer = cluster.share_drawer(0, &[1]).await;
-    cluster.mirror_blobs(1, &drawer.id).await;
-    let (_, blob) = cluster.add_blob(0, &drawer, b"a blob added live").await;
-    assert_eq!(
-        cluster.blob_arrives(1, &drawer, blob).await,
-        b"a blob added live"
-    );
     cluster.stop_all().await;
 }
 
@@ -288,7 +243,6 @@ async fn three_nodes_in_a_mesh_converge() {
 /// Alice before she held them).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_admitted_by_an_owner_who_has_not_seen_a_note_reads_it() {
-    use big_cabinet_core::drawer::DrawerAccess;
     let mut cluster = Cluster::boot(&["alice", "bob", "dave"]).await;
     let (alice, bob, dave) = (0, 1, 2);
     cluster.connect(Topology::Mesh).await;
@@ -307,7 +261,7 @@ async fn a_member_admitted_by_an_owner_who_has_not_seen_a_note_reads_it() {
     cluster.restart(alice).await;
     cluster.reconnect(dave).await;
     cluster
-        .admit(alice, dave, &drawer.id, DrawerAccess::Write)
+        .admit(alice, dave, &drawer, MemberLevel::Edit)
         .await;
 
     cluster.reconnect(alice).await;

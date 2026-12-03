@@ -28,17 +28,17 @@ members = [
   "./src/big_hive_web/",
   "./src/keyline_sqlite/",
   "./src/keyhive_sqlite/",
-  "./src/big_sync/",
+  "./src/keyed_frontier_sqlite/",
   "./src/big_sync_core/",
-  "./src/big_repo/",
   "./src/big_hive/",
   "./src/big_hive_iroh/",
   "./src/big_node/",
+  "./src/big_node_core/",
   "./src/day_cli",
   "./src/macros",
   "./src/pauperfuse/",
   "./src/native_utils_rs",
-  "./src/secrets_rs",
+  "./src/secret_utils_rs",
   "./src/method_core/",
   "./src/method_lexicon/",
   "./src/service_core_rs/",
@@ -142,7 +142,7 @@ sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
 # btress_api = { path = "./src/btress_api" }
-secrets_rs = { path = "./src/secrets_rs" }
+secret_utils_rs = { path = "./src/secret_utils_rs" }
 method_core = { path = "./src/method_core", default-features = false }
 service_core_rs = { path = "./src/service_core_rs", default-features = false }
 service_client_core_rs = { path = "./src/service_client_core_rs", default-features = false }
@@ -188,9 +188,9 @@ big_nodule_blobs = { path = "./src/big_nodule_blobs/" }
 big_ndk = { path = "./src/big_ndk/" }
 test_nodule_handlers = { path = "./src/test_nodule_handlers/" }
 micros_nodule = { path = "./src/micros_nodule/" }
-big_sync = { path = "./src/big_sync/" }
-big_repo = { path = "./src/big_repo/" }
+keyed_frontier_sqlite = { path = "./src/keyed_frontier_sqlite/" }
 big_node = { path = "./src/big_node/" }
+big_node_core = { path = "./src/big_node_core/" }
 clay_collection = { path = "./src/clay_collection" }
 clay_store = { path = "./src/clay_store" }
 clay_host = { path = "./src/clay_host" }
@@ -455,13 +455,13 @@ blitz-dom = "=0.3.0-beta.4"
 # version) resolve to the fork's `townframe-changes` tip, which `big_hive` names directly. One
 # source per crate is what makes `SqliteKeyline` satisfy the fork's `Keyline` bound. `big_repo`
 # takes the older keyhive by git rev and is unaffected.
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
-beekem = { git = "https://github.com/dman-os/keyhive", rev = "4e50aa12e282358da0805ab49a07daff29437f21" }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyline_memory = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_codec = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+keyhive_content = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
+beekem = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 # hyper 1.12.0 plus a fix: the h1 server refreshed its cached Date value on every connection even
 # with `auto_date_header(false)`, and the refresh reads `SystemTime::now()`, which panics on
 # wasm32-unknown-unknown, so a browser node could not serve HTTP/1. The fix skips the refresh when
@@ -511,11 +511,9 @@ opt-level = 1
 opt-level = 1
 [profile.dev.package.big_node]
 opt-level = 1
+[profile.dev.package.big_node_core]
+opt-level = 1
 [profile.dev.package.big_nodule]
-opt-level = 1
-[profile.dev.package.big_repo]
-opt-level = 1
-[profile.dev.package.big_sync]
 opt-level = 1
 [profile.dev.package.day_cli]
 opt-level = 1

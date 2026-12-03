@@ -31,12 +31,14 @@ use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
+use futures::future::BoxFuture;
+use big_cabinet::keyline_drawers::host::KeylineDrawers;
+use crate::drawers::Follower;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use futures::future::BoxFuture;
 use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
@@ -47,18 +49,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;
-use utils_rs::prelude::eyre;
 
 mod sqlite;
 
 #[cfg(test)]
 mod tests;
 
-/// The `DrawerMetaDoc` kind whose doc carries a drawer's blob pins (ADR 026 §5).
-/// `big_blobs_core` owns the vocabulary; Cabinet only stores the slot.
-pub const INVENTORY_KIND: &str = "blobInventory";
-
-pub type MetadataCapability = Arc<
+/// Mints a docs capability for a scope, as the node itself (the operator's mint). The workers
+/// hold no capability of their own: one per inventory doc they read or write, and the content
+/// capability the drawer follower keeps over the drawers they maintain blobs for.
+pub type MintCapability = Arc<
     dyn Fn(
             big_cabinet_core::doc::DocScope,
         ) -> BoxFuture<'static, Result<CapId, ClientError<DocsError>>>
@@ -68,14 +68,14 @@ pub type MetadataCapability = Arc<
 
 #[derive(Clone)]
 pub(crate) struct MetadataCapabilities {
-    mint: MetadataCapability,
+    mint: MintCapability,
     policy: watch::Receiver<u64>,
     revision: u64,
     capabilities: BTreeMap<(DocId, bool), CapId>,
 }
 
 impl MetadataCapabilities {
-    pub(crate) fn new(mint: MetadataCapability, policy: watch::Receiver<u64>) -> Self {
+    pub(crate) fn new(mint: MintCapability, policy: watch::Receiver<u64>) -> Self {
         Self {
             mint,
             policy,
@@ -132,11 +132,10 @@ pub struct WorkerConfig {
     pub sql: Database,
     pub service: Arc<BlobService>,
     pub docs: Client<DocsProtocol>,
-    pub capability: CapId,
-    pub metadata_capability: MetadataCapability,
-    /// The drawers whose docs this node maintains blobs for (ADR 026 §9). Each gets its
-    /// own `PollDatums` cursor; inventories are discovered per drawer at flush time.
-    pub drawers: Vec<DocId>,
+    pub mint: MintCapability,
+    /// The drawer host: the workers maintain blobs for the docs of every drawer the acting
+    /// individual stands in, and follow drawers appearing and leaving through its listing.
+    pub drawers: Arc<KeylineDrawers>,
     pub datum_set: Arc<DatumSetStore>,
     /// The blob part store (`Parts::open`), which the embedder serves to peers.
     pub parts: Parts,
@@ -144,9 +143,11 @@ pub struct WorkerConfig {
     /// feeds the workers wake on.
     pub hive: Arc<Hive>,
     pub acting: Acting,
-    pub policy: watch::Receiver<u64>,
-    pub metadata_observer: big_cabinet::drawer::DrawerService,
 }
+
+/// The docs capability the workers read and write content docs with. It is minted again (and
+/// published here) whenever the set of followed drawers changes, so a read takes the current one.
+pub(crate) type Content = watch::Receiver<CapId>;
 
 pub struct BlobWorkers {
     pub projection: Arc<BlobProjection>,
@@ -181,10 +182,8 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
             sqlite::queries::MIGRATIONS,
         )
         .await?;
-    let metadata = MetadataCapabilities::new(
-        Arc::clone(&config.metadata_capability),
-        config.policy.clone(),
-    );
+    let policy = config.drawers.listing().subscribe();
+    let metadata = MetadataCapabilities::new(Arc::clone(&config.mint), policy.clone());
     let writable_hive = Arc::clone(&config.hive);
     let writable_as = config.acting.for_node();
     let retention = Retention::new(
@@ -205,13 +204,6 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         config.parts.clone(),
     )
     .await?;
-    let adapter = DocumentBlobs::new(
-        config.docs.clone(),
-        config.capability,
-        config.service.store().clone(),
-        Arc::clone(&config.service.provider),
-        config.service.roots.clone(),
-    );
     let (mirrors, mirror_stop) = crate::admission::InventoryMirrors::boot(
         config.sql.clone(),
         Arc::clone(&config.service),
@@ -227,12 +219,54 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         mirrors: mirrors.clone(),
     };
     let (stop, tasks) = StopToken::new();
+    // The drawers the individual stands in are mirrored before any worker runs: the content
+    // capability they all read with reaches exactly those drawers.
+    let (follower, capability) = Follower::start(
+        config.sql.clone(),
+        Arc::clone(&config.drawers),
+        Arc::clone(&config.hive),
+        config.acting,
+        queue.clone(),
+        mirrors.clone(),
+        Arc::clone(&config.mint),
+    )
+    .await?;
+    let cancel = tasks.clone();
+    tasks
+        .spawn(async move {
+            follower.run(cancel.cancelled()).await.unwrap();
+        })
+        .expect("the drawer follower starts before shutdown");
+    let content_polled = capability.clone();
+    let content_docs = config.docs.clone();
+    let content_queue = queue.clone();
+    let content_policy = policy.clone();
+    let cancel = tasks.clone();
+    tasks
+        .spawn(async move {
+            poll_content(
+                content_docs,
+                content_polled,
+                content_queue,
+                content_policy,
+                cancel.cancelled(),
+            )
+            .await
+            .unwrap();
+        })
+        .expect("the content poll starts before shutdown");
+    let adapter = DocumentBlobs::new(
+        config.docs.clone(),
+        capability.clone(),
+        config.service.store().clone(),
+        Arc::clone(&config.service.provider),
+        config.service.roots.clone(),
+    );
     mirrors.start_discovery(
         &tasks,
-        config.metadata_observer.clone(),
         Arc::clone(&config.datum_set),
         config.sql.clone(),
-        config.policy.clone(),
+        policy.clone(),
     );
     let cancel = tasks.clone();
     let permissions_hive = Arc::clone(&config.hive);
@@ -252,34 +286,15 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
             .unwrap();
         })
         .expect("permission ingress starts before shutdown");
-    // One poll cursor per configured drawer (ADR 026 §9): the worker sees exactly the
-    // docs its drawer reaches at Read, and roster joins/leaves arrive as events on the
-    // same cursor. Inventory docs are meta docs, not drawer entries, so each known
-    // inventory is polled by name for its pins.
-    for drawer in &config.drawers {
-        let cancel = tasks.clone();
-        let docs = config.docs.clone();
-        let capability = config.capability;
-        let queue = queue.clone();
-        queue.enqueue(drawer).await?;
-        let drawer = drawer.clone();
-        tasks
-            .spawn(async move {
-                poll_drawer(docs, capability, queue, drawer, cancel.cancelled())
-                    .await
-                    .unwrap();
-            })
-            .expect("drawer poll starts before shutdown");
-    }
     let cancel = tasks.clone();
     let source = Arc::clone(&config.datum_set);
     let docs = config.docs.clone();
-    let capability = config.capability;
     let projected = Arc::clone(&projection);
+    let projection_capability = capability.clone();
     tasks
         .spawn(async move {
             projected
-                .run(source, docs, capability, cancel.cancelled())
+                .run(source, docs, projection_capability, cancel.cancelled())
                 .await
                 .unwrap();
         })
@@ -289,21 +304,10 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         sql: config.sql.clone(),
         service: Arc::clone(&config.service),
         docs: config.docs.clone(),
-        capability: config.capability,
+        capability,
         metadata,
         mirrors,
-        observe_metadata: {
-            let observer = config.metadata_observer;
-            Arc::new(move |drawer| {
-                let observer = observer.clone();
-                Box::pin(async move {
-                    observer
-                        .observe_metadata(&RequestContext::root(), &drawer)
-                        .await
-                })
-            })
-        },
-        policy: config.policy.clone(),
+        policy,
     };
     spawn_worker(&tasks, worker, queue, retention, adapter, projection);
     Ok((workers, stop.then(mirror_stop)))
@@ -341,8 +345,8 @@ fn spawn_worker(
             let mut polled = BTreeSet::new();
             let mut availability = config.service.open_availability(queue.progress("availability").await?).await?;
             let mut policy = config.policy.clone();
-            // A parked document is waiting for its content to materialize locally (a peer's
-            // member doc is named by the roster before its bytes sync in). None of the other
+            // A parked document is waiting for its content to materialize locally (a doc the drawer
+            // listing names before its bytes sync in). None of the other
             // wake sources fires when that content lands, so one node-wide reader over the
             // Automerge frontier (the same AFW-backed stream the facet-set index parks on)
             // re-dirties the parked rows whose documents changed. The durable cursor keeps
@@ -361,21 +365,17 @@ fn spawn_worker(
                 for inventory in retention.flush().await? { queue.enqueue(&inventory).await?; }
                 if let Some((document, generation)) = queue.next().await? {
                     tracing::info!(target: "instr", %document, generation, "INSTR blob worker next"); // INSTR
-                    if let Some(waiting) = enqueue_root_members(config, &queue, &document).await? {
-                        poll_writer_documents(&inventory_tasks, config, &queue, &mut polled, Some(&document)).await?;
-                        queue.finish(&document, generation, waiting).await?;
-                        continue;
-                    }
                     let context = RequestContext::root();
                      let inventory_doc = retention.is_inventory(&document).await?
                          || config.mirrors.admission.inventory(&inventory_part(&document)).await?.is_some();
+                    let content_capability = *config.capability.borrow();
                     let read = if inventory_doc {
                         metadata.call(&document, false, |capability| config.docs.call(context.child(), ReadDatums {
                             capability, doc_id: document.clone(), at: At::Current, datums: None, optimistic: false,
                         })).await
                     } else {
                         config.docs.call(context.child(), ReadDatums {
-                            capability: config.capability, doc_id: document.clone(), at: At::Current, datums: None, optimistic: false,
+                            capability: content_capability, doc_id: document.clone(), at: At::Current, datums: None, optimistic: false,
                         }).await
                     };
                     let (pairs, pins, waiting) = match read {
@@ -417,7 +417,7 @@ fn spawn_worker(
                         }
                         Err(error) => return Err(error.into()),
                     };
-                    tracing::info!(target: "instr", %document, inventory_doc, waiting, cap = ?config.capability, pins = pins.len(), retained = pairs.len(), "INSTR blob worker processed"); // INSTR
+                    tracing::info!(target: "instr", %document, inventory_doc, waiting, pins = pins.len(), retained = pairs.len(), "INSTR blob worker processed"); // INSTR
                     retention.replace(&document, &pairs, pins.clone(), waiting).await?;
                     poll_writer_documents(&inventory_tasks, config, &queue, &mut polled, Some(&document)).await?;
                     for inventory in retention.flush().await? { queue.enqueue(&inventory).await?; }
@@ -474,27 +474,11 @@ struct WorkerParts {
     sql: Database,
     service: Arc<BlobService>,
     docs: Client<DocsProtocol>,
-    capability: CapId,
+    capability: Content,
     metadata: MetadataCapabilities,
     mirrors: crate::admission::InventoryMirrors,
-    /// Observes a drawer's metadata roots. A closure over the drawer service so the worker
-    /// loop can be driven without booting one when no root drawer is involved.
-    observe_metadata: ObserveMetadata,
     policy: watch::Receiver<u64>,
 }
-
-type ObserveMetadata = Arc<
-    dyn Fn(
-            big_cabinet_core::drawer::protocol::DrawerId,
-        ) -> BoxFuture<
-            'static,
-            Result<
-                big_cabinet::drawer::DrawerMetadataObservation,
-                big_cabinet_core::drawer::protocol::DrawersError,
-            >,
-        > + Send
-        + Sync,
->;
 
 fn blob_tags() -> BTreeSet<DatumTag> {
     [Blob::ID, CipherBlob::ID, BlobPin::ID, Jwk::ID]
@@ -503,31 +487,27 @@ fn blob_tags() -> BTreeSet<DatumTag> {
         .collect()
 }
 
-/// Poll one drawer for its blob-bearing docs (ADR 026 §9). The cursor is the work
-/// queue's per-source progress, so a restart resumes instead of replaying the drawer.
-async fn poll_drawer(
+/// The queue progress key of the content poll.
+pub(crate) const CONTENT_SOURCE: &str = "poll:content";
+
+/// Poll the node's index for blob-bearing docs (ADR 026 §9). The question is node-wide (a blob tag
+/// anywhere); the docs service answers a scope that reaches drawers with only the docs those
+/// drawers list and the scope reaches, so the poll covers exactly the drawers the content
+/// capability was minted for ([`crate::drawers`]). The cursor is the work queue's per-source
+/// progress, so a restart resumes instead of replaying the index.
+pub(crate) async fn poll_content(
     docs: Client<DocsProtocol>,
-    capability: CapId,
+    content: Content,
     queue: WorkQueue,
-    drawer: DocId,
+    mut policy: watch::Receiver<u64>,
     shutdown: impl Future<Output = ()>,
 ) -> Res<()> {
-    let source = format!("poll:{drawer}");
-    let mut after = queue.progress(&source).await?;
-    let predicate = Predicate::And {
-        clauses: vec![
-            Predicate::InDrawer {
-                drawer_id: drawer.clone(),
-                transitive: false,
-                at_least: big_cabinet_core::drawer::DrawerAccess::Read,
-            },
-            Predicate::Or {
-                clauses: blob_tags()
-                    .into_iter()
-                    .map(|tag| Predicate::HasTag { tag })
-                    .collect(),
-            },
-        ],
+    let mut after = queue.progress(CONTENT_SOURCE).await?;
+    let predicate = Predicate::Or {
+        clauses: blob_tags()
+            .into_iter()
+            .map(|tag| Predicate::HasTag { tag })
+            .collect(),
     };
     let datums = DatumSelection::Of {
         tags: blob_tags(),
@@ -535,6 +515,7 @@ async fn poll_drawer(
     };
     tokio::pin!(shutdown);
     loop {
+        let capability = *content.borrow();
         let page = tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
@@ -545,7 +526,20 @@ async fn poll_drawer(
                 after,
                 limit: 0,
                 hold_ms: 5_000,
-            }) => page?,
+            }) => page,
+        };
+        let page = match page {
+            Ok(page) => page,
+            // The node's standing in the drawer moved under the poll. The drawer follower stops this
+            // poll when the drawer was left; otherwise the next listing change retries it.
+            Err(ClientError::Method(DocsError::Denied | DocsError::Access(_))) => {
+                tokio::select! {
+                    _ = &mut shutdown => return Ok(()),
+                    changed = policy.changed() => changed.expect("the listing outlives drawer polls"),
+                }
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         };
         let documents: BTreeSet<DocId> = page
             .events
@@ -563,9 +557,9 @@ async fn poll_drawer(
             }
             big_cabinet_core::doc::DatumEvent::Leave { .. } => false,
         });
-        tracing::info!(target: "instr", %drawer, events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_drawer page"); // INSTR
+        tracing::info!(target: "instr", events = page.events.len(), documents = documents.len(), rearm, after, through = page.through, "INSTR blob poll_content page"); // INSTR
         queue
-            .ingest(&source, page.through, documents, rearm)
+            .ingest(CONTENT_SOURCE, page.through, documents, rearm)
             .await?;
         after = page.through;
     }
@@ -617,51 +611,18 @@ async fn poll_document(
             }
             Err(error) => return Err(error.into()),
         };
-        let documents = affected_documents(&document, &page.events);
+        // Every row of an inventory doc is a pin of the inventory itself, which the worker re-reads whole.
+        let documents = if page.events.is_empty() {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([document.clone()])
+        };
         tracing::info!(target: "instr", %document, events = page.events.len(), tags = ?page.events.iter().filter_map(|event| match event { big_cabinet_core::doc::DatumEvent::Datum { datum_key, .. } => Some(datum_key.tag().as_str().to_owned()), _ => None }).collect::<BTreeSet<_>>(), enqueued = documents.len(), polled_itself = documents.contains(&document), "INSTR blob poll_document page"); // INSTR
         queue
             .ingest(&source, page.through, documents, false)
             .await?;
         after = page.through;
     }
-}
-
-/// The docs a page of `polled`'s datum rows makes stale.
-///
-/// Processing a drawer doc (or a sensitive root) in the worker re-observes the drawer's
-/// metadata and re-enqueues every member (`enqueue_root_members`), since a descriptor or
-/// meta-doc change moves every member's writer target. A roster entry is different: a
-/// `drawerDocEntry/<doc>` row names the one member whose membership moved, and a member's
-/// writer target reads only its own entry, the descriptor and the meta docs
-/// (`refresh_targets`). Enqueueing the drawer for each roster write made every note created
-/// re-reconcile every note already in the drawer, so a `drawerDocEntry` row enqueues just the
-/// doc it names and any other row (descriptor, meta docs, child entries) leaves the polled doc
-/// stale. The poll is `IsDoc(polled)`, so a page carries exactly the rows that changed after
-/// the cursor and each row stands for itself; nothing is diffed. A parked drawer keeps its
-/// `waiting` row untouched by a member-only page, so the next rearm still fans it out to
-/// everyone.
-fn affected_documents(
-    polled: &DocId,
-    events: &[big_cabinet_core::doc::DatumEvent],
-) -> BTreeSet<DocId> {
-    use big_cabinet_core::doc::DatumEvent;
-    events
-        .iter()
-        .map(|event| match event {
-            DatumEvent::Datum { datum_key, .. }
-                if datum_key.tag().as_str() == big_cabinet_core::drawer::DrawerDocEntry::ID =>
-            {
-                // A doc entry's slot is the member's doc id: the roster only stores admitted
-                // entries, so a slot that does not parse is a broken invariant, not a reason
-                // to widen the work.
-                std::str::from_utf8(datum_key.slot_bytes())
-                    .expect("a drawerDocEntry slot is a utf-8 doc id")
-                    .parse::<DocId>()
-                    .expect("a drawerDocEntry slot is a doc id")
-            }
-            DatumEvent::Datum { .. } | DatumEvent::Leave { .. } => polled.clone(),
-        })
-        .collect()
 }
 
 async fn poll_writer_documents(
@@ -700,65 +661,6 @@ async fn poll_writer_documents(
         }
     }
     Ok(())
-}
-
-async fn enqueue_root_members(
-    config: &WorkerParts,
-    queue: &WorkQueue,
-    document: &DocId,
-) -> Res<Option<bool>> {
-    use big_cabinet::drawer::MetadataRootStatus;
-    use big_cabinet_core::drawer::protocol::DrawersError;
-    let sql = &config.sql;
-
-    let roots = sqlite::queries::root_drawers(sql, document.to_string()).await?;
-    let mut metadata = None;
-    for drawer in roots {
-        let descriptor = sqlite::queries::drawer_descriptor(sql, drawer.clone())
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| eyre::eyre!("drawer descriptor missing"))?;
-
-        let descriptor: big_cabinet_core::drawer::Drawer = serde_json::from_str(&descriptor)?;
-        if descriptor.groups().is_none() {
-            continue;
-        }
-        let waiting = metadata.get_or_insert(false);
-        match (config.observe_metadata)(drawer.parse()?).await {
-            Ok(observation) => {
-                *waiting |= observation
-                    .roots
-                    .values()
-                    .any(|status| !matches!(status, MetadataRootStatus::Authoritative))
-            }
-            Err(
-                DrawersError::Denied
-                | DrawersError::RosterUnreadable(_)
-                | DrawersError::Docs(
-                    DocsError::Denied
-                    | DocsError::Access(_)
-                    | DocsError::DocNotFound { .. }
-                    | DocsError::Pending { .. }
-                    | DocsError::UnknownHeads { .. }
-                    | DocsError::AuthorityUnavailable(_),
-                )
-                | DrawersError::AuthorityUnavailable(_)
-                | DrawersError::DocsUnavailable(_),
-            ) => {
-                *waiting = true;
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        }
-        let members = sqlite::queries::drawer_members(sql, drawer.clone()).await?;
-        tracing::info!(target: "instr", %document, %drawer, members = members.len(), "INSTR blob worker enqueue_root_members"); // INSTR
-
-        for member in members {
-            queue.enqueue(&member.parse()?).await?;
-        }
-    }
-    Ok(metadata)
 }
 
 fn pin_id(key: &DatumKey) -> Res<BlobId> {

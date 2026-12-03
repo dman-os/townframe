@@ -91,7 +91,7 @@ const PILOT_API_PACKAGES: &[&str] = &["big_sync_core", "wflow_sdk"];
 
 fn infer_role(name: &str) -> LayerRole {
     match name {
-        "utils_rs" | "sqlite_rs" | "am_utils_rs" | "wasm_utils_rs" | "secrets_rs" => {
+        "utils_rs" | "sqlite_rs" | "am_utils_rs" | "wasm_utils_rs" | "secret_utils_rs" => {
             LayerRole::Foundation
         }
         "big_sync_core" | "wflow_core" => LayerRole::Domain,

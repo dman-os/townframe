@@ -4,7 +4,7 @@ use crate::authority::{self};
 use crate::capability::DomainCapabilities;
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::Capability;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use service_utils_rs::StopToken;
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ impl Fixture {
         let sql = sqlite_rs::test_support::db(&[]).unwrap().clone();
         let store = keyring_core::mock::Store::new().unwrap() as Arc<keyring_core::CredentialStore>;
         let secrets = SecretStore::boot_with_store(store).await.unwrap();
-        let (authority, stop) = authority::boot(&secrets, "test-node", sql.clone())
+        let (authority, stop) = authority::boot(&secrets, "test-node", [7; 32], sql.clone())
             .await
             .unwrap();
         let namespace = authority
@@ -485,7 +485,7 @@ async fn restart_preserves_standing_grants_without_adopting_live_handles() {
         .mint(fixture.proof(subject, "durable").await.dependencies)
         .await
         .unwrap();
-    let (other, stop) = authority::boot(&fixture.secrets, "test-node", fixture.sql.clone())
+    let (other, stop) = authority::boot(&fixture.secrets, "test-node", [7; 32], fixture.sql.clone())
         .await
         .unwrap();
     let namespace = other

@@ -8,21 +8,15 @@
 //! state between polls.
 
 use super::*;
-use crate::drawer::entry_target;
 use crate::index::datum_set::DatumMembership;
 use crate::index::datum_set::DatumRoute;
 use crate::index::datum_set::DatumSetStore;
+use crate::index::datum_set::LISTING_TAG;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::PollDatums;
-use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::DrawerChildEntry;
-use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::DrawerMetaDoc;
-use big_cabinet_core::drawer::DrawerRoster;
 use big_cabinet_core::query::Anchor;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
@@ -40,16 +34,6 @@ const DEFAULT_PAGE: u32 = 256;
 /// caller that is revoked does not wait out a hold longer than this before re-authorizing.
 const MAX_HOLD: Duration = Duration::from_secs(15);
 
-/// The tags the drawer projection is fed by (ADR 024). A page carries them on the drawer doc, so
-/// a roster edit names the drawer, not the documents whose membership it changed.
-const ROSTER_TAGS: [&str; 5] = [
-    Drawer::ID,
-    DrawerRoster::ID,
-    DrawerDocEntry::ID,
-    DrawerChildEntry::ID,
-    DrawerMetaDoc::ID,
-];
-
 impl Handler<PollDatums> for DocsService {
     async fn call(
         &self,
@@ -58,8 +42,14 @@ impl Handler<PollDatums> for DocsService {
         let params = request.params;
         let caller = self.invocation(&request.context, &request.metadata, params.capability).await?;
         let anchors = params.predicate.anchors().map_err(|_| DocsError::Denied)?;
-        // An unanchored predicate is a node-wide request; a scoped caller may not make one.
-        if anchors.is_empty() && matches!(caller.authority, DomainAuthority::Scoped(_)) {
+        // An unanchored predicate is a node-wide request: one indexed question across the node. A
+        // scoped caller may make one only when its scope reaches drawers, and then every event of the
+        // page (a `leave` included) is filtered to the documents the scope reaches, so the answer
+        // names nothing the caller could not have read. A scope of named documents anchors its polls
+        // to them.
+        if anchors.is_empty()
+            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty())
+        {
             return Err(DocsError::Denied);
         }
         for anchor in &anchors {
@@ -112,6 +102,20 @@ impl Handler<PollDatums> for DocsService {
 }
 
 impl DocsService {
+    /// The drawers of the predicate whose listing moves this caller may hear of: every one for a caller
+    /// that holds the node's authority, only those its scope names for a scoped one.
+    fn named_drawers(
+        &self,
+        predicate: &Predicate,
+        authority: &DomainAuthority<DocScope>,
+    ) -> Vec<DocId> {
+        let mut drawers = predicate_drawers(predicate);
+        if let DomainAuthority::Scoped(scope) = authority {
+            drawers.retain(|drawer| scope.drawers.contains_key(drawer));
+        }
+        drawers
+    }
+
     /// Requires the caller to hold at least `at_least` on the anchor drawer. The reach SQL in
     /// the predicate attenuates documents by this same level, so the check is the authorization
     /// and not a post-filter.
@@ -172,9 +176,9 @@ impl DocsService {
         .unwrap_or(NonZeroUsize::MIN);
         let selection = &params.datums;
         let all = selection.tags().is_none();
-        // The reader opens on the selection's tags, the tags the predicate names, and the roster
-        // tags: a roster edit is the only frontier fact that can change membership, so a poll
-        // that left those namespaces out would never see a document join or leave.
+        // The reader opens on the selection's tags, the tags the predicate names, and, for a predicate
+        // that names a drawer, the listing's: a listing move is the only frontier fact that can change
+        // membership, so a poll that left that namespace out would never see a document join or leave.
         let mut namespaces: BTreeSet<DatumTag> = params.predicate.tags();
         if let Some(tags) = selection.tags() {
             namespaces.extend(tags.iter().cloned());
@@ -183,11 +187,10 @@ impl DocsService {
             namespaces.extend(keys.iter().map(|key| key.tag().clone()));
         }
         if !predicate_drawers(&params.predicate).is_empty() {
-            namespaces.extend(
-                ROSTER_TAGS
-                    .iter()
-                    .map(|tag| DatumTag::new(*tag).expect("a roster tag is well formed")),
-            );
+            namespaces.insert(DatumTag::new(LISTING_TAG).expect("the listing tag is well formed"));
+            // The listing is driven by whoever reads it: a poll that asks about a drawer brings it up to
+            // date, so the moves it has not judged yet are in the frontier before the reader opens.
+            self.access.catch_up().await.map_err(access_error)?;
         }
         let mut reader = if all {
             store.open_all(params.after).await
@@ -258,14 +261,16 @@ impl DocsService {
     ///
     /// A page carries two kinds of fact. A *row* fact is a selected datum entry of a document:
     /// if that document matches, the row is delivered as one `datum` event. A *predicate* fact
-    /// decides membership: a roster entry (the `InDrawer` anchor's projection moved, so the
-    /// documents it affects may have joined or left without an entry of their own) or a row
+    /// decides membership: a listing move (a drawer the predicate names listed, delisted or lapsed
+    /// the document, which has no datum of its own to say so; [`DatumSetStore::listing_moved`]) or a row
     /// whose tag the predicate names. The server keeps no state between polls and cannot know
     /// whether the caller already held a document, so a document touched by a predicate fact is
     /// a move-in when it matches: every selected row of it is delivered, stamped with this
     /// page's revision even when the rows are older. When it no longer matches it is a
-    /// move-out, one `leave`. A document whose only changes are non-predicate rows and that
-    /// does not match produces nothing.
+    /// move-out, one `leave`, which a scoped caller is told of for a document a drawer it holds
+    /// lists or listed even though it no longer reaches it (a delisted document is out of the
+    /// drawer's reach, and the caller still has to hear that it left). A document whose only changes
+    /// are non-predicate rows and that does not match produces nothing.
     async fn page_events(
         &self,
         store: &DatumSetStore,
@@ -281,19 +286,24 @@ impl DocsService {
         if entries.is_empty() {
             return Ok(events);
         }
-        let drawers = predicate_drawers(predicate);
+        let drawers = self.named_drawers(predicate, authority);
+        if !drawers.is_empty() {
+            self.access.catch_up().await.map_err(access_error)?;
+        }
         let predicate_tags = predicate.tags();
         let sole_doc = predicate.sole_doc();
         // The selected rows this page changed, per document.
         let mut rows: BTreeMap<DocId, BTreeMap<DatumKey, ObservedDatum>> = BTreeMap::new();
         // The documents a predicate fact in this page touched: move-in or move-out candidates.
         let mut moved: BTreeSet<DocId> = BTreeSet::new();
+        // The documents a listing move in this page names, before the drawers they moved in are known.
+        let mut listing_moved: BTreeSet<DocId> = BTreeSet::new();
         for entry in entries {
-            if !drawers.is_empty() && ROSTER_TAGS.contains(&entry.key.datum_key.tag().as_str()) {
-                moved.extend(
-                    Self::roster_affected(store, &entry.key.doc_id, &entry.key.datum_key, &drawers)
-                        .await?,
-                );
+            if entry.key.datum_key.tag().as_str() == LISTING_TAG {
+                if !drawers.is_empty() && sole_doc.is_none_or(|only| *only == entry.key.doc_id) {
+                    listing_moved.insert(entry.key.doc_id);
+                }
+                continue;
             }
             let selected = selection.selects(&entry.key.datum_key);
             let predicate_fact = predicate_tags.contains(entry.key.datum_key.tag());
@@ -319,6 +329,12 @@ impl DocsService {
                     .insert(entry.key.datum_key, observed(membership));
             }
         }
+        // Only the moves in a drawer the predicate names (and the caller holds) can change membership.
+        let named = store
+            .listed_in(&drawers, &listing_moved)
+            .await
+            .map_err(repository)?;
+        moved.extend(named.iter().cloned());
         if let Some(only) = sole_doc {
             moved.retain(|doc_id| doc_id == only);
         }
@@ -328,8 +344,9 @@ impl DocsService {
             .await
             .map_err(repository)?;
         let move_ins: BTreeSet<DocId> = moved.intersection(&matching).cloned().collect();
-        // The kinds the caller reaches each matching document at; an unreached one delivers
-        // nothing.
+        // The kinds the caller reaches each candidate document at; an unreached one delivers
+        // nothing, and a document that left the predicate is told of (as a `leave`) only to a
+        // caller that reaches it.
         let kinds = match authority {
             DomainAuthority::Operator | DomainAuthority::Identity(_) => None,
             DomainAuthority::Scoped(_) => Some(
@@ -337,7 +354,7 @@ impl DocsService {
                     self.access.as_ref(),
                     context,
                     authority,
-                    &matching,
+                    &candidates,
                     big_cabinet_core::drawer::DrawerAccess::Read,
                 )
                 .await?,
@@ -346,6 +363,10 @@ impl DocsService {
         // One batched read of the move-in documents' current selected rows.
         let mut current = Self::selected_datums(store, &move_ins, selection).await?;
         for doc_id in &candidates {
+            let left_a_drawer = named.contains(doc_id) && !matching.contains(doc_id);
+            if !left_a_drawer && kinds.as_ref().is_some_and(|kinds| !kinds.contains_key(doc_id)) {
+                continue;
+            }
             if moved.contains(doc_id) && !matching.contains(doc_id) {
                 events.push(DatumEvent::Leave {
                     revision,
@@ -380,78 +401,6 @@ impl DocsService {
             }
         }
         Ok(events)
-    }
-
-    /// The documents a roster entry can change membership for.
-    ///
-    /// A `docEntry` names its document in the key, so adding, narrowing or removing it
-    /// re-evaluates exactly that document. A `childEntry` names a drawer whose link moved:
-    /// transitively the child's whole reachable set joins or leaves with it, so that set is
-    /// re-evaluated even after the link is gone (the child still reaches its own documents);
-    /// non-transitively only a self-doc child moves, as one of the drawer's own docs. The
-    /// drawer's descriptor, roster and meta datums can change what its layout reaches, so
-    /// those re-evaluate the drawer's own reach at the clause's transitivity.
-    ///
-    /// A roster edit is only re-evaluated when its drawer and the predicate's drawer can see
-    /// each other in the containment tree, so an unrelated drawer's edit costs nothing.
-    async fn roster_affected(
-        store: &DatumSetStore,
-        owner: &DocId,
-        key: &DatumKey,
-        drawers: &[(DocId, bool, DrawerAccess)],
-    ) -> Result<BTreeSet<DocId>, DocsError> {
-        let target = entry_target(key);
-        let owner_ancestors = store.drawer_ancestors(owner).await.map_err(repository)?;
-        let mut affected = BTreeSet::new();
-        for (drawer_id, transitive, at_least) in drawers {
-            let related = owner == drawer_id
-                || owner_ancestors.contains(drawer_id)
-                || store
-                    .drawer_ancestors(drawer_id)
-                    .await
-                    .map_err(repository)?
-                    .contains(owner);
-            if !related {
-                continue;
-            }
-            // Non-transitively a drawer reaches only its own entries and its own self-doc
-            // children (ADR 026 §6), so a roster move in a descendant drawer cannot move
-            // membership here at all. Pulling the descendant's reachable set in anyway
-            // would make `page_events` emit `leave` for documents that never entered.
-            if !transitive && owner != drawer_id {
-                continue;
-            }
-            match key.tag().as_str() {
-                DrawerDocEntry::ID => {
-                    if let Some(doc_id) = &target {
-                        affected.insert(doc_id.clone());
-                    }
-                }
-                DrawerChildEntry::ID => {
-                    if let Some(child) = &target {
-                        if *transitive {
-                            affected.extend(
-                                store
-                                    .reachable_docs(child, true, *at_least)
-                                    .await
-                                    .map_err(repository)?,
-                            );
-                        } else if store.is_self_doc(child).await.map_err(repository)? {
-                            affected.insert(child.clone());
-                        }
-                    }
-                }
-                _ => {
-                    affected.extend(
-                        store
-                            .reachable_docs(owner, *transitive, *at_least)
-                            .await
-                            .map_err(repository)?,
-                    );
-                }
-            }
-        }
-        Ok(affected)
     }
 
     /// The present selected datums of `docs`, keyed by document and datum key, in one query per
@@ -534,17 +483,13 @@ fn observed(membership: DatumMembership) -> ObservedDatum {
     }
 }
 
-/// Every `InDrawer` clause the predicate names, nested ones included, with the transitivity
-/// and level it asks for. A roster change is re-evaluated against this set: a drawer under a `Not` or an `Or`
-/// still decides membership, so collecting only the anchors would miss it.
-fn predicate_drawers(predicate: &Predicate) -> Vec<(DocId, bool, DrawerAccess)> {
-    fn collect(predicate: &Predicate, drawers: &mut Vec<(DocId, bool, DrawerAccess)>) {
+/// Every drawer an `InDrawer` clause of the predicate names, nested ones included. A listing move is
+/// re-evaluated against this set: a drawer under a `Not` or an `Or` still decides membership, so
+/// collecting only the anchors would miss it.
+fn predicate_drawers(predicate: &Predicate) -> Vec<DocId> {
+    fn collect(predicate: &Predicate, drawers: &mut Vec<DocId>) {
         match predicate {
-            Predicate::InDrawer {
-                drawer_id,
-                transitive,
-                at_least,
-            } => drawers.push((drawer_id.clone(), *transitive, *at_least)),
+            Predicate::InDrawer { drawer_id, .. } => drawers.push(drawer_id.clone()),
             Predicate::And { clauses } | Predicate::Or { clauses } => {
                 for clause in clauses {
                     collect(clause, drawers);

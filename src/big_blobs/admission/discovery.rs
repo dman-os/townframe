@@ -138,6 +138,7 @@ impl State {
             .transpose()
     }
 
+    #[cfg(test)]
     pub(super) async fn discovery_documents(&self) -> Res<Vec<DocId>> {
         sqlite::queries::documents(&self.sql)
             .await?

@@ -41,6 +41,14 @@ use sqlite_rs::SqliteDb;
 use super::BigHive;
 
 impl<D: SqliteDb> BigHive<D> {
+    /// A counter that moves whenever anything the hive serves may have changed: a certificate or
+    /// event ingested, a document's report, an epoch, a peering fact, a lease. A wake-up, not a state:
+    /// a caller that keeps a projection of the keyline (cabinet's drawer listing) re-reads it when this
+    /// moves, and is woken for more than what it reads, so it reads and sleeps again.
+    pub fn moves(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.hub.moves()
+    }
+
     /// The power each of `keys` holds over `subject` now, in the order given, through any live
     /// route (groups of groups included), all from one snapshot: `None` for a key with no live
     /// route. `subject` itself stands as Admin over itself.
