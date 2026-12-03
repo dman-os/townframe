@@ -138,7 +138,7 @@ impl DocsService {
             }
         };
         let heads = sorted(initial.get_heads());
-        self.found(initial, reservation, &branch, individual).await?;
+        self.found(initial, reservation, individual).await?;
         self.commands
             .advance(&params.command, State::Committed, &heads)
             .await?;
