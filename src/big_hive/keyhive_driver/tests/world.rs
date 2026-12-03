@@ -2,9 +2,6 @@
 
 use std::sync::Arc;
 
-use big_automata_sqlite::SqlitePartStore;
-
-use crate::GroupPartPolicy;
 use crate::HivePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
@@ -262,11 +259,10 @@ impl<D: SqliteDb> World<D> {
             .lock()
             .expect("never held across a panic")
             .insert(us, signer.clone());
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            GroupPartPolicy::default(),
         )
         .await
         .unwrap();

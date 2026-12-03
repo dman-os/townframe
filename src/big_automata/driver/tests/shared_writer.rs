@@ -23,7 +23,7 @@ use crate::interlude::*;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 
 /// The one writer lease of a file that holds both the part store and the cursor table.
 type Writer = Arc<tokio::sync::Semaphore>;
@@ -99,12 +99,17 @@ async fn a_call_holding_what_the_cursor_write_needs_is_polled_while_the_loop_wai
     let peer = ScriptedPeer::new();
     peer.publish(1, &[1], 10).await;
     peer.publish(1, &[2], 10).await;
-    let local = MemoryPartStore::default();
+    let local = crate::part_store::laws::memory_store();
     peer.follow(&local);
     let writer = Writer::new(tokio::sync::Semaphore::new(1));
     let (asked_tx, asked_rx) = tokio::sync::watch::channel(false);
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
+        DriverConfig::new(
+            principal(LOCAL_PEER),
+            crate::part_store::laws::NAMESPACE.clone(),
+            "memory",
+            crate::kit::Rng::os(),
+        ),
         clock(),
         Facts::new(),
         HoldingBackend {
@@ -132,7 +137,7 @@ async fn a_call_holding_what_the_cursor_write_needs_is_polled_while_the_loop_wai
 }
 
 /// Wait until the local store holds what the peer does for part 1.
-async fn until_synced(local: &MemoryPartStore, peer: &ScriptedPeer) {
+async fn until_synced(local: &NamespacedMemoryStore, peer: &ScriptedPeer) {
     let (local, peer) = (local.clone(), peer.clone());
     within(async {
         loop {

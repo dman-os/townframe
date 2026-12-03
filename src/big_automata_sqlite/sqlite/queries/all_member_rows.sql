@@ -1,4 +1,5 @@
 -- name: all_member_rows :many
+-- param: namespace_id i64
 -- param: lo_rev i64
 -- param: lo_obj Vec<u8>
 -- param: lo_part Vec<u8>
@@ -12,7 +13,8 @@ SELECT obj_key
      , live
      , added_at
   FROM big_automata_members
- WHERE (rev, obj_key, part_key) >= (:lo_rev, :lo_obj, :lo_part)
+ WHERE namespace_id = :namespace_id
+   AND (rev, obj_key, part_key) >= (:lo_rev, :lo_obj, :lo_part)
    AND (:with_tie OR (rev, obj_key, part_key) != (:lo_rev, :lo_obj, :lo_part))
    AND rev <= :hi
  ORDER BY rev, obj_key, part_key

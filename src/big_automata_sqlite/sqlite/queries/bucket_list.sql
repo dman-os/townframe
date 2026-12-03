@@ -1,4 +1,5 @@
 -- name: bucket_list :many
+-- param: namespace_id i64
 -- param: part_key Vec<u8>
 -- param: from_id i64
 -- param: last_id i64
@@ -12,7 +13,8 @@ SELECT buck_id
      , live_fp
      , dead_fp
   FROM big_automata_buckets
- WHERE part_key = :part_key
+ WHERE namespace_id = :namespace_id
+   AND part_key = :part_key
    AND buck_id BETWEEN :from_id AND :last_id
    AND changed_at > :since
    AND live_count + dead_count > 0

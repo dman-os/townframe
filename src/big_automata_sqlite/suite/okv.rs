@@ -44,7 +44,7 @@ impl Backend for SqliteOkvBackend {
 
     async fn table(&self, db: &Store) -> Res<Self::Store> {
         let name = format!("table-{}", TABLES.fetch_add(1, Ordering::Relaxed));
-        SqliteOkv::open(db, &name).await
+        SqliteOkv::open(db.store(), &name).await
     }
 
     async fn begin(&self, db: &Store) -> Res<SqlitePartTx<Database>> {
@@ -147,7 +147,7 @@ proptest! {
 fn okv_and_part_store_share_a_transaction() -> Res<()> {
     block_on(async {
         let store = fresh().await?;
-        let table = SqliteOkv::open(&store, "wants").await?;
+        let table = SqliteOkv::open(store.store(), "wants").await?;
         let part = PartKey::new(&[1]);
         let put = |value: &[u8]| {
             vec![Mutation::Put {
@@ -172,7 +172,7 @@ fn okv_and_part_store_share_a_transaction() -> Res<()> {
         assert_eq!(table.latest_rev().await?, 1);
 
         // A second handle on the same name sees the committed table.
-        let reopened = SqliteOkv::open(&store, "wants").await?;
+        let reopened = SqliteOkv::open(store.store(), "wants").await?;
         assert_eq!(reopened.latest_rev().await?, 1);
         Ok(())
     })

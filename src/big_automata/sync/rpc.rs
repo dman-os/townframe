@@ -43,7 +43,7 @@
 //!
 //! # Testing
 //!
-//! Law tests against `MemoryPartStore` in [`responder`]'s tests, a differential proptest of the
+//! Law tests against `NamespacedMemoryStore` in [`responder`]'s tests, a differential proptest of the
 //! responder against the part oracle over random stores, grants and requests, and one end to
 //! end test per binding in `big_automata_rpc`.
 

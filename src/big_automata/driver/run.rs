@@ -34,6 +34,7 @@ use crate::sync::peer::PeerSync;
 use crate::sync::peer::Reply;
 use crate::sync::peer::SummaryReply;
 use crate::sync::rpc::BigSyncRpcClient;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::fingerprint::FingerprintSeed;
@@ -53,6 +54,10 @@ use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 pub struct DriverConfig {
     /// The peer pulled from; keys its cursors and its facts.
     pub peer: PeerKey,
+    /// The namespace of the peer's part store this driver syncs, and the one its local store handle
+    /// is on: every request it makes names it, and its replay session belongs to it. A peer with
+    /// two namespaces to sync has two drivers.
+    pub namespace: Namespace,
     /// Names the backend in the peer-cursor table: a peer with two backends has two drivers
     /// whose cursors must not meet.
     pub backend: String,
@@ -78,9 +83,10 @@ pub struct DriverConfig {
 }
 
 impl DriverConfig {
-    pub fn new(peer: PeerKey, backend: impl Into<String>, rng: Rng) -> Self {
+    pub fn new(peer: PeerKey, namespace: Namespace, backend: impl Into<String>, rng: Rng) -> Self {
         Self {
             peer,
+            namespace,
             backend: backend.into(),
             rng,
             window: 64,
@@ -277,6 +283,7 @@ impl Done {
 /// What the calls of one connection run against.
 struct Env<C, B, S> {
     client: C,
+    namespace: Namespace,
     rng: Rng,
     backend: Arc<B>,
     local: Arc<S>,
@@ -449,11 +456,13 @@ where
         let objects: Vec<_> = self.routes.objects.iter().cloned().collect();
         let mut sync = PeerSync::new(
             self.config.machine(),
+            self.config.namespace.clone(),
             Uuid::from_u128(self.config.rng.u128()),
         );
         sync.update(&added, &[], &objects, &[]);
         let env = Arc::new(Env {
             client,
+            namespace: self.config.namespace.clone(),
             rng: self.config.rng.clone(),
             backend: Arc::clone(&self.backend),
             local: Arc::clone(&self.local),
@@ -467,7 +476,10 @@ where
             async move {
                 let outcome = env
                     .client
-                    .close_replay_session(CloseSession { session_id })
+                    .close_replay_session(CloseSession {
+                        namespace: env.namespace.clone(),
+                        session_id,
+                    })
                     .await;
                 if !matches!(outcome, Ok(Ok(()))) {
                     tracing::debug!(?outcome, "closing the replaced replay session failed");
@@ -656,7 +668,10 @@ where
         PeerCommand::Summary { parts, .. } => Done::Summary(
             match env
                 .client
-                .part_summaries(PartSummariesRequest { parts })
+                .part_summaries(PartSummariesRequest {
+                    namespace: env.namespace.clone(),
+                    parts,
+                })
                 .await
             {
                 Ok(Ok(summaries)) => SummaryReply::Summaries(summaries.summaries),
@@ -688,6 +703,7 @@ where
         } => {
             let seed = FingerprintSeed::new(env.rng.u64(), env.rng.u64());
             let request = LeafBucketsRequest {
+                namespace: env.namespace.clone(),
                 part_key: part_key.clone(),
                 since,
                 buckets,
@@ -744,6 +760,7 @@ where
 {
     loop {
         let request = GetChangedBucketsRequest {
+            namespace: env.namespace.clone(),
             part_key: part_key.clone(),
             offset,
             to_level: working_level,

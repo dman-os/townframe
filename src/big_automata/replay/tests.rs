@@ -26,7 +26,7 @@ use crate::part_store::laws;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::rev::Limits;
@@ -121,10 +121,10 @@ type Held = (u64, BTreeMap<TargetId, Route>, Vec<TargetId>);
 struct Sim {
     client: ReplayClient,
     server: ReplayServer,
-    store: MemoryPartStore,
+    store: NamespacedMemoryStore,
     /// The store's twin, written alongside it: what the client must end up with.
     oracle: PartOracle,
-    responder: Responder<MemoryPartStore, Expired>,
+    responder: Responder<NamespacedMemoryStore, Expired>,
     net: Vec<Msg>,
     wanted: BTreeSet<Route>,
     /// The cursor machine's cursors.
@@ -147,9 +147,12 @@ struct Sim {
 
 impl Sim {
     fn new() -> Self {
-        let store = MemoryPartStore::default();
+        let store = crate::part_store::laws::memory_store();
         Self {
-            client: ReplayClient::new(Uuid::from_u128(1)),
+            client: ReplayClient::new(
+                crate::part_store::laws::NAMESPACE.clone(),
+                Uuid::from_u128(1),
+            ),
             server: ReplayServer::default(),
             responder: Responder::new(store.clone(), Expired),
             store,
@@ -756,7 +759,10 @@ fn a_part_wanted_during_an_update_catches_up() {
 /// miss them, and the client's next round naming one gets `UnknownTarget`, which resets it.
 #[test]
 fn a_late_opening_update_revives_a_forgotten_session() {
-    let mut client = ReplayClient::new(Uuid::from_u128(1));
+    let mut client = ReplayClient::new(
+        crate::part_store::laws::NAMESPACE.clone(),
+        Uuid::from_u128(1),
+    );
     let mut server = ReplayServer::default();
     let start = Instant::now();
     let exchange = |client: &mut ReplayClient, server: &mut ReplayServer, now| {

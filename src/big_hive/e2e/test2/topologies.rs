@@ -233,6 +233,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         crate::PeerRpc::part_summaries(
             &client,
             big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest {
+                namespace: crate::HIVE_DOCS.clone(),
                 parts: [(part, 0)].into_iter().collect(),
             },
         )

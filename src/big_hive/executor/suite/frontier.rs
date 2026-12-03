@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead as _;
 use big_automata_rpc_core::ObjKey;
-use big_automata_sqlite::SqlitePartStore;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 
@@ -144,11 +143,10 @@ fn a_frontier_row_is_in_the_frontier_scope_of_the_documents_group_parts_and_not_
 fn a_publishing_store_writes_the_trees_heads_with_the_commit() {
     block_on(async {
         let db = fresh_db().await;
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             Arc::new(web_time::Instant::now),
             big_automata::kit::Rng::os(),
-            crate::GroupPartPolicy::default(),
         )
         .await
         .unwrap();

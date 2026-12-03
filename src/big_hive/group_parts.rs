@@ -161,6 +161,7 @@ pub(crate) struct GroupParts<D: SqliteDb> {
     wake: async_channel::Sender<()>,
     status: watch::Receiver<Status>,
     db: D,
+    namespace_id: i64,
 }
 
 impl<D: SqliteDb> GroupParts<D> {
@@ -217,7 +218,7 @@ impl<D: SqliteDb> GroupParts<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x).await;
+        let trees = arrivals_head(&x, self.namespace_id).await;
         let all = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -253,7 +254,12 @@ pub(crate) fn start<D: SqliteDb>(
     });
     // a first look at the table: the declarations of an earlier run resume
     wake.try_send(()).expect("the first wake fits");
-    let handle = GroupParts { wake, status, db };
+    let handle = GroupParts {
+        wake,
+        status,
+        db,
+        namespace_id: parts.namespace_id(),
+    };
     (
         handle,
         stop,
@@ -363,7 +369,7 @@ impl<D: SqliteDb> Env<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x).await;
+        let trees = arrivals_head(&x, self.parts.namespace_id()).await;
         let rows = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -379,7 +385,7 @@ impl<D: SqliteDb> Env<D> {
                 trees: from_sql(row.trees_through),
                 keyline_head: from_sql(row.keyline_head),
                 trees_head: from_sql(row.trees_head),
-                life: work::life_of(&x, principal).await,
+                life: work::life_of(&x, self.parts.namespace_id(), principal).await,
             });
         }
         D::end_read(x).await.expect("the read ends");

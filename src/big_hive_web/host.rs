@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead;
 use big_automata_rpc_core::ObjKey;
-use big_automata_sqlite::SqlitePartStore;
 use big_hive::BigHive;
 use sqlite_rs::MigrationState;
 use sqlite_rs::SqliteDb;
@@ -83,11 +82,10 @@ async fn run() {
     let b = migrated("hive-b").await;
 
     // the hive's own part store, opened the way the hive opens it, answers for an unknown object
-    let parts = SqlitePartStore::open(
+    let parts = big_hive::declared::open_parts(
         a.clone(),
         Arc::new(web_time::Instant::now),
         big_automata::kit::Rng::os(),
-        big_hive::GroupPartPolicy::default(),
     )
     .await
     .expect("the part store opens");

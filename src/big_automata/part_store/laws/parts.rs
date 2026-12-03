@@ -349,3 +349,25 @@ pub async fn a_read_names_the_generation_of_each_part_it_reads<B: Backend>(backe
     assert_eq!(after[0], new, "the read of the new life names the new life");
     Ok(())
 }
+
+/// A grant of the level a principal already holds makes the part known to the store again after a
+/// drop: the grant outlives the part (it is the policy's), so the same grant written again must
+/// still do what a grant does to a part, make it exist, and not be skipped as "nothing changed".
+pub async fn a_regrant_after_a_drop_makes_the_part_known_again<B: Backend>(backend: &B) -> Res<()> {
+    let mut harness = Harness::open(backend).await?;
+    let reader = principal(0);
+    harness.commit(vec![grant(&[(0, 0)])]).await?;
+    harness.commit(vec![drop_part(0)]).await?;
+    harness.commit(vec![grant(&[(0, 0)])]).await?;
+    let [summary] = harness
+        .store
+        .part_summaries(&reader, &[(part(0), 0)])
+        .await?
+        .try_into()
+        .expect("one summary asked");
+    assert!(
+        summary.is_some(),
+        "a part granted again after its drop is unknown to the store"
+    );
+    Ok(())
+}

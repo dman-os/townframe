@@ -17,7 +17,6 @@ use sqlite_rs::Database;
 use subduction_core::connection::test_utils::ChannelTransport;
 use subduction_core::transport::Transport;
 
-use crate::HivePartStore;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -59,7 +58,9 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(InProcessClient<HivePartStore<Db>, RuntimeTimer>);
+pub(super) struct Client(
+    InProcessClient<big_automata_sqlite::SqlitePartStore<Db, crate::GroupPartPolicy>, RuntimeTimer>,
+);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
@@ -486,7 +487,10 @@ impl Seat<'_> {
         use big_automata::part_store::PartStoreServe;
         use big_automata::rev::Cursor;
         use big_automata::rev::Limits;
-        let parts = self.node().part_store();
+        let parts = big_automata::part_store::PartStoreHost::serve(
+            &self.node().part_store(),
+            &crate::HIVE_DOCS,
+        );
         let head = PartStoreServe::latest_rev(&parts).await.unwrap();
         let mut page = AuthorizedPage::default();
         parts

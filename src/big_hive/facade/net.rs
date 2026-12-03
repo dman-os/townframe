@@ -1230,7 +1230,6 @@ impl<D: SqliteDb> Peers<D> {
         tasks.spawn(listener, manager);
         tasks.route(router);
         let content = Content::start(
-            db.clone(),
             parts.clone(),
             clock,
             rng.clone(),
@@ -2153,9 +2152,10 @@ impl<D: SqliteDb> ServingNode<D> {
     /// parts from. It is the hive's one store read as this individual: what it lists a peer is what
     /// the individual could also serve that peer ([`GroupPartPolicy`] is two-sided), so a peer of
     /// one individual learns nothing of the documents only a sibling holds.
-    pub fn part_store(&self) -> HivePartStore<D> {
+    pub fn part_store(&self) -> big_automata_sqlite::SqlitePartStore<D, GroupPartPolicy> {
         self.peers
             .parts
+            .store()
             .with_policy(GroupPartPolicy::serving(self.peers.me.into()))
     }
 

@@ -21,7 +21,7 @@ use big_automata_rpc_core::part::PartSummary;
 /// A memory store that counts the authorized reads served from it.
 #[derive(Clone)]
 struct Counted {
-    inner: MemoryPartStore,
+    inner: NamespacedMemoryStore,
     reads: Arc<AtomicUsize>,
 }
 
@@ -122,6 +122,7 @@ impl Held {
             responder,
         };
         let update = UpdateSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(),
             seq: 0,
             additions: vec![TargetAddition { target: 1, route }],
@@ -157,6 +158,7 @@ impl Held {
         linger_ms: Option<u32>,
     ) -> Pin<Box<dyn Future<Output = SessionPage> + '_>> {
         let request = PageSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(),
             targets: vec![TargetCursor {
                 target: 1,
@@ -183,7 +185,11 @@ impl Held {
 fn store() -> Counted {
     let now = Instant::now();
     Counted {
-        inner: MemoryPartStore::with_clock(Arc::new(move || now)),
+        inner: crate::part_store::laws::memory_store_with(
+            Arc::new(move || now),
+            None,
+            &crate::part_store::laws::NAMESPACE,
+        ),
         reads: default(),
     }
 }
