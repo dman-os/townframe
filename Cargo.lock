@@ -7780,7 +7780,7 @@ dependencies = [
 [[package]]
 name = "iroh-blobs"
 version = "0.105.0"
-source = "git+https://github.com/dman-os/iroh-blobs?rev=cf0d792fd9b9b14d502e0f2836519e39a0ee8604#cf0d792fd9b9b14d502e0f2836519e39a0ee8604"
+source = "git+https://github.com/dman-os/iroh-blobs?rev=088a0b32e2947b98fd4fdbe7a82bed3bc2bf1c55#088a0b32e2947b98fd4fdbe7a82bed3bc2bf1c55"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -7971,6 +7971,22 @@ dependencies = [
  "iroh",
  "n0-error",
  "n0-future",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "iroh_blobs_opfs"
+version = "0.1.0"
+dependencies = [
+ "bao-tree",
+ "bytes",
+ "iroh-blobs",
+ "n0-future",
+ "postcard",
+ "sqlite_rs",
+ "tempfile",
+ "testresult",
  "tokio",
  "tracing",
 ]
@@ -14597,6 +14613,12 @@ dependencies = [
  "service_client_core_rs",
  "service_core_rs",
 ]
+
+[[package]]
+name = "testresult"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ad5f489c3aa16cefe5a90ee2d0390b1f8b31065a9a6694b36d85f2b96da7b27"
 
 [[package]]
 name = "textwrap"

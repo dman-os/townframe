@@ -45,6 +45,7 @@ members = [
   "./src/service_utils_rs/",
   "./src/sim_rs/",
   "./src/sqlite_rs/",
+  "./src/iroh_blobs_opfs/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
   "./src/wash_plugin_wflow/",
@@ -400,7 +401,7 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "088a0b32e2947b98fd4fdbe7a82bed3bc2bf1c55" }
 
 
 #
