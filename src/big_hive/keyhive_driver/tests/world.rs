@@ -462,7 +462,23 @@ impl Mine {
     }
 
     pub(crate) async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
-        self.handle.name_doc(doc, keyhive_doc, self.us).await;
+        self.handle.name_doc(doc, keyhive_doc).await;
+    }
+
+    /// [`Handle::epoch_key`](crate::keyhive_driver::Handle::epoch_key) for the individual this
+    /// handle acts as.
+    pub(crate) async fn epoch_key(&self, doc: DocId) -> Option<crate::keyhive_driver::EpochKey> {
+        self.handle.epoch_key(doc, self.us).await
+    }
+
+    /// [`Handle::epoch_key_for`](crate::keyhive_driver::Handle::epoch_key_for) for the individual
+    /// this handle acts as.
+    pub(crate) async fn epoch_key_for(
+        &self,
+        doc: DocId,
+        epoch: crate::keyhive_driver::EpochId,
+    ) -> Option<keyhive_crypto::symmetric_key::SymmetricKey> {
+        self.handle.epoch_key_for(doc, self.us, epoch).await
     }
 
     pub(crate) async fn membership(

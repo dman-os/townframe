@@ -264,16 +264,17 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     let mut held = Vec::new();
     for doc in docs {
         let handle = hive
-            .get_doc(me, &doc, OpenOptions::default())
+            .get_doc(&doc, OpenOptions::default())
             .await
             .expect("the hive runs");
         held.push(handle);
     }
     let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
         held.iter().map(move |handle| {
-            handle.edit(big_hive::DocEdit::plain(move |tx| {
-                tx.put(ROOT, format!("k{i}"), format!("v{i}"))
-            }))
+            handle.edit(
+                me,
+                big_hive::DocEdit::plain(move |tx| tx.put(ROOT, format!("k{i}"), format!("v{i}"))),
+            )
         })
     }));
     let reads =
@@ -505,7 +506,7 @@ async fn answer_storage(
                 Err(error) => return Reply::Refused { id, error },
             };
             let held = hive
-                .get_doc(me, &doc, OpenOptions::default())
+                .get_doc(&doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
             // held, not `availability`: a just-founded document has no content yet, so it is
@@ -516,9 +517,12 @@ async fn answer_storage(
                     error: "the hive does not hold that document".to_owned(),
                 };
             }
-            held.edit(big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
-                .await
-                .expect("the write commits");
+            held.edit(
+                me,
+                big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)),
+            )
+            .await
+            .expect("the write commits");
             Reply::Value { id, value: None }
         }
         StorageOp::Read { doc, key } => {
@@ -527,7 +531,7 @@ async fn answer_storage(
                 Err(error) => return Reply::Refused { id, error },
             };
             let held = hive
-                .get_doc(me, &doc, OpenOptions::default())
+                .get_doc(&doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
             // held, not `availability`: a just-founded document has no content yet, so it is

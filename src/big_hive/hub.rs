@@ -71,7 +71,7 @@
 //!
 //! The Hub owns one `Interest` machine and one `Sessions` machine and nothing else about
 //! sessions. What a caller can want is a [`Subject`], owned by the individual that wants it: a
-//! document, a document the hive holds no view of yet, a group, or the part of a principal. The
+//! document, a document the hive does not hold yet, a group, or the part of a principal. The
 //! `Interest` machine takes the subject as its object key and knows nothing of what it names, so
 //! two owners of one document are two interests; the Hub's own bookkeeping (demand, the
 //! Document's interest count, which sums the owners of one document) is for [`Subject::Doc`]
@@ -307,10 +307,10 @@ pub enum Subject {
     /// count) sums the leases of every owner of one document, while the interest and the routes
     /// are each owner's.
     Doc { by: Name, doc: DocId },
-    /// A document the hive holds no view of (yet): named by its keyhive id, since it has no
+    /// A document the hive does not hold (yet): named by its keyhive id, since it has no
     /// [`DocId`] and the registry gives one only to a document that was founded or sent. It has
-    /// no machine, so its lease is only the route; when the document arrives, the Hub's view of
-    /// it answers for the subject (see `Catalog::views_of`).
+    /// no machine, so its lease is only the route; when the document arrives, its one machine
+    /// answers for the subject (see `Catalog::doc_of`).
     Absent { by: Name, doc: Name },
     /// A group's standing and what it governs: the documents its members reach.
     Group { by: Name, group: Name },

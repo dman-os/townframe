@@ -115,6 +115,7 @@ use crate::translate::Genesis;
 use crate::translate::Unsealed;
 use crate::translate::Write;
 
+pub(crate) mod author;
 pub(super) mod closure;
 pub(super) mod ops;
 pub(crate) mod shared_keys;
@@ -490,13 +491,15 @@ impl Attached {
     }
 
     /// Write the first histories of a founding (`sealed`, each with the document it is of) and its plan's
-    /// `writes` into `tx` through the founder, if there is anything to write. A document of the
+    /// `writes` into `tx` through the founder, if there is anything to write. The histories are
+    /// written as `by`, the individual that runs the founding. A document of the
     /// writes whose epoch moved refuses the run ([`Fail::Stale`]): it is rolled back, the
     /// instances reopened (the founding happened in memory), and the caller learns which
     /// document moved.
     async fn write_into<D: SqliteDb>(
         founder: Option<&dyn Founder<D>>,
         tx: &mut SqlitePartTx<D>,
+        by: IndividualId,
         sealed: Vec<(DocId, Genesis, crate::cipher::Prepared)>,
         Attached {
             mut writes, rows, ..
@@ -507,7 +510,7 @@ impl Attached {
             0..0,
             sealed
                 .into_iter()
-                .map(|(doc, genesis, prepared)| genesis.write(doc, prepared)),
+                .map(|(doc, genesis, prepared)| genesis.write(doc, by, prepared)),
         );
         // a plan that founds empty documents has no writes, and its rows (which may record the
         // documents) still commit with it
@@ -703,14 +706,13 @@ fn name_founded(
     naming
 }
 
-/// What a locked run is given ([`Hive::run`]): the op (or only a refill), every view the machines
-/// know, the ones that are the runner's, the transaction it writes into, and what the driver's
-/// sibling index holds. One value, so the loop's `Call` carries it boxed and stays small.
+/// What a locked run is given ([`Hive::run`]): the op (or only a refill), every document the
+/// machines know, the transaction it writes into, and what the driver's sibling index holds. One
+/// value, so the loop's `Call` carries it boxed and stays small.
 pub(crate) struct RunInputs {
     pub op: Option<LockedOp>,
     pub refill: bool,
     pub named: BTreeMap<DocId, DocumentId>,
-    pub mine: BTreeSet<DocId>,
     pub attached: Attached,
     pub index: sibling::Index,
 }
@@ -861,19 +863,10 @@ where
         Ok((prepared, events))
     }
 
-    /// Which of `named`'s documents this instance holds loaded: the views that are `mine`, and
-    /// `founded`, the views a founding in this run names.
-    async fn loaded(
-        &self,
-        named: &BTreeMap<DocId, DocumentId>,
-        mine: &BTreeSet<DocId>,
-        founded: &[DocId],
-    ) -> Vec<DocId> {
-        let views = named
-            .iter()
-            .filter(|(doc, _)| mine.contains(doc) || founded.contains(doc));
+    /// Which of `named`'s documents this instance holds loaded.
+    async fn loaded(&self, named: &BTreeMap<DocId, DocumentId>) -> Vec<DocId> {
         let mut loaded = Vec::new();
-        for (doc, keyhive_doc) in views {
+        for (doc, keyhive_doc) in named {
             if self.keyhive.has_document(*keyhive_doc).await {
                 loaded.push(*doc);
             }
@@ -1925,12 +1918,11 @@ where
     }
 
     /// Run `op` (or only a refill) as `who`, and write what keyhive reports into the
-    /// transaction. `named` is every view the machines know (what the run's epoch and reader
-    /// bookkeeping is over), and `mine` the ones that are `who`'s, which are the ones whose
-    /// loaded-ness the report is about.
+    /// transaction. `named` is every document the machines know (what the run's epoch and reader
+    /// bookkeeping is over, and what the report of loaded-ness is about).
     pub(crate) async fn run(&self, who: IndividualId, inputs: RunInputs) -> Result<Ran, Fail> {
         let (op, refill, mut attached) = (inputs.op, inputs.refill, inputs.attached);
-        let (named, mine, index) = (&inputs.named, &inputs.mine, &inputs.index);
+        let (named, index) = (&inputs.named, &inputs.index);
         self.note("run");
         let inst = self.inst(who).await?;
         let (keyhive, capture) = (&inst.keyhive, &inst.capture);
@@ -1967,9 +1959,7 @@ where
         // the frontier that published them, are handed to it here, in the same run, for every
         // document the hive names.
         if op.revokes() {
-            // the documents this individual has views of: another's are ones this instance may
-            // not have joined, which keyhive could not set heads for
-            self.set_content_heads(&inst, named, mine).await?;
+            self.set_content_heads(&inst, named).await?;
         }
 
         let Applied {
@@ -2016,7 +2006,7 @@ where
             .standing_after(version_before, &affected, &standing_before)
             .await?;
         let reach = sibling::rebuilt(self, version_before, index).await?;
-        let hydrated = inst.loaded(&named, mine, &found_docs).await;
+        let hydrated = inst.loaded(&named).await;
 
         let touched = membership_touched(&self.routed_keyline, &reported, &handed).await?;
 
@@ -2050,12 +2040,12 @@ where
         let standings = [&standing_before, &standing_after];
         self.write_feed(&mut tx, &inst, standings, &cgka_docs, &durable)
             .await?;
-        ops::write_name(&tx, who, &naming, &founded).await?;
+        ops::write_name(&tx, &naming, &founded).await?;
         // The document's first history and the writes of its plan join the transaction that makes
         // the document, after the name makes (which the tree's author check reads in this
         // transaction).
         let written =
-            Attached::write_into(self.founder.as_deref(), &mut tx, sealed, attached).await?;
+            Attached::write_into(self.founder.as_deref(), &mut tx, who, sealed, attached).await?;
         #[cfg(test)]
         if self.refuse_runs.load(Ordering::SeqCst) {
             return Err(Fail::Refused);
@@ -2327,18 +2317,13 @@ where
     /// that never published a frontier has none, and a revocation leaves it out. Keyhive does
     /// not follow content, so the heads each Document applied, which the executor persisted with
     /// the frontier that published them, are handed to it in the revoking run, for every document
-    /// the individual has a view of (`mine` of `named`): another's are ones this instance may not
-    /// have joined, which keyhive could not set heads for.
+    /// the hive names. One this instance never joined has none to record (see below).
     async fn set_content_heads(
         &self,
         inst: &Inst<D, S, R>,
         named: &BTreeMap<DocId, DocumentId>,
-        mine: &BTreeSet<DocId>,
     ) -> Result<(), Fail> {
-        let docs = named
-            .iter()
-            .filter(|(doc, _)| mine.contains(doc))
-            .map(|(_, keyhive_doc)| *keyhive_doc);
+        let docs = named.values().copied();
         // This runs inside the locked run, whose write transaction is open on the same single
         // connection a browser database has: a snapshot of its own would wait forever for the
         // writer the caller holds, so the read goes through the shared transaction (and is a
@@ -2356,12 +2341,11 @@ where
         }
         reader.end().await.map_err(fault)?;
         for (doc, heads) in published {
-            // The frontier rows are shared by every individual (they name the heads some view of
-            // the document applied), and the instance of an individual opened from its rows holds
-            // no document until it is asked to. So hydrate it; and a document this individual's
-            // replica never joined (it has a view of it and no standing) has no watermark of its
-            // own to record: the revocation leaves it out, as it does a document that never
-            // published a frontier.
+            // The frontier rows are shared by every individual (they name the heads the document
+            // applied), and the instance of an individual opened from its rows holds no document
+            // until it is asked to. So hydrate it; and a document this individual's replica never
+            // joined (it has no standing) has no watermark of its own to record: the revocation
+            // leaves it out, as it does a document that never published a frontier.
             inst.keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
             match inst.keyhive.set_content_heads(doc, heads).await {
                 Ok(()) | Err(NotFound::Unknown(_)) => {}

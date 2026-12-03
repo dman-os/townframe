@@ -96,11 +96,11 @@ pub(super) fn plan(
             fragments: vec![],
             frontier: None,
             keyhive_doc: doc,
-            individual: who,
             if_epoch: Some(change.epoch),
         }],
         certificates: vec![],
         keyhive: std::collections::BTreeMap::from([(who, change.rows.clone())]),
+        content_heads: Vec::new(),
         rows: None,
         parts: Default::default(),
     }

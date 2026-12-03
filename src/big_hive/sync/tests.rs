@@ -41,7 +41,6 @@ use big_automata_sqlite::SqlitePartStore;
 use big_automata_sqlite::SqlitePeerCursors;
 use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::contract::Keyline;
 use keyline::power::Power;
@@ -165,7 +164,6 @@ impl Reconcile for Rounds {
 
 fn names(doc: u8) -> DocNames {
     DocNames {
-        individual: IndividualId::from(id(200)),
         tree: tree(doc),
         keyhive: doc_key(doc),
         frontier: frontier_obj(doc),
@@ -210,13 +208,11 @@ impl Directory for Docs {
             .map(|doc| doc_key(*doc))
     }
 
-    fn views_of(&self, tree_id: SedimentreeId) -> Vec<DocId> {
+    fn doc_of(&self, tree_id: SedimentreeId) -> Option<DocId> {
         self.0
             .iter()
             .find(|doc| tree(**doc) == tree_id)
             .map(|doc| DocId::from(*doc))
-            .into_iter()
-            .collect()
     }
 }
 

@@ -402,6 +402,15 @@ async fn an_idle_individual_costs_bounded_heap_registered_and_open() {
     let who: Vec<IndividualId> = (1..=FIRST + MORE)
         .map(|seed| embedder.individual(seed))
         .collect();
+    // the first database work of a process pays one-time initialisation, which is not an
+    // individual's: registering one on a throwaway database pays it before the count starts
+    let warm = TestEmbedder::new().await;
+    let throwaway = BigHive::open(std::sync::Arc::clone(&warm), Node::config()).await;
+    throwaway
+        .register_individual(warm.individual(99))
+        .await
+        .unwrap();
+    throwaway.shutdown().await;
     COUNTING.store(true, Relaxed);
 
     // registering writes the individual's rows and its keys; what stays in memory is what the
@@ -615,11 +624,14 @@ async fn census_an_individual_costs_this_much_before_it_holds_a_document() {
 async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
     let handle = site
         .hive
-        .get_doc(site.who[i], &doc, crate::OpenOptions::default())
+        .get_doc(&doc, crate::OpenOptions::default())
         .await
         .unwrap();
     handle
-        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
+        .edit(
+            site.who[i],
+            crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")),
+        )
         .await
         .expect("the individual writes");
 }
@@ -684,17 +696,19 @@ async fn census_a_write_and_a_burst_on_one_document() {
     // at once: every write is in flight before the first commits
     let handle = site
         .hive
-        .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+        .get_doc(&doc, crate::OpenOptions::default())
         .await
         .unwrap();
+    let who = site.who[0];
     let probe = Probe::start();
     join_all((0..BURST).map(|ordinal| {
         let handle = &handle;
         async move {
             handle
-                .edit(crate::DocEdit::plain(move |tx| {
-                    tx.put(ROOT, format!("par{ordinal}"), "v")
-                }))
+                .edit(
+                    who,
+                    crate::DocEdit::plain(move |tx| tx.put(ROOT, format!("par{ordinal}"), "v")),
+                )
                 .await
                 .expect("the individual writes")
         }
@@ -794,12 +808,7 @@ async fn census_a_re_grant_after_n_revocations() {
 
 /// Time until `reads` holds for each of `docs`, polled every millisecond, as the p50 and the
 /// last.
-async fn arrivals(
-    site: &Site,
-    i: usize,
-    docs: &[DocumentId],
-    key: &'static str,
-) -> (Duration, Duration) {
+async fn arrivals(site: &Site, docs: &[DocumentId], key: &'static str) -> (Duration, Duration) {
     let start = Instant::now();
     let mut waiting: Vec<DocumentId> = docs.to_vec();
     let mut at = BTreeMap::new();
@@ -807,7 +816,7 @@ async fn arrivals(
     while !waiting.is_empty() {
         let mut still = Vec::new();
         for doc in waiting {
-            if site.reads(i, doc, key).await {
+            if site.reads(doc, key).await {
                 at.insert(doc, start.elapsed());
             } else {
                 still.push(doc);
@@ -856,7 +865,7 @@ async fn census_time_to_ready_between_two_hives() {
     link(&a, 0, &b, 0).await;
     let probe = Probe::start();
     a.grant(0, big, b.id(0), Power::Read).await;
-    let (_, arrived) = arrivals(&b, 0, &[big], last).await;
+    let (_, arrived) = arrivals(&b, &[big], last).await;
     let one = probe.stop();
     one.instr(
         &format!("grant and sync one document of {changes} changes"),
@@ -902,7 +911,7 @@ async fn census_time_to_ready_between_two_hives() {
         .await
         .expect("adds b");
     tracing::info!("INSTR part sync member added"); // INSTR
-    let (half, all) = arrivals(&b, 0, &members, "k0").await;
+    let (half, all) = arrivals(&b, &members, "k0").await;
     tracing::info!("INSTR part sync arrived"); // INSTR
     let many = probe.stop();
     many.instr(
@@ -925,7 +934,11 @@ async fn census_time_to_ready_between_two_hives() {
 async fn census_heap_of_an_individual_by_owner() {
     let added: usize = std::env::var("BIG_HIVE_COSTS_HEAP_ADDED")
         .map_or(10, |value| value.parse().expect("a count"));
-    Site::open(&[1]).await.shutdown().await;
+    // the first database work of a process pays one-time initialisation: a warm-up that writes
+    // does it here, where it is not an individual's
+    let warm = Site::open(&[1]).await;
+    warm.create(0).await;
+    warm.shutdown().await;
     let mut site = Site::open(&[1]).await;
     COUNTING.store(true, Relaxed);
     let before = live();
@@ -1114,11 +1127,11 @@ async fn individual_with_closure(
             .expect("founds a document");
         if ordinal == 0 {
             let handle = hive
-                .get_doc(me, &doc, crate::OpenOptions::default())
+                .get_doc(&doc, crate::OpenOptions::default())
                 .await
                 .unwrap();
             handle
-                .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "k", "v")))
+                .edit(me, crate::DocEdit::plain(|tx| tx.put(ROOT, "k", "v")))
                 .await
                 .expect("writes");
             first = Some(doc);
@@ -1227,19 +1240,19 @@ async fn census_the_first_request_to_an_idle_individual_pays_the_reopen() {
         let doc = first.expect("a document");
         let hive = BigHive::open(Arc::clone(&embedder), config.clone()).await;
         let handle = hive
-            .get_doc(me, &doc, crate::OpenOptions::default())
+            .get_doc(&doc, crate::OpenOptions::default())
             .await
             .unwrap();
         COUNTING.store(true, Relaxed);
         // the opens of the setup close, and the individual is idle
         let closed = INSTANCES_CLOSED.load(Relaxed);
         handle
-            .edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "warmup", "v")))
+            .edit(me, crate::DocEdit::plain(|tx| tx.put(ROOT, "warmup", "v")))
             .await
             .expect("writes");
         until_closed(closed).await;
         let write = |key: &'static str| {
-            handle.edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
+            handle.edit(me, crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
         };
         let opened = INSTANCES_OPENED.load(Relaxed);
         let (first, ..) =
@@ -1264,7 +1277,7 @@ async fn census_the_first_request_to_an_idle_individual_pays_the_reopen() {
             documents,
             async {
                 let handle = hive
-                    .get_doc(me, &doc, crate::OpenOptions::default())
+                    .get_doc(&doc, crate::OpenOptions::default())
                     .await
                     .unwrap();
                 let seen = handle
