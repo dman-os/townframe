@@ -97,6 +97,10 @@ All six part-store methods (`replay.updateSession`, `pageSession`, `closeSession
   to it is in that namespace; `pageSession` and `closeSession` name it too and the server checks it matches. This is the
   driver-per-backend model the replay already has (`big_automata/driver.rs:5-9`, a blob `DriverConfig` at
   `blob_boot.rs:145`), so the Lanes machine is untouched. Law 14's cap per principal counts sessions across namespaces.
+  "Peer" here and in law 14 is the remote **individual** (the principal `x-hive-as` names), not the node or its
+  endpoint: nodes are becoming one serving node per realm device, so one endpoint carries several principals, each
+  with its own sessions. Because sessions are per namespace, a Live round preempted in one namespace (a blob locate)
+  never disturbs another's (the hive's docs).
 - **Refusals.** An unknown or local-only namespace is refused exactly like an unknown part (`None`/`Refused`): a
   refusal never confirms what a node holds.
 - **Advertising.** No new method. A peer learns what another serves by asking; namespace names are protocol constants
@@ -121,7 +125,9 @@ databases). A local-only namespace has no policy call at all: the store refuses 
 3. big_hive: the store opens `hive.docs` (served) and moves heads, frontier scopes, `frontier-all` and the access feed
    into local-only namespaces, dropping their key prefixes (the keys become the bare doc id / group id).
 4. nodules: blobs open the `blobs` namespace in the hive's store; `blob-parts.sqlite`, `BLOB_PARTS_ALPN` and the second
-   host go. Their blob work keeps its ALPN until steps 1-2 land.
+   host go. big_blobs' own tables (byte ownership, byte dependencies, admission pairs) move into the same database, so
+   a pin write and its part write commit in one transaction at one rev. It also leaves the browser worker one SQLite
+   connection instead of two (C87). Their blob work keeps its ALPN until steps 1-2 land.
 
 The old stack (`big_sync`, `big_repo`) keeps its `scope_key` and is not touched.
 
