@@ -84,6 +84,13 @@ operation fails (the instances are siblings that share the Keyline store's recor
 individuals of a document that a locked operation moved evicted. The machine gained one input, `instance_lost`, which the Quint model carries (`lost`).
 The alternative, a machine keyed by individual, would have changed every machine law and its model for no behaviour a loop cannot supply.
 
+**Revised 2026-12-03 (operator): one Document machine per DOCUMENT, not per (individual, document).** Local individuals are perfectly
+connected, for content and CGKA: a read names no individual and is authorized by any local individual with standing (fail-closed); a
+write names its individual (signature, actor, access check) and seals with content keys any authorized sibling holds; interest names its
+individual; serving stays per individual. Remotes see a perfectly connected peer, an accepted fingerprinting vector. The keyhive boundary
+machine per individual (above) is unaffected. Design: `docs/scratch/big-hive-one-machine-per-document.md`; cabinet side: writes take a
+mandatory drawer (nodules, drawer ledger `b54078bc9`).
+
 ### 4. A connection carries one identity; a session is (connection, local identity)
 
 - No multi-principal connections. A session is the pair of the connection and the **local** identity it authenticates as; the remote peer
