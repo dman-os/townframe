@@ -1420,6 +1420,7 @@ impl<D: SqliteDb> BigHive<D> {
             .insert(who);
         // a hive that holds no document has nothing to read again: the rescan is a read of the
         // change feed and of Keyline, which registering into an empty hive need not pay
+        tracing::info!(?who, newly, docs = self.directory.documents().len(), "INSTR register_individual"); // INSTR
         if newly && !self.directory.documents().is_empty() {
             self.hub.readers_moved();
         }

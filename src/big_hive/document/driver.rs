@@ -756,6 +756,8 @@ async fn read<B: Backend, C: Cipher>(
     call: CallId,
     hydrate: bool,
 ) -> Done {
+    let instr_t = web_time::Instant::now(); // INSTR
+    tracing::info!(?doc, hydrate, "INSTR read begin"); // INSTR
     let crate::backend::Read {
         rev,
         frontier_rev,
@@ -763,12 +765,14 @@ async fn read<B: Backend, C: Cipher>(
         sealed,
         withheld,
     } = backend.read(doc, seen).await;
+    tracing::info!(?doc, hydrate, sealed = sealed.len(), backend_read = ?instr_t.elapsed(), "INSTR read backend done"); // INSTR
     let ids: Vec<_> = sealed.iter().map(crate::cipher::Sealed::id).collect();
     let opened = if sealed.is_empty() {
         Ok(Vec::new())
     } else {
         cipher.decrypt(doc, sealed).await
     };
+    tracing::info!(?doc, hydrate, decrypt_total = ?instr_t.elapsed(), "INSTR read decrypt done"); // INSTR
     match opened {
         Err(crate::cipher::Refused) => Done::Read {
             call,

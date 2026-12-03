@@ -156,6 +156,7 @@ impl<O> Document<O> {
                     if self.wanted() && !self.backing_off() && self.awaiting_actor.is_none() {
                         let call = self.fresh_call();
                         self.phase = Phase::Hydrating { call };
+                        tracing::info!(?call, "INSTR document emits Hydrate"); // INSTR
                         self.pending.push(Command::Hydrate { call });
                     }
                     return;

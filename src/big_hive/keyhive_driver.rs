@@ -2044,6 +2044,9 @@ where
     async fn route_unrouted(&mut self, calls: &mut Pool<BoxFuture<'static, Done>>) -> Vec<Done> {
         // While a locked operation runs its transaction is open: a read of Keyline waits for the
         // run, so the asks wait for its end, which the loop is woken by.
+        if !self.unrouted.is_empty() {
+            tracing::info!(n = self.unrouted.len(), lock = self.lock.holder.is_some(), "INSTR route_unrouted"); // INSTR
+        }
         if self.unrouted.is_empty() || self.lock.holder.is_some() {
             return Vec::new();
         }
@@ -2078,6 +2081,7 @@ where
             })
             .await;
         for (ask, acting) in asks.into_iter().zip(acting) {
+            tracing::info!(acting = ?acting.as_ref().map(|who| who.is_some()), "INSTR route_unrouted acting"); // INSTR
             let who = match acting {
                 Ok(who) => who,
                 Err(Fail::Store(cause)) => {
@@ -2332,6 +2336,7 @@ where
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Decrypt(reply));
                 let keyhive = self.names.keyhive(doc);
+                tracing::info!(?doc, routed = self.readers.contains_key(&keyhive), cover = codec::is_cover(&payload), lock = self.lock.holder.is_some(), "INSTR keyhive Input::Decrypt"); // INSTR
                 // a checkpoint's author is chosen afresh every time; a decryption goes to the
                 // individual chosen for the document until a run lands
                 match self.readers.get(&keyhive).copied() {

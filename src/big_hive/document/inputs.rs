@@ -225,6 +225,7 @@ impl<O> Document<O> {
     /// at the older epoch, and a consumer following the frontier learns of the move only from a
     /// row that differs.
     pub fn epoch_moved(&mut self, readable: bool, epoch: Epoch) {
+        tracing::info!(readable, ?epoch, "INSTR document epoch_moved"); // INSTR
         self.readable = readable;
         self.epoch = self.epoch.max(epoch);
         if matches!(self.frontier, Frontier::Current) && self.epoch_owed() {

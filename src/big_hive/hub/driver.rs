@@ -1423,6 +1423,7 @@ where
                 }
             }
             Input::Readers => {
+                tracing::info!("INSTR hub Readers"); // INSTR
                 let docs = self.every_doc().await;
                 self.touched.extend(docs.iter().copied());
                 for moved in self.moves_of(docs).await {
@@ -1788,6 +1789,7 @@ where
                     let epoch = self.backend.epochs(&[doc]).await.remove(0);
                     let readable = self.catalog.readable(&[doc]).await.remove(0);
                     let heads = self.catalog.heads(&[doc]).await.remove(0);
+                    tracing::info!(?doc, readable, heads, "INSTR hub StartDocument"); // INSTR
                     let (handle, document_loop) = (self.launch)(
                         self.document.clone(),
                         Arc::clone(&self.clock),
