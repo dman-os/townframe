@@ -50,7 +50,7 @@ use big_hive::Subject;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 
 use super::descriptor_doc;

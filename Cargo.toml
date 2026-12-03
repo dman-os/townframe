@@ -35,7 +35,7 @@ members = [
   "./src/macros",
   "./src/pauperfuse/",
   "./src/native_utils_rs",
-  "./src/secrets_rs",
+  "./src/secret_utils_rs",
   "./src/method_core/",
   "./src/method_lexicon/",
   "./src/service_core_rs/",
@@ -131,7 +131,7 @@ sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
 # btress_api = { path = "./src/btress_api" }
-secrets_rs = { path = "./src/secrets_rs" }
+secret_utils_rs = { path = "./src/secret_utils_rs" }
 method_core = { path = "./src/method_core", default-features = false }
 service_core_rs = { path = "./src/service_core_rs", default-features = false }
 service_client_core_rs = { path = "./src/service_client_core_rs", default-features = false }

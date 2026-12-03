@@ -36,7 +36,7 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
 use crate::hive::test_support::TestHive;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::ClientError;

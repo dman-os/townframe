@@ -33,8 +33,8 @@ use big_hive::Seed;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use rand08::RngCore;
-use secrets_rs::SecretStore;
-use secrets_rs::SecretsError;
+use secret_utils_rs::SecretStore;
+use secret_utils_rs::SecretsError;
 use sqlite_rs::Database;
 
 use super::listing::sqlite;

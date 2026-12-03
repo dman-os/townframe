@@ -19,7 +19,7 @@ use crate::interlude::*;
 
 use big_node::BigNode;
 use big_node::Listeners;
-use secrets_rs::SecretStore;
+use secret_utils_rs::SecretStore;
 use sqlite_rs::SqliteRuntime;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
