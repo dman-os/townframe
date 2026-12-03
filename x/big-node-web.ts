@@ -47,7 +47,7 @@ const site = target.join("big_node_web/site");
 await $`rm -rf ${site}`;
 await Deno.mkdir(site.toString(), { recursive: true });
 await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${
-  target.join("wasm32-unknown-unknown/${profile}/big_node_web.wasm")
+  target.join(`wasm32-unknown-unknown/${profile}/big_node_web.wasm`)
 }`;
 // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
 // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the

@@ -452,7 +452,7 @@ impl State {
         for (digest, hash, retained, pinned, _) in effects {
             let tx = self.sql.begin_write().await?;
             let dependencies = sqlite::queries::dependencies(&tx, digest.clone()).await?;
-            let preclaim = self.roots.is_claimed(hash).await?;
+            let preclaim = PairRoots::is_claimed(&tx, hash).await?;
             let pin = self
                 .store
                 .tags()
