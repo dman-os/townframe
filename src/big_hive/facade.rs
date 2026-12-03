@@ -101,6 +101,7 @@ use std::task::Poll;
 
 use big_automata::PartKey;
 use big_automata::kit::Clock;
+use big_automata::kit::Rng;
 use big_automata::rev::Rev;
 use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
@@ -242,6 +243,18 @@ pub trait Embedder: Send + Sync + 'static {
     /// The injected time every machine and timer reads.
     fn clock(&self) -> Clock;
 
+    /// The wall clock: seconds since the Unix epoch, which a handshake and an ephemeral message
+    /// are stamped with and a peer's stamp is checked against. It is the one clock two nodes
+    /// compare, so it is its own method: [`clock`](Self::clock) is monotonic and local.
+    fn wall(&self) -> crate::ephemeral::WallClock;
+
+    /// Where the drivers and the handles report what they feed, command and answer
+    /// ([`observe`](crate::observe)). Nobody by default: a simulation overrides it to record a
+    /// trace.
+    fn observer(&self) -> crate::Observer {
+        crate::Observer::default()
+    }
+
     /// Fresh randomness, made for each use.
     fn rng(&self) -> Self::Rng;
 
@@ -351,6 +364,13 @@ struct Keys<E: Embedder> {
 }
 
 impl<E: Embedder> Keys<E> {
+    fn new(embedder: &Arc<E>, opened: &Arc<Opened>) -> Arc<Self> {
+        Arc::new(Self {
+            embedder: Arc::clone(embedder),
+            opened: Arc::clone(opened),
+        })
+    }
+
     /// The keyhive signer of `who`, asking the embedder for its seed, and entering the individual's
     /// subduction signer in [`Opened`]. A seed that is not `who`'s is the embedder's bug.
     async fn open(&self, who: IndividualId) -> Result<KeyhiveSigner, KeyUnavailable> {
@@ -673,6 +693,10 @@ pub struct BigHive<D: SqliteDb> {
     db: D,
     parts: SqlitePartStore<D>,
     clock: Clock,
+    wall: crate::ephemeral::WallClock,
+    rng: Rng,
+    /// Told what a handle answered its caller ([`crate::observe`]).
+    observer: crate::Observer,
     backoff: Backoff,
     trees: crate::sedimentree::SedimentreeStore<D, CountLeadingZeroBytes>,
     keyline: SqliteKeyline<(), D>,
@@ -709,6 +733,24 @@ impl<D: SqliteDb> BigHive<D> {
         ]
     }
 
+    /// What the embedder brings besides its database and clock, and the observer put into each
+    /// driver's config. The drivers' and the node's draws (session ids, nonces, minted
+    /// generations) come from the same entropy as keyhive's, one fresh `rng()` per draw.
+    fn environment<E: Embedder<Db = D>>(
+        embedder: &Arc<E>,
+        config: &mut Config,
+    ) -> (crate::ephemeral::WallClock, Rng, crate::Observer) {
+        let observer = embedder.observer();
+        config.keyhive.observer = observer.clone();
+        config.hub.document.observer = observer.clone();
+        config.hub.observer = observer.clone();
+        let rng = Rng::new({
+            let embedder = Arc::clone(embedder);
+            move |buf| embedder.rng().fill_bytes(buf)
+        });
+        (embedder.wall(), rng, observer)
+    }
+
     /// Open the hive on the embedder's database: every loop, as the [module docs](self) list
     /// them. Opening over a database a hive ran on is a restart. It opens no individual: the
     /// individuals the database holds are known ([`individuals`](Self::individuals)) and each
@@ -719,18 +761,16 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn open<E: Embedder<Db = D>>(embedder: Arc<E>, mut config: Config) -> Arc<Self> {
         let db = embedder.db();
         let clock = embedder.clock();
+        let (wall, rng, observer) = Self::environment(&embedder, &mut config);
         let opened = Arc::new(Opened::default());
-        let keys = Arc::new(Keys {
-            embedder: Arc::clone(&embedder),
-            opened: Arc::clone(&opened),
-        });
+        let keys = Keys::new(&embedder, &opened);
         let registered = SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
             .await
             .expect("the registered individuals load")
             .into_iter()
             .collect();
 
-        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock))
+        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock), rng.clone())
             .await
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
@@ -823,6 +863,7 @@ impl<D: SqliteDb> BigHive<D> {
         let (hub, hub_loop) = HubHandle::start(
             Self::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
+            rng.clone(),
             Arc::clone(&backend),
             cipher,
             catalog,
@@ -852,6 +893,9 @@ impl<D: SqliteDb> BigHive<D> {
             keyring: keys,
             parts,
             clock: Arc::clone(&clock),
+            wall,
+            rng,
+            observer,
             backoff: config.backoff,
             trees,
             keyline: SqliteKeyline::new(db.clone()),
@@ -1411,7 +1455,13 @@ async fn pump<D: SqliteDb>(
 ) -> Pumped {
     let mut stopped = stopped.fuse();
     loop {
-        futures::select! {
+        // Biased, in the order a pass should serve them: a fault ends the hive, a notice that
+        // is already queued goes out before a stop is honored. The unbiased `select!` picks a
+        // ready branch by a thread-local counter, which two runs of one input need not agree on.
+        futures::select_biased! {
+            fault = faults.recv().fuse() => {
+                panic!("a storage fault was trapped, the hive is torn down: {fault:?}")
+            },
             notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
                 Notice::EpochMoved { docs } => {
                     hub.epoch_moved(docs.clone());
@@ -1430,9 +1480,6 @@ async fn pump<D: SqliteDb>(
                         .send(())
                         .expect("the waiter of a barrier outlives the pump");
                 }
-            },
-            fault = faults.recv().fuse() => {
-                panic!("a storage fault was trapped, the hive is torn down: {fault:?}")
             },
             stopped = stopped => {
                 stopped.expect("the hive outlives the pump");
@@ -1500,8 +1547,12 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .held
             .document()
             .read(self.handle, Box::new(move |doc| Box::new(operation(doc))))
-            .await?;
-        Ok(*out.downcast::<R>().expect("the read's own output"))
+            .await;
+        self.hive.observer.record(
+            "handle.read",
+            &(self.individual, self.document_id, out.is_ok()),
+        );
+        Ok(*out?.downcast::<R>().expect("the read's own output"))
     }
 
     /// The document's bytes, as automerge saves them.
@@ -1545,19 +1596,23 @@ impl<D: SqliteDb> BigDocHandle<D> {
         E: Send + 'static,
     {
         let work = Work::Op(edit.erase());
-        let mut answer = self
+        let answered = self
             .hive
             .hub
             .submit(vec![(self.doc, work)])
             .await
-            .expect("the hive cannot drain while a handle is held")
-            .map_err(|error| {
-                error.map_aborted(|typed| {
-                    *typed
-                        .downcast::<E>()
-                        .expect("a typed failure is the edit's own")
-                })
-            })?;
+            .expect("the hive cannot drain while a handle is held");
+        self.hive.observer.record(
+            "handle.edit",
+            &(self.individual, self.document_id, answered.is_ok()),
+        );
+        let mut answer = answered.map_err(|error| {
+            error.map_aborted(|typed| {
+                *typed
+                    .downcast::<E>()
+                    .expect("a typed failure is the edit's own")
+            })
+        })?;
         let (doc, out) = answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, self.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
@@ -1571,12 +1626,17 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// A burst is all or nothing: after an error none of it landed. Changes the document already
     /// holds are a no-op, so sending a burst again is safe.
     pub async fn ingest(&self, changes: Vec<automerge::Change>) -> Result<(), PlanError<Output>> {
-        let answer = self
+        let answered = self
             .hive
             .hub
             .submit(vec![(self.doc, Work::Changes(changes))])
             .await
-            .expect("the hive cannot drain while a handle is held")?;
+            .expect("the hive cannot drain while a handle is held");
+        self.hive.observer.record(
+            "handle.ingest",
+            &(self.individual, self.document_id, answered.is_ok()),
+        );
+        let answer = answered?;
         assert_eq!(answer.len(), 1, "a plan answers each of its documents");
         Ok(())
     }

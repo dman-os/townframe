@@ -33,7 +33,7 @@ fn law_1_an_object_route_is_added_and_removed_incrementally() {
 fn law_1_a_part_is_added_with_its_persisted_cursor() {
     let mut rig = Rig::new();
     let cmds = rig.add_part(1, 42);
-    assert_eq!(cmds.summaries()[0].1, Map::from([(part(1), 42)]));
+    assert_eq!(cmds.summaries()[0].1, Map::from_iter([(part(1), 42)]));
 }
 
 #[test]

@@ -96,7 +96,7 @@ pub(super) fn leaf_page(
     entries: &[(u8, PartObjDelta)],
     next_after: Option<ObjKey>,
 ) -> Map<BuckId, BucketObjLeafPage> {
-    Map::from([(
+    Map::from_iter([(
         BuckId::ROOT,
         BucketObjLeafPage {
             after,

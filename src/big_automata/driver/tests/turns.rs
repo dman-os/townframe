@@ -80,7 +80,7 @@ async fn law_9_an_inline_cursor_read_does_not_starve_a_call_that_holds_the_turn(
     peer.publish(1, &[1], 10).await;
     let turn = OneTurn::default();
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(principal(LOCAL_PEER), "memory"),
+        DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os()),
         clock(),
         Facts::new(),
         HoldsTheTurn {

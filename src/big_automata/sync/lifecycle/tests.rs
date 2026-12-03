@@ -200,7 +200,7 @@ fn law_1_add_on_a_wanted_part_and_remove_on_an_unwanted_one_are_no_ops() {
     };
     assert_eq!(
         parts,
-        Map::from([(part(1), 3)]),
+        Map::from_iter([(part(1), 3)]),
         "the second add changed nothing"
     );
     rig.decided(call, answered(&[(1, cursor_strat(5))]));

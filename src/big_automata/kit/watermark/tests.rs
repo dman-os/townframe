@@ -330,7 +330,7 @@ proptest! {
         for op in ops {
             match op {
                 Op::AddJob { key, cursor, sids } => {
-                    let mut expected = Set::new();
+                    let mut expected = Set::default();
                     for sid in &sids {
                         let stale = oracle.emitted.get(sid).is_some_and(|&emitted| cursor <= emitted);
                         if stale {

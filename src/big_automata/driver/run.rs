@@ -13,6 +13,7 @@ use super::SyncBackend;
 use crate::AllowedStrat;
 use crate::fingerprint::FingerprintSeed;
 use crate::kit::Clock;
+use crate::kit::Rng;
 use crate::kit::calls::Aborts;
 use crate::kit::calls::Event;
 use crate::kit::calls::Pool;
@@ -71,13 +72,17 @@ pub struct DriverConfig {
     /// of commits within this window as one page, capped by its own linger cap. `None` asks
     /// for the first commit to be answered at once. `Bulk` rounds never send a hint.
     pub live_linger: Option<Duration>,
+    /// Where the driver's randomness comes from: the session id of each connection and the
+    /// fingerprint seed of each leaf-bucket request. A seeded source makes a run replayable.
+    pub rng: Rng,
 }
 
 impl DriverConfig {
-    pub fn new(peer: PeerKey, backend: impl Into<String>) -> Self {
+    pub fn new(peer: PeerKey, backend: impl Into<String>, rng: Rng) -> Self {
         Self {
             peer,
             backend: backend.into(),
+            rng,
             window: 64,
             max_tracked: 16 * 64,
             fetch_cap: 4,
@@ -272,6 +277,7 @@ impl Done {
 /// What the calls of one connection run against.
 struct Env<C, B, S> {
     client: C,
+    rng: Rng,
     backend: Arc<B>,
     local: Arc<S>,
 }
@@ -441,10 +447,14 @@ where
         let parts: Vec<_> = self.routes.parts.iter().cloned().collect();
         let added = Self::cursors_of(&self.cursors, &self.config, &parts).await;
         let objects: Vec<_> = self.routes.objects.iter().cloned().collect();
-        let mut sync = PeerSync::new(self.config.machine(), Uuid::from_u128(rand::random()));
+        let mut sync = PeerSync::new(
+            self.config.machine(),
+            Uuid::from_u128(self.config.rng.u128()),
+        );
         sync.update(&added, &[], &objects, &[]);
         let env = Arc::new(Env {
             client,
+            rng: self.config.rng.clone(),
             backend: Arc::clone(&self.backend),
             local: Arc::clone(&self.local),
         });
@@ -677,7 +687,7 @@ where
             buckets,
             ..
         } => {
-            let seed = FingerprintSeed::new(rand::random(), rand::random());
+            let seed = FingerprintSeed::new(env.rng.u64(), env.rng.u64());
             let request = LeafBucketsRequest {
                 part_key: part_key.clone(),
                 since,

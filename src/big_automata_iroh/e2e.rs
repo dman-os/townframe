@@ -742,7 +742,7 @@ async fn a_driver_syncs_a_part_between_two_nodes_over_iroh() {
         backend.member_added(&obj(at), &part(1)).await.unwrap();
     }
     let (driver, driver_loop) = PeerDriver::start(
-        DriverConfig::new(peer.clone(), "memory"),
+        DriverConfig::new(peer.clone(), "memory", big_automata::kit::Rng::os()),
         Arc::new(std::time::Instant::now),
         facts.clone(),
         backend,
