@@ -33,6 +33,7 @@ use iroh_blobs::BlobFormat;
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
+use iroh_blobs::api::TempTag;
 
 use super::Res;
 use super::codec::RecordEncryptor;
@@ -54,12 +55,19 @@ pub(super) struct PreparedCiphertext {
 }
 
 impl PreparedCiphertext {
-    pub async fn install(self, store: &Store) -> Res<()> {
+    /// Installs the virtual entry and returns the temp tag that protects it.
+    ///
+    /// The tag is taken before the entry exists: a gc run that starts between the install and
+    /// the caller rooting the entry with named tags would otherwise sweep it, since the store
+    /// no longer protects a blob merely because it was just written. The caller holds the tag
+    /// until the named tags are set.
+    pub async fn install(self, store: &Store) -> Res<TempTag> {
+        let tag = store.tags().temp_tag(raw(self.hash)).await?;
         store
             .blobs()
             .add_virtual_with_outboard(self.hash, self.length, self.outboard, PROVIDER_NAME)
             .await?;
-        Ok(())
+        Ok(tag)
     }
 }
 
@@ -388,7 +396,7 @@ mod tests {
         let (memory, _) = iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
         let destination = Store::from(memory);
         assert!(!destination.blobs().has(tag.hash()).await?);
-        prepared.install(&destination).await?;
+        let _installed = prepared.install(&destination).await?;
         assert!(matches!(
             destination.blobs().status(cipher).await?,
             iroh_blobs::api::proto::BlobStatus::Complete { size } if size == expected.len() as u64

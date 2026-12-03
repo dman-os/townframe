@@ -29,6 +29,7 @@ use crate::interlude::*;
 use crate::pair_roots::PairRoots;
 
 use iroh_blobs::Hash;
+use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::remote::GetStreamPair;
 
@@ -448,6 +449,8 @@ pub async fn download_encrypted(
         // received appends are already C's outboard; install it directly and
         // register against the plaintext that was just imported. A node that
         // can decrypt a representation can serve it.
+        // The tag precedes the entry and lasts until `register_pair` roots it with named tags.
+        let _installed = store.tags().temp_tag(HashAndFormat::raw(c_hash)).await?;
         store
             .blobs()
             .add_virtual_with_outboard(c_hash, ciphertext_len, outboard, PROVIDER_NAME)
