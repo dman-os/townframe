@@ -253,12 +253,14 @@ pub fn trace_to_console(level: &str) {
     // The panic hook reports `Error().stack`, which V8 cuts at ten frames: too few to see who
     // reached a panic through the executor.
     js_sys::Error::set_stack_trace_limit(&JsValue::from_f64(200.0));
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(
-        ConsoleLayer.with_filter(
-            level
-                .parse::<tracing_subscriber::filter::LevelFilter>()
-                .expect("the trace level is a tracing level"),
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::registry().with(
+            ConsoleLayer.with_filter(
+                level
+                    .parse::<tracing_subscriber::filter::LevelFilter>()
+                    .expect("the trace level is a tracing level"),
+            ),
         ),
-    ))
+    )
     .expect("the worker sets its subscriber once");
 }
