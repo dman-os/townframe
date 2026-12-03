@@ -14,3 +14,8 @@ features = ["manifest", "schemars"]
 
 [builds.wasm32-wasip3]
 features = ["manifest"]
+
+[builds.wasm32-unknown-unknown]
+features = ["manifest", "schemars"]
+required_features = []
+default_features = true

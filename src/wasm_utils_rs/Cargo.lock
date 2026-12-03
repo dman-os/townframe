@@ -320,6 +320,7 @@ dependencies = [
  "async-trait",
  "bs58",
  "datum_core",
+ "getrandom 0.3.4",
  "rand 0.9.5",
  "schemars",
  "serde",

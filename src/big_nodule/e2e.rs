@@ -34,6 +34,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenActor;
+use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
@@ -439,31 +440,7 @@ async fn node_with_takeover(
     let blobs_namespace = namespace(&blobs_actor).await.expect("blobs namespace");
     let (dispatch, dispatch_stop) = Node::boot_dispatch(&authority, &dispatch_actor).await;
 
-    for (table, migrations) in BigHive::<Database>::migrations() {
-        sql.apply_migrations(table, migrations)
-            .await
-            .expect("the hive's schema applies");
-    }
-    let seed = authority.service.node_seed();
-    let individual =
-        IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
-            .expect("an ed25519 key is a valid individual");
-    let hive = BigHive::open(
-        Arc::new(Embed {
-            db: sql.clone(),
-            individual,
-            seed,
-        }),
-        big_hive::Config {
-            actor_base: Some(big_cabinet::doc::actor_base()),
-            ..Default::default()
-        },
-    )
-    .await;
-    hive.register_individual(individual)
-        .await
-        .expect("the embedder holds the seed");
-    let acting = Acting::node(individual);
+    let (hive, acting) = Node::open_hive(&authority, &sql).await;
     let schemas = test_schemas();
     let (indexes, index_stop) = Indexes::boot(
         Arc::clone(&hive),
@@ -473,21 +450,16 @@ async fn node_with_takeover(
     )
     .await
     .expect("indexes boot");
-    let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
-        big_cabinet::keyline_drawers::host_service::DrawersConfig {
-            hive: Arc::clone(&hive),
-            db: sql.clone(),
-            secrets: Arc::clone(&secrets),
-            node: "test-node".to_owned(),
-            authority: authority.client.clone(),
-            namespace: drawers_namespace,
-            index: Arc::clone(&indexes.datum_set),
-        },
+    let (drawers, drawers_stop) = Node::boot_drawers(
+        &hive,
+        &acting,
+        &sql,
+        &secrets,
+        &authority,
+        drawers_namespace,
+        &indexes,
     )
-    .await
-    .expect("drawer host boot");
-    // From here on a document is acted on by the realm device of the drawer that lists it.
-    acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
+    .await;
     let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
         hive: Arc::clone(&hive),
         acting: acting.clone(),
@@ -507,19 +479,7 @@ async fn node_with_takeover(
     .await
     .expect("docs prepare");
     docs.recover().await.expect("docs recover");
-    // The node holds every document the drawers it stands in list, as `big_node` does.
-    let (follow_stop, follow_tasks) = StopToken::new();
-    {
-        let cancel = follow_tasks.clone();
-        let (drawers, hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
-        follow_tasks
-            .spawn(async move {
-                big_cabinet::keyline_drawers::follow::follow(drawers, hive, cancel.cancelled())
-                    .await
-                    .unwrap()
-            })
-            .expect("a fresh stop token accepts tasks");
-    }
+    let follow_stop = Node::follow_listed_docs(&drawers, &hive);
     let placement = Placement::new(
         Arc::clone(&drawers.drawers),
         drawers.node_default_drawer().await.expect("default drawer"),
@@ -730,6 +690,81 @@ async fn boot_nodules(
 }
 
 impl Node {
+    /// The node's hive on its database, and the acting individual that stands for the node: the
+    /// authority's node key is the one individual.
+    async fn open_hive(authority: &Authority, sql: &Database) -> (Arc<Hive>, Acting) {
+        for (table, migrations) in BigHive::<Database>::migrations() {
+            sql.apply_migrations(table, migrations)
+                .await
+                .expect("the hive's schema applies");
+        }
+        let seed = authority.service.node_seed();
+        let individual =
+            IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
+                .expect("an ed25519 key is a valid individual");
+        let hive = BigHive::open(
+            Arc::new(Embed {
+                db: sql.clone(),
+                individual,
+                seed,
+            }),
+            big_hive::Config {
+                actor_base: Some(big_cabinet::doc::actor_base()),
+                ..Default::default()
+            },
+        )
+        .await;
+        hive.register_individual(individual)
+            .await
+            .expect("the embedder holds the seed");
+        let acting = Acting::node(individual);
+        (hive, acting)
+    }
+
+    /// The drawer service on Keyline over the node's hive. From the moment it is up a document is acted
+    /// on by the realm device of the drawer that lists it, so the acting individual is bound to its
+    /// realms here.
+    async fn boot_drawers(
+        hive: &Arc<Hive>,
+        acting: &Acting,
+        sql: &Database,
+        secrets: &Arc<SecretStore>,
+        authority: &Authority,
+        namespace: Namespace,
+        indexes: &Indexes,
+    ) -> (Drawers, StopToken) {
+        let (drawers, stop) = big_cabinet::keyline_drawers::host_service::boot_host(
+            big_cabinet::keyline_drawers::host_service::DrawersConfig {
+                hive: Arc::clone(hive),
+                db: sql.clone(),
+                secrets: Arc::clone(secrets),
+                node: "test-node".to_owned(),
+                authority: authority.client.clone(),
+                namespace,
+                index: Arc::clone(&indexes.datum_set),
+            },
+        )
+        .await
+        .expect("drawer host boot");
+        acting.bind(Arc::clone(&drawers.drawers) as Arc<dyn big_cabinet::hive::DocRealms>);
+        (drawers, stop)
+    }
+
+    /// The node holds every document the drawers it stands in list, as `big_node` does.
+    fn follow_listed_docs(drawers: &Drawers, hive: &Arc<Hive>) -> StopToken {
+        let (stop, tasks) = StopToken::new();
+        let cancel = tasks.clone();
+        let (drawers, hive) = (Arc::clone(&drawers.drawers), Arc::clone(hive));
+        tasks
+            .spawn(async move {
+                big_cabinet::keyline_drawers::follow::follow(drawers, hive, cancel.cancelled())
+                    .await
+                    .unwrap()
+            })
+            .expect("a fresh stop token accepts tasks");
+        stop
+    }
+
     /// Boots dispatch under its own actor's namespace.
     async fn boot_dispatch(
         authority: &Authority,

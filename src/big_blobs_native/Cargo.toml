@@ -34,7 +34,12 @@ tokio = { workspace = true, features = ["fs", "rt", "rt-multi-thread", "sync"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+#
+# internal
 big_cabinet.workspace = true
 service_client_core_rs.workspace = true
 sqlite_rs.workspace = true
+
+#
+# misc
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

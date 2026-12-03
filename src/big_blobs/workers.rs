@@ -166,28 +166,13 @@ pub fn inventory_part(document: &DocId) -> PartKey {
     PartKey::new(&digest)
 }
 
-pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
-    let projection = Arc::new(BlobProjection::new(config.sql.clone()).await?);
-    let queue = WorkQueue::new(config.sql.clone()).await?;
-    queue.rearm().await?;
-    for unresolved in config.service.roots.unresolved().await? {
-        if let Some((document, _)) = unresolved.claimed_by {
-            queue.enqueue(&document.parse()?).await?;
-        }
-    }
-    config
-        .sql
-        .apply_migrations(
-            sqlite::queries::MIGRATION_TABLE,
-            sqlite::queries::MIGRATIONS,
-        )
-        .await?;
-    let policy = config.drawers.listing().subscribe();
-    let metadata = MetadataCapabilities::new(Arc::clone(&config.mint), policy.clone());
+/// The retention of the blobs the documents pin: who may write an inventory is the realm device of the
+/// drawer that names it, decided by what the graph says it may do there.
+async fn retention(config: &WorkerConfig, metadata: &MetadataCapabilities) -> Res<Retention> {
     let writable_hive = Arc::clone(&config.hive);
     let writable_drawers = Arc::clone(&config.drawers);
     let named_drawers = Arc::clone(&config.drawers);
-    let retention = Retention::new(
+    Retention::new(
         config.sql.clone(),
         Arc::clone(&config.service),
         config.docs.clone(),
@@ -215,7 +200,28 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         }),
         config.parts.clone(),
     )
-    .await?;
+    .await
+}
+
+pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
+    let projection = Arc::new(BlobProjection::new(config.sql.clone()).await?);
+    let queue = WorkQueue::new(config.sql.clone()).await?;
+    queue.rearm().await?;
+    for unresolved in config.service.roots.unresolved().await? {
+        if let Some((document, _)) = unresolved.claimed_by {
+            queue.enqueue(&document.parse()?).await?;
+        }
+    }
+    config
+        .sql
+        .apply_migrations(
+            sqlite::queries::MIGRATION_TABLE,
+            sqlite::queries::MIGRATIONS,
+        )
+        .await?;
+    let policy = config.drawers.listing().subscribe();
+    let metadata = MetadataCapabilities::new(Arc::clone(&config.mint), policy.clone());
+    let retention = retention(&config, &metadata).await?;
     let (mirrors, mirror_stop) = crate::admission::InventoryMirrors::boot(
         config.sql.clone(),
         Arc::clone(&config.service),

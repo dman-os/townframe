@@ -2286,6 +2286,7 @@ dependencies = [
  "bs58",
  "datum_core",
  "futures",
+ "getrandom 0.3.4",
  "rand 0.9.5",
  "schemars",
  "serde",

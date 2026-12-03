@@ -1,12 +1,15 @@
 version = 1
 role = "runtime"
-dependency_reason = "The native composition of the blob service: a filesystem store under an owner lock, the working mounts workloads read blobs from, and reading a descriptor, all built on the portable big_blobs core."
+dependency_reason = "The native composition of the blob service: a filesystem store under an owner lock, the working mounts workloads read blobs from, and reading a descriptor, all built on the portable big_blobs core. Its tests drive the mounts through a real blob service on a cabinet and a sqlite database (dev dependencies: big_cabinet, service_client_core_rs, sqlite_rs)."
 allowed_dependencies = [
     "big_blobs",
     "big_blobs_core",
+    "big_cabinet",
     "big_cabinet_core",
     "method_core",
+    "service_client_core_rs",
     "service_utils_rs",
+    "sqlite_rs",
     "utils_rs",
 ]
 allow_external_api_types = true

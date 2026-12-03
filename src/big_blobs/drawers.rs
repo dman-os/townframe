@@ -133,11 +133,7 @@ pub(crate) async fn forget(sql: &Database, drawer: &DocId) -> Res<BTreeSet<DocId
 
 /// The drawers the mirror says list `doc`.
 pub(crate) async fn drawers_listing(sql: &Database, doc: &DocId) -> Res<Vec<String>> {
-    let rows: Vec<(String,)> = sql
-        .query("SELECT drawer_id FROM big_blobs_drawer_docs WHERE doc_id = ?", (doc.to_string(),))
-        .await?
-        .all()?;
-    Ok(rows.into_iter().map(|(drawer,)| drawer).collect())
+    Ok(sqlite::queries::drawers_listing(sql, doc.to_string()).await?)
 }
 
 /// The inventories the mirror holds for `drawer` by name, or `None` when the drawer is not mirrored.
