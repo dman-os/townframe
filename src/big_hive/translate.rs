@@ -87,7 +87,7 @@ use automerge::Change;
 use automerge::ChangeHash;
 use big_automata::ObjKey;
 use big_automata::rev::Rev;
-use future_form::FutureForm;
+use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::blob::Blob;
@@ -211,22 +211,15 @@ pub type Signers<S> = std::sync::Arc<dyn Fn(IndividualId) -> S + Send + Sync>;
 
 /// Turns [`Write`]s into the executor's rows, signing each as the individual of its view.
 ///
-/// `K` is the future form the signer runs in: [`Sendable`](future_form::Sendable) for a signer
-/// whose futures are `Send` (so a native embedder can spawn the loops that sign with it on a
-/// multi-thread runtime), [`Local`](future_form::Local) for one that is not (the browser's).
-pub struct Translator<K, S, N> {
+/// The signer is subduction's `Signer`, a `future_form` trait, used in its `Sendable` form: a browser signer wraps its JS handles in `SendWrapper` (ADR 039 section 1).
+pub struct Translator<S, N> {
     signers: Signers<S>,
     directory: N,
-    form: std::marker::PhantomData<fn() -> K>,
 }
 
-impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
+impl<S: Signer<Sendable>, N: Directory> Translator<S, N> {
     pub fn new(signers: Signers<S>, directory: N) -> Self {
-        Self {
-            signers,
-            directory,
-            form: std::marker::PhantomData,
-        }
+        Self { signers, directory }
     }
 
     pub fn names(&self, doc: DocId) -> DocNames {
@@ -267,7 +260,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                         pcs_update_hash,
                         fragment,
                     } = item;
-                    let verified = VerifiedMeta::<LooseCommit>::seal::<K, _>(
+                    let verified = VerifiedMeta::<LooseCommit>::seal::<Sendable, _>(
                         &signer,
                         (names.tree, head, parents),
                         VerifiedBlobMeta::new(Blob::new(ciphertext)),
@@ -280,7 +273,7 @@ impl<K: FutureForm, S: Signer<K>, N: Directory> Translator<K, S, N> {
                     });
                     match (fragment, blob) {
                         (Some(shape), Some(blob)) => {
-                            let verified = VerifiedMeta::<Fragment>::seal::<K, _>(
+                            let verified = VerifiedMeta::<Fragment>::seal::<Sendable, _>(
                                 &signer,
                                 (names.tree, head, shape.boundary, shape.checkpoints),
                                 VerifiedBlobMeta::new(Blob::new(blob)),
