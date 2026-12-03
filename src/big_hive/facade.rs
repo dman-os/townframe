@@ -40,15 +40,17 @@
 //! and keeps none in its database: keeping them is the embedder's (secret material lives outside
 //! the database), and the hive asks whenever it opens an individual.
 //!
-//! # Individuals and views
+//! # Individuals and documents
 //!
 //! The hive is a service over several individuals (keyhive's key-holding agents, one per
-//! drawer, say) sharing one database, one Keyline and one copy of everything public. Every
-//! operation that acts as one takes it as an argument (`by`), as `big_repo`'s calls take what
-//! they need: nothing is opened as, and no handle stands for, an individual. A document is
-//! shared by the individuals that hold it, and each has its own *view* of it: a Document machine
-//! that decrypts with that individual's keys, writes under its signature and actor, and is
-//! readable by its standing (see [`directory`]).
+//! drawer, say) sharing one database, one Keyline and one copy of everything public. They are
+//! perfectly connected: one Document machine per document, whichever of them stand over it. A
+//! **write** names its writer (`by`: the signature, the automerge actor and the standing it is
+//! judged by), **interest** names the individual that asks peers, and a **read** names none: it is
+//! authorized when some registered individual stands at `Read` or more (one Keyline snapshot,
+//! recomputed on access moves and when an individual is registered) and refused as unreadable
+//! when none does. Nothing is opened as, and no handle stands for, an individual (see
+//! [`directory`]).
 //!
 //! # Documents
 //!
@@ -357,8 +359,8 @@ pub struct Config {
     pub group_parts: crate::group_parts::Config,
 }
 
-/// The embedder's choice of base actor for a view of a document, by the individual acting and the
-/// document's keyhive id ([`Config::actor_base`]).
+/// The embedder's choice of base actor for the writes of an individual to a document, by the
+/// individual writing and the document's keyhive id ([`Config::actor_base`]).
 #[derive(Clone)]
 pub struct ActorBase(Arc<dyn Fn(IndividualId, DocumentId) -> automerge::ActorId + Send + Sync>);
 
@@ -839,8 +841,9 @@ pub struct BigHive<D: SqliteDb> {
     /// that acts as one is of a member. Public methods of a hive that clones freely
     /// (`register_individual(&self)`, `individuals`, and every operation's membership check), so
     /// callers on any task contend for it; each use is an insert or a `contains` with no await,
-    /// so a `std` mutex.
-    registered: Mutex<BTreeSet<IndividualId>>,
+    /// so a `std` mutex. Shared with the Hub's catalog, which reads it: a document is readable
+    /// while some of these individuals reads it.
+    registered: Arc<Mutex<BTreeSet<IndividualId>>>,
     keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
@@ -925,11 +928,13 @@ impl<D: SqliteDb> BigHive<D> {
         let (wall, rng, observer) = Self::environment(&embedder, &mut config);
         let opened = Arc::new(Opened::default());
         let keys = Keys::new(&embedder, &opened);
-        let registered = SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
-            .await
-            .expect("the registered individuals load")
-            .into_iter()
-            .collect();
+        let registered: Arc<Mutex<BTreeSet<IndividualId>>> = Arc::new(Mutex::new(
+            SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
+                .await
+                .expect("the registered individuals load")
+                .into_iter()
+                .collect(),
+        ));
 
         let parts = SqlitePartStore::open(
             db.clone(),
@@ -989,6 +994,7 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive.clone(),
             parts.clone(),
             heads.watch(),
+            Arc::clone(&registered),
         ));
         #[cfg(test)]
         let ungated = catalog.ungate();
@@ -1030,7 +1036,7 @@ impl<D: SqliteDb> BigHive<D> {
             hub,
             keyhive,
             directory,
-            registered: Mutex::new(registered),
+            registered,
             keyring: keys,
             parts,
             group_parts,
@@ -1115,7 +1121,7 @@ impl<D: SqliteDb> BigHive<D> {
         (trees, backend)
     }
 
-    /// The Hub's config, with the actor base the embedder chose for a view (if it did) as the
+    /// The Hub's config, with the actor base the embedder chose for a document (if it did) as the
     /// Hub's.
     fn hub_config(
         mut hub_config: crate::hub::driver::Config,
@@ -1129,9 +1135,9 @@ impl<D: SqliteDb> BigHive<D> {
             );
             let directory = directory.clone();
             hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
-                let (keyhive, _) = directory
-                    .view_of(doc)
-                    .expect("a view the Hub starts is registered");
+                let keyhive = directory
+                    .keyhive_of(doc)
+                    .expect("a document the Hub starts is registered");
                 base(by, keyhive)
             }));
         }
@@ -1261,7 +1267,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         document_id: &DocumentId,
     ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {
-        let doc = self.directory.any_view(*document_id)?;
+        let doc = self.directory.lookup(*document_id)?;
         self.backend.tree_head_set(doc).await
     }
 
@@ -1400,12 +1406,23 @@ impl<D: SqliteDb> BigHive<D> {
     /// the embedder's to decide, and this is how it tells the hive.
     ///
     /// [`KeyUnavailable`] if the embedder cannot give the keys now; nothing was written.
+    ///
+    /// A document is readable while some registered individual reads it, so registering one that
+    /// Keyline already lists as a member (a grant to its key that arrived before the embedder
+    /// registered it) makes the documents it stands over readable with no epoch move: the Hub is
+    /// asked to read every document again.
     pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
         self.keyring.register(who).await?;
-        self.registered
+        let newly = self
+            .registered
             .lock()
             .expect("never held across a panic")
             .insert(who);
+        // a hive that holds no document has nothing to read again: the rescan is a read of the
+        // change feed and of Keyline, which registering into an empty hive need not pay
+        if newly && !self.directory.documents().is_empty() {
+            self.hub.readers_moved();
+        }
         Ok(())
     }
 
@@ -1465,7 +1482,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// cards), so a hive with no individual knows no agent and answers `None` for one.
     pub async fn known_as(&self, id: Identifier) -> Option<Known> {
         let doc = DocumentId::from(id);
-        if self.directory.holds(doc)
+        if self.directory.lookup(doc).is_some()
             || keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::has_cgka_ops(&self.db, doc)
                 .await
                 .expect("the store answers whether it holds a CGKA operation")
@@ -1655,7 +1672,8 @@ impl<D: SqliteDb> BigHive<D> {
                     .ok_or(CreateError::Unstorable)
             })
             .transpose()?;
-        let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+        self.acting(by);
+        let Some(doc) = self.directory.reserve(id) else {
             // the first founding under this key committed: its document stands
             reserved.spend();
             return Ok(id);
@@ -1712,35 +1730,34 @@ impl<D: SqliteDb> BigHive<D> {
         self.directory.documents()
     }
 
-    /// A handle on the document `document_id` as `by`, running its view (hydrating it from storage,
-    /// decrypting with `by`'s keys) while the handle is held. For a document the hive does not hold
-    /// the handle is absent ([`BigDocHandle`]): it holds nothing yet, answers
-    /// [`availability`](BigDocHandle::availability) and [`ready`](BigDocHandle::ready), and holds
-    /// the document from its arrival. A document that is held but cannot be read (`by` is not a
-    /// member) or is parked on keys that have not arrived is a bound handle, whose reads and writes
-    /// are refused or wait. Two handles on one document through two individuals are two views, two
-    /// machines: each reads what its own individual may, and writes under its own signature and
-    /// actor.
+    /// A handle on the document `document_id`, running it (hydrating it from storage, decrypting
+    /// with the keys of whichever of the hive's individuals stands over it) while the handle is
+    /// held. The handle is of no individual: the hive's individuals are perfectly connected, so
+    /// there is one machine per document, a read is authorized when some registered individual
+    /// reads the document and is [refused](ReadError::Unreadable) when none does, and a write
+    /// names the individual that makes it ([`BigDocHandle::edit`], [`BigDocHandle::ingest`]). For
+    /// a document the hive does not hold the handle is absent ([`BigDocHandle`]): it holds nothing
+    /// yet, answers [`availability`](BigDocHandle::availability) and
+    /// [`ready`](BigDocHandle::ready), and holds the document from its arrival. A document that is
+    /// held but cannot be read (no individual of the hive is a member) or is parked on keys that
+    /// have not arrived is a bound handle, whose reads and writes are refused or wait.
     ///
     /// `options` say what the hold asks of peers: by default nothing ([`OpenOptions`], a
-    /// projection's read), or interest in the document for as long as the handle lives
-    /// ([`OpenOptions::interested`]), which the handle keeps ([`BigDocHandle::interest`]).
+    /// projection's read), or interest in the document, as an individual, for as long as the
+    /// handle lives ([`OpenOptions::interested`]), which the handle keeps
+    /// ([`BigDocHandle::interest`]).
     pub async fn get_doc(
         self: &Arc<Self>,
-        by: IndividualId,
         document_id: &DocumentId,
         options: OpenOptions,
     ) -> Result<BigDocHandle<D>, Draining> {
-        let by = self.acting(by);
-        let interest = if options.interest {
-            Some(self.interest(by, Subject::Document(*document_id)).await?)
-        } else {
-            None
+        let interest = match options.interest {
+            Some(by) => Some(self.interest(by, Subject::Document(*document_id)).await?),
+            None => None,
         };
         let handle = BigDocHandle {
             hive: Arc::clone(self),
             document_id: *document_id,
-            individual: by,
             bound: tokio::sync::OnceCell::new(),
             interest,
         };
@@ -1759,8 +1776,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// document has caught up to everything stored" (what `wait_for_quiescence` was used to wait
     /// for), and `0` is a revision never written.
     pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
-        // the tree and the frontier are the document's, shared by its views: any one names them
-        let doc = self.directory.any_view(*document_id)?;
+        let doc = self.directory.lookup(*document_id)?;
         let published = self.backend.frontiers(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
         let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
@@ -1947,17 +1963,15 @@ async fn pump<D: SqliteDb>(
 pub struct BigDocHandle<D: SqliteDb> {
     hive: Arc<BigHive<D>>,
     document_id: DocumentId,
-    /// The individual the handle is of: whose view of the document this is.
-    individual: IndividualId,
-    /// The view and its hold on the Hub, once the hive holds the document: made when the handle
-    /// is opened if it does, and by the first call that finds it does after.
+    /// The document and its hold on the Hub, once the hive holds it: made when the handle is
+    /// opened if it does, and by the first call that finds it does after.
     bound: tokio::sync::OnceCell<Bound>,
     /// The document wanted from peers while the handle lives, if it was opened that way
-    /// ([`OpenOptions::interest`]).
+    /// ([`OpenOptions::interested`]).
     interest: Option<Interest<D>>,
 }
 
-/// A handle's view of a document the hive holds.
+/// A handle's hold on a document the hive holds.
 struct Bound {
     doc: DocId,
     /// Demands the document from the Hub for as long as the handle lives.
@@ -1982,15 +1996,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
     }
 
     /// The interest this handle holds in its document, if it was opened with
-    /// [`OpenOptions::interest`].
+    /// [`OpenOptions::interested`].
     pub fn interest(&mut self) -> Option<&mut Interest<D>> {
         self.interest.as_mut()
-    }
-
-    /// The individual whose view of the document this handle is: it reads what that individual
-    /// may and writes as it.
-    pub fn individual(&self) -> IndividualId {
-        self.individual
     }
 
     /// Read the live document, which only ever holds committed state, and is held while a local
@@ -2008,10 +2016,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .document()
             .read(bound.handle, Box::new(move |doc| Box::new(operation(doc))))
             .await;
-        self.hive.observer.record(
-            "handle.read",
-            &(self.individual, self.document_id, out.is_ok()),
-        );
+        self.hive
+            .observer
+            .record("handle.read", &(self.document_id, out.is_ok()));
         Ok(*out?.downcast::<R>().expect("the read's own output"))
     }
 
@@ -2113,7 +2120,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
     ) -> Result<R, ReadError> {
         self.hive
             .observer
-            .record(what, &(self.individual, self.document_id, out.is_ok()));
+            .record(what, &(self.document_id, out.is_ok()));
         match out {
             Ok(out) => Ok(*out.downcast::<R>().expect("the read's own output")),
             Err(Rejected::NotYet(why)) => Err(ReadError::NotYet(why)),
@@ -2154,12 +2161,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [module docs](self) on what a write is now.
     pub async fn edit<R, E>(
         &self,
+        by: IndividualId,
         edit: DocEdit<R, E>,
     ) -> Result<Edited<R>, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
     {
+        let by = self.hive.acting(by);
         let wait = edit.waits();
         let work = Work::Op(edit.erase());
         let bound = if wait {
@@ -2174,15 +2183,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .hub
             .submit(vec![Entry {
                 doc: bound.doc,
-                by: self.individual,
+                by,
                 work,
             }])
             .await
             .expect("the hive cannot drain while a handle is held");
-        self.hive.observer.record(
-            "handle.edit",
-            &(self.individual, self.document_id, answered.is_ok()),
-        );
+        self.hive
+            .observer
+            .record("handle.edit", &(by, self.document_id, answered.is_ok()));
         let mut answer = answered.map_err(|error| {
             error
                 .map_aborted(|typed| {
@@ -2214,23 +2222,24 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// concurrent remote change could already have moved them.
     pub async fn ingest(
         &self,
+        by: IndividualId,
         changes: Vec<automerge::Change>,
     ) -> Result<Edited<()>, PlanError<Output, Infallible>> {
+        let by = self.hive.acting(by);
         let bound = self.wait_bound().await;
         let answered = self
             .hive
             .hub
             .submit(vec![Entry {
                 doc: bound.doc,
-                by: self.individual,
+                by,
                 work: Work::Changes(changes),
             }])
             .await
             .expect("the hive cannot drain while a handle is held");
-        self.hive.observer.record(
-            "handle.ingest",
-            &(self.individual, self.document_id, answered.is_ok()),
-        );
+        self.hive
+            .observer
+            .record("handle.ingest", &(by, self.document_id, answered.is_ok()));
         let mut answer = answered.map_err(|error| {
             error.map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
@@ -2258,13 +2267,16 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .is_some()
     }
 
-    /// Where the document stands for this handle's individual now, with nothing started: the
-    /// answer of [`BigHive::availability`] for [`Subject::Document`], which for a handle on a
-    /// document the hive does not hold yet is [`Missing`](Availability::Missing).
+    /// Where the document stands now, with nothing started: the one machine's answer, whoever
+    /// asks ([`BigHive::availability`] for [`Subject::Document`] is the same), which for a handle
+    /// on a document the hive does not hold yet is [`Missing`](Availability::Missing).
     pub async fn availability(&self) -> Availability {
-        self.hive
-            .availability(self.individual, &Subject::Document(self.document_id))
-            .await
+        // asked of the directory and not through [`bound`](Self::bound): reading availability
+        // holds nothing, so it does not start the document's machine
+        match self.hive.directory.lookup(self.document_id) {
+            Some(doc) => self.hive.hub.document_availability(doc).await,
+            None => Availability::Missing,
+        }
     }
 
     /// Wait until the document is [`Availability::Ready`], which for an absent handle includes
@@ -2308,7 +2320,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
         if let Some(bound) = self.bound.get() {
             return Ok(Some(bound));
         }
-        let Some(doc) = self.hive.view_of(self.document_id, self.individual).await else {
+        let Some(doc) = self.hive.directory.lookup(self.document_id) else {
             return Ok(None);
         };
         let bound = self
@@ -2325,23 +2337,5 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// The hive's name for the document if this handle is bound to it now, for a plan.
     pub(super) fn bound_doc(&self) -> Option<DocId> {
         self.bound.get().map(|bound| bound.doc)
-    }
-}
-
-impl<D: SqliteDb> BigHive<D> {
-    /// `individual`'s view of `document`, registered if the hive holds the document only through
-    /// another individual's view; `None` if the hive holds no such document, which costs no row.
-    pub(super) async fn view_of(
-        &self,
-        document: DocumentId,
-        individual: IndividualId,
-    ) -> Option<DocId> {
-        match self.directory.lookup(document, individual) {
-            Some(doc) => Some(doc),
-            None if self.directory.holds(document) => {
-                Some(self.directory.register(document, individual).await)
-            }
-            None => None,
-        }
     }
 }

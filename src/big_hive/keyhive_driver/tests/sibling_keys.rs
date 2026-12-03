@@ -82,19 +82,12 @@ async fn pair_with(
     )
 }
 
-/// `sibling` takes in what the founder sent it and names the document as its view.
-async fn join_as(
-    a_handle: &Mine,
-    sibling: IndividualId,
-    view: u64,
-    pair: &Pair,
-    events: &[StaticEvent<Ref>],
-) -> Mine {
+/// `sibling` takes in what the founder sent it; the document is the one machine's `DOC`.
+async fn join_as(a_handle: &Mine, sibling: IndividualId, events: &[StaticEvent<Ref>]) -> Mine {
     let handle = a_handle.as_(sibling);
     if !events.is_empty() {
         handle.ingest(SOURCE + 1, events).await.unwrap();
     }
-    handle.name_doc(view, pair.scene.doc).await;
     handle
 }
 
@@ -125,6 +118,32 @@ async fn stored(
     held
 }
 
+/// What `who`'s own instance opens of `sealed`: the hive's decryption asks the individual that
+/// stands and holds a leaf, so a sibling's own opening (which borrows the keys of the others it
+/// is authorized by, `shared_keys`) is asked of the driver's hive directly.
+async fn opened_as(
+    world: &World<Database>,
+    who: IndividualId,
+    doc: DocumentId,
+    sealed: Sealed,
+) -> Result<Vec<Opened>, crate::cipher::Refused> {
+    use crate::keyhive_driver::hive::Decrypted;
+    world
+        .hive
+        .decrypt(who, doc, vec![sealed.blob])
+        .await
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| match item {
+                    Decrypted::Plain(bytes) => Opened::Plain(bytes),
+                    Decrypted::NoKey => Opened::NoKey,
+                })
+                .collect()
+        })
+        .map_err(|_| crate::cipher::Refused)
+}
+
 /// A reads the descendant and so learns the key of the content before it.
 async fn a_learns(a_handle: &Mine, pair: &Pair) {
     let opened = a_handle
@@ -144,9 +163,9 @@ async fn an_authorized_sibling_opens_content_whose_key_only_another_holds() {
     let (pair, for_b) = pair_with(&world, b, Some(Power::Edit)).await;
     driven(&world, quick(), async |a_handle, _notices| {
         joined(&a_handle, &pair.scene).await;
-        let b_handle = join_as(&a_handle, b, DOC + 1, &pair, &for_b).await;
+        join_as(&a_handle, b, &for_b).await;
         assert_eq!(
-            b_handle.decrypt(DOC + 1, vec![pair.sealed_a.clone()]).await,
+            opened_as(&world, b, pair.scene.doc, pair.sealed_a.clone()).await,
             Ok(vec![Opened::NoKey]),
             "no one holds the key yet"
         );
@@ -157,7 +176,7 @@ async fn an_authorized_sibling_opens_content_whose_key_only_another_holds() {
             (false, false)
         );
         assert_eq!(
-            b_handle.decrypt(DOC + 1, vec![pair.sealed_a.clone()]).await,
+            opened_as(&world, b, pair.scene.doc, pair.sealed_a.clone()).await,
             Ok(vec![Opened::Plain(pair.a.bytes.clone())]),
             "B uses the key A learned"
         );
@@ -179,11 +198,11 @@ async fn an_authorized_sibling_seals_a_write_on_heads_only_another_read() {
     let (pair, for_b) = pair_with(&world, b, Some(Power::Edit)).await;
     driven(&world, quick(), async |a_handle, _notices| {
         joined(&a_handle, &pair.scene).await;
-        let b_handle = join_as(&a_handle, b, DOC + 1, &pair, &for_b).await;
+        let b_handle = join_as(&a_handle, b, &for_b).await;
         let on_a = child_of(&[pair.a.head], 9);
         assert!(
             b_handle
-                .prepare_encrypt(DOC + 1, vec![on_a.clone()])
+                .prepare_encrypt(DOC, vec![on_a.clone()])
                 .await
                 .is_err(),
             "no one holds the key of the predecessor yet"
@@ -191,7 +210,7 @@ async fn an_authorized_sibling_seals_a_write_on_heads_only_another_read() {
 
         a_learns(&a_handle, &pair).await;
         let prepared = b_handle
-            .prepare_encrypt(DOC + 1, vec![on_a])
+            .prepare_encrypt(DOC, vec![on_a])
             .await
             .expect("B names a predecessor whose key only A held");
         b_handle.settle(prepared.token, false);
@@ -216,16 +235,16 @@ async fn a_sibling_without_read_standing_neither_opens_nor_writes() {
         driven(&world, quick(), async |a_handle, _notices| {
             joined(&a_handle, &pair.scene).await;
             a_learns(&a_handle, &pair).await;
-            let c_handle = join_as(&a_handle, c, DOC + 1, &pair, &for_c).await;
+            let c_handle = join_as(&a_handle, c, &for_c).await;
 
-            let opened = c_handle.decrypt(DOC + 1, vec![pair.sealed_a.clone()]).await;
+            let opened = opened_as(&world, c, pair.scene.doc, pair.sealed_a.clone()).await;
             assert!(
                 matches!(opened.as_deref(), Ok([Opened::NoKey]) | Err(_)),
                 "C ({can:?}) opened what only A holds: {opened:?}"
             );
             assert!(
                 c_handle
-                    .prepare_encrypt(DOC + 1, vec![child_of(&[pair.a.head], 9)])
+                    .prepare_encrypt(DOC, vec![child_of(&[pair.a.head], 9)])
                     .await
                     .is_err(),
                 "C ({can:?}) wrote on a head only A holds the key of"
@@ -250,7 +269,7 @@ async fn a_revoked_sibling_cannot_use_another_individuals_keys() {
     let (pair, for_b) = pair_with(&world, b, Some(Power::Edit)).await;
     driven(&world, quick(), async |a_handle, _notices| {
         joined(&a_handle, &pair.scene).await;
-        let b_handle = join_as(&a_handle, b, DOC + 1, &pair, &for_b).await;
+        let b_handle = join_as(&a_handle, b, &for_b).await;
         a_learns(&a_handle, &pair).await;
 
         a_handle
@@ -262,14 +281,14 @@ async fn a_revoked_sibling_cannot_use_another_individuals_keys() {
             .await
             .expect("A, an admin, revokes B");
 
-        let opened = b_handle.decrypt(DOC + 1, vec![pair.sealed_a.clone()]).await;
+        let opened = opened_as(&world, b, pair.scene.doc, pair.sealed_a.clone()).await;
         assert!(
             matches!(opened.as_deref(), Ok([Opened::NoKey]) | Err(_)),
             "B opened content with A's key after its revocation: {opened:?}"
         );
         assert!(
             b_handle
-                .prepare_encrypt(DOC + 1, vec![child_of(&[pair.a.head], 9)])
+                .prepare_encrypt(DOC, vec![child_of(&[pair.a.head], 9)])
                 .await
                 .is_err(),
             "B wrote after its revocation"

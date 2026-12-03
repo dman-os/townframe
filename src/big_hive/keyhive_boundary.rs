@@ -931,6 +931,11 @@ impl KeyhiveBoundary {
         }
     }
 
+    /// Whether the machine has the document loaded in its instance.
+    pub fn holds(&self, doc: DocId) -> bool {
+        self.docs.contains_key(&doc)
+    }
+
     /// The hub saw another process move the document's version row: whatever keyhive holds of it
     /// may be stale.
     pub fn evict(&mut self, doc: DocId) {

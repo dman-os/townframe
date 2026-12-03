@@ -784,12 +784,11 @@ where
     Ok(Some(crate::cipher::checkpoint_of(&epoch, due)))
 }
 
-/// The hive's name for the view of `who` of a document a run made, as a row of the run's
-/// transaction, so a founding that does not commit leaves no name behind. (A founding that
-/// found its document already made committed its row the first time, so it writes none.)
+/// The hive's name for a document a run made, as a row of the run's transaction, so a founding
+/// that does not commit leaves no name behind. (A founding that found its document already made
+/// committed its row the first time, so it writes none.)
 pub(super) async fn write_name<D: SqliteDb>(
     tx: &big_automata_sqlite::SqlitePartTx<D>,
-    who: IndividualId,
     naming: &[(DocId, DocumentId)],
     founded: &[Founded],
 ) -> Result<(), Fail> {
@@ -807,7 +806,6 @@ pub(super) async fn write_name<D: SqliteDb>(
             tx.executor(),
             id,
             keyhive_doc.to_bytes().to_vec(),
-            Identifier::from(who).to_bytes().to_vec(),
         )
         .await
         .map_err(fault)?;

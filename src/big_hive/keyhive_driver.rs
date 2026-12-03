@@ -637,14 +637,12 @@ enum Input {
     Name {
         doc: DocId,
         keyhive_doc: DocumentId,
-        /// The individual whose view of the document `doc` is.
-        who: IndividualId,
         /// Answered once the loop holds the name.
         reply: oneshot::Sender<()>,
     },
     PrepareEncrypt {
         doc: DocId,
-        /// The individual that wrote the changes: still the one `doc` is a view of.
+        /// The individual that wrote the changes.
         by: IndividualId,
         plains: Vec<Plain>,
         reply: oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>,
@@ -659,6 +657,9 @@ enum Input {
     },
     EpochKey {
         doc: DocId,
+        /// The individual the key is read for: it must stand over `doc`, and its own instance or
+        /// a sibling's that holds the epoch's secret answers.
+        by: IndividualId,
         /// The epoch asked for, or the current one.
         epoch: Option<EpochId>,
         reply: oneshot::Sender<Option<EpochKey>>,
@@ -710,15 +711,20 @@ pub struct WeakHandle {
 
 impl WeakHandle {
     /// [`Handle::epoch_key`], or `None` if the loop has ended.
-    pub async fn epoch_key(&self, doc: DocId) -> Option<EpochKey> {
+    pub async fn epoch_key(&self, doc: DocId, by: IndividualId) -> Option<EpochKey> {
         let handle = self.upgrade()?;
-        handle.epoch_key(doc).await
+        handle.epoch_key(doc, by).await
     }
 
     /// [`Handle::epoch_key_for`], or `None` if the loop has ended.
-    pub async fn epoch_key_for(&self, doc: DocId, epoch: EpochId) -> Option<SymmetricKey> {
+    pub async fn epoch_key_for(
+        &self,
+        doc: DocId,
+        by: IndividualId,
+        epoch: EpochId,
+    ) -> Option<SymmetricKey> {
         let handle = self.upgrade()?;
-        handle.epoch_key_for(doc, epoch).await
+        handle.epoch_key_for(doc, by, epoch).await
     }
 
     fn upgrade(&self) -> Option<Handle> {
@@ -810,6 +816,8 @@ impl Handle {
             moved: Vec::new(),
             running: None,
             deferred: Vec::new(),
+            unrouted: Vec::new(),
+            readers: BTreeMap::new(),
             founded: Vec::new(),
             founded_names: Vec::new(),
             founded_groups: BTreeMap::new(),
@@ -846,18 +854,16 @@ impl Handle {
             .expect("the keyhive driver outlives its handles");
     }
 
-    /// Tell the driver which keyhive document the machines' name `doc` stands for, as a view of
-    /// `who` (the individual that reads and writes it), and wait until the loop holds it. Before
-    /// the first request about it, and before anyone reads committed state to learn whether the
-    /// document moved: from the answer on, every locked operation that commits and moves `doc`
-    /// reports it ([`Notice::EpochMoved`]). The answer waits for a locked operation in flight to
-    /// end, because that one was run without the name.
-    pub async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId, who: IndividualId) {
+    /// Tell the driver which keyhive document the machines' name `doc` stands for, and wait until
+    /// the loop holds it. Before the first request about it, and before anyone reads committed
+    /// state to learn whether the document moved: from the answer on, every locked operation that
+    /// commits and moves `doc` reports it ([`Notice::EpochMoved`]). The answer waits for a locked
+    /// operation in flight to end, because that one was run without the name.
+    pub async fn name_doc(&self, doc: DocId, keyhive_doc: DocumentId) {
         let (reply, held) = oneshot::channel();
         self.send(Input::Name {
             doc,
             keyhive_doc,
-            who,
             reply,
         });
         held.await.expect("the keyhive driver outlives its handles");
@@ -920,7 +926,7 @@ impl Handle {
     }
 
     /// Found a document as `by` under the exclusive lock, in one transaction with the rows the
-    /// stores write for it: its root edges and CGKA group (keyhive), and the name `doc` the machines will know it by (a view of `by`), which is known
+    /// stores write for it: its root edges and CGKA group (keyhive), and the name `doc` the machines will know it by, which is known
     /// from the commit on (the hub is told of the epoch move it makes like any locked operation's).
     /// Nothing of it exists unless the whole operation committed.
     ///
@@ -1296,26 +1302,36 @@ impl Handle {
     }
 
     /// The key `doc`'s members seal ephemeral messages under in its current epoch, with the
-    /// epoch's id; `None` while keyhive holds no secret for the document's current epoch (the
-    /// first write after a membership change is what makes one). A read: it rotates and commits
-    /// nothing, under the shared lock like a decryption. Like a [`Cipher`] call it is never
-    /// answered after a trap.
-    pub async fn epoch_key(&self, doc: DocId) -> Option<EpochKey> {
+    /// epoch's id, for the individual `by`; `None` while keyhive holds no secret for the
+    /// document's current epoch (the first write after a membership change is what makes one), or
+    /// while `by` has no standing over the document. The hive's individuals share one CGKA tree,
+    /// so the secret may come from a sibling's instance, whichever holds it; the message is still
+    /// sent and signed as `by`. A read: it rotates and commits nothing, under the shared lock like
+    /// a decryption. Like a [`Cipher`] call it is never answered after a trap.
+    pub async fn epoch_key(&self, doc: DocId, by: IndividualId) -> Option<EpochKey> {
         self.ask(|reply| Input::EpochKey {
             doc,
+            by,
             epoch: None,
             reply,
         })
         .await
     }
 
-    /// The key of `epoch` for `doc`'s ephemeral messages, or `None` if keyhive cannot derive that
-    /// epoch's secret: this replica never held it, or the CGKA update that made it has not
-    /// arrived. A past epoch still opens, as the content written in it does.
-    pub async fn epoch_key_for(&self, doc: DocId, epoch: EpochId) -> Option<SymmetricKey> {
+    /// The key of `epoch` for `doc`'s ephemeral messages, for `by` ([`epoch_key`](Self::epoch_key)),
+    /// or `None` if keyhive cannot derive that epoch's secret: this replica never held it, or the
+    /// CGKA update that made it has not arrived. A past epoch still opens, as the content written
+    /// in it does.
+    pub async fn epoch_key_for(
+        &self,
+        doc: DocId,
+        by: IndividualId,
+        epoch: EpochId,
+    ) -> Option<SymmetricKey> {
         let keyed = self
             .ask(|reply| Input::EpochKey {
                 doc,
+                by,
                 epoch: Some(epoch),
                 reply,
             })
@@ -1410,9 +1426,35 @@ enum Waiter {
     Locked(oneshot::Sender<Result<Committed, Stopped>>),
 }
 
+/// An ask of a document-level call whose individual the loop has still to choose (see
+/// [`Driver::unrouted`]).
+enum Unrouted {
+    Decrypt {
+        call: u64,
+        doc: DocId,
+        keyhive: DocumentId,
+        payload: Vec<u8>,
+    },
+    EpochKey {
+        call: u64,
+        doc: DocId,
+        keyhive: DocumentId,
+        by: IndividualId,
+        epoch: Option<EpochId>,
+    },
+}
+
+impl Unrouted {
+    fn call(&self) -> u64 {
+        match self {
+            Self::Decrypt { call, .. } | Self::EpochKey { call, .. } => *call,
+        }
+    }
+}
+
 /// What a commit moved, for [`Driver::committed`].
 enum Touch {
-    /// A locked run landed: the views whose document it moved, and whether it applied events.
+    /// A locked run landed: the documents it moved, and whether it applied events.
     Run { moved: Vec<DocId>, applied: bool },
     /// A write of the individual landed with a CGKA update of this document.
     Rotated(DocumentId),
@@ -1420,83 +1462,38 @@ enum Touch {
     Events(Vec<EventId>),
 }
 
-/// The documents the machines know by a small integer: each is a view of one keyhive document by
-/// one of our individuals.
+/// The documents the machines know by a small integer: each is one keyhive document, whichever of
+/// our individuals acts on it.
 #[derive(Default)]
 struct Names {
-    by_id: BTreeMap<DocId, (DocumentId, IndividualId)>,
-    /// `by_id` inverted: the views of each keyhive document, kept with it.
-    viewers: BTreeMap<DocumentId, BTreeSet<DocId>>,
+    by_id: BTreeMap<DocId, DocumentId>,
+    /// `by_id` inverted.
+    ids: BTreeMap<DocumentId, DocId>,
 }
 
 impl Names {
-    /// Name `view` as `who`'s view of `doc`.
-    fn insert(
-        &mut self,
-        view: DocId,
-        doc: DocumentId,
-        who: IndividualId,
-    ) -> Option<(DocumentId, IndividualId)> {
-        let old = self.by_id.insert(view, (doc, who));
-        if let Some((old_doc, _)) = old
-            && old_doc != doc
-            && let Some(views) = self.viewers.get_mut(&old_doc)
-        {
-            views.remove(&view);
-        }
-        self.viewers.entry(doc).or_default().insert(view);
+    /// Name `doc` as the keyhive document `keyhive`, answering what it was named before.
+    fn insert(&mut self, doc: DocId, keyhive: DocumentId) -> Option<DocumentId> {
+        let old = self.by_id.insert(doc, keyhive);
+        self.ids.insert(keyhive, doc);
         old
     }
 
-    /// `viewers` is `by_id` inverted (the law of the index: it equals a rebuild).
-    #[cfg(test)]
-    fn viewers_agree(&self) -> bool {
-        let mut inverted: BTreeMap<DocumentId, BTreeSet<DocId>> = BTreeMap::new();
-        for (view, (doc, _)) in &self.by_id {
-            inverted.entry(*doc).or_default().insert(*view);
-        }
-        inverted == self.viewers
-    }
-
-    /// The views of the keyhive document `doc`, and whose they are.
-    fn viewers_of(&self, doc: DocumentId) -> impl Iterator<Item = (DocId, IndividualId)> + '_ {
-        self.viewers
-            .get(&doc)
-            .into_iter()
-            .flatten()
-            .map(|view| (*view, self.who(*view)))
-    }
-
     fn keyhive(&self, doc: DocId) -> DocumentId {
-        self.view(doc).0
-    }
-
-    fn who(&self, doc: DocId) -> IndividualId {
-        self.view(doc).1
-    }
-
-    fn view(&self, doc: DocId) -> (DocumentId, IndividualId) {
         *self
             .by_id
             .get(&doc)
             .expect("a document is named before it is asked about")
     }
 
-    /// Every view's keyhive document.
-    fn documents(&self) -> BTreeMap<DocId, DocumentId> {
-        self.by_id
-            .iter()
-            .map(|(doc, (keyhive, _))| (*doc, *keyhive))
-            .collect()
+    /// The hive's name for the keyhive document, if it was named.
+    fn doc_of(&self, keyhive: DocumentId) -> Option<DocId> {
+        self.ids.get(&keyhive).copied()
     }
 
-    /// The views of `who`.
-    fn of(&self, who: IndividualId) -> BTreeSet<DocId> {
-        self.by_id
-            .iter()
-            .filter(|(_, (_, by))| *by == who)
-            .map(|(doc, _)| *doc)
-            .collect()
+    /// Every document's keyhive document.
+    fn documents(&self) -> BTreeMap<DocId, DocumentId> {
+        self.by_id.clone()
     }
 }
 
@@ -1643,11 +1640,8 @@ impl std::fmt::Debug for Input {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Input::Name {
-                doc,
-                keyhive_doc,
-                who,
-                ..
-            } => write!(formatter, "Name({doc}, {keyhive_doc:?}, {who:?})"),
+                doc, keyhive_doc, ..
+            } => write!(formatter, "Name({doc}, {keyhive_doc:?})"),
             Input::PrepareEncrypt { doc, plains, .. } => {
                 write!(formatter, "PrepareEncrypt({doc}, {} plains)", plains.len())
             }
@@ -1702,7 +1696,7 @@ where
                         hive::ops::checkpoint(keyhive, doc, &heads).await
                     })
                     .await
-                    .map(|due| codec::encode_cover_answer(who, due)),
+                    .map(|due| codec::encode_cover_answer(due.map(|plain| (who, plain)))),
             })
         }
         Call::EpochKey { who, doc, epoch } => Answer::EpochKey(
@@ -1916,7 +1910,14 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// The namings that arrived while it ran, held until it ends: its run took the names when it was
     /// issued, so it did not consider these documents, and a name taken now would be acknowledged
     /// to a caller that then reads state this commit has yet to change.
-    deferred: Vec<(DocId, DocumentId, IndividualId, oneshot::Sender<()>)>,
+    deferred: Vec<(DocId, DocumentId, oneshot::Sender<()>)>,
+    /// Asks about a document that no individual's machine has been chosen for yet: the individual
+    /// that acts for a document is asked of Keyline and the CGKA operations, which the loop does
+    /// before it flushes the machines (see [`Hive::acting`]).
+    unrouted: Vec<Unrouted>,
+    /// The individual a decryption of each keyhive document was routed to, until a locked run
+    /// lands (which may change who stands over it or holds a leaf).
+    readers: BTreeMap<DocumentId, IndividualId>,
     /// The names the loop gives the callers' requests and tickets. The machines' own call ids
     /// are a separate space.
     next_ask: u64,
@@ -1945,6 +1946,7 @@ where
                     lane.machine.retry_waiting();
                 }
             }
+            let routed = self.route_unrouted(&mut calls).await;
             let mut evictions = Vec::new();
             let (issued, trapped) = self.flush(&mut evictions);
             // An eviction, and the opening of an instance, wait for keyhive's loading lock, which
@@ -1969,6 +1971,8 @@ where
                     None
                 })
                 .await;
+            let mut ended = ended;
+            ended.splice(0..0, routed);
             let mut trapped = trapped;
             if let Some(cause) = failure {
                 self.cause.get_or_insert(cause);
@@ -2012,6 +2016,120 @@ where
                 }
                 Event::Done(done) => self.feed(done),
                 Event::Extra(()) | Event::Timer => {}
+            }
+        }
+    }
+
+    /// Choose the individual for each ask of a document-level call that has none yet
+    /// ([`Driver::unrouted`]) and hand it to that individual's machine. The choice reads Keyline
+    /// and the document's CGKA operations (see [`Hive::acting`]), so it is made here, where the
+    /// loop may await while it keeps driving the pool (law 9 of the skeleton), and before the
+    /// machines are flushed.
+    ///
+    /// The outcomes of the calls that ended meanwhile are returned, for the loop to feed after its
+    /// next flush, as with every other drive of the pool.
+    async fn route_unrouted(&mut self, calls: &mut Pool<BoxFuture<'static, Done>>) -> Vec<Done> {
+        // While a locked operation runs its transaction is open: a read of Keyline waits for the
+        // run, so the asks wait for its end, which the loop is woken by.
+        if self.unrouted.is_empty() || self.lock.holder.is_some() {
+            return Vec::new();
+        }
+        let asks = std::mem::take(&mut self.unrouted);
+        let hive = &self.hive;
+        let (acting, ended) = calls
+            .drive(async {
+                let mut acting = Vec::with_capacity(asks.len());
+                for ask in &asks {
+                    acting.push(match ask {
+                        Unrouted::Decrypt {
+                            keyhive, payload, ..
+                        } if codec::is_cover(payload) => {
+                            hive.acting(*keyhive, hive::author::Acting::Author).await
+                        }
+                        Unrouted::Decrypt { keyhive, .. } => {
+                            hive.acting(*keyhive, hive::author::Acting::Reader).await
+                        }
+                        // an individual that does not stand holds no key, whichever sibling does
+                        Unrouted::EpochKey { keyhive, by, .. } => {
+                            match hive.stands(*keyhive, *by).await {
+                                Ok(true) => {
+                                    hive.acting(*keyhive, hive::author::Acting::Reader).await
+                                }
+                                Ok(false) => Ok(None),
+                                Err(fail) => Err(fail),
+                            }
+                        }
+                    });
+                }
+                acting
+            })
+            .await;
+        for (ask, acting) in asks.into_iter().zip(acting) {
+            let who = match acting {
+                Ok(who) => who,
+                Err(Fail::Store(cause)) => {
+                    self.cause.get_or_insert(cause);
+                    self.failed_during = Some(Step::Hydrate);
+                    return ended;
+                }
+                // read under the shared lock of a hive that is not refusing: nobody acts
+                Err(_) => None,
+            };
+            self.route(ask, who);
+        }
+        ended
+    }
+
+    /// Hand `ask` to the machine of `who`, or answer it as no individual's: a decryption is
+    /// refused, a checkpoint is not due, and an epoch key does not exist.
+    fn route(&mut self, ask: Unrouted, who: Option<IndividualId>) {
+        match (ask, who) {
+            (
+                Unrouted::Decrypt {
+                    call,
+                    doc,
+                    keyhive,
+                    payload,
+                },
+                Some(who),
+            ) => {
+                if !codec::is_cover(&payload) {
+                    self.readers.insert(keyhive, who);
+                }
+                self.lane(who).machine.decrypt(call, doc, payload);
+            }
+            (Unrouted::Decrypt { call, payload, .. }, None) => {
+                let Some(Waiter::Decrypt(reply)) = self.waiters.remove(&call) else {
+                    unreachable!("a decryption is waited for until it is answered");
+                };
+                let answer = if codec::is_cover(&payload) {
+                    Ok(codec::encode_cover_answer(None))
+                } else {
+                    Err(crate::cipher::Refused)
+                };
+                if reply.send(answer).is_err() {
+                    tracing::debug!("the asker dropped its decryption");
+                }
+            }
+            (
+                Unrouted::EpochKey {
+                    call, doc, epoch, ..
+                },
+                Some(who),
+            ) => {
+                self.lane(who).machine.epoch_key(
+                    call,
+                    doc,
+                    epoch.map(|epoch| epoch.as_bytes().to_vec()),
+                );
+            }
+            (ask @ Unrouted::EpochKey { .. }, None) => {
+                let Some(Waiter::EpochKey { reply, .. }) = self.waiters.remove(&ask.call()) else {
+                    unreachable!("an epoch key is waited for until it is answered");
+                };
+                if reply.send(None).is_err() {
+                    tracing::debug!("the asker dropped its epoch-key read");
+                }
             }
         }
     }
@@ -2081,38 +2199,28 @@ where
         self.next_ask
     }
 
-    fn name(
-        &mut self,
-        doc: DocId,
-        keyhive_doc: DocumentId,
-        who: IndividualId,
-        reply: oneshot::Sender<()>,
-    ) {
-        let old = self.names.insert(doc, keyhive_doc, who);
-        assert!(
-            old.is_none_or(|old| old == (keyhive_doc, who)),
-            "a view keeps its keyhive document and its individual"
-        );
-        // A keyhive document is one view of an individual: the machine tracks whether a view's
-        // document is loaded in the instance, and the instance holds one copy of it, so a second
-        // view of the same document would be told by an eviction of its sibling's, never its own,
-        // and find it unloaded when it encrypts (keyhive's `NotLoaded`).
+    fn name(&mut self, doc: DocId, keyhive_doc: DocumentId, reply: oneshot::Sender<()>) {
+        // the machines hold one copy of a document per instance and one Document per document: a
+        // second name for it would be told by an eviction of the one, never of the other
         assert!(
             self.names
-                .by_id
-                .iter()
-                .all(|(view, named)| *view == doc || *named != (keyhive_doc, who)),
-            "an individual has one view of a keyhive document"
+                .doc_of(keyhive_doc)
+                .is_none_or(|named| named == doc),
+            "a keyhive document has one name"
         );
-        self.lane(who);
+        let old = self.names.insert(doc, keyhive_doc);
+        assert!(
+            old.is_none_or(|old| old == keyhive_doc),
+            "a document keeps its keyhive document"
+        );
         if reply.send(()).is_err() {
             tracing::debug!("the namer dropped its wait");
         }
     }
 
     fn apply_deferred_names(&mut self) {
-        for (doc, keyhive_doc, who, reply) in std::mem::take(&mut self.deferred) {
-            self.name(doc, keyhive_doc, who, reply);
+        for (doc, keyhive_doc, reply) in std::mem::take(&mut self.deferred) {
+            self.name(doc, keyhive_doc, reply);
         }
     }
 
@@ -2126,12 +2234,6 @@ where
     ) {
         let call = self.ask();
         self.waiters.insert(call, Waiter::Encrypt(reply));
-        // a document is still a view of one individual, and it is the one that writes it
-        assert_eq!(
-            self.names.who(doc),
-            by,
-            "a write is by the individual its document is a view of"
-        );
         // the machine carries the requests as the opaque bytes it is told to encrypt
         self.lane(by).machine.prepare_encrypt(
             call,
@@ -2140,19 +2242,67 @@ where
         );
     }
 
+    /// Start reading the ephemeral key of `epoch` (or the current one) of `doc` for `by`.
+    fn epoch_key(
+        &mut self,
+        doc: DocId,
+        by: IndividualId,
+        epoch: Option<EpochId>,
+        reply: oneshot::Sender<Option<EpochKey>>,
+    ) {
+        // a document the hub has not yet named to the driver holds no key: the ephemeral
+        // side asks as soon as the directory lists it, which can be before the hub reads it
+        let Some(&keyhive_doc) = self.names.by_id.get(&doc) else {
+            if reply.send(None).is_err() {
+                tracing::debug!("the asker dropped its epoch-key read");
+            }
+            return;
+        };
+        let view = (by, keyhive_doc);
+        let hit = match epoch {
+            None => self.keys.current(view),
+            Some(epoch) => self.keys.of(view, epoch),
+        };
+        if hit.is_some() {
+            // a key the loop already holds is no keyhive call
+            if reply.send(hit).is_err() {
+                tracing::debug!("the asker dropped its epoch-key read");
+            }
+            return;
+        }
+        let call = self.ask();
+        self.waiters.insert(
+            call,
+            Waiter::EpochKey {
+                view,
+                current: epoch.is_none(),
+                generation: self.keys.generation(view),
+                reply,
+            },
+        );
+        // whose instance answers (and whether `by` may ask at all) is chosen before the
+        // machines are flushed
+        self.unrouted.push(Unrouted::EpochKey {
+            call,
+            doc,
+            keyhive: keyhive_doc,
+            by,
+            epoch,
+        });
+    }
+
     fn input(&mut self, input: Input) {
         self.observer.record("keyhive.input", &input);
         match input {
             Input::Name {
                 doc,
                 keyhive_doc,
-                who,
                 reply,
             } => {
                 if self.running.is_some() {
-                    self.deferred.push((doc, keyhive_doc, who, reply));
+                    self.deferred.push((doc, keyhive_doc, reply));
                 } else {
-                    self.name(doc, keyhive_doc, who, reply);
+                    self.name(doc, keyhive_doc, reply);
                 }
             }
             Input::PrepareEncrypt {
@@ -2168,46 +2318,27 @@ where
             } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Decrypt(reply));
-                let who = self.names.who(doc);
-                self.lane(who).machine.decrypt(call, doc, payload);
-            }
-            Input::EpochKey { doc, epoch, reply } => {
-                // a view the hub has not yet named to the driver holds no key: the ephemeral side
-                // asks as soon as the directory lists a view, which can be before the hub reads it
-                let Some(&(keyhive_doc, who)) = self.names.by_id.get(&doc) else {
-                    if reply.send(None).is_err() {
-                        tracing::debug!("the asker dropped its epoch-key read");
+                let keyhive = self.names.keyhive(doc);
+                // a checkpoint's author is chosen afresh every time; a decryption goes to the
+                // individual chosen for the document until a run lands
+                match self.readers.get(&keyhive).copied() {
+                    Some(who) if !codec::is_cover(&payload) => {
+                        self.lane(who).machine.decrypt(call, doc, payload);
                     }
-                    return;
-                };
-                let view = (who, keyhive_doc);
-                let hit = match epoch {
-                    None => self.keys.current(view),
-                    Some(epoch) => self.keys.of(view, epoch),
-                };
-                if hit.is_some() {
-                    // a key the loop already holds is no keyhive call
-                    if reply.send(hit).is_err() {
-                        tracing::debug!("the asker dropped its epoch-key read");
-                    }
-                    return;
+                    _ => self.unrouted.push(Unrouted::Decrypt {
+                        call,
+                        doc,
+                        keyhive,
+                        payload,
+                    }),
                 }
-                let call = self.ask();
-                self.waiters.insert(
-                    call,
-                    Waiter::EpochKey {
-                        view,
-                        current: epoch.is_none(),
-                        generation: self.keys.generation(view),
-                        reply,
-                    },
-                );
-                self.lane(who).machine.epoch_key(
-                    call,
-                    doc,
-                    epoch.map(|epoch| epoch.as_bytes().to_vec()),
-                );
             }
+            Input::EpochKey {
+                doc,
+                by,
+                epoch,
+                reply,
+            } => self.epoch_key(doc, by, epoch, reply),
             Input::Serve { by, request, reply } => {
                 let call = self.ask();
                 self.waiters.insert(call, Waiter::Serve(reply));
@@ -2265,8 +2396,10 @@ where
                 self.lane(by).machine.locked(ticket, op);
             }
             Input::Evict(doc) => {
-                let who = self.names.who(doc);
-                self.lane(who).machine.evict(doc);
+                // every instance may hold the document as it was
+                for lane in self.lanes.values_mut() {
+                    lane.machine.evict(doc);
+                }
             }
             Input::SessionOpened {
                 session,
@@ -2396,14 +2529,13 @@ where
                 // from here the machines may ask about the founded documents
                 if result.is_ok() && !self.founded_names.is_empty() {
                     for (doc, keyhive_doc) in &self.founded_names {
-                        self.names.insert(*doc, *keyhive_doc, who);
+                        self.names.insert(*doc, *keyhive_doc);
                     }
                     self.lane(who);
                 }
                 if result.is_ok() {
                     for doc in &moved {
-                        let (keyhive_doc, by) = self.names.view(*doc);
-                        self.keys.forget((by, keyhive_doc));
+                        self.keys.forget_everywhere(self.names.keyhive(*doc));
                     }
                 }
                 if result.is_ok() {
@@ -2429,6 +2561,7 @@ where
                 // the instances are new: whatever was prepared on the old ones is gone, and the keys
                 // they read are of epochs that may not be current
                 self.rotating.clear();
+                self.readers.clear();
                 self.keys.forget_all();
                 // every instance went with the failed one, so every machine that had one is
                 // told; the machine of the failed operation hears the answer to its command
@@ -2462,21 +2595,19 @@ where
     /// view); and a sibling whose open instance holds waiting events replays them, queued behind
     /// this commit, since what they wait for may have landed.
     fn committed(&mut self, who: IndividualId, touch: Touch) {
-        #[cfg(test)]
-        assert!(
-            self.names.viewers_agree(),
-            "the views' index equals a rebuild"
-        );
         match touch {
             Touch::Run { moved, applied } => {
+                // a run may change who stands over a document or holds a leaf of it
+                self.readers.clear();
                 if !moved.is_empty() {
                     // The documents this run moved are moved in every other individual's instance
                     // too, which holds the document as it was (a preparation made on the old state
                     // is stale at its commit, and made again after this).
-                    for view in &moved {
-                        let by = self.names.who(*view);
-                        if by != who {
-                            self.lane(by).machine.evict(*view);
+                    for (by, lane) in &mut self.lanes {
+                        if *by != who {
+                            for doc in &moved {
+                                lane.machine.evict(*doc);
+                            }
                         }
                     }
                     // the hub outlives the driver, so a closed channel is a bug
@@ -2493,33 +2624,27 @@ where
                 // content it wrote is under a secret only its own instance holds. The other
                 // individuals' instances hold the document as it was, so they cannot open that
                 // content.
-                let others: Vec<DocId> = self
-                    .names
-                    .viewers_of(doc)
-                    .filter(|(_, by)| *by != who)
-                    .map(|(view, _)| view)
-                    .collect();
-                if !others.is_empty() {
-                    for view in &others {
-                        let by = self.names.who(*view);
-                        self.lane(by).machine.evict(*view);
+                if let Some(named) = self.names.doc_of(doc) {
+                    let mut held = false;
+                    for (by, lane) in &mut self.lanes {
+                        if *by != who && lane.machine.holds(named) {
+                            lane.machine.evict(named);
+                            held = true;
+                        }
                     }
-                    self.notices
-                        .try_send(Notice::EpochMoved { docs: others })
-                        .expect("the hub outlives the keyhive driver");
+                    // the document's one machine told the hub about its own write; it is told of
+                    // the move only when a sibling instance held the document as it was
+                    if held {
+                        self.notices
+                            .try_send(Notice::EpochMoved { docs: vec![named] })
+                            .expect("the hub outlives the keyhive driver");
+                    }
                 }
                 self.retry_waiting(who);
             }
             Touch::Events(events) => {
                 let touched = hive::sibling::touched(&self.hive, &events);
                 let mut concerned = self.siblings.standing_over(&touched);
-                for resource in &touched {
-                    concerned.extend(
-                        self.names
-                            .viewers_of(DocumentId::from(*resource))
-                            .map(|(_, by)| by),
-                    );
-                }
                 concerned.remove(&who);
                 for sibling in concerned {
                     if let Some(lane) = self.lanes.get_mut(&sibling)
@@ -2587,11 +2712,10 @@ where
         }
     }
 
-    /// What a locked run of `who` is given: the op, every view the machines know and `who`'s own,
-    /// the transaction to write into, and what the sibling index holds now.
+    /// What a locked run of `who` is given: the op, every document the machines know, the
+    /// transaction to write into, and what the sibling index holds now.
     fn run_inputs(
         &self,
-        who: IndividualId,
         op: Option<LockedOp>,
         refill: bool,
         attached: Attached,
@@ -2600,7 +2724,6 @@ where
             op,
             refill,
             named: self.names.documents(),
-            mine: self.names.of(who),
             attached,
             index: hive::sibling::Index {
                 ours: self.lanes.keys().copied().collect(),
@@ -2961,7 +3084,7 @@ where
                     call,
                     Call::Run {
                         who,
-                        inputs: self.run_inputs(who, op, refill, attached),
+                        inputs: self.run_inputs(op, refill, attached),
                     },
                     false,
                 )

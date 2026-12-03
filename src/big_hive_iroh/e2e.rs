@@ -283,14 +283,17 @@ impl Site {
         let handle = self
             .core
             .hive
-            .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
+            .get_doc(&doc, big_hive::OpenOptions::default())
             .await
             .expect("the hive is not draining");
         handle
-            .edit(big_hive::DocEdit::plain(move |tx| {
-                tx.put(ROOT, key, value)?;
-                Ok(())
-            }))
+            .edit(
+                self.core.who,
+                big_hive::DocEdit::plain(move |tx| {
+                    tx.put(ROOT, key, value)?;
+                    Ok(())
+                }),
+            )
             .await
             .expect("the hive writes");
     }
@@ -303,7 +306,7 @@ impl Site {
             let handle = self
                 .core
                 .hive
-                .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
+                .get_doc(&doc, big_hive::OpenOptions::default())
                 .await
                 .expect("the hive is not draining");
             read = handle
@@ -722,7 +725,7 @@ async fn one_endpoint_serves_two_individuals_each_dialed_and_synced_on_its_own()
     for core in [&x, &y] {
         until("each individual reads the document", async || {
             core.hive
-                .get_doc(core.who, &doc, big_hive::OpenOptions::default())
+                .get_doc(&doc, big_hive::OpenOptions::default())
                 .await
                 .expect("the hive runs")
                 .read(|doc| {

@@ -543,6 +543,11 @@ pub(crate) fn encode_request(request: Request) -> Vec<u8> {
     }
 }
 
+/// Whether `payload` is a [`Request::Cover`].
+pub(crate) fn is_cover(payload: &[u8]) -> bool {
+    payload[0] == COVER
+}
+
 pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     let rest = payload.split_off(1);
     match payload[0] {
@@ -565,8 +570,8 @@ pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
 
 /// A checkpoint's answer: nothing, or the individual that is to write it, the id and the covered
 /// heads (the plaintext is fixed).
-pub(crate) fn encode_cover_answer(who: IndividualId, due: Option<Plain>) -> Vec<u8> {
-    let Some(plain) = due else {
+pub(crate) fn encode_cover_answer(due: Option<(IndividualId, Plain)>) -> Vec<u8> {
+    let Some((who, plain)) = due else {
         return vec![0];
     };
     let mut out = vec![1];
