@@ -725,7 +725,8 @@ async fn blobs_handles_are_minted_by_the_operator_and_a_handle_only_narrows() {
     shutdown(node, stop).await;
 }
 
-/// A handle reaching a drawer reads the blobs its inventories pin, through real handles: the
+/// A handle reaching a drawer reads the blobs its inventories pin (the ciphertext of a document's
+/// blobs; the plaintext waits for a sensitive inventory), through real handles: the
 /// operator mints the reach, a narrower handle can only be minted for a drawer it holds at no more
 /// than its own access, and a blob the drawer does not pin is refused.
 #[tokio::test]
@@ -741,7 +742,8 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
     let info = put_bytes(&node, b"a blob a drawer inventories").await;
     let loose = put_bytes(&node, b"a blob no drawer inventories").await;
     let placement = format!("drawer {drawer}");
-    node.docs
+    let created = node
+        .docs
         .client
         .call(
             RequestContext::root(),
@@ -812,17 +814,51 @@ async fn a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin(
             .await?;
         Ok::<_, ClientError<BlobsError>>(body.collect(1 << 20).await.unwrap())
     };
-    // The drawer's inventory pins the blob once the blob workers have followed the document into
-    // it, and the handle reads it from then on.
-    let bytes = loop {
-        match read(reading, info.blob_id).await {
-            Ok(bytes) => break bytes,
-            Err(ClientError::Method(BlobsError::Denied)) => tokio::task::yield_now().await,
+    // The drawer's public inventory pins what the blob workers retain for the document: the
+    // ciphertext of its blob, which is what a drawer handle reads (the plaintext is pinned by no
+    // inventory until a sensitive one exists). The document's retention row links the two.
+    let cipher: BlobId = loop {
+        let rows: Vec<(String,)> = sql
+            .query(
+                "SELECT digest FROM big_blobs_retention WHERE doc_id = ? AND plaintext = ?",
+                (created.doc_id.to_string(), info.blob_id.to_string()),
+            )
+            .await
+            .unwrap()
+            .all()
+            .unwrap();
+        if let Some((digest,)) = rows.into_iter().next() {
+            break digest.parse().unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    // The pin is authorized before the ciphertext's bytes are all in the store (an announced blob is
+    // read once it is complete), so a read that starts early is retried.
+    let read_cipher = loop {
+        let body = match node
+            .blobs
+            .read(RequestContext::root(), reading.authority, cipher, None)
+            .await
+        {
+            Ok(body) => body,
+            Err(ClientError::Method(BlobsError::Denied)) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            }
             Err(error) => panic!("{error:?}"),
+        };
+        match body.collect(1 << 20).await {
+            Ok(bytes) => break bytes,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
     };
-    assert_eq!(bytes.as_ref(), b"a blob a drawer inventories");
-    for (handle, blob) in [(reading, loose.blob_id), (unheld_reach, info.blob_id)] {
+    assert!(read_cipher.len() > info.length_octets as usize, "a ciphertext carries its overhead");
+    // The plaintext is no inventory's pin, so a drawer reach does not read it.
+    for (handle, blob) in [
+        (reading, info.blob_id),
+        (reading, loose.blob_id),
+        (unheld_reach, cipher),
+    ] {
         assert!(
             matches!(
                 read(handle, blob).await,
