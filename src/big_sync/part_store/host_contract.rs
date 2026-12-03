@@ -156,41 +156,33 @@ fn assert_member_touched(
 /// while replay completion remains the reader's explicit phase boundary rather
 /// than being fabricated as an event.
 pub(crate) struct TestEventStream {
-    reader: tokio::sync::Mutex<Box<dyn LocalPartRevisionReader>>,
-    pending: tokio::sync::Mutex<std::collections::VecDeque<PartEvent>>,
-    pending_revision: tokio::sync::Mutex<Option<FrontierRevision>>,
+    reader: Box<dyn LocalPartRevisionReader>,
+    pending: std::collections::VecDeque<PartEvent>,
+    pending_revision: Option<FrontierRevision>,
 }
 
 impl TestEventStream {
     fn new(reader: Box<dyn LocalPartRevisionReader>) -> Self {
         Self {
-            reader: tokio::sync::Mutex::new(reader),
-            pending: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
-            pending_revision: tokio::sync::Mutex::new(None),
+            reader,
+            pending: std::collections::VecDeque::new(),
+            pending_revision: None,
         }
     }
 
-    pub(crate) async fn next_read(&self) -> Res<RevisionRead<FrontierRevision, PartEvent>> {
-        let mut pending = self.pending.lock().await;
-        if !pending.is_empty() {
+    pub(crate) async fn next_read(&mut self) -> Res<RevisionRead<FrontierRevision, PartEvent>> {
+        if !self.pending.is_empty() {
             let revision = self
                 .pending_revision
-                .lock()
-                .await
                 .take()
                 .expect("pending events carry their revision");
-            let entries = pending.drain(..).collect();
+            let entries = self.pending.drain(..).collect();
             return Ok(RevisionRead::Entries { revision, entries });
         }
-        drop(pending);
-        self.reader
-            .lock()
-            .await
-            .next(RevisionReadLimits::default())
-            .await
+        self.reader.next(RevisionReadLimits::default()).await
     }
 
-    pub(crate) async fn next(&self) -> Res<PartEvent> {
+    pub(crate) async fn next(&mut self) -> Res<PartEvent> {
         loop {
             match self.next_read().await? {
                 RevisionRead::Entries {
@@ -199,8 +191,8 @@ impl TestEventStream {
                 } => {
                     if !entries.is_empty() {
                         let event = entries.remove(0);
-                        self.pending.lock().await.extend(entries);
-                        *self.pending_revision.lock().await = Some(revision);
+                        self.pending.extend(entries);
+                        self.pending_revision = Some(revision);
                         return Ok(event);
                     }
                 }
@@ -279,11 +271,11 @@ impl<S: HostPartStore + ?Sized> PageEventStore for S {
     }
 }
 
-async fn recv_sub_event(stream: &TestEventStream) -> Res<PartEvent> {
+async fn recv_sub_event(stream: &mut TestEventStream) -> Res<PartEvent> {
     timeout(Duration::from_secs(5), stream.next()).await?
 }
 
-pub(crate) async fn wait_replay_complete(stream: &TestEventStream) -> Res<()> {
+pub(crate) async fn wait_replay_complete(stream: &mut TestEventStream) -> Res<()> {
     loop {
         match timeout(Duration::from_secs(5), stream.next_read()).await?? {
             RevisionRead::Entries { .. } => {}
@@ -309,7 +301,7 @@ fn verdict(page: &ReplayPage) -> &TargetVerdict {
     &page.targets[0].1
 }
 
-pub(crate) async fn collect_sub_events(stream: &TestEventStream) -> Res<Vec<PartEvent>> {
+pub(crate) async fn collect_sub_events(stream: &mut TestEventStream) -> Res<Vec<PartEvent>> {
     let mut out = Vec::new();
     while let RevisionRead::Entries { entries, .. } =
         timeout(Duration::from_secs(5), stream.next_read()).await??
@@ -747,7 +739,7 @@ where
     let parts_before = store.obj_parts(obj_id.clone()).await?;
 
     // An observer that is already caught up: anything this subscribe emitted would reach it.
-    let observer_rx = store
+    let mut observer_rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: before,
@@ -759,9 +751,9 @@ where
             observer,
         )
         .await??;
-    wait_replay_complete(&observer_rx).await?;
+    wait_replay_complete(&mut observer_rx).await?;
 
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -773,7 +765,7 @@ where
             subscriber,
         )
         .await??;
-    wait_replay_complete(&rx).await?;
+    wait_replay_complete(&mut rx).await?;
 
     assert_eq!(
         store.latest_revision().await?,
@@ -968,7 +960,7 @@ where
     // The read applies the rule, so a page whose request started before the add is not
     // handed the removal — the same answer the target page below gives, because it is the
     // same read rather than two paths.
-    let before = store
+    let mut before = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -980,7 +972,7 @@ where
             reader_before.clone(),
         )
         .await??;
-    let before_events = collect_sub_events(&before).await?;
+    let before_events = collect_sub_events(&mut before).await?;
     assert!(
         !before_events.iter().any(|event| matches!(
             event,
@@ -1057,7 +1049,7 @@ where
         &[part_a.clone(), part_b.clone()],
     )
     .await?;
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -1069,7 +1061,7 @@ where
             peer,
         )
         .await??;
-    wait_replay_complete(&rx).await?;
+    wait_replay_complete(&mut rx).await?;
 
     // Content does reach the object lane, so the silence below is about membership rather
     // than about a subscription that is not delivering anything at all. A store is free to
@@ -1080,7 +1072,7 @@ where
         .await?;
     let mut saw_content = false;
     while !saw_content {
-        match recv_sub_event(&rx).await? {
+        match recv_sub_event(&mut rx).await? {
             PartEvent::Changed(changed) => {
                 assert_eq!(changed.obj_id, obj_id);
                 assert!(
@@ -3011,7 +3003,7 @@ where
             std::collections::HashMap::from([(reader.clone(), Access::Read)]),
         )
         .await?;
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -3023,7 +3015,7 @@ where
             reader,
         )
         .await??;
-    wait_replay_complete(&rx).await?;
+    wait_replay_complete(&mut rx).await?;
 
     store
         .set_obj_payload(obj.clone(), payload("readable-subscribe", 1))
@@ -3033,7 +3025,7 @@ where
         .await?;
 
     loop {
-        match recv_sub_event(&rx).await? {
+        match recv_sub_event(&mut rx).await? {
             PartEvent::Changed(event) => {
                 assert_eq!(event.obj_id, obj);
                 assert!(event.part_ids.contains(&part), "the touched part is named");
@@ -3087,7 +3079,7 @@ where
         .set_obj_payload(obj.clone(), payload("sub-3", 3))
         .await?;
 
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -3099,7 +3091,7 @@ where
             sub_peer,
         )
         .await??;
-    let events = collect_sub_events(&rx).await?;
+    let events = collect_sub_events(&mut rx).await?;
     let replay_cursor = match &events[..] {
         [PartEvent::Changed(changed)] => {
             assert_eq!(changed.part_ids, vec![part_b.clone()]);
@@ -3113,7 +3105,7 @@ where
     store
         .set_obj_payload(obj.clone(), payload("sub-4", 4))
         .await?;
-    let live_evt = recv_sub_event(&rx).await?;
+    let live_evt = recv_sub_event(&mut rx).await?;
     match live_evt {
         PartEvent::Changed(transition) => {
             assert_eq!(transition.part_ids, vec![part_b]);
@@ -3156,7 +3148,7 @@ where
         .await?;
 
     // Subscribe the authorized peer.
-    let auth_rx = store
+    let mut auth_rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -3168,7 +3160,7 @@ where
             auth_peer.clone(),
         )
         .await??;
-    let auth_events = collect_sub_events(&auth_rx).await?;
+    let auth_events = collect_sub_events(&mut auth_rx).await?;
     assert!(
         auth_events.iter().any(|evt| match evt {
             PartEvent::Changed(changed) => {
@@ -3281,13 +3273,13 @@ where
                 .map_err(eyre::Report::from)
         }
     };
-    let auth_rx = sub(auth_peer).await?;
-    let relay_rx = sub(relay_peer).await?;
-    let denied_rx = sub(denied_peer.clone()).await?;
+    let mut auth_rx = sub(auth_peer).await?;
+    let mut relay_rx = sub(relay_peer).await?;
+    let mut denied_rx = sub(denied_peer.clone()).await?;
 
-    collect_sub_events(&auth_rx).await?;
-    collect_sub_events(&relay_rx).await?;
-    collect_sub_events(&denied_rx).await?;
+    collect_sub_events(&mut auth_rx).await?;
+    collect_sub_events(&mut relay_rx).await?;
+    collect_sub_events(&mut denied_rx).await?;
 
     // Now all three are subscribed for live events.  Mutate the doc.
     store
@@ -3297,7 +3289,7 @@ where
     // Authorized (Read) must receive the live Changed event for each subscribed partition.
     // A change to one object is one logical event, even when it has
     // multiple subscribed part tags.
-    let auth_live = recv_sub_event(&auth_rx).await?;
+    let auth_live = recv_sub_event(&mut auth_rx).await?;
     let PartEvent::Changed(auth_changed) = auth_live else {
         panic!("authorized subscriber expected Changed, got {auth_live:?}");
     };
@@ -3315,7 +3307,7 @@ where
         "multi-part change must not emit duplicate logical events",
     );
 
-    let relay_live = recv_sub_event(&relay_rx).await?;
+    let relay_live = recv_sub_event(&mut relay_rx).await?;
     let PartEvent::Changed(relay_changed) = relay_live else {
         panic!("relay subscriber expected Changed, got {relay_live:?}");
     };
@@ -3460,11 +3452,11 @@ where
                 }
             }
         }
-        let rx = store.page_events(request, peer).await??;
+        let mut rx = store.page_events(request, peer).await??;
         if !live {
-            return collect_sub_events(&rx).await;
+            return collect_sub_events(&mut rx).await;
         }
-        let mut events = collect_sub_events(&rx).await?;
+        let mut events = collect_sub_events(&mut rx).await?;
         for operation in operations {
             match operation {
                 0 => {
@@ -3484,7 +3476,7 @@ where
                 }
                 _ => unreachable!("unknown subscription mutation"),
             }
-            events.push(recv_sub_event(&rx).await?);
+            events.push(recv_sub_event(&mut rx).await?);
         }
         while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_millis(150), rx.next()).await
         {
@@ -3705,7 +3697,7 @@ where
                 .set_obj_payload(obj.clone(), payload("zero-part", 1))
                 .await?;
         }
-        let rx = store
+        let mut rx = store
             .page_events_local(SubPartsRequest {
                 lower_bound: 0,
                 targets: HashSet::from([big_sync_core::rpc::SubscriptionTarget::Object {
@@ -3715,12 +3707,12 @@ where
             })
             .await??;
         if live {
-            let mut events = collect_sub_events(&rx).await?;
+            let mut events = collect_sub_events(&mut rx).await?;
             store.set_obj_payload(obj, payload("zero-part", 1)).await?;
-            events.push(recv_sub_event(&rx).await?);
+            events.push(recv_sub_event(&mut rx).await?);
             Ok(events)
         } else {
-            collect_sub_events(&rx).await
+            collect_sub_events(&mut rx).await
         }
     }
 
@@ -3851,7 +3843,7 @@ where
                 .set_obj_payload(obj.clone(), payload("mixed", 1))
                 .await?;
         }
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: baseline,
@@ -3870,9 +3862,9 @@ where
             )
             .await??;
         if live {
-            let mut events = collect_sub_events(&rx).await?;
+            let mut events = collect_sub_events(&mut rx).await?;
             store.set_obj_payload(obj, payload("mixed", 1)).await?;
-            events.push(recv_sub_event(&rx).await?);
+            events.push(recv_sub_event(&mut rx).await?);
             while let Ok(Ok(event)) =
                 tokio::time::timeout(Duration::from_millis(150), rx.next()).await
             {
@@ -3880,7 +3872,7 @@ where
             }
             Ok(events)
         } else {
-            collect_sub_events(&rx).await
+            collect_sub_events(&mut rx).await
         }
     }
 
@@ -3918,7 +3910,7 @@ where
                 .set_obj_payload(obj.clone(), payload("object-only", 1))
                 .await?;
         }
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: baseline,
@@ -3931,14 +3923,14 @@ where
             )
             .await??;
         if live {
-            let mut events = collect_sub_events(&rx).await?;
+            let mut events = collect_sub_events(&mut rx).await?;
             store
                 .set_obj_payload(obj, payload("object-only", 1))
                 .await?;
-            events.push(recv_sub_event(&rx).await?);
+            events.push(recv_sub_event(&mut rx).await?);
             Ok(events)
         } else {
-            collect_sub_events(&rx).await
+            collect_sub_events(&mut rx).await
         }
     }
 
@@ -4096,7 +4088,7 @@ where
     // The request lower bound is shared by all targets. The latest-state
     // replay returns one Changed event for the payload mutation spanning
     // both parts, rather than replaying stale Added events.
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -4114,7 +4106,7 @@ where
             peer,
         )
         .await??;
-    let events = collect_sub_events(&rx).await?;
+    let events = collect_sub_events(&mut rx).await?;
 
     let changes: Vec<_> = events
         .iter()
@@ -4215,7 +4207,7 @@ where
         "the sibling's row must sit below the other target's cursor, or this case proves nothing"
     );
 
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -4233,7 +4225,7 @@ where
             reader,
         )
         .await??;
-    let events = collect_sub_events(&rx).await?;
+    let events = collect_sub_events(&mut rx).await?;
 
     assert!(
         events.contains(&PartEvent::Removed(ObjRemovedFromPart {
@@ -4341,7 +4333,7 @@ where
         "the part's newest cursor must sit above the object's backlog: {first} {second} {part_cursor}"
     );
 
-    let rx = store
+    let mut rx = store
         .page_events(
             SubPartsRequest {
                 lower_bound: 0,
@@ -4359,7 +4351,7 @@ where
             reader,
         )
         .await??;
-    let events = collect_sub_events(&rx).await?;
+    let events = collect_sub_events(&mut rx).await?;
     let backlog: Vec<_> = events
         .iter()
         .filter_map(|event| match event {

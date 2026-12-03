@@ -1659,7 +1659,9 @@ impl ObservedStore for SqlitePartStore {
 mod tests {
     use super::*;
 
-    async fn collect_to_boundary(stream: &host_contract::TestEventStream) -> Res<Vec<PartEvent>> {
+    async fn collect_to_boundary(
+        stream: &mut host_contract::TestEventStream,
+    ) -> Res<Vec<PartEvent>> {
         host_contract::collect_sub_events(stream).await
     }
 
@@ -1916,7 +1918,7 @@ mod tests {
         );
 
         // The in-process path is not gated: this is a peer-facing rule.
-        let local = store
+        let mut local = store
             .page_events_local(SubPartsRequest {
                 lower_bound: 0,
                 targets: HashSet::from([target(hidden)]),
@@ -2220,7 +2222,7 @@ mod tests {
             .await?;
 
         // Helper to drain through the reader's explicit replay boundary.
-        async fn drain_through_replay(stream: &host_contract::TestEventStream) -> Res<()> {
+        async fn drain_through_replay(stream: &mut host_contract::TestEventStream) -> Res<()> {
             host_contract::wait_replay_complete(stream).await
         }
 
@@ -2245,8 +2247,8 @@ mod tests {
                     .map_err(eyre::Report::from)
             }
         };
-        let auth_rx1 = sub(auth.clone()).await?;
-        drain_through_replay(&auth_rx1).await?;
+        let mut auth_rx1 = sub(auth.clone()).await?;
+        drain_through_replay(&mut auth_rx1).await?;
 
         // Live mutation: the authorized peer receives it.
         store1
@@ -2302,8 +2304,8 @@ mod tests {
                     .map_err(eyre::Report::from)
             }
         };
-        let auth_rx2 = sub2(auth).await?;
-        drain_through_replay(&auth_rx2).await?;
+        let mut auth_rx2 = sub2(auth).await?;
+        drain_through_replay(&mut auth_rx2).await?;
         // Live mutation after restart.
         store2
             .set_obj_payload(obj, serde_json::json!("third"))
@@ -2353,7 +2355,7 @@ mod tests {
         )
         .await?;
 
-        let rx = store
+        let mut rx = store
             .page_events_local(SubPartsRequest {
                 lower_bound: 0,
                 targets: HashSet::from([big_sync_core::rpc::SubscriptionTarget::Object {
@@ -2492,7 +2494,7 @@ mod tests {
         )
         .await?;
 
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: 0,
@@ -2568,7 +2570,7 @@ mod tests {
         // One commit is one revision: a single cursor covers both parts (ADR 012 decision 8).
         let revision = tx.commit().await?;
 
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: 0,
@@ -2666,8 +2668,8 @@ mod tests {
         // A request that started before the add is not handed the tombstone: the read applies
         // the rule with the request's own cursor, asserted at this level first and then through
         // the responder below.
-        let before = sub(0).await??;
-        let before_events = collect_to_boundary(&before).await?;
+        let mut before = sub(0).await??;
+        let before_events = collect_to_boundary(&mut before).await?;
         assert!(
             !before_events
                 .iter()
@@ -2695,7 +2697,7 @@ mod tests {
         );
 
         // ...and a peer whose request started at the add is.
-        let after = sub(added_cursor).await??;
+        let mut after = sub(added_cursor).await??;
         assert_eq!(
             after.next().await.expect("the reader stays open"),
             PartEvent::Removed(ObjRemovedFromPart {
@@ -2745,7 +2747,7 @@ mod tests {
         )
         .await?;
 
-        let rx = store
+        let mut rx = store
             .page_events_local(SubPartsRequest {
                 lower_bound: 0,
                 targets: HashSet::from([big_sync_core::rpc::SubscriptionTarget::Object {
