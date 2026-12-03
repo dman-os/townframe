@@ -30,6 +30,13 @@ features = []
 
 [builds.native]
 
+# The browser build is the webnode prize: it needs the `Database`, `Tx` and `ReadTx` names of
+# `sqlite_rs` on wasm32, so it fails until that lands.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
+
 [migrations]
 "src/big_cabinet/authority/sqlite/migrations/001_authority.sql" = "dc3aaf9edd46b7ad210d66982e7ab07e6e8e3f3e6c8b66a91420a2ea82c0ceaa"
 "src/big_cabinet/doc/sqlite/migrations/001_commands.sql" = "aaa1c0302ac480daef3055e0200cfddfc868cfeff4d509233bca021060b702db"
