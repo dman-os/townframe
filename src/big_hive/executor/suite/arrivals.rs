@@ -19,8 +19,6 @@ use sqlite_rs::SqliteDb;
 
 use super::Doc;
 use super::Rig;
-use super::flaky::Break;
-use super::flaky::Flaky;
 use super::fresh_db;
 use super::plan;
 use super::tree;
@@ -28,6 +26,8 @@ use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::arrival_obj;
 use crate::sedimentree::arrivals_part;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 async fn parts_over<D: SqliteDb>(db: D) -> crate::HivePartStore<D> {
     SqlitePartStore::open(
@@ -151,11 +151,11 @@ fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
     block_on(async {
         let writes = {
             let db = fresh_db().await;
-            let flaky = Flaky::new(db);
+            let flaky = FaultyDb::new(db);
             let rig = flaky_rig(flaky.clone()).await;
-            flaky.control.disarm();
+            flaky.disarm();
             super::committed(rig.exec.execute(two_trees().await).await.unwrap());
-            flaky.control.writes()
+            flaky.writes()
         };
         assert!(
             writes >= 6,
@@ -163,9 +163,9 @@ fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
         );
         for at in 0..writes {
             let db = fresh_db().await;
-            let flaky = Flaky::new(db.clone());
+            let flaky = FaultyDb::new(db.clone());
             let rig = flaky_rig(flaky.clone()).await;
-            flaky.control.arm(at, Break::Fail);
+            flaky.arm_statement(at, Statement::Fail);
             rig.exec
                 .execute(two_trees().await)
                 .await
@@ -175,7 +175,7 @@ fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
                 arrivals(&db).await.0.is_empty(),
                 "a tree survived the fault at {at}"
             );
-            flaky.control.disarm();
+            flaky.disarm();
             super::committed(rig.exec.execute(two_trees().await).await.unwrap());
             assert_paired(
                 &db,
@@ -191,7 +191,7 @@ fn a_fault_at_every_write_of_a_local_plan_leaves_no_tree_without_its_marker() {
 #[test]
 fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
     block_on(async {
-        let ingest = |store: SedimentreeStore<Flaky, CountLeadingZeroBytes>| async move {
+        let ingest = |store: SedimentreeStore<FaultyDb<Database>, CountLeadingZeroBytes>| async move {
             let doc = Doc::new(0).commits(&[0, 1]).build().await;
             store
                 .apply(
@@ -204,11 +204,11 @@ fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
                 .await
         };
         let writes = {
-            let flaky = Flaky::new(fresh_db().await);
+            let flaky = FaultyDb::new(fresh_db().await);
             let store = flaky_store(flaky.clone()).await;
-            flaky.control.disarm();
+            flaky.disarm();
             ingest(store).await.unwrap();
-            flaky.control.writes()
+            flaky.writes()
         };
         assert!(
             writes >= 3,
@@ -216,9 +216,9 @@ fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
         );
         for at in 0..writes {
             let db = fresh_db().await;
-            let flaky = Flaky::new(db.clone());
+            let flaky = FaultyDb::new(db.clone());
             let store = flaky_store(flaky.clone()).await;
-            flaky.control.arm(at, Break::Fail);
+            flaky.arm_statement(at, Statement::Fail);
             ingest(store.clone())
                 .await
                 .expect_err("the armed write fails the ingest");
@@ -227,7 +227,7 @@ fn a_fault_at_every_write_of_an_ingest_leaves_no_tree_without_its_marker() {
                 arrivals(&db).await.0.is_empty(),
                 "a tree survived the fault at {at}"
             );
-            flaky.control.disarm();
+            flaky.disarm();
             ingest(store).await.unwrap();
             assert_paired(
                 &db,
@@ -256,12 +256,14 @@ fn a_retired_tree_takes_its_marker_and_a_returning_one_gets_it_back() {
     });
 }
 
-async fn flaky_store(flaky: Flaky) -> SedimentreeStore<Flaky, CountLeadingZeroBytes> {
+async fn flaky_store(
+    flaky: FaultyDb<Database>,
+) -> SedimentreeStore<FaultyDb<Database>, CountLeadingZeroBytes> {
     let parts = parts_over(flaky.clone()).await;
     SedimentreeStore::unauthored(flaky, CountLeadingZeroBytes).publishing(parts)
 }
 
-async fn flaky_rig(flaky: Flaky) -> Rig<Flaky> {
+async fn flaky_rig(flaky: FaultyDb<Database>) -> Rig<FaultyDb<Database>> {
     let trees = flaky_store(flaky.clone()).await;
     Rig::over(flaky, trees, super::fixture_individual()).await
 }

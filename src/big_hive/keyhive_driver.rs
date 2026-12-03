@@ -414,6 +414,7 @@ use crate::translate::Write;
 mod access;
 mod codec;
 mod hive;
+mod siblings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
@@ -424,6 +425,7 @@ use hive::Hive;
 #[cfg(test)]
 pub(crate) use hive::PREPARE_RESTARTS;
 use hive::Ran;
+use siblings::Siblings;
 
 pub use codec::EpochId;
 pub use codec::EpochKey;
@@ -450,6 +452,12 @@ pub struct Config {
     /// How long an individual's keyhive instance stays open with nothing to do before it is
     /// closed (it opens again, from the rows, when it is next asked for). Nothing is closed that
     /// has a call, a preparation or a locked operation out.
+    ///
+    /// The default is 30 s. Closing frees little (an open instance holds about 60 KB, and closing
+    /// frees only about 7 KB of it; the rest is shared state), and a reopen costs the next call
+    /// about 7 ms and a dozen statements, whatever the closure's size (the census in
+    /// `e2e/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
+    /// a burst of work, which 30 s comfortably covers.
     pub idle: Duration,
     /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).
     pub observer: crate::Observer,
@@ -460,7 +468,7 @@ impl Default for Config {
         Self {
             boundary: crate::keyhive_boundary::Config::default(),
             event_memory: 4096,
-            idle: Duration::from_secs(300),
+            idle: Duration::from_secs(30),
             observer: crate::Observer::default(),
         }
     }
@@ -717,6 +725,12 @@ impl Handle {
             lock: Lock::default(),
             shared_out: 0,
             prekey_reads: Vec::new(),
+            siblings: Siblings::default(),
+            reach_covers: BTreeSet::new(),
+            reach_wanted: false,
+            ran_reach: None,
+            ran_waiting: false,
+            ran_applied: false,
             to_open: Vec::new(),
             owners: BTreeMap::new(),
             clock,
@@ -793,18 +807,21 @@ impl Handle {
             .map(|_| ())
     }
 
-    /// Ingest keyhive events a peer sent on connection `from` of our individual `by`, under the
-    /// exclusive lock and one transaction.
+    /// Ingest keyhive events the peer `peer` sent on connection `from` of our individual `by`, under
+    /// the exclusive lock and one transaction. Only what lies in `by`'s closure is kept (see
+    /// `hive::closure`).
     pub async fn ingest(
         &self,
         by: IndividualId,
         from: SessionId,
+        peer: [u8; 32],
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
         self.locked_plain(
             by,
             LockedOp::Ingest {
                 from,
+                peer,
                 events: codec::encode_events(events),
             },
         )
@@ -1195,14 +1212,63 @@ enum Waiter {
     Locked(oneshot::Sender<Result<Committed, Stopped>>),
 }
 
+/// What a commit moved, for [`Driver::committed`].
+enum Touch {
+    /// A locked run landed: the views whose document it moved, and whether it applied events.
+    Run { moved: Vec<DocId>, applied: bool },
+    /// A write of the individual landed with a CGKA update of this document.
+    Rotated(DocumentId),
+    /// Events the individual's machine tells its peers of.
+    Events(Vec<EventId>),
+}
+
 /// The documents the machines know by a small integer: each is a view of one keyhive document by
 /// one of our individuals.
 #[derive(Default)]
 struct Names {
     by_id: BTreeMap<DocId, (DocumentId, IndividualId)>,
+    /// `by_id` inverted: the views of each keyhive document, kept with it.
+    viewers: BTreeMap<DocumentId, BTreeSet<DocId>>,
 }
 
 impl Names {
+    /// Name `view` as `who`'s view of `doc`.
+    fn insert(
+        &mut self,
+        view: DocId,
+        doc: DocumentId,
+        who: IndividualId,
+    ) -> Option<(DocumentId, IndividualId)> {
+        let old = self.by_id.insert(view, (doc, who));
+        if let Some((old_doc, _)) = old
+            && old_doc != doc
+            && let Some(views) = self.viewers.get_mut(&old_doc)
+        {
+            views.remove(&view);
+        }
+        self.viewers.entry(doc).or_default().insert(view);
+        old
+    }
+
+    /// `viewers` is `by_id` inverted (the law of the index: it equals a rebuild).
+    #[cfg(test)]
+    fn viewers_agree(&self) -> bool {
+        let mut inverted: BTreeMap<DocumentId, BTreeSet<DocId>> = BTreeMap::new();
+        for (view, (doc, _)) in &self.by_id {
+            inverted.entry(*doc).or_default().insert(*view);
+        }
+        inverted == self.viewers
+    }
+
+    /// The views of the keyhive document `doc`, and whose they are.
+    fn viewers_of(&self, doc: DocumentId) -> impl Iterator<Item = (DocId, IndividualId)> + '_ {
+        self.viewers
+            .get(&doc)
+            .into_iter()
+            .flatten()
+            .map(|view| (*view, self.who(*view)))
+    }
+
     fn keyhive(&self, doc: DocId) -> DocumentId {
         self.view(doc).0
     }
@@ -1268,12 +1334,11 @@ enum Call {
     Begin(IndividualId),
     Run {
         who: IndividualId,
-        op: Option<LockedOp>,
-        refill: bool,
-        named: BTreeMap<DocId, DocumentId>,
-        mine: BTreeSet<DocId>,
-        attached: Attached,
+        /// Boxed: by far the largest call, which every other call would otherwise carry the size of.
+        inputs: Box<hive::RunInputs>,
     },
+    /// The reach of each of `ours`, for the sibling index (see [`Siblings`]).
+    Reach(Vec<IndividualId>),
     Commit,
     Rollback,
     Reopen,
@@ -1284,6 +1349,7 @@ enum Call {
 }
 
 enum Answer {
+    Reach(Result<BTreeMap<IndividualId, BTreeSet<Identifier>>, Fail>),
     Hydrate(Result<(), Fail>),
     Encrypt(Result<(Prepared, Held), Fail>),
     Decrypt(Result<Vec<u8>, Fail>),
@@ -1352,6 +1418,7 @@ impl std::fmt::Debug for Done {
             Answer::Serve(result) => format!("Serve {}", ok(result)),
             Answer::Apply(result) => format!("Apply {}", ok(result)),
             Answer::Prekeys(result) => format!("Prekeys {result:?}"),
+            Answer::Reach(result) => format!("Reach {}", ok(result)),
             Answer::Begin(result) => format!("Begin {}", ok(result)),
             Answer::Run(result) => format!("Run {}", ok(result)),
             Answer::Commit(result) => format!("Commit {}", ok(result)),
@@ -1451,14 +1518,8 @@ where
         Call::Apply(token) => Answer::Apply(hive.apply(token).await),
         Call::Prekeys(who) => Answer::Prekeys(hive.prekeys(who).await),
         Call::Begin(who) => Answer::Begin(hive.begin(who).await),
-        Call::Run {
-            who,
-            op,
-            refill,
-            named,
-            mine,
-            attached,
-        } => Answer::Run(hive.run(who, op, refill, &named, &mine, attached).await),
+        Call::Run { who, inputs } => Answer::Run(hive.run(who, *inputs).await),
+        Call::Reach(ours) => Answer::Reach(hive::sibling::reach(&hive, &ours).await),
         Call::Commit => Answer::Commit(hive.commit().await),
         Call::Rollback => Answer::Rollback(hive.rollback().await),
         Call::Reopen => Answer::Reopen(hive.reopen()),
@@ -1594,6 +1655,17 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     shared_out: usize,
     /// Machines made since the last flush, whose prekey count is not read yet.
     prekey_reads: Vec<IndividualId>,
+    /// Which individuals each commit concerns, and who holds waiting events (see [`Siblings`]).
+    siblings: Siblings,
+    /// The individuals the sibling index covers: it is built (by `Call::Reach`) when a machine is
+    /// made, and a locked run that moves the Keyline rebuilds it whole.
+    reach_covers: BTreeSet<IndividualId>,
+    /// A machine was made since the index was built.
+    reach_wanted: bool,
+    /// What the locked run that is committing rebuilt, and left, until its commit lands or fails.
+    ran_reach: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
+    ran_waiting: bool,
+    ran_applied: bool,
     /// Instances to open before the calls just issued are polled (see `mark_open`).
     to_open: Vec<IndividualId>,
     /// Who made each preparation that is held, by token.
@@ -1656,6 +1728,14 @@ where
     async fn run(mut self, inputs: async_channel::Receiver<Input>) -> Exit {
         let mut calls = Pool::default();
         loop {
+            // an instance opened with waiting events replays them once: what they wait for may
+            // have landed through a sibling while it was closed
+            for who in hive::sibling::take_reopened_pending(&self.hive) {
+                self.siblings.set_pending(who, true);
+                if let Some(lane) = self.lanes.get_mut(&who) {
+                    lane.machine.retry_waiting();
+                }
+            }
             let mut evictions = Vec::new();
             let (issued, trapped) = self.flush(&mut evictions);
             // An eviction, and the opening of an instance, wait for keyhive's loading lock, which
@@ -1733,8 +1813,10 @@ where
         let now = (self.clock)();
         let boundary = &self.boundary;
         let prekey_reads = &mut self.prekey_reads;
+        let reach_wanted = &mut self.reach_wanted;
         self.lanes.entry(who).or_insert_with(|| {
             prekey_reads.push(who);
+            *reach_wanted = true;
             Lane {
                 // a call id is below 2^40 of the machine's own, so no two machines share one
                 machine: KeyhiveBoundary::new(boundary.clone()).numbering_calls_from(next << 40),
@@ -1765,6 +1847,7 @@ where
                 self.hive.close(*who);
                 lane.machine.instance_lost();
                 lane.open = false;
+                self.siblings.set_pending(*who, false);
             }
         }
     }
@@ -1796,7 +1879,7 @@ where
         who: IndividualId,
         reply: oneshot::Sender<()>,
     ) {
-        let old = self.names.by_id.insert(doc, (keyhive_doc, who));
+        let old = self.names.insert(doc, keyhive_doc, who);
         assert!(
             old.is_none_or(|old| old == (keyhive_doc, who)),
             "a view keeps its keyhive document and its individual"
@@ -1816,32 +1899,6 @@ where
         if reply.send(()).is_err() {
             tracing::debug!("the namer dropped its wait");
         }
-    }
-
-    /// A write of `writer` landed with a CGKA update of `doc`: the writer's leaf rotated, and the
-    /// content it wrote is under a secret only its own instance holds. The other individuals' instances hold
-    /// the document as it was, so they cannot open that content: forget the document there, so the
-    /// next use loads it from the rows, and tell the hub those views moved so that a view parked
-    /// for the key tries again (as for a locked operation's epoch move).
-    fn rotated(&mut self, writer: IndividualId, keyhive: DocumentId) {
-        let others: Vec<DocId> = self
-            .names
-            .by_id
-            .iter()
-            .filter(|(_, (doc, who))| *doc == keyhive && *who != writer)
-            .map(|(view, _)| *view)
-            .collect();
-        if others.is_empty() {
-            return;
-        }
-        for other in &others {
-            let by = self.names.who(*other);
-            self.lane(by).machine.evict(*other);
-        }
-        // the hub outlives the driver, so a closed channel is a bug
-        self.notices
-            .try_send(Notice::EpochMoved { docs: others })
-            .expect("the hub outlives the keyhive driver");
     }
 
     fn apply_deferred_names(&mut self) {
@@ -1940,7 +1997,7 @@ where
                     // before. One whose commit did not land costs the siblings a reload.
                     for doc in self.rotating.remove(&token).unwrap_or_default() {
                         self.keys.forget_everywhere(doc);
-                        self.rotated(who, doc);
+                        self.committed(who, Touch::Rotated(doc));
                     }
                 }
                 self.lane(who).machine.settle_encrypt(token, applied);
@@ -2043,7 +2100,7 @@ where
                 // the commit landed before the apply, so its rows hold the rotation and the
                 // siblings read it, whatever the apply's outcome
                 for doc in rotated {
-                    self.rotated(who, doc);
+                    self.committed(who, Touch::Rotated(doc));
                 }
                 let ended = self.ended(result);
                 self.lane(who).machine.applied(call, ended);
@@ -2065,8 +2122,15 @@ where
                 let ended = self.ended(result);
                 self.lane(who).machine.began(call, ended);
             }
+            Answer::Reach(result) => {
+                self.shared_out -= 1;
+                self.reached(result);
+            }
             Answer::Run(result) => {
                 let result = result.map(|ran| {
+                    self.ran_reach = ran.landed.reach;
+                    self.ran_waiting = ran.landed.waiting;
+                    self.ran_applied = ran.landed.applied;
                     self.moved = ran.moved;
                     self.founding = ran.founded.map(|founded| (founded, ran.naming));
                     ran.report
@@ -2082,7 +2146,7 @@ where
                     && let Some((_, Some((doc, keyhive_doc)))) = &self.founding
                 {
                     // from here the machines may ask about the document
-                    self.names.by_id.insert(*doc, (*keyhive_doc, who));
+                    self.names.insert(*doc, *keyhive_doc, who);
                     self.lane(who);
                 }
                 if result.is_ok() {
@@ -2091,21 +2155,10 @@ where
                         self.keys.forget((by, keyhive_doc));
                     }
                 }
-                if result.is_ok() && !moved.is_empty() {
-                    // The documents this run moved are moved in every other individual's
-                    // instance too, which holds the document as it was: forget them there, so
-                    // the next use loads them from the rows (a preparation made on the old state
-                    // is stale at its commit, and made again after this).
-                    for view in &moved {
-                        let by = self.names.who(*view);
-                        if by != who {
-                            self.lane(by).machine.evict(*view);
-                        }
-                    }
-                    // the hub outlives the driver, so a closed channel is a bug
-                    self.notices
-                        .try_send(Notice::EpochMoved { docs: moved })
-                        .expect("the hub outlives the keyhive driver");
+                if result.is_ok() {
+                    self.run_landed(who, moved);
+                } else {
+                    self.ran_reach = None;
                 }
                 self.apply_deferred_names();
                 let ended = self.ended(result);
@@ -2113,6 +2166,10 @@ where
             }
             Answer::Rollback(result) => {
                 self.running = None;
+                // a rolled back run installs nothing
+                self.ran_reach = None;
+                self.ran_waiting = false;
+                self.ran_applied = false;
                 self.apply_deferred_names();
                 let ended = self.ended(result);
                 self.lane(who).machine.rolled_back(call, ended);
@@ -2144,20 +2201,172 @@ where
         }
     }
 
-    /// Hand events that committed through `who`'s machine on to every other machine.
-    /// The machines share one store, so what one individual learned the others
-    /// learned with it, and an individual that is a peer's only path owes it those
-    /// events though none came through its own sessions. Each sibling queues them
-    /// like its own, and Keyline's `Eligible` still filters by the peer's and that
-    /// individual's standing, so a sibling only sends what it was entitled to send
-    /// anyway. A machine with no sessions has nothing to tell, and a machine's
-    /// pending set is a set, so this is one notification per session per commit.
-    fn tell_siblings(&mut self, who: IndividualId, events: &[EventId]) {
-        for (other, lane) in &mut self.lanes {
-            if *other != who {
-                lane.machine.told_by_sibling(events);
+    /// What a commit of `who` means for its siblings: the one mechanism of local sibling sync.
+    ///
+    /// The events are in the shared rows already, so a sibling is asked for what its own memory
+    /// lacks, and only if the commit concerns it (see [`Siblings`]): its views of what moved are
+    /// forgotten, so the next use loads them from the rows, and the hub is told the views moved so
+    /// that one parked for the key tries again; the events are queued for its sessions to offer
+    /// their peers (a sibling is a peer's only path, by its standing, whether or not it has a
+    /// view); and a sibling whose open instance holds waiting events replays them, queued behind
+    /// this commit, since what they wait for may have landed.
+    fn committed(&mut self, who: IndividualId, touch: Touch) {
+        #[cfg(test)]
+        assert!(
+            self.names.viewers_agree(),
+            "the views' index equals a rebuild"
+        );
+        match touch {
+            Touch::Run { moved, applied } => {
+                if !moved.is_empty() {
+                    // The documents this run moved are moved in every other individual's instance
+                    // too, which holds the document as it was (a preparation made on the old state
+                    // is stale at its commit, and made again after this).
+                    for view in &moved {
+                        let by = self.names.who(*view);
+                        if by != who {
+                            self.lane(by).machine.evict(*view);
+                        }
+                    }
+                    // the hub outlives the driver, so a closed channel is a bug
+                    self.notices
+                        .try_send(Notice::EpochMoved { docs: moved })
+                        .expect("the hub outlives the keyhive driver");
+                }
+                if applied {
+                    self.retry_waiting(who);
+                }
+            }
+            Touch::Rotated(doc) => {
+                // A write of `who` landed with a CGKA update of `doc`: its leaf rotated, and the
+                // content it wrote is under a secret only its own instance holds. The other
+                // individuals' instances hold the document as it was, so they cannot open that
+                // content.
+                let others: Vec<DocId> = self
+                    .names
+                    .viewers_of(doc)
+                    .filter(|(_, by)| *by != who)
+                    .map(|(view, _)| view)
+                    .collect();
+                if !others.is_empty() {
+                    for view in &others {
+                        let by = self.names.who(*view);
+                        self.lane(by).machine.evict(*view);
+                    }
+                    self.notices
+                        .try_send(Notice::EpochMoved { docs: others })
+                        .expect("the hub outlives the keyhive driver");
+                }
+                self.retry_waiting(who);
+            }
+            Touch::Events(events) => {
+                let touched = hive::sibling::touched(&self.hive, &events);
+                let mut concerned = self.siblings.standing_over(&touched);
+                for resource in &touched {
+                    concerned.extend(
+                        self.names
+                            .viewers_of(DocumentId::from(*resource))
+                            .map(|(_, by)| by),
+                    );
+                }
+                concerned.remove(&who);
+                for sibling in concerned {
+                    if let Some(lane) = self.lanes.get_mut(&sibling)
+                        && lane.machine.has_sessions()
+                    {
+                        lane.machine.told_by_sibling(&events);
+                    }
+                }
             }
         }
+    }
+
+    /// The shared-lock read of every individual's reach came back (see [`Siblings`]).
+    fn reached(&mut self, result: Result<BTreeMap<IndividualId, BTreeSet<Identifier>>, Fail>) {
+        match result {
+            Ok(reach) => {
+                self.reach_covers = reach.keys().copied().collect();
+                self.siblings.install(reach);
+            }
+            Err(Fail::Store(cause)) => {
+                self.cause.get_or_insert(cause);
+                self.failed_during = Some(Step::Hydrate);
+            }
+            // read under the shared lock of a hive that is not refusing: ask again
+            Err(Fail::Refused | Fail::Stale(_) | Fail::RowsAborted) => self.reach_wanted = true,
+        }
+    }
+
+    /// The locked run of `who` committed: what it rebuilt of the sibling index is installed
+    /// first, so that the commit's touch is looked up in an index that is current for it, and
+    /// then its siblings are told what it moved.
+    fn run_landed(&mut self, who: IndividualId, moved: Vec<DocId>) {
+        let waiting = std::mem::take(&mut self.ran_waiting);
+        let applied = std::mem::take(&mut self.ran_applied);
+        if let Some(reach) = self.ran_reach.take() {
+            self.reach_covers = reach.keys().copied().collect();
+            self.siblings.install(reach);
+        }
+        self.siblings.set_pending(who, waiting);
+        self.committed(who, Touch::Run { moved, applied });
+    }
+
+    /// Queue a replay of the waiting events of every sibling of `but` whose open instance holds
+    /// some.
+    fn retry_waiting(&mut self, but: IndividualId) {
+        let waiting: Vec<IndividualId> = self
+            .siblings
+            .with_pending()
+            .filter(|sibling| *sibling != but)
+            .collect();
+        for sibling in waiting {
+            if let Some(lane) = self.lanes.get_mut(&sibling)
+                && lane.open
+            {
+                lane.machine.retry_waiting();
+            }
+        }
+    }
+
+    /// What a locked run of `who` is given: the op, every view the machines know and `who`'s own,
+    /// the transaction to write into, and what the sibling index holds now.
+    fn run_inputs(
+        &self,
+        who: IndividualId,
+        op: Option<LockedOp>,
+        refill: bool,
+        attached: Attached,
+    ) -> Box<hive::RunInputs> {
+        Box::new(hive::RunInputs {
+            op,
+            refill,
+            named: self.names.documents(),
+            mine: self.names.of(who),
+            attached,
+            index: hive::sibling::Index {
+                ours: self.lanes.keys().copied().collect(),
+                known: self.reach_known(),
+                believed: self.believed(),
+            },
+        })
+    }
+
+    /// Whether the index covers every individual that has a machine.
+    fn reach_known(&self) -> bool {
+        !self.reach_wanted && self.reach_covers.len() == self.lanes.len()
+    }
+
+    /// What the index holds, to be checked against a rebuild (a test world's law).
+    fn believed(&self) -> Option<BTreeMap<IndividualId, BTreeSet<Identifier>>> {
+        #[cfg(test)]
+        if self.reach_known() {
+            assert!(
+                self.siblings.inverse_agrees(),
+                "the index agrees with itself"
+            );
+            return Some(self.siblings.reach().clone());
+        }
+        None
     }
 
     fn ended<T>(&mut self, result: Result<T, Fail>) -> Ended<T> {
@@ -2351,6 +2560,17 @@ where
                     );
                     progressed = true;
                 }
+                if std::mem::take(&mut self.reach_wanted) {
+                    let ours: Vec<IndividualId> = self.lanes.keys().copied().collect();
+                    if let Some(who) = ours.first().copied() {
+                        let call = self.ask();
+                        self.shared_out += 1;
+                        issued.push(
+                            call_hive(Arc::clone(&self.hive), who, call, Call::Reach(ours)).boxed(),
+                        );
+                        progressed = true;
+                    }
+                }
             }
             let whos: Vec<IndividualId> = self.lanes.keys().copied().collect();
             for who in whos {
@@ -2455,11 +2675,7 @@ where
                     call,
                     Call::Run {
                         who,
-                        op,
-                        refill,
-                        named: self.names.documents(),
-                        mine: self.names.of(who),
-                        attached,
+                        inputs: self.run_inputs(who, op, refill, attached),
                     },
                     false,
                 )
@@ -2511,7 +2727,7 @@ where
                 return None;
             }
             Command::Told { events } => {
-                self.tell_siblings(who, &events);
+                self.committed(who, Touch::Events(events));
                 return None;
             }
             Command::Cancel { call } => {

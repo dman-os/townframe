@@ -9,8 +9,8 @@ use automerge::transaction::Transactable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
-use sqlite_rs::Database;
 
+use super::super::hub_keyhive::Db;
 use super::super::multi_individual::hive_of;
 use super::super::multi_individual::introduce;
 use super::super::multi_individual::read;
@@ -23,11 +23,7 @@ use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
 
-async fn open(
-    hive: &Arc<BigHive<Database>>,
-    by: IndividualId,
-    doc: DocumentId,
-) -> BigDocHandle<Database> {
+async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(by, &doc, OpenOptions::default())
         .await
         .expect("the hive runs")
@@ -157,7 +153,7 @@ async fn a_plan_may_carry_entries_of_two_individuals() {
     assert_eq!(read(&hive, b, d2, "by").await.as_deref(), Some("b"));
 
     // each change is signed as its own view's individual: the actor is the view's
-    async fn actors(handle: &BigDocHandle<Database>) -> Vec<automerge::ActorId> {
+    async fn actors(handle: &BigDocHandle<Db>) -> Vec<automerge::ActorId> {
         handle
             .read(|doc| {
                 doc.get_changes(&[])
@@ -199,9 +195,7 @@ async fn two_plans_over_the_same_documents_in_reversed_order_do_not_deadlock() {
     // lock taken in the order of the entries would deadlock here (a hang is the test's
     // failure; nextest's hard timeout reports it)
     const ROUNDS: usize = 25;
-    let side = |first: Arc<BigDocHandle<Database>>,
-                second: Arc<BigDocHandle<Database>>,
-                key: &'static str| {
+    let side = |first: Arc<BigDocHandle<Db>>, second: Arc<BigDocHandle<Db>>, key: &'static str| {
         let hive = Arc::clone(&hive);
         tokio::spawn(async move {
             for _ in 0..ROUNDS {

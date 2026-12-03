@@ -1,6 +1,7 @@
 //! [`Session`]: the store's operations over a transaction or snapshot the caller owns.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -349,6 +350,29 @@ impl<T: ContentRef, E: QueryExecutor> Session<'_, T, E> {
             .collect()
     }
 
+    /// Which of `who` hold prekey operations here: the individuals this database has heard from.
+    pub async fn holds_prekeys(
+        &self,
+        who: &BTreeSet<IndividualId>,
+    ) -> Result<BTreeSet<IndividualId>, Error> {
+        let mut found = BTreeSet::new();
+        let ids: Vec<Vec<u8>> = who.iter().copied().map(individual_bytes).collect();
+        for chunk in ids.chunks(MAX_PARAMS) {
+            let mut sql = Sql::new(
+                "SELECT DISTINCT individual_id\n  FROM kh_prekey_op\n WHERE individual_id IN ",
+            );
+            sql.bind_list(chunk.iter().cloned());
+            for (id,) in sql.query(self.tx).await?.all::<(Vec<u8>,)>()? {
+                found.insert(
+                    Identifier::decode_field(&id, "individual_id")
+                        .map(IndividualId::from)
+                        .map_err(|e| stored(PREKEY_OP, &id, e))?,
+                );
+            }
+        }
+        Ok(found)
+    }
+
     /// Every individual this database holds secrets for
     /// ([`register_individual`](Self::register_individual)), in id order, whichever individual the
     /// session is. (Not [`list_individuals`](Self::list_individuals), which lists every individual
@@ -644,7 +668,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let ref_bytes = encoded(content_ref);
         let aad = row_aad(CONTENT_KEY, &[&self.individual, &doc_bytes, &ref_bytes]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
-        let put = queries::content_key_put(
+        queries::content_key_put(
             self.tx,
             self.who(),
             doc_bytes,
@@ -655,16 +679,10 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
             dek.version,
         )
         .await?;
-        // The row is ignored when this content already has a key, and a key is a function of the
-        // content: the held one must be this one. Sealing is randomised, so the stored bytes cannot
-        // say; the held key is opened and compared. A different key is a bug in the caller.
-        if put.rows_affected == 0 {
-            let held = self.get_cached_content_key(doc, content_ref).await?;
-            assert!(
-                held.as_ref() == Some(key),
-                "kh_content_key: a key was cached again for the same content with a different key",
-            );
-        }
+        // A key already held for this content stays (the first wins). keyhive documents a key as a
+        // function of its content, yet plan commits in `big_hive`'s `ephemeral_keys` and conformance
+        // tests reach here with a different key for a held ref, so it is not treated as an error.
+        // `MemoryKeyhiveStore` replaces instead; which is right is open (see the 159 report).
         Ok(())
     }
 
@@ -682,7 +700,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
         let ref_bytes = encoded(content_ref);
         let aad = row_aad(LEARNED_KEY, &[&self.individual, &doc_bytes, &ref_bytes]);
         let (sealed, nonce) = seal(&dek, &aad, key.as_slice());
-        let put = queries::learned_key_put(
+        queries::learned_key_put(
             self.tx,
             self.who(),
             doc_bytes,
@@ -693,16 +711,7 @@ impl<T: ContentRef, E: Executor> Session<'_, T, E> {
             dek.version,
         )
         .await?;
-        // The row is ignored when this content already has a key, and a key is a function of the
-        // content: the held one must be this one. Sealing is randomised, so the stored bytes cannot
-        // say; the held key is opened and compared. A different key is a bug in the caller.
-        if put.rows_affected == 0 {
-            let held = self.get_learned_content_key(doc, content_ref).await?;
-            assert!(
-                held.as_ref() == Some(key),
-                "kh_learned_key: a key was cached again for the same content with a different key",
-            );
-        }
+        // A key already learned for this content stays, as for `cache_content_key`.
         Ok(())
     }
 

@@ -135,7 +135,11 @@ where
     let instr_events = events.len(); // INSTR
     let mut docs: BTreeSet<DocumentId> = keyhive.pending_documents().await;
     let mut individuals: BTreeSet<IndividualId> = BTreeSet::new();
-    for event in &events {
+    // what the waiting events concern is hydrated as what is handed in is: a retry hands in
+    // nothing, and the waiting events may name an individual or a document this instance has not
+    // loaded since they arrived
+    let waiting_events = keyhive.pending_events().await;
+    for event in events.iter().chain(&waiting_events) {
         match event {
             StaticEvent::PrekeysExpanded(signed) => {
                 individuals.insert(IndividualId::from(signed.issuer()));
@@ -375,6 +379,7 @@ pub(super) enum Operation {
     Membership(Membership),
     Ingest {
         from: SessionId,
+        peer: [u8; 32],
         events: Vec<StaticEvent<Ref>>,
     },
     Card {
@@ -387,6 +392,8 @@ pub(super) enum Operation {
         kind: FoundKind,
         founding: Founding,
     },
+    /// Replay the waiting events and hand in nothing ([`LockedOp::Retry`]).
+    Retry,
 }
 
 impl Operation {
@@ -394,8 +401,9 @@ impl Operation {
         match op {
             None => Self::None,
             Some(LockedOp::Membership(bytes)) => Self::Membership(Membership::decode(&bytes)),
-            Some(LockedOp::Ingest { from, events }) => Self::Ingest {
+            Some(LockedOp::Ingest { from, peer, events }) => Self::Ingest {
                 from,
+                peer,
                 events: codec::decode_events(&events),
             },
             Some(LockedOp::ContactCard { from, card }) => Self::Card {
@@ -403,6 +411,7 @@ impl Operation {
                 card: ContactCard::from_bytes(&card)
                     .expect("a card payload is a card the handle encoded"),
             },
+            Some(LockedOp::Retry) => Self::Retry,
             Some(LockedOp::Found { doc, spec }) => {
                 let (kind, founding) = Founding::decode(&spec);
                 Self::Found {
@@ -442,9 +451,12 @@ where
     match op {
         Operation::None => {}
         Operation::Membership(change) => membership(keyhive, change).await?,
-        Operation::Ingest { from, events } => {
+        Operation::Ingest { from, events, .. } => {
             (applied.handed, applied.handed_digests) = ingest(keyhive, events).await?;
             applied.source = Some(from);
+        }
+        Operation::Retry => {
+            (applied.handed, applied.handed_digests) = ingest(keyhive, Vec::new()).await?;
         }
         Operation::Card { from, card } => {
             receive_card(keyhive, &card).await?;

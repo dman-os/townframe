@@ -24,8 +24,6 @@ use super::content_ref;
 use super::doc_key;
 use super::dump;
 use super::extra_part;
-use super::flaky::Break;
-use super::flaky::Flaky;
 use super::fresh_db;
 use super::frontier_obj;
 use super::group;
@@ -40,6 +38,8 @@ use crate::executor::Verdict;
 use crate::executor::frontier_part;
 use crate::sedimentree::suite::pooled;
 use crate::sqlite::queries;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 const DOCS: u8 = 3;
 
@@ -317,15 +317,15 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
 
 async fn run(steps: Vec<Step>) {
     let db = fresh_db().await;
-    let rig = Rig::on(Flaky::new(db.clone())).await;
+    let rig = Rig::on(FaultyDb::new(db.clone())).await;
     let mut model = Model::default();
     for (index, step) in steps.iter().enumerate() {
         let at = format!("step {index} {step:?}");
         let plan = model.plan(step).await;
         let before = dump(&db).await;
         match step.fault_at {
-            Some(write) => rig.db.control.arm(write, Break::Fail),
-            None => rig.db.control.disarm(),
+            Some(write) => rig.db.arm_statement(write, Statement::Fail),
+            None => rig.db.disarm(),
         }
         match rig.exec.execute(plan).await {
             Err(_) => {
@@ -349,7 +349,7 @@ async fn run(steps: Vec<Step>) {
                 }
             }
         }
-        rig.db.control.disarm();
+        rig.db.disarm();
         check(&rig, &model, &at).await;
     }
 }
