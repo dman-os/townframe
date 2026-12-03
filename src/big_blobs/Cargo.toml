@@ -58,6 +58,10 @@ surelock.workspace = true
 url.workspace = true
 ed25519-dalek.workspace = true
 
+# A browser has the one thread, which makes a reader's `!Send` stream safe to hand to a `Send` body.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+send_wrapper = { workspace = true, features = ["futures"] }
+
 [dev-dependencies]
 iroh-blobs = { workspace = true, features = ["fs-store"] }
 tempfile.workspace = true

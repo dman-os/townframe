@@ -163,9 +163,6 @@ impl<C: SqliteFrontierCodec> SqliteReadSource for SqliteKeyedFrontier<C> {
     type Row = GenericRow;
     type Key = C::Key;
     type Value = C::Value;
-    fn database(&self) -> &Database {
-        &self.sql
-    }
     fn changed(&self) -> &Notify {
         &self.changed
     }

@@ -817,6 +817,20 @@ impl Handler<PutBlob> for BlobService {
     }
 }
 
+/// A platform without file descriptors (a browser) has none to import: the call is refused, and the
+/// body a descriptor call carries does not exist off unix.
+#[cfg(not(unix))]
+impl Handler<ImportFile> for BlobService {
+    async fn call(
+        &self,
+        _request: Envelope<ImportFile>,
+    ) -> Result<ResponseEnvelope<ImportFileOutput>, BlobsError> {
+        Err(BlobsError::InvalidInput {
+            reason: "this node does not import descriptors".to_owned(),
+        })
+    }
+}
+
 #[cfg(unix)]
 impl Handler<ImportFile> for BlobService {
     async fn call(
@@ -896,14 +910,21 @@ impl Handler<ReadBlob> for BlobService {
                 )
             }
         };
-        let mut reader = self
+        let reader = self
             .store
             .blobs()
             .reader(Hash::from(params.blob_id.to_bytes32()));
-        reader
-            .seek(std::io::SeekFrom::Start(start))
-            .await
-            .map_err(storage_error)?;
+        // The store's reader holds a stream that is not `Send` in a browser, where the one thread
+        // makes that safe: `SendWrapper` panics on a use from any other instead. The reader, the
+        // seek and the chunk stream below are wrapped, so the handler's future stays `Send`.
+        #[cfg(target_arch = "wasm32")]
+        let mut reader = send_wrapper::SendWrapper::new(reader);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut reader = reader;
+        let seek = reader.seek(std::io::SeekFrom::Start(start));
+        #[cfg(target_arch = "wasm32")]
+        let seek = send_wrapper::SendWrapper::new(seek);
+        seek.await.map_err(storage_error)?;
         // Pulled chunk by chunk as the consumer reads, never the blob in one buffer. A blob
         // that ends before the length `stat` promised is an error mid-stream, which a transport
         // reports as a broken response, not a short success.
@@ -917,6 +938,8 @@ impl Handler<ReadBlob> for BlobService {
                 let read = chunk.len() as u64;
                 Ok(Some((Bytes::from(chunk), (reader, remaining - read))))
             });
+        #[cfg(target_arch = "wasm32")]
+        let chunks = send_wrapper::SendWrapper::new(chunks);
         let body = ByteBody::new(chunks).with_length(length);
         Ok(match span {
             Some(span) => body.with_span(span),

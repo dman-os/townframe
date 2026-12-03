@@ -276,7 +276,7 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: CreateDrawer,
     ) -> Result<DrawerRef, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
         let reference = self
             .drawers
@@ -296,7 +296,7 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: DefaultDrawer,
     ) -> Result<DrawerRef, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
         self.drawers
             .default_drawer(caller.individual)
@@ -310,7 +310,7 @@ impl DrawerHostService {
         metadata: &HttpMetadata,
         params: ListDrawers,
     ) -> Result<DrawerViews, DrawerHostError> {
-        let caller = self.caller(context, metadata, params.capability.into()).await?;
+        let caller = self.caller(context, metadata, params.capability).await?;
         let mut drawers = self
             .drawers
             .list_drawers(caller.individual)
