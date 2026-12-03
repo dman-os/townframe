@@ -35,6 +35,7 @@ use rustix::fs::fstat;
 use service_client_native_rs::Client;
 use service_client_native_rs::Transport;
 use service_utils_rs::Body;
+use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -360,7 +361,10 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         })
         .expect("store shutdown task starts before shutdown");
     let (host, host_stop) = Host::new(Arc::clone(&service));
-    let client = Client::new(Transport::direct(BlobsBinding::new(Arc::clone(&host))));
+    let client = Client::new(Transport::direct(
+        BlobsBinding::new(Arc::clone(&host)),
+        CallOrigin::LocalNode,
+    ));
     Ok((
         Blobs {
             service,
