@@ -25,15 +25,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/sqlite_rs/gen_tests.rs"
-symbol = "module::all_query_destinations_and_row_shapes"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native.rs"
 symbol = "module"
 ceiling = 1
@@ -45,15 +36,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native.rs"
 symbol = "module::Database::begin"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/sqlite_rs/native/migrations.rs"
-symbol = "module::migration_status"
 ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
@@ -91,8 +73,17 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/inline_only.rs"
 symbol = "module::a_dropped_transaction_is_rolled_back_before_drop_returns"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
+reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_INLINE_SQL"
+path = "src/sqlite_rs/native/tests/inline_only.rs"
+symbol = "module::a_statement_delay_blocks_the_polling_thread_and_not_the_future"
+ceiling = 2
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -100,8 +91,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/inline_only.rs"
 symbol = "module::every_call_is_ready_on_its_first_poll"
 ceiling = 4
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -109,8 +100,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/inline_only.rs"
 symbol = "module::idle_connections_close_when_the_next_lease_is_taken"
 ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -118,8 +109,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::cancelled_commit_retains_writer_until_job_finishes"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -127,8 +118,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::cancelled_open_retains_ephemeral_directory_until_worker_finishes"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -136,8 +127,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::cancelled_savepoint_operations_are_ordered_before_parent_work"
 ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -145,8 +136,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::cancelled_statement_closes_connection_before_removing_directory"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -154,8 +145,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::drain_workers_waits_for_cancelled_jobs_on_every_worker"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -163,8 +154,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::dropped_tx_rolls_back"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -172,8 +163,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/pool_only.rs"
 symbol = "module::last_database_drop_releases_runtime_and_workers"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -181,17 +172,17 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::abandoned_pending_rollback_discards_connection"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::builder_binds_values_lists_tuples_and_identifiers"
-ceiling = 6
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+ceiling = 1
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -199,8 +190,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::cardinality_decode_and_custom_rows"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -208,8 +199,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::closure_decoders_enforce_cardinality_and_propagate_errors"
 ceiling = 4
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -217,8 +208,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::concurrent_readers_and_single_writer"
 ceiling = 4
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -226,8 +217,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::ephemeral_database_lifetime_follows_clones_and_transactions"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -235,8 +226,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::ephemeral_directory_is_removed_when_last_handle_drops"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -244,8 +235,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::execute_batch_counts_all_statements_without_stale_changes"
 ceiling = 5
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -253,8 +244,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::execute_supports_returning"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -262,8 +253,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::failed_commit_rolls_back_before_reusing_connection"
 ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -271,8 +262,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::idle_eviction_closes_and_reopens"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -280,8 +271,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::invalid_utf8_is_a_decode_error"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -289,8 +280,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::many_databases_share_workers"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -298,8 +289,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::migration_checksum_change_is_an_error"
 ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -307,8 +298,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::migrations_and_roundtrip"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -316,8 +307,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::named_and_positional_params_both_bind"
 ceiling = 2
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -325,8 +316,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::nested_savepoints_and_raw_transaction_control"
 ceiling = 5
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -334,8 +325,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::owned_tx_commits_and_rolls_back"
 ceiling = 4
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -343,8 +334,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::parameter_containers_and_tuples_work_across_executors::read"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -352,8 +343,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::parameter_containers_and_tuples_work_across_executors::write"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -361,8 +352,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::read_snapshot_is_pinned_at_begin_and_rejects_writes"
 ceiling = 6
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -370,8 +361,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::shared_database_migration_histories_are_independent_and_atomic"
 ceiling = 4
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -379,8 +370,8 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::snapshots_and_writers_interleave_on_one_thread_without_deadlock"
 ceiling = 5
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -388,15 +379,6 @@ code = "ERROR_INLINE_SQL"
 path = "src/sqlite_rs/native/tests/shared.rs"
 symbol = "module::write_commits_on_ok_and_rolls_back_on_err"
 ceiling = 3
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/sqlite_rs/web.rs"
-symbol = "module::history"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
+class = "DRIVER_TEST"
+reason = "a database driver's test: the statements are its input (execution, transaction control, decoding), so the text stays inline"
 reference = "docs/scratch/agent-guardrails-open-items.md"

@@ -128,116 +128,8 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/state.rs"
-symbol = "module::State::replace_meta_docs"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_ref.rs"
-symbol = "module::DatumRefStore::query"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::is_self_doc"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::matching_docs"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::query"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::query_docs"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::query_predicate"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set.rs"
-symbol = "module::DatumSetStore::reachable_docs"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set/tests.rs"
-symbol = "module::seed_drawer"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set/tests.rs"
-symbol = "module::seed_drawer_child"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set/tests.rs"
-symbol = "module::seed_drawer_doc"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set/tests.rs"
-symbol = "module::seed_edges"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/index/datum_set/tests.rs"
-symbol = "module::seed_entry"
+path = "src/big_cabinet/drawer/state/tests.rs"
+symbol = "module::meta_doc_batches_rollback_together_and_notify_only_after_commit"
 ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
@@ -247,15 +139,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_SQL"
 path = "src/big_cabinet/index/datum_set/tests.rs"
 symbol = "module::settlements_are_atomic_idempotent_and_removals_preserve_tombstone_heads"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_SQL"
-path = "src/big_cabinet/drawer/e2e/lifecycle.rs"
-symbol = "module::named_metadata_creation_replays_on_both_roots"
 ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"

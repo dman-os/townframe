@@ -24,7 +24,6 @@ use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_hive::BigHive;
 use big_hive::Config;
-use big_hive::DocLookup;
 use big_hive::Embedder;
 use big_hive::KeyUnavailable;
 use big_hive::Seed;
@@ -226,7 +225,7 @@ impl Site {
         // A node pulls the part of its own principal from a peer, which serves it only if it
         // declared it, and serves it once the group-part worker has derived it: the embedder
         // declares the peer's part on introducing it (as `big_hive`'s two-hive fixture does).
-        self.core.hive.declare(&[other.id()]).await;
+        self.core.hive.index_group_parts(&[other.id()]).await;
         self.core.hive.group_parts_ready().await;
     }
 
@@ -256,20 +255,17 @@ impl Site {
     }
 
     async fn write(&self, doc: DocumentId, key: &'static str, value: &'static str) {
-        let DocLookup::Ready(handle) = self
+        let handle = self
             .core
             .hive
             .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
             .await
-            .expect("the hive is not draining")
-        else {
-            panic!("the hive holds the document");
-        };
+            .expect("the hive is not draining");
         handle
-            .with_document(move |tx| {
+            .edit(big_hive::DocEdit::plain(move |tx| {
                 tx.put(ROOT, key, value)?;
                 Ok(())
-            })
+            }))
             .await
             .expect("the hive writes");
     }
@@ -279,17 +275,14 @@ impl Site {
     async fn read(&self, doc: DocumentId, key: &'static str) -> String {
         let mut read = None;
         until(key, async || {
-            let DocLookup::Ready(handle) = self
+            let handle = self
                 .core
                 .hive
                 .get_doc(self.core.who, &doc, big_hive::OpenOptions::default())
                 .await
-                .expect("the hive is not draining")
-            else {
-                return false;
-            };
+                .expect("the hive is not draining");
             read = handle
-                .with_document_read(move |doc| {
+                .try_read(move |doc| {
                     doc.get(ROOT, key)
                         .expect("a read of a key")
                         .map(|(value, _)| value.into_string().expect("a string value"))

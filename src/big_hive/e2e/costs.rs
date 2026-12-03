@@ -498,7 +498,6 @@ use keyline::power::Power;
 use super::hub_keyhive::SQLITE;
 use super::two_hives::Site;
 use super::two_hives::link;
-use crate::DocLookup;
 use crate::NewDoc;
 
 /// The phase timings are `tracing` lines: they print when `RUST_LOG_TEST` asks for them.
@@ -614,16 +613,13 @@ async fn census_an_individual_costs_this_much_before_it_holds_a_document() {
 
 /// One put on `doc` as the individual.
 async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
-    let DocLookup::Ready(handle) = site
+    let handle = site
         .hive
         .get_doc(site.who[i], &doc, crate::OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     handle
-        .with_document(move |tx| tx.put(ROOT, key, "v"))
+        .edit(crate::DocEdit::plain(move |tx| tx.put(ROOT, key, "v")))
         .await
         .expect("the individual writes");
 }
@@ -632,21 +628,10 @@ async fn put(site: &Site, i: usize, doc: DocumentId, key: String) {
 async fn restamped(site: &Site, rev: i64) -> (i64, i64) {
     let db = site.db();
     let x = db.begin_read().await.unwrap();
-    let rows = x
-        .query(
-            "SELECT count(*) FROM big_automata_members WHERE rev > ?",
-            (rev,),
-        )
+    let rows = crate::sqlite::queries::members_restamped_since(&x, rev)
         .await
-        .unwrap()
-        .one::<i64>()
         .unwrap();
-    let head = x
-        .query("SELECT rev FROM big_automata_meta", ())
-        .await
-        .unwrap()
-        .one::<i64>()
-        .unwrap();
+    let head = crate::sqlite::queries::automata_meta_rev(&x).await.unwrap();
     <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
         .await
         .unwrap();
@@ -697,23 +682,19 @@ async fn census_a_write_and_a_burst_on_one_document() {
     sequential.instr("burst of 100, one after another", BURST);
 
     // at once: every write is in flight before the first commits
-    let handle = {
-        let DocLookup::Ready(handle) = site
-            .hive
-            .get_doc(site.who[0], &doc, crate::OpenOptions::default())
-            .await
-            .unwrap()
-        else {
-            panic!("the hive holds the document");
-        };
-        handle
-    };
+    let handle = site
+        .hive
+        .get_doc(site.who[0], &doc, crate::OpenOptions::default())
+        .await
+        .unwrap();
     let probe = Probe::start();
     join_all((0..BURST).map(|ordinal| {
         let handle = &handle;
         async move {
             handle
-                .with_document(move |tx| tx.put(ROOT, format!("par{ordinal}"), "v"))
+                .edit(crate::DocEdit::plain(move |tx| {
+                    tx.put(ROOT, format!("par{ordinal}"), "v")
+                }))
                 .await
                 .expect("the individual writes")
         }
@@ -749,11 +730,8 @@ async fn census_a_re_grant_after_n_revocations() {
     let certificates = async || {
         let db = site.db();
         let x = db.begin_read().await.unwrap();
-        let count = x
-            .query("SELECT count(*) FROM keyline_certificates", ())
+        let count = crate::sqlite::queries::keyline_certificate_count(&x)
             .await
-            .unwrap()
-            .one::<i64>()
             .unwrap();
         <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(x)
             .await

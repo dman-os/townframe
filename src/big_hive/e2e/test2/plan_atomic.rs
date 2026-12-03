@@ -8,7 +8,6 @@ use automerge::transaction::Transactable;
 use super::founding::Shaky;
 use super::founding::settled;
 use crate::DocEdit;
-use crate::DocLookup;
 use crate::NewDoc;
 use crate::OpenOptions;
 use crate::Plan;
@@ -21,15 +20,12 @@ async fn value(
     me: keyhive_core::principal::individual::id::IndividualId,
     doc: DocumentId,
 ) -> Option<String> {
-    let DocLookup::Ready(handle) = hive
+    let handle = hive
         .get_doc(me, &doc, OpenOptions::default())
         .await
-        .unwrap()
-    else {
-        panic!("the hive holds the document");
-    };
+        .unwrap();
     handle
-        .with_document_read(|doc| {
+        .read(|doc| {
             use automerge::ReadDoc;
             doc.get(ROOT, "k")
                 .unwrap()
@@ -53,13 +49,10 @@ async fn run(
         tokio::spawn(async move {
             let mut handles = Vec::new();
             for doc in docs {
-                let DocLookup::Ready(handle) = hive
+                let handle = hive
                     .get_doc(me, &doc, OpenOptions::default())
                     .await
-                    .unwrap()
-                else {
-                    panic!("the hive holds the document");
-                };
+                    .unwrap();
                 handles.push(handle);
             }
             let mut plan = Plan::new(&hive);
@@ -168,13 +161,10 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
         let task = {
             let hive = std::sync::Arc::clone(hive);
             tokio::spawn(async move {
-                let DocLookup::Ready(handle) = hive
+                let handle = hive
                     .get_doc(me, &doc, OpenOptions::default())
                     .await
-                    .unwrap()
-                else {
-                    panic!("the hive holds the document");
-                };
+                    .unwrap();
                 let mut plan = Plan::new(&hive);
                 plan.edit(&handle, DocEdit::plain(|tx| tx.put(ROOT, "k", "v")));
                 plan.found(
@@ -244,15 +234,12 @@ async fn a_plan_that_founds_and_dies_at_any_write_founds_with_its_edit_or_not_at
             "the edit and the founding stand or fall together (write {at} of {total})"
         );
         if founded {
-            let DocLookup::Ready(handle) = hive
+            let handle = hive
                 .get_doc(me, &born.id(), OpenOptions::default())
                 .await
-                .unwrap()
-            else {
-                panic!("the hive holds what it founded");
-            };
+                .unwrap();
             let mut got = handle
-                .with_document_read(|doc| doc.get_heads())
+                .read(|doc| doc.get_heads())
                 .await
                 .expect("the founded document reads");
             got.sort();

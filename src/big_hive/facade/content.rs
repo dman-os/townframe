@@ -42,7 +42,7 @@
 //!   connection has already.
 //! - an **object route** for a document ([`Subject::Doc`](crate::hub::Subject) or
 //!   [`Absent`](crate::hub::Subject)): the document's tree object, `o:<keyhive id>`, which the
-//!   peer's replay answers whether or not a declared part of the peer holds it (the peer's
+//!   peer's replay answers whether or not an indexed part of the peer holds it (the peer's
 //!   policy grants the object to whoever stands at Relay or above over the document, see
 //!   `GroupPartPolicy::object_verdict`, and carries it on the object lane). A change of the
 //!   object is an event of the route, whose payload is the tree's sedimentree heads, and the

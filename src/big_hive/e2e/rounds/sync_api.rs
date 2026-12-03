@@ -26,11 +26,9 @@ async fn read_now(
     doc: &keyhive_core::principal::document::id::DocumentId,
     key: &'static str,
 ) -> Option<String> {
-    let crate::DocLookup::Ready(handle) = hive.get_doc(doc).await.expect("not draining") else {
-        panic!("the hive holds the document");
-    };
+    let handle = hive.get_doc(doc).await.expect("not draining");
     handle
-        .with_document_read(move |doc| {
+        .read(move |doc| {
             doc.get(ROOT, key)
                 .expect("a read of a key")
                 .map(|(value, _)| value.into_string().expect("a string value"))
@@ -48,17 +46,12 @@ async fn a_document_granted_to_b(
 ) -> keyhive_core::principal::document::id::DocumentId {
     let (a, b) = (&pair.a, &pair.b);
     let doc = a.create_doc().await.expect("a founds a document");
-    let handle = a
-        .get_doc(&doc)
-        .await
-        .unwrap()
-        .into_ready(doc)
-        .expect("a holds it");
+    let handle = a.get_doc(&doc).await.unwrap();
     handle
-        .with_document(move |tx| {
+        .edit(crate::DocEdit::plain(move |tx| {
             tx.put(ROOT, key, value)?;
             Ok(())
-        })
+        }))
         .await
         .expect("a writes");
     a.grant_doc_access(doc, b.local_peer_id(), Power::Read)

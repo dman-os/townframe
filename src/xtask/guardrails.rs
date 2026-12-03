@@ -299,6 +299,90 @@ mod tests {
     }
 
     #[test]
+    fn runtime_sql_goes_through_the_builder_and_format_templates_are_flagged() {
+        let src = r##"
+            fn run(ids: &[Vec<u8>], table: &str) {
+                let mut sql = Sql::new("SELECT id FROM t WHERE id IN ");
+                sql.bind_list(ids.iter().cloned());
+                sql.push(" AND x = 1").push("\n ORDER BY id");
+                let mut insert = Sql::new("INSERT INTO t (a, b) VALUES ");
+                insert.bind_tuples(ids.iter().map(|id| (id.clone(), 1_i64)));
+                let _named = "SELECT 1 FROM t";
+                let head = "DELETE FROM t WHERE id IN ";
+                let _ = Sql::new(head);
+                let _f = format!("SELECT * FROM {table}");
+                let _g = format!("{table} is not sql");
+                let mut out = String::new();
+                write!(out, "UPDATE {table} SET a = 1").unwrap();
+            }
+        "##;
+        let (_, findings) = analysis::scan("src/foo/lib.rs", src);
+        let sql: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.code == "ERROR_INLINE_SQL")
+            .collect();
+        // the named literal, the bound-to-a-name head, the format! template and the write! template
+        assert_eq!(sql.len(), 1);
+        assert_eq!(sql[0].actual, 4);
+    }
+
+    #[test]
+    fn driver_test_exemptions_cover_only_inline_sql_in_test_code() {
+        let exemption = |code: &str, path: &str, symbol: &str| Exemption {
+            code: code.into(),
+            path: path.into(),
+            symbol: symbol.into(),
+            ceiling: 1,
+            class: Reason::DriverTest,
+            reason: "the SQL text is the subject".into(),
+            reference: "docs/scratch/agent-guardrails-open-items.md".into(),
+        };
+        let policy_of = |exemption| Policy {
+            version: 1,
+            role: LayerRole::Domain,
+            dependency_reason: "baseline".into(),
+            allowed_dependencies: std::collections::BTreeSet::new(),
+            allow_external_api_types: false,
+            api: None,
+            exemptions: vec![exemption],
+            migrations: std::collections::BTreeMap::new(),
+            builds: std::collections::BTreeMap::new(),
+        };
+        policy_of(exemption(
+            "ERROR_INLINE_SQL",
+            "src/foo/native/tests/shared.rs",
+            "module::a_test",
+        ))
+        .validate()
+        .unwrap();
+        policy_of(exemption(
+            "ERROR_INLINE_SQL",
+            "src/foo/lib.rs",
+            "module::tests::a_test",
+        ))
+        .validate()
+        .unwrap();
+        assert!(
+            policy_of(exemption(
+                "ERROR_INLINE_SQL",
+                "src/foo/web.rs",
+                "module::history"
+            ))
+            .validate()
+            .is_err()
+        );
+        assert!(
+            policy_of(exemption(
+                "ERROR_MODULE_ITEMS",
+                "src/foo/tests.rs",
+                "module"
+            ))
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn path_attribute_is_rejected_on_modules() {
         let src = "#[cfg(test)]\n#[path = \"foo_tests.rs\"]\nmod tests;\n";
         let (_, findings) = analysis::scan("src/foo/lib.rs", src);

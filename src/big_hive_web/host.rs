@@ -14,11 +14,11 @@ use big_automata::part_store::PartStoreRead;
 use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::SqlitePartStore;
 use big_hive::BigHive;
-use sqlite_rs::Executor;
 use sqlite_rs::MigrationState;
-use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
+
+use crate::smoke;
 
 fn document() -> web_sys::Document {
     web_sys::window()
@@ -100,65 +100,56 @@ async fn run() {
 
     // a committed write is read back by a snapshot, blob and all
     let blob = vec![0u8, 1, 2, 255];
+    a.apply_migrations(smoke::MIGRATION_TABLE, smoke::MIGRATIONS)
+        .await
+        .expect("the smoke schema applies");
     a.write(|tx| {
         let blob = blob.clone();
         Box::pin(async move {
-            tx.execute_batch("CREATE TABLE smoke (k TEXT PRIMARY KEY, v BLOB NOT NULL)")?;
-            tx.execute("INSERT INTO smoke (k, v) VALUES (?1, ?2)", ("one", blob))
-                .await?;
+            smoke::insert_smoke(tx, "one".to_owned(), blob).await?;
             Ok::<_, sqlite_rs::SqlError>(())
         })
     })
     .await
     .expect("the write commits");
     let snapshot = a.begin_read().await.expect("a snapshot opens");
-    let rows = snapshot
-        .query("SELECT v FROM smoke WHERE k = ?1", ("one",))
+    let value = smoke::smoke_value(&snapshot, "one".to_owned())
         .await
         .expect("the snapshot reads");
-    assert_eq!(rows.rows[0].get::<Vec<u8>>("v").expect("a blob"), blob);
+    assert_eq!(value, blob);
     WebDb::end_read(snapshot).await.expect("the snapshot ends");
     passed("committed write read back");
 
     // a transaction dropped unfinished is rolled back, and frees the writer
     let tx = a.begin_write().await.expect("the writer opens");
-    tx.execute(
-        "INSERT INTO smoke (k, v) VALUES (?1, ?2)",
-        ("two", vec![9u8]),
-    )
-    .await
-    .expect("the insert runs");
+    smoke::insert_smoke(&tx, "two".to_owned(), vec![9u8])
+        .await
+        .expect("the insert runs");
     drop(tx);
     let snapshot = a.begin_read().await.expect("a snapshot opens");
-    let count = snapshot
-        .query("SELECT count(*) AS n FROM smoke", ())
+    let count = smoke::smoke_count(&snapshot)
         .await
         .expect("the snapshot reads");
-    assert_eq!(count.rows[0].get::<i64>("n").expect("a count"), 1);
+    assert_eq!(count, 1);
     WebDb::end_read(snapshot).await.expect("the snapshot ends");
     passed("rolled back on drop");
 
     // another database never saw the table
     let other = b.begin_read().await.expect("a snapshot opens");
-    let tables = other
-        .query(
-            "SELECT count(*) AS n FROM sqlite_schema WHERE name = 'smoke'",
-            (),
-        )
+    let tables = smoke::smoke_tables(&other)
         .await
         .expect("the snapshot reads");
-    assert_eq!(tables.rows[0].get::<i64>("n").expect("a count"), 0);
+    assert_eq!(tables, 0);
     WebDb::end_read(other).await.expect("the snapshot ends");
     passed("databases are independent");
 
     // a name opened again finds the data
     let again = WebDb::open_memory("hive-a").expect("the name opens again");
     let snapshot = again.begin_read().await.expect("a snapshot opens");
-    let rows = snapshot
-        .query("SELECT count(*) AS n FROM smoke", ())
+    let rows = smoke::smoke_count(&snapshot)
         .await
         .expect("the snapshot reads");
-    assert_eq!(rows.rows[0].get::<i64>("n").expect("a count"), 1);
+    assert_eq!(rows, 1);
     WebDb::end_read(snapshot).await.expect("the snapshot ends");
     passed("reopened name shares data");
 

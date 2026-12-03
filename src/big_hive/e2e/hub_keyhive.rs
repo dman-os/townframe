@@ -188,19 +188,15 @@ async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_
 
     let unknown = unknown_doc().await;
     assert!(
-        hive.get_doc(&unknown)
-            .await
-            .unwrap()
-            .into_ready(unknown)
-            .is_err(),
-        "a document we do not hold is missing"
+        !hive.get_doc(&unknown).await.unwrap().is_held().await,
+        "a document we do not hold is an absent handle"
     );
 
     let doc = hive.create_doc().await.expect("the hive founds a document");
     assert_eq!(hive.doc_ids(), [doc]);
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     assert_eq!(held.document_id(), doc);
-    held.with_document(|tx| tx.put(ROOT, "title", "hello"))
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "title", "hello")))
         .await
         .unwrap();
     drop(held);
@@ -217,9 +213,9 @@ async fn a_document_the_hive_founds_is_ours_to_write_listed_and_read_back_after_
         [doc],
         "the founded document is registered for good"
     );
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     let title = held
-        .with_document_read(|doc| {
+        .read(|doc| {
             doc.get(ROOT, "title")
                 .expect("a read of a key")
                 .map(|(value, _)| value.into_string().expect("a string value"))
@@ -264,14 +260,16 @@ async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
 
     let mut written = 0_i64;
     let mut tail = 0;
     let state = loop {
-        held.with_document(move |tx| tx.put(ROOT, format!("k{written}"), written))
-            .await
-            .unwrap();
+        held.edit(crate::DocEdit::plain(move |tx| {
+            tx.put(ROOT, format!("k{written}"), written)
+        }))
+        .await
+        .unwrap();
         written += 1;
         let state = hive.doc_head_state(&doc).await.unwrap();
         if state.fragments >= fragments {
@@ -306,11 +304,8 @@ async fn fragments_of_local_writes(fragments: usize) -> (usize, usize, usize) {
         (after.loose_commits, after.fragments),
         (state.loose_commits, state.fragments)
     );
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let keys = held
-        .with_document_read(|doc| doc.keys(ROOT).count())
-        .await
-        .unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
+    let keys = held.read(|doc| doc.keys(ROOT).count()).await.unwrap();
     assert_eq!(keys, written, "every write survives, through fragments");
     drop(held);
     hive.shutdown().await;
@@ -344,7 +339,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
 
     let rev = async |hive: &std::sync::Arc<BigHive<Database>>| {
         hive.doc_head_state(&doc).await.expect("held").tree_rev
@@ -375,7 +370,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     assert_eq!(rev(&hive).await, before);
 
     async fn keys(held: &crate::BigDocHandle<Database>) -> Vec<String> {
-        held.with_document_read(|doc| {
+        held.read(|doc| {
             let mut keys: Vec<String> = doc.keys(ROOT).collect();
             keys.sort();
             keys
@@ -391,7 +386,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     hive.shutdown().await;
 
     let hive = open(&embedder).await;
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     assert_eq!(
         keys(&held).await,
         all,
@@ -410,7 +405,7 @@ async fn bursts_that_cross_boundaries_commit_their_fragments_with_them_and_survi
     let embedder = TestEmbedder::new().await;
     let hive = open(&embedder).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
 
     let mut written = 0_usize;
     let mut bursts = 0;
@@ -456,11 +451,8 @@ async fn bursts_that_cross_boundaries_commit_their_fragments_with_them_and_survi
         (after.loose_commits, after.fragments),
         (state.loose_commits, state.fragments)
     );
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    let keys = held
-        .with_document_read(|doc| doc.keys(ROOT).count())
-        .await
-        .unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
+    let keys = held.read(|doc| doc.keys(ROOT).count()).await.unwrap();
     assert_eq!(keys, written, "every change of every burst survives");
     drop(held);
     hive.shutdown().await;
@@ -506,7 +498,7 @@ async fn evicting_admin(
     }));
     let hive = Acting::open_with(embedder, SEED[0], config).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     (hive, doc, held)
 }
 
@@ -514,7 +506,7 @@ async fn evicting_admin(
 async fn authors(
     held: &crate::BigDocHandle<Database>,
 ) -> Vec<(automerge::ActorId, Option<String>)> {
-    held.with_document_read(|doc| {
+    held.read(|doc| {
         doc.get_changes(&[])
             .iter()
             .map(|change| {
@@ -536,26 +528,26 @@ async fn a_document_is_written_under_its_embedders_actor_across_evictions_and_at
     let us = hive.local_peer_id();
     let base = cabinet_actor(us, doc);
 
-    held.with_document(|tx| tx.put(ROOT, "a", "1"))
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "a", "1")))
         .await
         .unwrap();
     drop(held);
     hive.until_evicted().await;
 
     // the machine that hydrates again writes under the same actor, and continues its sequence
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
-    held.with_document(|tx| tx.put(ROOT, "b", "2"))
+    let held = hive.get_doc(&doc).await.unwrap();
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "b", "2")))
         .await
         .unwrap();
     let after_first = held
-        .with_document_read(|doc| doc.get_changes(&[])[0].hash())
+        .read(|doc| doc.get_changes(&[])[0].hash())
         .await
         .unwrap();
     drop(held);
     hive.until_evicted().await;
 
     // a write at the first change's heads is a branch, under an actor Automerge derived from ours
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     held.edit(DocEdit::plain(|tx| tx.put(ROOT, "c", "3")).at(vec![after_first]))
         .await
         .expect("heads the document holds");
@@ -588,14 +580,11 @@ async fn a_write_at_heads_keeps_its_commit_message_and_unheld_heads_are_refused(
     let embedder = TestEmbedder::new().await;
     let (hive, doc, held) = evicting_admin(&embedder).await;
 
-    held.with_document(|tx| tx.put(ROOT, "a", "1"))
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "a", "1")))
         .await
         .unwrap();
-    let first = held
-        .with_document_read(|doc| doc.get_heads())
-        .await
-        .unwrap();
-    held.with_document(|tx| tx.put(ROOT, "b", "2"))
+    let first = held.read(|doc| doc.get_heads()).await.unwrap();
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "b", "2")))
         .await
         .unwrap();
     held.edit(
@@ -630,12 +619,12 @@ async fn a_write_at_heads_keeps_its_commit_message_and_unheld_heads_are_refused(
 
     // nothing was lost to the refusal, and a machine that hydrates again from storage still has
     // the branch, its message and its dependencies: they survived encryption and decryption
-    held.with_document(|tx| tx.put(ROOT, "e", "5"))
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "e", "5")))
         .await
         .unwrap();
     drop(held);
     hive.until_evicted().await;
-    let held = hive.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let held = hive.get_doc(&doc).await.unwrap();
     assert_branch(&held, &first).await;
     drop(held);
     hive.shutdown().await;
@@ -645,7 +634,7 @@ async fn a_write_at_heads_keeps_its_commit_message_and_unheld_heads_are_refused(
 /// change, and depends on `first` and on nothing else. Answers how many heads the document has.
 async fn assert_branch(held: &crate::BigDocHandle<Database>, first: &[ChangeHash]) -> usize {
     let (heads, deps) = held
-        .with_document_read(|doc| {
+        .read(|doc| {
             let branch = doc
                 .get_changes(&[])
                 .into_iter()
@@ -689,7 +678,7 @@ async fn a_typed_failure_comes_back_as_the_callers_own_type_and_leaves_nothing()
 
     // an automerge error is a failure of the write, not of the caller's type, and the document writes on
     let bad = held
-        .with_document(|tx| tx.insert(ROOT, 0, 1_i64))
+        .edit(crate::DocEdit::plain(|tx| tx.insert(ROOT, 0, 1_i64)))
         .await
         .expect_err("an insert into a map");
     assert!(
@@ -702,7 +691,7 @@ async fn a_typed_failure_comes_back_as_the_callers_own_type_and_leaves_nothing()
         ),
         "{bad:?}"
     );
-    held.with_document(|tx| tx.put(ROOT, "k", "v"))
+    held.edit(crate::DocEdit::plain(|tx| tx.put(ROOT, "k", "v")))
         .await
         .unwrap();
     drop(held);

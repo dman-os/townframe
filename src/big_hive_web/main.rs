@@ -6,7 +6,15 @@ mod embedder;
 #[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
+mod secrets;
+#[cfg(target_arch = "wasm32")]
+mod smoke;
+#[cfg(target_arch = "wasm32")]
 mod worker;
+
+/// The generated query modules (`secrets`, `smoke`) name the runtime through this alias.
+#[cfg(target_arch = "wasm32")]
+use sqlite_rs as sqlite_rs_alias;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

@@ -39,6 +39,13 @@ pub mod translate;
 #[cfg(test)]
 mod e2e;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the suites and e2e probe the tables through queries that nothing else calls"
+    )
+)]
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");
@@ -60,7 +67,6 @@ pub use facade::CreateError;
 pub use facade::Disconnected;
 pub use facade::DocEdit;
 pub use facade::DocHeadState;
-pub use facade::DocLookup;
 pub use facade::DocReservation;
 pub use facade::Embedder;
 pub use facade::Ended;
@@ -83,6 +89,7 @@ pub use facade::Subject;
 pub use facade::SyncDocError;
 pub use facade::SyncDocReceipt;
 pub use facade::SyncKeyhiveError;
+pub use hub::Availability;
 pub use hub::Draining;
 pub use keyhive_driver::KeyUnavailable;
 pub use keyhive_driver::MembershipError;

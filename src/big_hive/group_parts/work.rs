@@ -94,15 +94,9 @@ impl Default for Tuning {
 /// The part-store rev of the arrivals part's latest member row: the head of the trees source. Zero
 /// before any tree arrived.
 pub(crate) async fn arrivals_head(x: &impl QueryExecutor) -> u64 {
-    let head = x
-        .query(
-            "SELECT latest_cursor FROM big_automata_parts WHERE part_key = ?",
-            (arrivals_part().blob(),),
-        )
+    let head = queries::part_latest_cursor(x, arrivals_part().blob())
         .await
-        .expect("the arrivals head reads")
-        .optional::<i64>()
-        .expect("the arrivals head decodes");
+        .expect("the arrivals head reads");
     head.map_or(0, |head| {
         u64::try_from(head).expect("a rev is not negative")
     })
@@ -264,14 +258,9 @@ async fn is_member(x: &impl QueryExecutor, document: Identifier, principal: Iden
 /// minted when the declaration makes the part and ends when the part is dropped), which the worker
 /// holds positions for. `None` when the store holds no such part.
 pub(crate) async fn life_of(x: &impl QueryExecutor, principal: Identifier) -> Option<Vec<u8>> {
-    x.query(
-        "SELECT generation FROM big_automata_parts WHERE part_key = ?",
-        (group_part(principal).blob(),),
-    )
-    .await
-    .expect("the generation reads")
-    .optional::<Vec<u8>>()
-    .expect("the generation decodes")
+    queries::part_generation(x, group_part(principal).blob())
+        .await
+        .expect("the generation reads")
 }
 
 /// One job's contribution to a write: its part, the intent it held, and the position it reaches in

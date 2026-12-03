@@ -60,6 +60,12 @@ pub async fn clear_meta_docs(db: &impl crate::sqlite_rs_alias::Executor, drawer_
     db.execute(CLEAR_META_DOCS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer_id)]).await
 }
 
+pub const COMMAND_DOC_ID_SQL: &str = include_str!("queries/command_doc_id.sql");
+pub async fn command_doc_id(db: &impl crate::sqlite_rs_alias::QueryExecutor, command_id: String) -> SqlResult<String> {
+    let set = db.query(COMMAND_DOC_ID_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id)]).await?;
+    set.one()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocsOfRow {
     pub doc_id: String,

@@ -21,7 +21,7 @@ use crate::executor::Frontier;
 async fn published(hive: &Acting, doc: DocumentId) -> Option<Frontier> {
     let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
     let state = hive
-        .frontier_part_store()
+        .automerge_heads_part_store()
         .obj_states(&[frontier])
         .await
         .unwrap()
@@ -35,7 +35,7 @@ async fn parts_of(
     hive: &Acting,
     doc: DocumentId,
 ) -> std::collections::BTreeSet<big_automata_rpc_core::PartKey> {
-    hive.frontier_part_store()
+    hive.automerge_heads_part_store()
         .obj_states(&[ObjKey::new(&doc.to_bytes())])
         .await
         .unwrap()
@@ -54,7 +54,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     let embedder = TestEmbedder::new().await;
     // short idle times, so a document is evicted soon after its last handle drops
     let mut config = Config {
-        heads_scope: GroupScope::nothing(),
+        automerge_heads_scope: GroupScope::nothing(),
         ..Node::config()
     };
     config.hub.document.machine.idle_ttl = std::time::Duration::from_millis(5);
@@ -62,17 +62,12 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     let hive = Acting::open_with(&embedder, 1, config).await;
     let doc = hive.create_doc().await.expect("the hive founds a document");
     {
-        let handle = hive
-            .get_doc(&doc)
-            .await
-            .unwrap()
-            .into_ready(doc)
-            .expect("the hive holds it");
+        let handle = hive.get_doc(&doc).await.unwrap();
         handle
-            .with_document(|tx| {
+            .edit(crate::DocEdit::plain(|tx| {
                 tx.put(ROOT, "k", "v")?;
                 Ok(())
-            })
+            }))
             .await
             .expect("the write commits");
     }
@@ -84,7 +79,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     assert_eq!(hive.documents_running(), 0);
 
     // the scope takes every document in: the document is stale, so it is caught up and published
-    hive.set_heads_scope(GroupScope::All);
+    hive.set_automerge_heads_scope(GroupScope::All);
     until("the document's heads are published", async || {
         published(&hive, doc).await.is_some()
     })
@@ -93,7 +88,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     assert_eq!(heads.heads.len(), 1, "the one change the write made");
 
     // the scope narrows to nothing: what was published is retracted, and nothing starts again
-    hive.set_heads_scope(GroupScope::nothing());
+    hive.set_automerge_heads_scope(GroupScope::nothing());
     until("the document's heads are retracted", async || {
         published(&hive, doc).await.is_none()
     })
@@ -102,7 +97,7 @@ async fn heads_are_published_only_for_the_documents_in_the_scope_and_moving_it_s
     assert_eq!(hive.documents_running(), 0);
 
     // a scope of the document's own group parts admits it: it is caught up again
-    hive.set_heads_scope(GroupScope::Parts(parts_of(&hive, doc).await));
+    hive.set_automerge_heads_scope(GroupScope::Parts(parts_of(&hive, doc).await));
     until("the document's heads are published again", async || {
         published(&hive, doc).await.is_some()
     })

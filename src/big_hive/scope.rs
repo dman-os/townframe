@@ -37,7 +37,7 @@
 //!
 //! # Changing the scope
 //!
-//! The scope is a [`ScopeCell`] the hive holds ([`BigHive::set_heads_scope`](crate::BigHive::set_heads_scope)),
+//! The scope is a [`ScopeCell`] the hive holds ([`BigHive::set_automerge_heads_scope`](crate::BigHive::set_automerge_heads_scope)),
 //! and the executor, the keyhive driver and the catalog read it. A change is the Hub driver's
 //! [`HubHandle::scope_moved`](crate::hub::driver::HubHandle::scope_moved): it reads where every
 //! document stands again, as it does for a keyhive epoch move, and hands the Hub one

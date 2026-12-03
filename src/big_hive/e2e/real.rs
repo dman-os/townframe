@@ -216,8 +216,9 @@ impl<C: Cipher + Sync> Cipher for Watched<C> {
         &self,
         op: &crate::cipher::PlanOp,
         writes: Vec<crate::translate::Write>,
+        rows: Option<crate::executor::Rows>,
     ) -> Result<crate::executor::Executed, crate::keyhive_driver::PlanStop> {
-        self.inner.commit_plan(op, writes).await
+        self.inner.commit_plan(op, writes, rows).await
     }
 
     async fn decrypt(&self, doc: DocId, sealed: Vec<Sealed>) -> Result<Vec<Opened>, Refused> {
@@ -256,12 +257,15 @@ pub(crate) async fn commit_remote<C: Cipher>(
         panic!("the cipher encrypts");
     };
     let verdict = backend
-        .commit(vec![Write {
-            doc,
-            changes: Some((encrypted.clone(), extras)),
-            frontier: None,
-            if_epoch: Some(encrypted.epoch),
-        }])
+        .commit(
+            vec![Write {
+                doc,
+                changes: Some((encrypted.clone(), extras)),
+                frontier: None,
+                if_epoch: Some(encrypted.epoch),
+            }],
+            None,
+        )
         .await
         .expect("the backend runs it");
     cipher.settle(encrypted.token, true);
