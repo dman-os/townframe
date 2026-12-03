@@ -370,6 +370,7 @@ impl Sim {
                 }
             }
             ToDoc::ActorAssigned { call, actor } => {
+                assert_actor_claims(&actor);
                 assert!(
                     self.actors.insert(actor.to_bytes().to_vec()),
                     "an actor was reused"

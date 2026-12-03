@@ -43,13 +43,13 @@ impl<O> Document<O> {
 
     /// Queue a write. Its closure runs when the write reaches the front of the queue and the
     /// document is live and idle; the reply comes after the change is committed and applied.
-    pub fn write(&mut self, ticket: Ticket, handle: Handle, op: WriteOp<O>) {
+    pub fn write(&mut self, ticket: Ticket, handle: Handle, edit: Edit<O>) {
         if !self.is_open(handle) {
             self.reply(ticket, Err(Rejected::StaleHandle));
         } else {
             self.queue.push_back(Queued::Write {
                 ticket,
-                work: Work::Op(op),
+                work: Work::Op(edit),
             });
         }
     }
@@ -99,7 +99,7 @@ impl<O> Document<O> {
         }
     }
 
-    pub(super) fn reply(&mut self, ticket: Ticket, result: Result<O, Rejected>) {
+    pub(super) fn reply(&mut self, ticket: Ticket, result: Result<O, Rejected<O>>) {
         self.pending.push(Command::Reply { ticket, result });
     }
 
@@ -109,7 +109,7 @@ impl<O> Document<O> {
         &mut self,
         ticket: Ticket,
         ingest: bool,
-        result: Result<Option<O>, Rejected>,
+        result: Result<Option<O>, Rejected<O>>,
     ) {
         match (ingest, result) {
             (false, Ok(Some(out))) => self.reply(ticket, Ok(out)),
@@ -200,17 +200,17 @@ impl<O> Document<O> {
     /// Queue the preparation of a change for `plan`. It is answered with [`Command::Prepared`]
     /// when it reaches the front of the queue and the document is idle, and then the document is
     /// held for the plan.
-    pub fn prepare(&mut self, plan: PlanId, op: WriteOp<O>) {
+    pub fn prepare(&mut self, plan: PlanId, edit: Edit<O>) {
         self.queue.push_back(Queued::Plan {
             plan,
-            work: Work::Op(op),
+            work: Work::Op(edit),
         });
     }
 
     /// [`Document::prepare`] or [`Document::prepare_ingest`], by what the work is.
     pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
         match work {
-            Work::Op(op) => self.prepare(plan, op),
+            Work::Op(edit) => self.prepare(plan, edit),
             Work::Change(change) => self.prepare_ingest(plan, *change),
         }
     }
@@ -322,6 +322,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => self.phase = Phase::Cold,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
@@ -383,6 +384,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => live.remote = Remote::Behind,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
@@ -400,11 +402,20 @@ impl<O> Document<O> {
         else {
             unreachable!("matched above");
         };
-        let Outcome::Done(enc) = outcome else {
+        let enc = match outcome {
+            Outcome::Done(enc) => enc,
+            // keyhive refused the writer: nothing was applied, and retrying cannot help
+            Outcome::Denied => {
+                self.forget_write(false);
+                self.end_write(ticket, built, Err(Rejected::Denied));
+                return;
+            }
             // (an encryption is never stale: only a commit checks an epoch)
-            self.forget_write(false);
-            self.end_write(ticket, built, Err(Rejected::Failed));
-            return;
+            Outcome::Failed | Outcome::Cancelled | Outcome::Stale { .. } => {
+                self.forget_write(false);
+                self.end_write(ticket, built, Err(Rejected::Failed));
+                return;
+            }
         };
         let call = self.fresh_call();
         self.pending.push(Command::Commit {
@@ -440,6 +451,7 @@ impl<O> Document<O> {
         };
         match outcome {
             Outcome::Stale { .. } => self.stale(ticket, token, built, attempts),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Done(landed) => {
                 self.pending.push(Command::SettleEncrypt {
                     token,
@@ -505,7 +517,7 @@ impl<O> Document<O> {
     /// ticket; a change that is not the last of a burst, once landed, answers nothing, and the
     /// burst goes on from the front of the queue. A burst that fails ends, the changes after the
     /// failed one being dropped (they depend on it), and is answered with the failure.
-    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected>) {
+    fn end_write(&mut self, ticket: Ticket, built: Built<O>, result: Result<(), Rejected<O>>) {
         let ingest = built.out.is_none();
         match result {
             Ok(()) if !built.burst.is_empty() => self.queue.push_front(Queued::Burst {
@@ -551,6 +563,7 @@ impl<O> Document<O> {
                 self.failed();
             }
             Outcome::Cancelled => self.frontier = Frontier::Stale,
+            Outcome::Denied => unreachable!("only an encryption is denied"),
             Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }

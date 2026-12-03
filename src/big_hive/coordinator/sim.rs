@@ -51,6 +51,7 @@ use super::*;
 use crate::document::Command as DocCommand;
 use crate::document::Config as DocConfig;
 use crate::document::Document;
+use crate::document::Edit;
 use crate::document::Start;
 use crate::document::tests::oracle::World;
 use big_automata::rev::Rev;
@@ -438,7 +439,7 @@ impl Sim {
         &mut self,
         doc: usize,
         plan: PlanId,
-        result: Result<PlanPrepared<Out>, Rejected>,
+        result: Result<PlanPrepared<Out>, Rejected<Out>>,
     ) {
         // An answer that comes after the plan is over (it was aborted while the Document was
         // still preparing) is ignored by the coordinator, and was released with the rest.
@@ -502,6 +503,9 @@ impl Sim {
                     "plan {plan} was refused and committed (law 5)"
                 );
             }
+            Err(PlanError::Denied { .. }) => {
+                assert_eq!(committed, 0, "plan {plan} was denied and committed (law 5)");
+            }
             Err(PlanError::Failed) => {}
             Err(PlanError::Stale { .. }) => {
                 assert_eq!(committed, 0, "plan {plan} was stale and committed (law 7)");
@@ -562,7 +566,7 @@ impl Sim {
             Part::Write => {
                 self.next_tag[doc] += 1;
                 let tag = self.next_tag[doc];
-                Work::Op(Box::new(move |tx| {
+                Work::Op(Edit::new(move |tx| {
                     tx.put(ROOT, format!("l{tag}"), tag as i64)?;
                     Ok(vec![format!("l{tag}")])
                 }))
@@ -576,8 +580,12 @@ impl Sim {
                         .expect("one change"),
                 ))
             }
-            Part::Noop => Work::Op(Box::new(|_| Ok(vec![]))),
-            Part::Bad => Work::Op(Box::new(|tx| tx.insert(ROOT, 0, 1_i64).map(|()| vec![]))),
+            Part::Noop => Work::Op(Edit::new(|_| Ok(vec![]))),
+            Part::Bad => Work::Op(Edit::new(|tx| {
+                tx.insert(ROOT, 0, 1_i64)
+                    .map(|()| vec![])
+                    .map_err(Into::into)
+            })),
         }
     }
 
@@ -673,7 +681,12 @@ impl Sim {
             }
             (Owner::Coordinator, Ask::Encrypt { plan, doc, change }) => {
                 let out = if refused {
-                    failed(cancelled)
+                    // keyhive refusing an encryption is a denial, not a failure
+                    if cancelled {
+                        Outcome::Cancelled
+                    } else {
+                        Outcome::Denied
+                    }
                 } else {
                     self.next_token += 1;
                     self.issued.insert(self.next_token);

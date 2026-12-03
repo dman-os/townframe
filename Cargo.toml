@@ -553,6 +553,20 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package."cranelift-assembler-x64"]
 opt-level = 3
+
+# Two tests ran near nextest's kill at the dev opt-level, and both were dominated by a dependency, not
+# by the code under test. Ed25519 key derivation, signing and verification: tests that build thousands of
+# certificates (keyline_sqlite `suite::demand` signs ~1100 per set, several sets per test), 64 s -> 2 s.
+# Automerge: the big_hive document simulation replays thousands of changes, 45 s -> 13 s. Optimizing
+# these leaves the code under test untouched.
+[profile.dev.package."curve25519-dalek"]
+opt-level = 3
+[profile.dev.package."ed25519-dalek"]
+opt-level = 3
+[profile.dev.package."sha2"]
+opt-level = 3
+[profile.dev.package."automerge"]
+opt-level = 3
 [profile.dev.package."cranelift-bforest"]
 opt-level = 3
 [profile.dev.package."cranelift-entity"]

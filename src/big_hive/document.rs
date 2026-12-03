@@ -220,6 +220,23 @@
 //!    The machine keeps the heads it last announced for this. It does not announce while a write
 //!    is in flight (law 1; the write's end or the hydration after its failure tells), a
 //!    hydration with no handle open (nobody to tell), or a hydration that changed nothing.
+//! 10. **A write at heads is built on those heads, or refused.** A write that names heads
+//!     ([`Edit::at`]) is made in a transaction that reads the document as of them, and its change
+//!     depends on them. If the live document does not hold every one of them the write is
+//!     refused with [`Rejected::UnknownHeads`] and changes nothing; it is never made at the
+//!     current heads instead. The caller verified or computed what it writes against those heads,
+//!     so a silent fallback would commit a change on state it never saw. The machine does not
+//!     wait for the heads either: whether they will arrive is the caller's to judge, and waiting
+//!     would hold the pipeline for content that may never come.
+//! 11. **A write is committed with the options it carries.** The message and time of an
+//!     [`Edit`]'s commit options are the change's own, so they are in its hash and in what is
+//!     stored. (A caller that must recognise its change after a crash, when it does not know
+//!     whether the commit landed, looks for the message it gave.)
+//! 12. **A write that fails leaves nothing, and says why.** A closure that fails (an automerge
+//!     error, or a failure of the caller's own type, [`OpError::Typed`]) has its transaction
+//!     rolled back and the write is answered with the failure itself: [`Rejected::Op`] for
+//!     automerge's, [`Rejected::Aborted`] with the caller's value intact. A keyhive refusal to
+//!     encrypt the change ([`Outcome::Denied`]) is [`Rejected::Denied`], not a failure to retry.
 //!
 //! # How a local commit and remote content meet
 //!
@@ -259,6 +276,7 @@
 //! - A bound on the held-write queue (refuse writes when it is full): not built.
 
 pub mod driver;
+mod edit;
 mod inputs;
 mod pump;
 #[cfg(test)]
@@ -272,13 +290,15 @@ use std::time::Duration;
 
 use automerge::ActorId;
 use automerge::Automerge;
-use automerge::AutomergeError;
 use automerge::Change;
 use automerge::ChangeHash;
-use automerge::transaction::Transaction;
+use automerge::PatchLog;
 use big_automata::rev::Rev;
 
 pub use web_time::Instant;
+
+pub use edit::Edit;
+pub use edit::OpError;
 
 /// The id of a command that expects an answer, fresh per command, never reused.
 pub type CallId = u64;
@@ -289,10 +309,6 @@ pub type Ticket = u64;
 
 /// A multi-document plan, named by the Write coordinator.
 pub type PlanId = u64;
-
-/// A write's closure: builds a change in a transaction on the live document. Its output is
-/// delivered once the change is committed.
-pub type WriteOp<O> = Box<dyn FnOnce(&mut Transaction<'_>) -> Result<O, AutomergeError> + Send>;
 
 /// A read's closure over the live document, which only ever holds committed state.
 pub type ReadOp<O> = Box<dyn FnOnce(&Automerge) -> O + Send>;
@@ -353,6 +369,9 @@ pub struct Handle {
 pub enum Outcome<T> {
     Done(T),
     Failed,
+    /// An encryption only: keyhive refused it, because the writer may not write the document
+    /// (see [`Rejected::Denied`]).
+    Denied,
     Cancelled,
     /// A commit only: the transaction found that the epoch of document `doc` is not the one the
     /// plan was encrypted under, and wrote nothing.
@@ -437,15 +456,25 @@ pub struct PlanPrepared<O> {
 
 /// Why a request was refused. Nothing was changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rejected {
+pub enum Rejected<O> {
     /// The handle is not open on this machine (it was dropped, or it is from an earlier one).
     StaleHandle,
     Unreadable,
     /// The document is parked on keys that have not arrived, which a plan cannot wait for while
     /// it holds other documents.
     Parked,
-    /// The caller's closure failed.
+    /// The caller's closure failed with an automerge error (the message of it).
     Op(String),
+    /// The caller's closure refused with a failure of its own ([`OpError::Typed`]), given back
+    /// as it was.
+    Aborted(O),
+    /// A write at heads ([`Edit::at`]) named heads the live document does not hold. Nothing was
+    /// changed. They may arrive later (remote content not yet applied), which is the caller's to
+    /// retry on.
+    UnknownHeads(Vec<ChangeHash>),
+    /// Keyhive refused to encrypt the change: the writer may not write this document. Not a
+    /// failure of the hive, and retrying does not help until membership changes.
+    Denied,
     /// Encrypting or committing failed.
     Failed,
     /// The document's key epoch kept moving between encryption and commit, past the retry limit.
@@ -487,16 +516,16 @@ pub enum Command<O> {
     },
     Prepared {
         plan: PlanId,
-        result: Result<PlanPrepared<O>, Rejected>,
+        result: Result<PlanPrepared<O>, Rejected<O>>,
     },
     Reply {
         ticket: Ticket,
-        result: Result<O, Rejected>,
+        result: Result<O, Rejected<O>>,
     },
     /// The answer to [`Document::ingest`]: the changes are committed and applied, or were not.
     Ingested {
         ticket: Ticket,
-        result: Result<(), Rejected>,
+        result: Result<(), Rejected<O>>,
     },
     /// The live document's heads moved.
     Notify {
@@ -565,7 +594,7 @@ enum Frontier {
 /// changes of an author are [`Document::ingest`]'s, which commits them one after another: see
 /// the module docs on bursts.)
 pub enum Work<O> {
-    Op(WriteOp<O>),
+    Op(Edit<O>),
     Change(Box<Change>),
 }
 
@@ -696,6 +725,13 @@ pub(crate) enum Plant {
     /// A write starts while the frontier is being published, so a plan's commit can land before
     /// the publication and the row goes back (law 5).
     WriteWhilePublishing,
+    /// A write at heads the live document does not hold is made at the current heads (law 10).
+    WriteAtUnheldHeads,
+    /// A write's commit options are dropped: its change has the default message (law 11).
+    DropCommitOptions,
+    /// A write whose closure failed commits what the closure had made before it failed, and
+    /// answers the failure (laws 1 and 12).
+    CommitFailedClosure,
 }
 
 /// The machine. `O` is what a read or a write closure returns to its caller.

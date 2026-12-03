@@ -1,0 +1,743 @@
+//! The hive's public face: [`BigHive`], the one object an application opens, and
+//! [`BigDocHandle`], the handle on one document. It is a port of `big_repo`'s `BigRepo` and
+//! `BigDocHandle`, keeping the old names where the meaning carries over, and every other module of
+//! this crate is the machinery under it. End-to-end tests drive the hive through this and
+//! nothing below it.
+//!
+//! This is the **document face**: a document is a live automerge object that is hydrated,
+//! read and written with closures. (A key-value datum face for the cabinet is a direction under
+//! evaluation, not built here.)
+//!
+//! # Opening
+//!
+//! [`BigHive::open`] builds and starts everything a node's replicated state needs, in this order,
+//! and [`BigHive::shutdown`] stops it in the reverse order, panicking if any loop trapped:
+//!
+//! 1. the identity: the keyhive individual of [`Config::node_identity_seed`], created in the
+//!    database (its key pairs and prekey operations, in one transaction) if the database has none,
+//!    loaded otherwise;
+//! 2. the keyhive driver, which owns the one keyhive instance;
+//! 3. the notice pump, which forwards what the keyhive driver tells the Hub (a document's key
+//!    epoch or readers moved) to [`HubHandle::epoch_moved`](crate::hub::driver::HubHandle::epoch_moved),
+//!    and turns a trapped storage fault into a panic;
+//! 4. the Write coordinator;
+//! 5. the Hub, which starts and stops the Document loops as callers and the change feed want them.
+//!
+//! The Document loops and every other loop are spawned through `n0_future`, so the same code runs
+//! natively and in the browser, and every future is plain `Send`.
+//!
+//! Opening over a database that a hive ran on is a restart: nothing but the database carries over,
+//! and the Hub resumes its change feed from its saved cursor.
+//!
+//! # What the embedder brings
+//!
+//! The [`Embedder`] gives the database (already migrated, see [`BigHive::migrations`]), the clock
+//! and the key-encryption keys. The identity seed is in [`Config`]; keeping it, as keeping the
+//! key-encryption keys, is the embedder's (secret material lives outside the database).
+//!
+//! # Documents
+//!
+//! A document is named to callers by its keyhive [`DocumentId`], as in `big_repo`; the machines'
+//! `u64` is private to the hive (see [`directory`]). [`BigHive::get_doc`] answers a handle on a
+//! document the hive holds. Founding a document is not here yet.
+//!
+//! # What a write is now
+//!
+//! `big_repo`'s `with_document` ran the caller's closure on the live document under a synchronous
+//! lock: the caller had the document to itself, and remote changes waited. That is not what
+//! [`BigDocHandle::with_document`] does, and a caller must not assume it does:
+//!
+//! - The closure runs on the document's own loop, which is single-threaded, so it still sees one
+//!   consistent document while it runs, and its transaction is committed on the live document.
+//!   Nothing is cloned; the change's bytes are taken from the commit and persisted.
+//! - The document is *not* held across the persist for writers' benefit: reads are held while the
+//!   local change is not yet durable, but **remote changes may be applied while a local write is in
+//!   flight** (automerge merges in any order). Code that read the document, awaited, and then wrote
+//!   on the assumption that nothing changed in between must say so in the write (compare the
+//!   heads inside the closure); the write-at-heads and compare-heads checks belong to the write
+//!   API, not here.
+//! - If the persist fails the document is hydrated again from storage, and the write is
+//!   reported failed.
+//! - The closure gets a transaction at the document's *current* heads, not the `&mut Automerge`
+//!   of `big_repo`, so it cannot pin a transaction to older heads.
+//! - Writes of several documents at once are held by a handle-level lock over N documents in a
+//!   consistent order, over the same path (`HubHandle::submit`) that every single-document write
+//!   takes with N = 1.
+
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::task::Context;
+use std::task::Poll;
+
+use big_automata::PartKey;
+use big_automata::kit::Clock;
+use big_automata::rev::Rev;
+use big_automata_sqlite::SqlitePartStore;
+use future_form::Sendable;
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
+use keyhive_content::store::memory::MemoryCiphertextStore;
+use keyhive_core::content::heads::ContentHeads;
+use keyhive_core::keyhive::Keyhive;
+use keyhive_core::listener::no_listener::NoListener;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_crypto::identifier::Identifier;
+use keyhive_crypto::signer::memory::MemorySigner as KeyhiveSigner;
+use keyhive_crypto::verifiable::Verifiable;
+use keyhive_sqlite::KekSource;
+use keyhive_sqlite::SqliteKeyhiveStore;
+use keyline::power::Power;
+use keyline_sqlite::SqliteKeyline;
+use n0_future::task::JoinHandle;
+use n0_future::task::JoinSet;
+use rand08::rngs::OsRng;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sqlite_rs::Migration;
+use sqlite_rs::SqliteDb;
+use subduction_crypto::signer::memory::MemorySigner as SubductionSigner;
+use tokio::sync::broadcast;
+use tokio::sync::mpsc;
+
+use crate::backend::Backend as _;
+use crate::backend::SqliteBackend;
+use crate::coordinator;
+use crate::coordinator::DocId;
+use crate::coordinator::PlanError;
+use crate::coordinator::driver::CoordinatorHandle;
+use crate::document::Edit;
+use crate::document::Rejected;
+use crate::document::Work;
+use crate::document::driver::DocumentHandle;
+use crate::executor::Executor;
+use crate::executor::Fault;
+use crate::executor::Trap;
+use crate::hub::Draining;
+use crate::hub::driver::HubHandle;
+use crate::hub::driver::Network;
+use crate::hub::driver::Registry;
+use crate::hub::driver::Rounds;
+use crate::hub::driver::Spawn;
+use crate::keyhive_driver::Exit;
+use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::LockedError;
+use crate::keyhive_driver::Membership;
+use crate::keyhive_driver::Notice;
+use crate::keyhive_driver::Partitions;
+use crate::keyhive_driver::Ref;
+use crate::translate::Translator;
+
+mod directory;
+
+use directory::DocDirectory;
+
+pub use crate::document::driver::Notified;
+
+/// What a write or a read closure returns, erased: the hive's machines carry one output type, and
+/// the typed methods of [`BigDocHandle`] put their own in and take it back out.
+type Output = Box<dyn Any + Send>;
+
+/// The hive's peers and principals are not named until its transport exists.
+type Peer = ();
+
+/// What the embedder brings to [`BigHive::open`].
+pub trait Embedder {
+    /// The database, with every schema of [`BigHive::migrations`] applied.
+    type Db: SqliteDb;
+    /// Where the key-encryption keys of the keyhive store's secret columns come from.
+    type Keks: KekSource + Clone;
+
+    fn db(&self) -> Self::Db;
+
+    fn keks(&self) -> Self::Keks;
+
+    /// The injected time every machine and timer reads.
+    fn clock(&self) -> Clock;
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The seed the node's identity is derived from: the Ed25519 key of its keyhive individual,
+    /// which is also what its sedimentree commits are signed with. Generating it once and
+    /// keeping it (outside the database) is the embedder's.
+    pub node_identity_seed: [u8; 32],
+    pub hub: crate::hub::driver::Config,
+    pub coordinator: coordinator::Config,
+    pub keyhive: crate::keyhive_driver::Config,
+}
+
+impl Config {
+    pub fn new(node_identity_seed: [u8; 32]) -> Self {
+        Self {
+            node_identity_seed,
+            hub: Default::default(),
+            coordinator: Default::default(),
+            keyhive: Default::default(),
+        }
+    }
+}
+
+/// What [`BigHive::get_doc`] found.
+///
+/// `big_repo` also had `PendingMaterialization`, for a document the node knew of and had not yet
+/// hydrated. The Hub's status of a document (hydrating, parked, readable) is not public yet, so
+/// that case is not reported: a handle on such a document is `Ready`, and its reads wait for the
+/// hydration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocLookup<T> {
+    /// The hive holds no such document.
+    Missing,
+    Ready(T),
+}
+
+/// Where a document's tree and published frontier stand: see [`BigHive::doc_head_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocHeadState {
+    /// The revision of the document's tree now (0 if it was never written).
+    pub tree_rev: Rev,
+    /// The tree revision the document's published frontier reflects (0 if it never published).
+    pub frontier_rev: Rev,
+}
+
+/// The document is not held by the hive.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("document {0} is not held by this hive")]
+pub struct NotFound(pub DocumentId);
+
+impl<T> DocLookup<T> {
+    pub fn into_ready(self, doc_id: DocumentId) -> Result<T, NotFound> {
+        match self {
+            Self::Ready(value) => Ok(value),
+            Self::Missing => Err(NotFound(doc_id)),
+        }
+    }
+}
+
+/// Sessions are not opened until the transport exists, so the Hub never dials.
+struct Offline;
+
+impl Network<Peer, Peer> for Offline {
+    async fn dial(&self, _: Peer, _: Peer) -> bool {
+        unreachable!("no peer is connected: the hive has no transport yet")
+    }
+
+    fn close(&self, _: Peer, _: Peer) {
+        unreachable!("no session is open: the hive has no transport yet")
+    }
+
+    fn add_route(&self, _: DocId, _: Peer, _: Peer) {
+        unreachable!("no session is open: the hive has no transport yet")
+    }
+
+    fn remove_route(&self, _: DocId, _: Peer, _: Peer) {
+        unreachable!("no session is open: the hive has no transport yet")
+    }
+}
+
+impl Rounds<Peer> for Offline {
+    async fn round(&self, _: Peer) -> crate::document::Outcome<u64> {
+        unreachable!("no peer is connected: the hive has no transport yet")
+    }
+}
+
+/// Spawns the Document loops the Hub starts, and keeps them to be joined at shutdown, where one
+/// that panicked is reported.
+#[derive(Clone, Default)]
+struct Spawner {
+    loops: Arc<Mutex<JoinSet<()>>>,
+}
+
+impl Spawn<Sendable> for Spawner {
+    fn spawn(&self, future: BoxFuture<'static, ()>) {
+        let mut loops = self.loops.lock().expect("never held across a panic");
+        // a loop that ended is reaped as the next starts, so the set does not grow with every
+        // start and stop; one that panicked is reported here, as it is at shutdown
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        while let Poll::Ready(Some(ended)) = loops.poll_join_next(&mut cx) {
+            ended.expect("a document loop ended cleanly");
+        }
+        loops.spawn(future);
+    }
+}
+
+/// Every loop the hive runs, to be stopped in the reverse of the order they were started.
+struct Loops {
+    stop_pump: oneshot::Sender<()>,
+    pump: JoinHandle<(async_channel::Receiver<Notice>, mpsc::Receiver<Fault>)>,
+    plans: JoinHandle<()>,
+    hub: JoinHandle<()>,
+    documents: Spawner,
+    keyhive: JoinHandle<()>,
+}
+
+type Backend<D> =
+    SqliteBackend<D, CountLeadingZeroBytes, (), SubductionSigner, DocDirectory<D>, Sendable>;
+
+/// A hive on one database: its identity, its documents, and the loops that keep them.
+///
+/// See the [module docs](self). Open it with [`BigHive::open`] and stop it with
+/// [`BigHive::shutdown`].
+pub struct BigHive<D: SqliteDb> {
+    hub: HubHandle<Output, Peer, Peer>,
+    keyhive: Handle,
+    directory: DocDirectory<D>,
+    us: Identifier,
+    #[cfg(test)]
+    db: D,
+    loops: Loops,
+    backend: Arc<Backend<D>>,
+    /// What the test stand-in reads our introduction with.
+    #[cfg(test)]
+    keyhive_store: SqliteKeyhiveStore<Ref, D>,
+}
+
+impl<D: SqliteDb> BigHive<D> {
+    /// The schemas a database must have before a hive opens on it: each store's migration list,
+    /// with the table it keeps its history in.
+    pub fn migrations() -> [(&'static str, &'static [Migration<'static>]); 4] {
+        [
+            (keyline_sqlite::MIGRATION_TABLE, keyline_sqlite::MIGRATIONS),
+            (keyhive_sqlite::MIGRATION_TABLE, keyhive_sqlite::MIGRATIONS),
+            (
+                big_automata_sqlite::MIGRATION_TABLE,
+                big_automata_sqlite::MIGRATIONS,
+            ),
+            (crate::MIGRATION_TABLE, crate::MIGRATIONS),
+        ]
+    }
+
+    /// Open the hive on the embedder's database: the identity (created if the database has none),
+    /// then every loop, as the [module docs](self) list them. Opening over a database a hive ran
+    /// on is a restart.
+    ///
+    /// A failure of the database, or a key-encryption key that does not open what is stored, is
+    /// a panic: there is no hive to run on it.
+    pub async fn open<E: Embedder<Db = D>>(embedder: &E, config: Config) -> Arc<Self> {
+        let db = embedder.db();
+        let clock = embedder.clock();
+        let keks = embedder.keks();
+        let signer = KeyhiveSigner(ed25519_dalek::SigningKey::from_bytes(
+            &config.node_identity_seed,
+        ));
+        let us = ensure_identity(&db, &keks, &signer).await;
+
+        let parts = SqlitePartStore::open(db.clone(), Arc::clone(&clock))
+            .await
+            .expect("the part store opens");
+        let directory = DocDirectory::load(db.clone()).await;
+
+        let (keyhive, notices, keyhive_loop) = Handle::start(
+            config.keyhive,
+            Arc::clone(&clock),
+            db.clone(),
+            parts.clone(),
+            keks.clone(),
+            signer,
+            Arc::new(|| OsRng),
+            Partitions {
+                object: directory::object_key,
+                part: |who| PartKey::new(&who.to_bytes()),
+            },
+        )
+        .await;
+        let keyhive_loop = n0_future::task::spawn(async move {
+            match keyhive_loop.await {
+                Exit::Closed => {}
+                Exit::Trapped { during, cause } => {
+                    panic!("the keyhive driver trapped during {during:?}: {cause:?}")
+                }
+            }
+        });
+
+        let (trap, faults) = Trap::new();
+        let trees = crate::sedimentree::SedimentreeStore::new(db.clone(), CountLeadingZeroBytes);
+        let keyhive_store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks);
+        let executor = Executor::new(
+            trees.clone(),
+            SqliteKeyline::<(), D>::new(db.clone()),
+            keyhive_store.clone(),
+            parts.clone(),
+        );
+        let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
+            db.clone(),
+            executor,
+            trees,
+            parts,
+            Translator::<Sendable, _, _>::new(
+                SubductionSigner::from_bytes(&config.node_identity_seed),
+                directory.clone(),
+            ),
+            trap,
+        ));
+        let cipher = Arc::new(keyhive.clone());
+
+        let registry = Arc::new(Registry::default());
+        let (plans, plans_loop) = CoordinatorHandle::start(
+            config.coordinator,
+            Arc::clone(&clock),
+            Arc::clone(&backend),
+            Arc::clone(&cipher),
+            Arc::clone(&registry),
+        );
+        let documents = Spawner::default();
+        let catalog = Arc::new(crate::hub::catalog::KeylineCatalog::new(
+            directory.clone(),
+            SqliteKeyline::new(db.clone()),
+            keyhive.clone(),
+            us,
+        ));
+        let (hub, hub_loop) = HubHandle::start(
+            config.hub,
+            clock,
+            Arc::clone(&backend),
+            cipher,
+            catalog,
+            Arc::new(Offline),
+            Arc::new(Offline),
+            documents.clone(),
+            DocumentHandle::start,
+            plans,
+            registry,
+        )
+        .await;
+
+        let (stop_pump, stopped) = oneshot::channel();
+        let pump = n0_future::task::spawn(pump(hub.clone(), notices, faults, stopped));
+
+        Arc::new(Self {
+            hub,
+            keyhive,
+            directory,
+            us,
+            #[cfg(test)]
+            db,
+            loops: Loops {
+                stop_pump,
+                pump,
+                plans: n0_future::task::spawn(plans_loop),
+                hub: n0_future::task::spawn(hub_loop),
+                documents,
+                keyhive: keyhive_loop,
+            },
+            backend,
+            #[cfg(test)]
+            keyhive_store,
+        })
+    }
+
+    /// Stop the hive in the reverse of the order it was started, and wait for every loop to end.
+    /// A loop that trapped or panicked, and a storage fault that was never reported, is a panic
+    /// here.
+    ///
+    /// Every [`BigDocHandle`] and every other reference to the hive must have been dropped first:
+    /// a handle keeps its document running, so the hive could not stop under it, and this panics
+    /// naming the number of references left instead of waiting for them.
+    pub async fn shutdown(self: Arc<Self>) {
+        let Self {
+            hub,
+            keyhive,
+            directory,
+            loops,
+            ..
+        } = Arc::try_unwrap(self).unwrap_or_else(|hive| {
+            panic!(
+                "the hive shut down with {} other references to it: drop every BigDocHandle first",
+                Arc::strong_count(&hive) - 1
+            )
+        });
+        // the pump holds a Hub handle and reads the keyhive driver's notices: it stops first
+        loops
+            .stop_pump
+            .send(())
+            .expect("the pump outlives the hive");
+        let (notices, mut faults) = loops.pump.await.expect("the pump ended cleanly");
+        // draining stops every Document (nothing demands one now), which ends the loops
+        hub.drain().await;
+        drop(hub);
+        loops.hub.await.expect("the hub loop ended cleanly");
+        loops
+            .plans
+            .await
+            .expect("the coordinator loop ended cleanly");
+        let mut documents =
+            std::mem::take(&mut *loops.documents.loops.lock().expect("not poisoned"));
+        while let Some(ended) = std::future::poll_fn(|cx| documents.poll_join_next(cx)).await {
+            ended.expect("a document loop ended cleanly");
+        }
+        // every other holder of the keyhive driver's handle (the cipher, the catalog) went with
+        // the loops above, so this is the last, and the driver ends
+        drop(keyhive);
+        drop(directory);
+        loops.keyhive.await.expect("the keyhive loop ended cleanly");
+        assert!(
+            faults.try_recv().is_err(),
+            "a storage fault was trapped and not reported"
+        );
+        drop(notices);
+    }
+
+    /// Our identity, as peers and Keyline name it. (`big_repo`'s `local_peer_id`.)
+    pub fn local_peer_id(&self) -> Identifier {
+        self.us
+    }
+
+    /// A handle on the document `document_id`, running it (hydrating it from storage) while the
+    /// handle is held. [`DocLookup::Missing`] if the hive holds no such document. A document
+    /// that is held but cannot be read (we are not a member) or is parked on keys that have not
+    /// arrived is `Ready`, and its reads and writes are refused or wait.
+    pub async fn get_doc(
+        self: &Arc<Self>,
+        document_id: &DocumentId,
+    ) -> Result<DocLookup<BigDocHandle<D>>, Draining> {
+        let Some(doc) = self.directory.lookup(*document_id) else {
+            return Ok(DocLookup::Missing);
+        };
+        let held = self.hub.open(doc).await?;
+        let handle = held.document().open().await;
+        Ok(DocLookup::Ready(BigDocHandle {
+            hive: Arc::clone(self),
+            document_id: *document_id,
+            doc,
+            held,
+            handle,
+        }))
+    }
+
+    /// Where the document's tree and its published frontier stand, without starting the document.
+    /// `None` if the hive holds no such document. This is `big_repo`'s `doc_head_state` with
+    /// revisions in place of heads: the heads of a document are what its live automerge object
+    /// says, and reading them starts it (see [`BigDocHandle::with_document_read`]).
+    ///
+    /// The frontier is read before the tree, so it can only be older than the tree it is compared
+    /// with, never ahead of it: `frontier_rev == tree_rev` is the public condition for "the
+    /// document has caught up to everything stored" (what `wait_for_quiescence` was used to wait
+    /// for), and `0` is a revision never written.
+    pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
+        let doc = self.directory.lookup(*document_id)?;
+        let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+        let tree_rev = self.backend.tree_rev(doc).await;
+        Some(DocHeadState {
+            tree_rev,
+            frontier_rev,
+        })
+    }
+
+    /// Give `principal` the power `access` over the document, under keyhive's exclusive lock and
+    /// in one transaction. Returns once the change is committed: the Hub is told which documents it
+    /// moved by the notice pump afterwards, so a document that was parked or unreadable is
+    /// started or woken a moment later, not before this returns. (`big_repo` also waited for
+    /// keyhive reconciliation with peers, which needs the transport.)
+    pub async fn grant_doc_access(
+        &self,
+        doc_id: DocumentId,
+        principal: Identifier,
+        access: Power,
+    ) -> Result<(), LockedError> {
+        self.keyhive
+            .membership(Membership::Add {
+                who: principal,
+                resource: MemberedId::DocumentId(doc_id),
+                can: access,
+            })
+            .await
+    }
+
+    /// Take `principal`'s access to the document away, re-issuing what they granted to others so
+    /// those keep theirs (`big_repo`'s revocation did the same). Committed on return, like
+    /// [`grant_doc_access`](Self::grant_doc_access).
+    pub async fn revoke_doc_access(
+        &self,
+        doc_id: DocumentId,
+        principal: Identifier,
+    ) -> Result<(), LockedError> {
+        self.keyhive
+            .membership(Membership::Revoke {
+                who: principal,
+                resource: MemberedId::DocumentId(doc_id),
+                retain_others: true,
+            })
+            .await
+    }
+}
+
+/// Forward what the keyhive driver tells the Hub, and turn a trapped storage fault into a panic.
+/// Ends when told to, handing back what it read from so nothing is dropped before the driver ends.
+async fn pump(
+    hub: HubHandle<Output, Peer, Peer>,
+    notices: async_channel::Receiver<Notice>,
+    mut faults: mpsc::Receiver<Fault>,
+    stopped: oneshot::Receiver<()>,
+) -> (async_channel::Receiver<Notice>, mpsc::Receiver<Fault>) {
+    let mut stopped = stopped.fuse();
+    loop {
+        futures::select! {
+            notice = notices.recv().fuse() => match notice.expect("the keyhive driver outlives the pump") {
+                Notice::EpochMoved { docs } => hub.epoch_moved(docs),
+                Notice::Notify { .. } => {
+                    unimplemented!("a session notice needs a session, and none opens before the transport exists")
+                }
+            },
+            fault = faults.recv().fuse() => {
+                panic!("a storage fault was trapped, the hive is torn down: {fault:?}")
+            },
+            stopped = stopped => {
+                stopped.expect("the hive outlives the pump");
+                return (notices, faults);
+            }
+        }
+    }
+}
+
+/// Make sure the database holds the identity of `signer`: its keyhive individual's key pairs and
+/// prekey operations, which a freshly generated keyhive has announced to nobody and a later
+/// [`Keyhive::open`] needs. Written in one transaction, so a crash leaves all of it or none.
+/// Returns the identity.
+async fn ensure_identity<D: SqliteDb>(
+    db: &D,
+    keks: &(impl KekSource + Clone),
+    signer: &KeyhiveSigner,
+) -> Identifier {
+    let id = IndividualId::try_from(signer.verifying_key()).expect("a signing key is a valid key");
+    let store = SqliteKeyhiveStore::<Ref, D>::new(db.clone(), keks.clone());
+    let reader = db.begin_read().await.expect("a read begins");
+    let held = store
+        .session(&reader)
+        .load_prekey_ops(id)
+        .await
+        .expect("the prekey operations load");
+    D::end_read(reader).await.expect("a read ends");
+    if held.is_empty() {
+        // generating writes nothing to the store it is given: it announces to its listener
+        // (here nobody), and `identity` is what the caller keeps
+        let fresh = Keyhive::<
+            Sendable,
+            _,
+            Ref,
+            Vec<u8>,
+            MemoryCiphertextStore<Ref, Vec<u8>>,
+            NoListener,
+            OsRng,
+            SqliteKeyline<ContentHeads<Ref>, D>,
+            SqliteKeyhiveStore<Ref, D>,
+        >::generate(
+            signer.clone(),
+            MemoryCiphertextStore::new(),
+            NoListener,
+            SqliteKeyline::new(db.clone()),
+            store.clone(),
+            OsRng,
+        )
+        .await
+        .expect("a keyhive generates");
+        assert_eq!(fresh.id(), id, "the keyhive is the signer's individual");
+        let identity = fresh.identity().await;
+        let tx = db.begin_write().await.expect("a write begins");
+        {
+            let session = store.session(&tx);
+            session
+                .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
+                .await
+                .expect("the key pairs are kept");
+            session
+                .append_prekey_ops(id, &identity.prekey_ops)
+                .await
+                .expect("the prekey operations are kept");
+        }
+        D::commit(tx).await.expect("the identity commits");
+    }
+    id.into()
+}
+
+/// A handle on one document, which keeps it running while held. Not `Clone`: ask the hive for
+/// another ([`BigHive::get_doc`]).
+///
+/// Read the [module docs](self) on what a write is now before porting a caller of
+/// `big_repo`'s `with_document`.
+pub struct BigDocHandle<D: SqliteDb> {
+    hive: Arc<BigHive<D>>,
+    document_id: DocumentId,
+    doc: DocId,
+    /// Demands the document from the Hub for as long as this handle lives.
+    held: crate::hub::driver::Held<Output, Peer, Peer>,
+    handle: crate::document::Handle,
+}
+
+impl<D: SqliteDb> Drop for BigDocHandle<D> {
+    fn drop(&mut self) {
+        // see `Held`: no second panic while unwinding from a loop's
+        if !std::thread::panicking() {
+            self.held.document().close(self.handle);
+        }
+    }
+}
+
+impl<D: SqliteDb> BigDocHandle<D> {
+    pub fn document_id(&self) -> DocumentId {
+        self.document_id
+    }
+
+    /// Read the live document, which only ever holds committed state, and is held while a local
+    /// change to it is not yet durable. The closure runs on the document's loop, so it is `'static`
+    /// and `Send` and returns its result through this call, where `big_repo`'s ran under a lock
+    /// on the caller's own task.
+    pub async fn with_document_read<R, F>(&self, operation: F) -> Result<R, Rejected<Output>>
+    where
+        R: Send + 'static,
+        F: FnOnce(&automerge::Automerge) -> R + Send + 'static,
+    {
+        let out = self
+            .held
+            .document()
+            .read(self.handle, Box::new(move |doc| Box::new(operation(doc))))
+            .await?;
+        Ok(*out.downcast::<R>().expect("the read's own output"))
+    }
+
+    /// The document's bytes, as automerge saves them.
+    pub async fn export(&self) -> Result<Vec<u8>, Rejected<Output>> {
+        self.with_document_read(|doc| doc.save()).await
+    }
+
+    /// Run `operation` in a transaction on the live document and commit it, answered once the
+    /// change is durable. This goes through the hive's one write path
+    /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
+    ///
+    /// **Not `big_repo`'s `with_document`.** That ran under a synchronous lock the caller held for
+    /// the whole call. This does not: the closure runs on the document's loop and sees one
+    /// consistent document while it runs, but remote changes may be applied between it and
+    /// its persist (see the [module docs](self)), the transaction is at the document's current
+    /// heads, and a refused or failed write is an error value. A closure that needs the document
+    /// unchanged since an earlier read has to check the heads itself.
+    pub async fn with_document<R, F>(&self, operation: F) -> Result<R, PlanError<Output>>
+    where
+        R: Send + 'static,
+        F: FnOnce(
+                &mut automerge::transaction::Transaction<'_>,
+            ) -> Result<R, automerge::AutomergeError>
+            + Send
+            + 'static,
+    {
+        let work = Work::Op(Edit::new(move |tx| Ok(Box::new(operation(tx)?) as Output)));
+        let mut answer = self
+            .hive
+            .hub
+            .submit(vec![(self.doc, work)])
+            .await
+            .expect("the hive cannot drain while a handle is held")?;
+        let (doc, out) = answer.pop().expect("a plan answers each of its documents");
+        assert_eq!(doc, self.doc, "the plan was of this document");
+        let out = out.expect("a closure's write has an output");
+        Ok(*out.downcast::<R>().expect("the write's own output"))
+    }
+
+    /// Be told when the live document's heads move.
+    pub fn subscribe(&self) -> broadcast::Receiver<Notified> {
+        self.held.document().subscribe()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod stand_in;

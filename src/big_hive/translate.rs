@@ -229,8 +229,9 @@ fn absorb(into: &mut KeyhiveRows<Ref>, from: KeyhiveRows<Ref>) {
 }
 
 /// Encrypt the change `change` (the bytes the Document machine made) for `doc`: the machines'
-/// [`EncryptedChange`] and what the commit needs besides. [`Outcome::Failed`] if keyhive refuses
-/// or the change has more dependencies than a commit can name parents.
+/// [`EncryptedChange`] and what the commit needs besides. [`Outcome::Denied`] if keyhive refuses
+/// (the writer may not write the document), [`Outcome::Failed`] if the change has more
+/// dependencies than a commit can name parents.
 pub(crate) async fn encrypt<C: Cipher>(
     cipher: &C,
     doc: DocId,
@@ -260,7 +261,7 @@ pub(crate) async fn encrypt<C: Cipher>(
         bytes: change.bytes().into_owned(),
     };
     match cipher.prepare_encrypt(doc, plain).await {
-        Err(Refused) => Outcome::Failed,
+        Err(Refused) => Outcome::Denied,
         Ok(prepared) => Outcome::Done((
             EncryptedChange {
                 token: prepared.token,
