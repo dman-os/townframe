@@ -704,9 +704,11 @@ impl BlobService {
                 }
             })
         });
+        tracing::info!("blob put: importing");
         let (tag, hash) = crate::encrypt::ensure_stored(&self.store, counted)
             .await
             .map_err(storage_error)?;
+        tracing::info!("blob put: imported");
         if let Some(cause) = stopped.lock().expect("cause lock").take() {
             drop(tag);
             return Err(cause);

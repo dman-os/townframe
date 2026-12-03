@@ -446,6 +446,7 @@ impl CoreNode {
             )
             .await?
             .capability_id;
+        tracing::info!("core cartridge: put capability minted");
         for bytes in blobs.values() {
             self.blobs
                 .put(
@@ -454,6 +455,7 @@ impl CoreNode {
                     ByteBody::from_bytes(bytes.clone()),
                 )
                 .await?;
+            tracing::info!("core cartridge: a component put");
         }
         Ok(())
     }
