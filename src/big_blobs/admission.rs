@@ -342,6 +342,23 @@ impl State {
         Ok(state)
     }
 
+    /// The store lost the bytes of these digests (a browser evicted them): every pair that held them
+    /// has no bytes now and is dirty, so the projection withdraws what the node advertised and the
+    /// workers fetch again what an inventory still pins.
+    pub async fn bytes_lost(&self, digests: &[BlobId]) -> Res<()> {
+        let mut changed = 0;
+        for digest in digests {
+            changed += sqlite::queries::bytes_lost(&self.sql, digest.to_string())
+                .await?
+                .rows_affected;
+        }
+        if changed > 0 {
+            self.changes.send_modify(|revision| *revision += 1);
+            self.changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub async fn available(&self, inventory: &DocId, digest: BlobId, available: bool) -> Res<()> {
         let changed = sqlite::queries::set_available(
             &self.sql,

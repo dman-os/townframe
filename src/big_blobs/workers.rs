@@ -213,6 +213,19 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         queue.clone(),
     )
     .await?;
+    // What the store lost between runs is not held: the pairs that had it retract, and the workers
+    // fetch again the ones an inventory still pins.
+    mirrors
+        .admission
+        .bytes_lost(
+            &config
+                .service
+                .lost_digests
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+        .await?;
     let workers = BlobWorkers {
         projection: Arc::clone(&projection),
         parts: config.parts.clone(),
