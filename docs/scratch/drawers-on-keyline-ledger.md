@@ -453,3 +453,14 @@ ADR as drawn. Each was pinned by a test on a real hive.
   ADR 066 §3's handle-scoped selection.
 - G+S+D is how big_hive realizes the Steward (only registered individuals sign; a group's founding key is spent). A
   device key is never a document root.
+
+### Parked: waiting on document progress (operator, 2026-12-03)
+
+- Ordering is a property of the shared sedimentree (one tree per hive, same heads for every individual); what differs per
+  individual is keys, i.e. how far that individual's Document machine has decrypted and applied the tree. The steward
+  /device lag is the latter. The real fix is one Document machine per document with the individual as a per-call
+  parameter (signer, keys, standing; operator considering it, in automata's ledger). Until then the drawer layer reads
+  descriptors as the steward; `read_after(heads)` is cancelled.
+- A general single-individual helper stays parked: `until_past(doc, key, V)` over PollDatums (wake on clock greater and
+  heads different), plus write receipts returning the written datums' `DatumVersion`. Concurrent writers would need a
+  "heads X descend from heads Y" read over the change graph.
