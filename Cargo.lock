@@ -13033,6 +13033,7 @@ dependencies = [
  "keyring-core",
  "linux-keyutils-keyring-store",
  "send_wrapper",
+ "sqlite_rs",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
