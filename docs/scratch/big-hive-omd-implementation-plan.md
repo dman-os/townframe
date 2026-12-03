@@ -1,5 +1,9 @@
 # big_hive: one Document machine per document, implementation plan (stages 2-4)
 
+Owner: the automata lane (lead).
+Scope: the commit order and lanes for stages 2-4 of big-hive-one-machine-per-document.md.
+Updated: 2026-12-03
+
 Status: survey of `b9cf2db93` (design: `big-hive-one-machine-per-document.md`, read at its latest form on
 `origin/stack/automata-167-facade-port-asks`, whose 7(a) keeps one keyhive instance per individual and makes the shared
 key lookup internal). Stage 1 (the key lookup) is another lane's; stage 5 (census) is out of scope. Every `file:line` is at
