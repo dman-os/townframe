@@ -68,8 +68,11 @@ strike! {
     /// are indexes over it, written by the same functions that write the log.
     #[derive(Default, Clone)]
     struct State {
-        /// The store's [`Generation`]; every summary carries it.
-        generation: Generation,
+        /// Where generations come from. `None` mints random ones, as every real store must: no
+        /// two lives of a part may share one. `Some` counts up from a counter the caller owns, so
+        /// a simulation replays the same ones from the same seed; the counter is shared by the
+        /// store's snapshots, so a restored store never mints one an earlier one did.
+        mints: Option<Arc<std::sync::atomic::AtomicU64>>,
         /// `Member` rows, stamped with the global cursor.
         log: OkvTable<LogKey, LogEntry>,
         objs: BTreeMap<ObjKey,
@@ -80,8 +83,10 @@ strike! {
             digest: PayloadDigest,
         }>,
         parts: BTreeMap<PartKey,
-            #[derive(Default, Clone)]
+            #[derive(Clone)]
             struct PartRow {
+                /// The life of the part: minted when its row is created, gone with the row.
+                generation: Generation,
                 /// The rev of the part's latest member row; 0 for none (see
                 /// `PartSummary::latest_cursor`).
                 latest_cursor: Rev,
@@ -117,15 +122,10 @@ struct Shared {
 pub struct MemoryPartStore<P = MemoryAccessRows> {
     shared: Shared,
     policy: P,
-    /// Where generations come from. `None` mints random ones, as every real store must: no two
-    /// stores may share a generation. `Some` counts up from a counter the caller owns, so a
-    /// simulation replays the same generations from the same seed; the counter is shared by the
-    /// store's snapshots, so a restored store never mints a generation an earlier one did.
-    mints: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl Default for MemoryPartStore {
-    /// A new, empty store over [`MemoryAccessRows`] with a freshly minted generation, whose
+    /// A new, empty store over [`MemoryAccessRows`] whose
     /// long-polls run on the wall clock.
     fn default() -> Self {
         Self::build(None, Arc::new(crate::kit::Instant::now), default())
@@ -141,6 +141,7 @@ enum Staged {
     AddMembers(Vec<(ObjKey, PartKey)>),
     RemoveMembers(Vec<(ObjKey, PartKey)>),
     DropPayloads(Vec<ObjKey>),
+    DropPart(PartKey),
 }
 
 /// A transaction on one [`MemoryPartStore`]: staged batches, applied together at
@@ -161,17 +162,17 @@ impl MemoryPartStore {
         Self::build(None, clock, default())
     }
 
-    /// A new, empty store whose generations are `1`, `2`, ... drawn from `mints`, which every
-    /// store of one simulated peer shares. For deterministic simulations; a real store mints
-    /// random generations ([`Default`]).
+    /// A new, empty store whose generations are `1`, `2`, ... drawn from `mints`, which
+    /// every store of one simulated peer shares. For deterministic simulations; a real store
+    /// mints random generations ([`Default`]).
     pub fn deterministic(mints: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self::build(Some(mints), Arc::new(crate::kit::Instant::now), default())
     }
 
-    /// A copy of the store that shares nothing with it, the generation and the grants included:
-    /// the files of a backup. Restoring one is replacing the store with it; call
-    /// [`mint_generation`](PartStoreWrite::mint_generation) on the restored store to tell its
-    /// peers that the log went back.
+    /// A copy of the store that shares nothing with it, the generations and the grants
+    /// included: the files of a backup. Restoring one is replacing the store with it; call
+    /// [`remint_generations`](PartStoreWrite::remint_generations) on the restored store to tell
+    /// its peers that the log went back.
     pub fn snapshot(&self) -> Self {
         let state = self.with_state(State::clone);
         let (wakeups, _) = watch::channel(state.log.rev());
@@ -182,7 +183,6 @@ impl MemoryPartStore {
                 polls: LongPollHub::new(self.shared.polls.clock()),
             },
             policy: self.policy.snapshot(),
-            mints: self.mints.clone(),
         }
     }
 }
@@ -195,10 +195,7 @@ impl<P> MemoryPartStore<P> {
 
     fn build(mints: Option<Arc<std::sync::atomic::AtomicU64>>, clock: Clock, policy: P) -> Self {
         let (wakeups, _) = watch::channel(0);
-        let state = State {
-            generation: Self::mint_from(mints.as_deref()),
-            ..default()
-        };
+        let state = State { mints, ..default() };
         Self {
             shared: Shared {
                 state: Arc::new(surelock::mutex::Mutex::new(state)),
@@ -206,26 +203,12 @@ impl<P> MemoryPartStore<P> {
                 polls: LongPollHub::new(clock),
             },
             policy,
-            mints,
         }
     }
 
     /// The access policy the store asks.
     pub fn policy(&self) -> &P {
         &self.policy
-    }
-
-    fn mint(&self) -> Generation {
-        Self::mint_from(self.mints.as_deref())
-    }
-
-    fn mint_from(mints: Option<&std::sync::atomic::AtomicU64>) -> Generation {
-        match mints {
-            None => Generation::mint(&crate::kit::Rng::os()),
-            Some(mints) => Generation(Uuid::from_u128(u128::from(
-                mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
-            ))),
-        }
     }
 
     /// Start a transaction. It takes no lock.
@@ -285,7 +268,8 @@ impl MemoryPartTx {
             for batch in staged {
                 stamped |= state.apply(rev, batch);
             }
-            if !stamped {
+            // A part dropped after rows of it were stamped leaves nothing stamped.
+            if !stamped || state.stamped.is_empty() {
                 assert!(state.stamped.is_empty(), "rows were stamped by no batch");
                 return None;
             }
@@ -323,7 +307,7 @@ impl State {
         match batch {
             Staged::EnsureParts(parts) => {
                 for part in parts {
-                    self.parts.entry(part).or_default();
+                    self.ensure_part(&part);
                 }
                 false
             }
@@ -334,6 +318,33 @@ impl State {
                 self.drop_payloads(&objs);
                 false
             }
+            Staged::DropPart(part) => {
+                self.drop_part(&part);
+                false
+            }
+        }
+    }
+
+    /// The part's row, created with a new generation if the part was not known.
+    fn ensure_part(&mut self, part: &PartKey) {
+        if !self.parts.contains_key(part) {
+            let generation = self.mint_generation();
+            self.parts.insert(
+                part.clone(),
+                PartRow {
+                    generation,
+                    latest_cursor: 0,
+                },
+            );
+        }
+    }
+
+    fn mint_generation(&self) -> Generation {
+        match &self.mints {
+            None => Generation::mint(&crate::kit::Rng::os()),
+            Some(mints) => Generation(Uuid::from_u128(u128::from(
+                mints.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            ))),
         }
     }
 
@@ -341,11 +352,11 @@ impl State {
     /// row if the part was not known.
     fn stamp(&mut self, rev: Rev, key: LogKey, value: Option<LogEntry>) {
         let LogKey::Member { part, .. } = &key;
-        let row = match self.parts.get_mut(part) {
-            Some(row) => row,
-            None => self.parts.entry(part.clone()).or_default(),
-        };
-        row.latest_cursor = rev;
+        self.ensure_part(part);
+        self.parts
+            .get_mut(part)
+            .expect(ERROR_IMPOSSIBLE)
+            .latest_cursor = rev;
         self.stamped.push(key.clone());
         self.log.write(rev, key, value);
     }
@@ -407,13 +418,29 @@ impl<P: Send + Sync> PartStoreWrite for MemoryPartStore<P> {
         std::future::ready(Ok(()))
     }
 
-    fn mint_generation(&self) -> impl Future<Output = Res<Generation>> + Send {
-        let minted = self.mint();
+    fn drop_part(
+        &self,
+        tx: &mut MemoryPartTx,
+        part: &PartKey,
+    ) -> impl Future<Output = Res<()>> + Send {
+        self.stage(tx, Staged::DropPart(part.clone()));
+        std::future::ready(Ok(()))
+    }
+
+    fn remint_generations(&self) -> impl Future<Output = Res<()>> + Send {
         surelock::key::lock_scope(|key| {
             let (mut state, _key) = key.lock(&self.shared.state);
-            state.generation = minted;
+            let parts = state.parts.keys().cloned().collect::<Vec<_>>();
+            for part in parts {
+                let minted = state.mint_generation();
+                state
+                    .parts
+                    .get_mut(&part)
+                    .expect(ERROR_IMPOSSIBLE)
+                    .generation = minted;
+            }
         });
-        std::future::ready(Ok(minted))
+        std::future::ready(Ok(()))
     }
 }
 
@@ -504,10 +531,6 @@ impl<P: Send + Sync + for<'a> AccessPolicy<MemoryRead<'a>>> PartStoreServe for M
 
     fn long_poll(&self) -> LongPollHub<LogInterest> {
         self.shared.polls.clone()
-    }
-
-    fn generation(&self) -> impl Future<Output = Res<Generation>> + Send {
-        std::future::ready(Ok(self.with_state(|state| state.generation)))
     }
 
     /// Judges every route and copies the rows and their payloads out in one critical section,

@@ -131,6 +131,7 @@ async fn moved_until<const N: usize>(
 ) {
     doc.send(Input::Notice(Notice {
         readable: Some(true),
+        epoch: Some(0),
         ..Notice::default()
     }));
     let waited = tokio::time::timeout(Duration::from_secs(30), async {
@@ -194,6 +195,7 @@ fn a_grant_below_edit_applies_nothing() {
             grant(&world, power).await;
             doc.send(Input::Notice(Notice {
                 readable: Some(true),
+                epoch: Some(0),
                 ..Notice::default()
             }));
             assert_eq!(shown(&doc, handle).await, [true, false, false]);
@@ -223,6 +225,7 @@ fn a_later_grant_applies_them_and_a_later_revocation_that_retains_them_does_not_
         revoke_retaining(&world, &[chain[2].hash()]).await;
         doc.send(Input::Notice(Notice {
             readable: Some(true),
+            epoch: Some(0),
             ..Notice::default()
         }));
         assert_eq!(shown(&doc, handle).await, [true, true, true]);
@@ -532,6 +535,92 @@ fn a_regrant_readmits_what_the_watermark_withheld() {
             .await
             .expect("the re-grant is ingested");
         moved_until(&doc, handle, [true; 4]).await;
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// Grant, revoke (retaining `b`), re-grant, revoke again (retaining `d`), the re-grant being the
+/// delegation `regrant` (cited or not) and the second revocation naming it. Returns what the
+/// Document shows of `a` to `d`, whose `c` and `d` the author wrote after the first revocation's
+/// watermark.
+async fn shown_after_a_second_revocation(
+    regrant: impl FnOnce(
+        keyline::test_utils::Issued<keyline::delegation::Delegation>,
+        &keyline::test_utils::Issued<Revocation<Watermarks>>,
+    ) -> keyline::test_utils::Issued<keyline::delegation::Delegation>,
+) -> [bool; 4] {
+    let mut world = World::new().await;
+    let chain = arrive_cut_history(&world).await;
+    grant(&world, Power::Edit).await;
+    let first = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
+    let regrant = regrant(granted(Power::Edit), &first);
+    let second = revocation::<Watermarks>(document(), regrant.digest()).retaining(
+        [(document(), vec![chain[3].hash().0])]
+            .into_iter()
+            .map(|(subject, heads)| (subject, heads.into_iter().collect()))
+            .collect(),
+    );
+    insert(&world, first).await;
+    Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(regrant)])
+        .await
+        .expect("the re-grant is ingested");
+    insert(&world, second).await;
+    let doc = world.start(0).await;
+    let handle = doc.open().await;
+    let shown = shown(&doc, handle).await;
+    doc.close(handle);
+    drop(doc);
+    world.finish().await;
+    shown
+}
+
+/// A re-grant that cites the first revocation separates the episodes: the first revocation no
+/// longer reaches the author, and the second, whose watermark covers what was written under the
+/// second grant, is the only one that judges it. (Through keyhive's own grant path the citations
+/// are made by `Keyhive::add_member`, one delegation per revocation reaching the grantee;
+/// the `content::a_regrant_...` laws pin that over two real hives.)
+#[test]
+fn a_regrant_citing_the_first_revocation_keeps_the_second_episode_past_a_second_revocation() {
+    let shown = local(shown_after_a_second_revocation(|regrant, first| {
+        regrant.reissue(first.digest())
+    }));
+    assert_eq!(shown, [true; 4]);
+}
+
+/// What stays fail-closed: a re-grant that does not cite the revocation (a foreign one, issued by
+/// a client that does not cite, here modelled as a delegation at another power; keyhive's own
+/// grant path cites at any power) leaves both
+/// revocations reaching the author, which keyline cannot order, so the second episode is judged
+/// by the intersection of the two watermarks and withheld.
+#[test]
+fn an_uncited_regrant_is_judged_by_both_revocations_and_fails_closed() {
+    let shown = local(shown_after_a_second_revocation(|_, _| {
+        granted(Power::Admin)
+    }));
+    assert_eq!(shown, CUT);
+}
+
+/// A delegation to another audience that cites the revocation heals nobody the revocation
+/// reached: citations carry no semantics, so anyone may cite anything, and only a re-issue to the
+/// audience of the revoked delegation supersedes it. The revocation still cuts the author.
+#[test]
+fn a_delegation_to_another_audience_citing_a_revocation_does_not_exempt_it() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_cut_history(&world).await;
+        grant(&world, Power::Edit).await;
+        let first = revoking(Power::Edit, [(document(), vec![chain[1].hash()])]);
+        let bystander =
+            delegation(document(), id(AUTHOR + 1), document(), Power::Edit).reissue(first.digest());
+        insert(&world, first).await;
+        Keyline::<future_form::Sendable>::insert(&keyline(&world), vec![signed(bystander)])
+            .await
+            .expect("the bystander's delegation is ingested");
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, CUT);
         doc.close(handle);
         drop(doc);
         world.finish().await;

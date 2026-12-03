@@ -30,6 +30,7 @@ use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::AccessPolicy;
+use big_automata::part_store::PartStoreWrite;
 use big_automata::part_store::PolicyChange;
 use big_automata::part_store::Verdict;
 use big_automata_sqlite::SqlitePartStore;
@@ -38,6 +39,7 @@ use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::*;
 
+use crate::executor::frontier_part;
 use crate::scope::group_part;
 use crate::sqlite::queries;
 use crate::sync::serves;
@@ -55,7 +57,9 @@ pub enum PartitionState {
     /// is not served meanwhile, so no stale membership of a large revocation is.
     Rescanning,
     Ready,
-    /// Undeclared: the worker removes the part's membership, then the declaration.
+    /// Undeclared: the worker drops the part and its frontier family, and deletes the
+    /// declaration, in one transaction. Declaring it again meanwhile drops it there and then
+    /// ([`write`]) and starts a new life.
     Retiring,
 }
 
@@ -137,8 +141,14 @@ impl<X: QueryExecutor> AccessPolicy<X> for GroupPartPolicy {
 /// A declaration starts at position 0 on both sources the worker walks, with the heads they have
 /// in this transaction, so a `Backfilling` part is `Ready` once its positions reach them. The
 /// facade declares `Backfilling`; a test that needs a part that is served at once declares
-/// `Ready`. Undeclaring retires the part: it is unserved at once, and the worker removes its
-/// membership and then the declaration.
+/// `Ready`. Undeclaring retires the part: it is unserved at once, and the worker drops it
+/// (every row, no tombstone) with the declaration.
+///
+/// Declaring makes the part exist in the part store, minting its
+/// [`Generation`](big_automata::part_store::Generation). A part declared again while it was
+/// still retiring is dropped here, in the same transaction, before the new life: its rows of the
+/// old life would otherwise carry over, and a client that held the old life would never be told
+/// that they are gone.
 pub(crate) async fn write<D: SqliteDb>(
     parts: &HivePartStore<D>,
     principals: &[Identifier],
@@ -151,8 +161,28 @@ pub(crate) async fn write<D: SqliteDb>(
     let trees_head = crate::group_parts::arrivals_head(tx.executor()).await;
     for principal in principals {
         let bytes = principal.to_bytes().to_vec();
+        let part = group_part(*principal);
         match state {
             Some(state) => {
+                let retiring = queries::declared_state(tx.executor(), bytes.clone())
+                    .await
+                    .expect("the declaration reads")
+                    .map(PartitionState::from_sql)
+                    == Some(PartitionState::Retiring);
+                if retiring {
+                    parts
+                        .drop_part(&mut tx, &part)
+                        .await
+                        .expect("the retiring part is dropped");
+                    parts
+                        .drop_part(&mut tx, &frontier_part(&part))
+                        .await
+                        .expect("the retiring frontier family is dropped");
+                }
+                parts
+                    .ensure_parts(&mut tx, std::slice::from_ref(&part))
+                    .await
+                    .expect("the declared part exists");
                 queries::declare_principal(
                     tx.executor(),
                     bytes,

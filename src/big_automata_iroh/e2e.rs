@@ -358,15 +358,16 @@ async fn a_session_the_server_does_not_hold_is_unknown() {
         .await;
     assert_eq!(answer(page), Err(SessionError::UnknownSession));
 
-    // Only generation 0 opens a session (law 1).
+    // Only seq 0 opens a session (law 1).
     let update = replay
         .client
         .call(
             RequestContext::root(),
             UpdateSession {
                 session_id,
-                generation: 1,
+                seq: 1,
                 additions: vec![(0, part_route(1))],
+                generations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -397,8 +398,9 @@ async fn the_principal_seam_decides_before_the_store_is_read() {
             RequestContext::root(),
             UpdateSession {
                 session_id: Uuid::from_u128(4),
-                generation: 0,
+                seq: 0,
                 additions: Vec::new(),
+                generations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -467,8 +469,9 @@ async fn a_client_machine_pulls_a_part_over_iroh() {
             RequestContext::root(),
             UpdateSession {
                 session_id: Uuid::from_u128(6),
-                generation: 0,
+                seq: 0,
                 additions: Vec::new(),
+                generations: vec![],
                 removals: Vec::new(),
             },
         )
@@ -612,8 +615,9 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
     let updated = client
         .update_replay_session(UpdateSession {
             session_id,
-            generation: 0,
+            seq: 0,
             additions: vec![(0, part_route(1))],
+            generations: vec![],
             removals: Vec::new(),
         })
         .await

@@ -301,7 +301,10 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
         let wanted = model.frontier.get(&doc).map(|(heads, rev)| {
             // the frontier follows the document's object into the frontier scope (law 6), plus
             // what a plan says
-            let mut parts = BTreeSet::from([frontier_part(&group())]);
+            let mut parts = BTreeSet::from([
+                frontier_part(&group()),
+                crate::executor::frontier_all_part(),
+            ]);
             if model.extra.contains(&doc) {
                 parts.insert(extra_part());
             }
@@ -309,6 +312,7 @@ async fn check<D: SqliteDb>(rig: &Rig<D>, model: &Model, at: &str) {
                 Frontier {
                     heads: heads.iter().copied().map(head).collect(),
                     rev: *rev,
+                    epoch: 0,
                 },
                 parts,
             )

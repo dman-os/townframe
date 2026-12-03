@@ -141,6 +141,52 @@ fn law_13_a_refused_route_is_unsynced_and_comes_back_on_the_ladder() {
     );
 }
 
+/// Law 15: a part whose route is answered `GenerationChanged` is unsynced and decides again from the
+/// summary, which names the new generation, and its route is added again stating it, from the
+/// cursor it had persisted (none here: the restart of a part with a stored cursor is
+/// `PartLifecycle` law 10's, and the sim's).
+#[test]
+fn law_15_a_generation_changed_part_route_decides_again_and_is_added_under_the_new_generation() {
+    let mut rig = Rig::new();
+    let (call, _, page) = rig.synced_at(1, 5);
+    // the route was added under the generation the decision read
+    let added = Generation::default();
+    let verdicts = page
+        .targets
+        .iter()
+        .map(|(id, _)| (*id, Verdict::GenerationChanged))
+        .collect();
+    let answer = SessionPage {
+        events: vec![],
+        verdicts,
+    };
+    rig.sync.round_replied(call, Reply::Answer(Ok(answer)));
+    let cmds = rig.flush();
+    assert_eq!(cmds.edges(), [(part(1), false)]);
+    let (removal, update) = cmds.sessions().remove(0);
+    assert_eq!(update.removals.len(), 1, "the server may still hold the id");
+    assert_eq!(cmds.summaries().len(), 1, "the part decides again");
+    rig.sync.update_replied(removal, updated(&update));
+    // the peer names the part's new life, at a log that reaches past the cursor
+    let new = Generation(Uuid::from_u128(77));
+    let summary = PartSummary {
+        generation: new,
+        ..cursor_summary(9)
+    };
+    let decided = rig.decide(&cmds, &[(1, summary)]);
+    let (readd, update) = decided.sessions().remove(0);
+    assert_eq!(update.additions[0].1, part_route(1));
+    assert_eq!(
+        update.generations,
+        [(update.additions[0].0, new)],
+        "the route states the new life"
+    );
+    assert_ne!(new, added);
+    rig.sync.update_replied(readd, updated(&update));
+    let (_, _, page) = rig.flush().only_round();
+    assert_eq!(page.targets[0].1, 0, "from the start of the new life");
+}
+
 #[test]
 fn a_lost_session_update_is_resent_unchanged_after_backoff() {
     let mut rig = Rig::new();

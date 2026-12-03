@@ -16,7 +16,7 @@ pub(super) fn config() -> Config {
     }
 }
 
-/// The peer's generation number `n`; tests that do not care about generations use 0.
+/// The generation number `n` of a part; tests that do not care about generations use 0.
 fn generation(n: u128) -> Generation {
     Generation(Uuid::from_u128(n))
 }
@@ -109,6 +109,12 @@ impl Rig {
         out
     }
 
+    fn generation_changed(&mut self, p: u8) -> Vec<LifecycleCommand> {
+        let mut out = vec![];
+        self.lc.generation_changed(&part(p), &mut out);
+        out
+    }
+
     fn upgrade(&mut self, p: u8) -> Vec<LifecycleCommand> {
         let mut out = vec![];
         self.lc.upgrade(&part(p), &mut out);
@@ -145,6 +151,17 @@ impl Rig {
         let (call, _) = self.decide();
         self.decided(call, answered(&[(p, walk_strat(latest))]));
         assert_eq!(self.phase(p), Some(Phase::Walking));
+    }
+}
+
+/// The write of cursor `rev` of part `p` under generation 0.
+fn persist(p: u8, rev: Rev) -> LifecycleCommand {
+    LifecycleCommand::PersistCursor {
+        part: part(p),
+        cursor: PeerCursor {
+            generation: generation(0),
+            rev,
+        },
     }
 }
 
@@ -378,7 +395,7 @@ fn law_3_a_removed_and_readded_part_ignores_the_old_entry() {
     assert_eq!(
         rig.phase(1),
         Some(Phase::Deciding),
-        "the new incarnation still waits"
+        "the new generation still waits"
     );
     assert_eq!(rig.decide().1, [1]);
 }
@@ -780,7 +797,7 @@ fn law_10_a_latest_below_the_cursor_restarts_from_zero() {
     ));
 }
 
-/// The restart writes `(peer generation, 0)` at once, also for a part that walks: a stale cursor
+/// The restart writes `(generation, 0)` at once, also for a part that walks: a stale cursor
 /// of an unminted restore must not outlive a crash.
 #[test]
 fn law_10_a_restart_persists_zero_under_the_peers_generation_at_once() {
@@ -852,6 +869,101 @@ fn law_10_the_persisted_cursor_after_a_restart_carries_the_new_generation() {
             }
         }]
     );
+}
+
+/// Law 11: a refusal retires a started part and decides it again from what it has persisted, a
+/// walking part's unpersisted handover cursor not included; the next decision then compares
+/// the generation as law 10 says.
+#[test]
+fn law_11_a_generation_changed_part_decides_again_from_its_persisted_cursor() {
+    // a part in cursor, at 5 persisted
+    let (mut rig, _) = decide_held(5, cursor_in(0, 9));
+    assert_eq!(rig.applied(1, 7), [persist(1, 7)]);
+    assert_eq!(
+        rig.generation_changed(1),
+        [LifecycleCommand::Retire { part: part(1) }],
+        "the parent tears the part down"
+    );
+    assert_eq!(rig.phase(1), Some(Phase::Deciding));
+    assert_eq!(rig.lc.cursor(&part(1)), Some(7));
+    let (call, named) = rig.decide();
+    assert_eq!(named, [1]);
+    // the part made again: the same cursor of another life restarts
+    let out = rig.decided(call, answered(&[(1, cursor_in(1, 12))]));
+    assert!(
+        matches!(out[0], LifecycleCommand::Restart { .. }),
+        "{out:?}"
+    );
+    assert_eq!(rig.lc.cursor(&part(1)), Some(0));
+
+    // a part that returned as it was resumes where it left off
+    let (mut rig, _) = decide_held(5, cursor_in(0, 9));
+    rig.applied(1, 7);
+    rig.generation_changed(1);
+    let (call, _) = rig.decide();
+    let out = rig.decided(call, answered(&[(1, cursor_in(0, 12))]));
+    assert_eq!(
+        out,
+        [LifecycleCommand::StartCursor {
+            part: part(1),
+            from: 7
+        }]
+    );
+
+    // a part that is still refused backs off like any unanswered part
+    let (mut rig, _) = decide_held(5, cursor_in(0, 9));
+    rig.generation_changed(1);
+    let (call, _) = rig.decide();
+    assert!(rig.decided(call, answered(&[])).is_empty());
+    assert_eq!(rig.phase(1), Some(Phase::Unanswered));
+    assert!(rig.flush().is_empty(), "backing off");
+}
+
+#[test]
+fn law_11_a_walking_part_goes_back_to_its_persisted_cursor_and_life() {
+    // walking from a stored cursor 5: the handover cursor 9 was never persisted
+    let (mut rig, _) = decide_held(5, walk_in(0, 9));
+    assert_eq!(rig.lc.cursor(&part(1)), Some(9));
+    rig.generation_changed(1);
+    assert_eq!(rig.lc.cursor(&part(1)), Some(5));
+    let (call, _) = rig.decide();
+    let out = rig.decided(call, answered(&[(1, cursor_in(0, 9))]));
+    assert_eq!(
+        out,
+        [LifecycleCommand::StartCursor {
+            part: part(1),
+            from: 5
+        }]
+    );
+    // a part never seen has stored nothing: it decides again as if it had just been added, and
+    // adopts whatever life the peer names, with no restart to report
+    let (mut rig, _) = decide_held(0, cursor_in(3, 4));
+    rig.generation_changed(1);
+    assert_eq!(rig.lc.cursor(&part(1)), Some(0));
+    let (call, _) = rig.decide();
+    let out = rig.decided(call, answered(&[(1, cursor_in(4, 6))]));
+    assert_eq!(
+        out,
+        [LifecycleCommand::StartCursor {
+            part: part(1),
+            from: 0
+        }]
+    );
+}
+
+/// A part that has not started has no route to refuse.
+#[test]
+fn law_11_only_a_started_part_has_a_route_to_refuse() {
+    let mut rig = Rig::new();
+    rig.add(1, 5);
+    assert!(rig.generation_changed(1).is_empty(), "queued");
+    assert_eq!(rig.phase(1), Some(Phase::Deciding));
+    let (call, _) = rig.decide();
+    assert!(rig.generation_changed(1).is_empty(), "in a call");
+    rig.decided(call, answered(&[]));
+    assert!(rig.generation_changed(1).is_empty(), "unanswered");
+    assert_eq!(rig.phase(1), Some(Phase::Unanswered));
+    assert!(rig.generation_changed(9).is_empty(), "unwanted");
 }
 
 #[test]

@@ -167,7 +167,7 @@ impl Sim {
     fn held(&self, session_id: SessionId) -> Option<Held> {
         let session = self.server.session(&principal(0), &session_id)?;
         Some((
-            session.generation,
+            session.seq,
             session
                 .targets
                 .iter()
@@ -181,10 +181,7 @@ impl Sim {
     /// an object live in such a part.
     fn readable(&self, route: &Route) -> bool {
         match route {
-            Route::Part { part_key } => self
-                .oracle
-                .grants()
-                .contains_key(&(part_key.clone(), principal(0))),
+            Route::Part { part_key } => self.oracle.may_read(&principal(0), part_key),
             Route::Object { obj_key } => self
                 .oracle
                 .readable_obj_state(&principal(0), obj_key)
@@ -332,7 +329,7 @@ impl Sim {
             .update(&principal(0), &request, self.now, admits);
         let after = self.held(request.session_id);
         if let Some(before) = &before
-            && request.generation <= before.0
+            && request.seq <= before.0
         {
             assert_eq!(
                 after.as_ref(),

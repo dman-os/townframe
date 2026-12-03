@@ -137,9 +137,10 @@
 //! - `Blocked { refs }`: the last attempt found content with no key. The document stays live and
 //!   usable; it tries again on the next epoch move or tree change.
 //!
-//! **Frontier publication** (`Frontier`): the published `(heads, rev)` of the document is a row
-//! downstream consumers follow. It is `Current` when it reflects the live heads at
-//! `applied_rev`, `Stale` when it does not, and `Publishing { call, rev, heads }` while a
+//! **Frontier publication** (`Frontier`): the published `(heads, rev, epoch)` of the document is a
+//! row downstream consumers follow. It is `Current` when it reflects the live heads at
+//! `applied_rev` and the key epoch the machine knows, `Stale` when it does not, and
+//! `Publishing { call, rev, epoch, heads }` while a
 //! [`Command::PublishFrontier`] is out. A local write publishes its frontier in its own commit
 //! rather than in a second transaction. A document that is blocked is never published: a frontier
 //! for half a document would stop the Hub from finding it stale once the keys arrive.
@@ -157,6 +158,43 @@
 //! multi-document plan is run by the Write coordinator, outside it: a publication still in
 //! flight could land after the plan's row and take the frontier back (the simulation shows this,
 //! `planted_write_while_publishing_is_caught`).
+//!
+//! **The frontier's epoch (GAP6).** Old big_repo's frontier event carried a `causal_epoch` beside the
+//! heads, and big_cabinet's datum-set index re-indexed when either changed, because content that
+//! was blocked may decrypt after an access change with the heads untouched. The row here carries
+//! `epoch` for the same reason, and an epoch move with the heads unchanged therefore owes a new
+//! row (a payload that differs, so the part store gives it a new revision and a walker following
+//! the frontier sees it).
+//!
+//! *What the epoch is.* The document's key epoch ([`Epoch`]): keyhive's per-document counter
+//! (`kh_doc_epoch`), which every CGKA operation on the document bumps, so a membership change
+//! moves it and nothing else does. old big_repo's `causal_epoch` was a hash of the document's
+//! causal-epoch set read from keyhive; this counter is the same fact in the form the executor
+//! already validates commits against ([`Plan::if_epoch`]), it totally orders a document's moves
+//! (a consumer can tell "later" from "different"), and it costs one point read where the hash
+//! cost a walk. The intended difference: it also moves on a CGKA update that opens nothing new,
+//! so a consumer may re-read once for no change in what decrypts, never miss one.
+//!
+//! *What the row's epoch means.* The newest epoch the Hub had told the machine
+//! ([`Document::epoch_moved`], and [`Start::epoch`]) when the row was built, with the heads
+//! materialized after every read that move began (a read in flight at a move is cancelled and
+//! asked again, so no row claims an epoch its content was not read under or after). It can trail
+//! the keyhive's own epoch by a move the Hub has not delivered yet, never run ahead of it, and
+//! the delivery of that move is what publishes again. It never goes back
+//! ([`Start::frontier_epoch`] is at most [`Start::epoch`]).
+//!
+//! *What owes a row.* `Frontier::Current` also means `frontier_epoch >= epoch` for a document whose
+//! tree was ever written (one that has no tree has no heads, and the epoch moves of its founding
+//! and of grants made before its first write owe it nothing): a move marks a current frontier
+//! stale, a stale one is published once the document is up to date, and a move
+//! that lands while a row is out leaves the settled row stale for the newer epoch. An evicted
+//! document whose frontier trails is hydrated for it ([`Document::frontier_behind`]), and the Hub
+//! starts a machine for a move whose epoch is past the row's ([`crate::hub::EpochMove`]) and, at
+//! startup, for a row the feed finds behind ([`crate::hub::FeedRow::epoch_behind`]: a move a
+//! previous run never published). The Quint model has no epoch value (its `epoch_moved` is a
+//! readability and a wake), so the conformance rig always runs at epoch 0 and this part is held
+//! by the laws and the simulation instead (law 5, and the final check that a readable document's
+//! frontier epoch is the world's).
 //!
 //! The frontier row of a local write is the one place a compare-and-set stays. The row
 //! carries `if_prior_rev`, the revision the tree was at when the change was made, and the store
@@ -316,7 +354,8 @@
 //! 5. **Frontier.** `frontier_rev <= applied_rev <= known_rev`. A local write publishes its
 //!    frontier in its own commit; remote content publishes once applied. A readable document is
 //!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
-//!    A frontier is never ahead of what was applied.
+//!    A frontier is never ahead of what was applied, and a frontier's epoch is never ahead of the
+//!    key epoch nor left behind it once the document is up to date (the frontier's epoch above).
 //! 6. **Parked means blocked.** A document that could read none of its content lacks keys for it
 //!    (one that read some is `Live` and blocked, whether it hydrated or was read live), and leaves
 //!    `Parked` on `epoch_moved` or `tree_changed` by trying again (a hydration that answers
@@ -382,6 +421,17 @@
 //!     out. A document out of the heads scope is never asked about, so never checkpointed. A
 //!     document with a question out or one due is not evictable. (Whether a checkpoint is *due* is
 //!     the cipher's, over keyhive's operation graph; the machine's law is only when to ask.)
+//! 16. **A keyhive move is audited once, and only a live document is rebuilt.** A revocation can
+//!     rule out a change the live document already applied (the Keyline's `retain` watermark: see
+//!     the backend's module docs), and nothing in the tree says so. [`Document::epoch_moved`] of a
+//!     readable document therefore makes the machine owe an audit, issued as [`Command::Audit`]
+//!     once the document is live (a cold or hydrating one applied nothing: what it hydrates is judged
+//!     afresh) and never while one is out. The driver answers [`Document::audited`] with whether the
+//!     backend found an applied change that no longer stands; `true` makes the machine hydrate again
+//!     from storage, which leaves the change out, once no write holds the live document. A document
+//!     with an audit out or due is not evictable. (Whether a change stands is the backend's; the
+//!     machine's law is only when to ask and what to do with the answer. Old `big_repo` never
+//!     re-judged applied content, so it had no counterpart.)
 //!
 //! # How a local commit and remote content meet
 //!
@@ -528,6 +578,11 @@ pub struct Start {
     pub known_rev: Rev,
     /// The revision the document's published frontier reflects.
     pub frontier_rev: Rev,
+    /// The document's key epoch now ([`Epoch`]).
+    pub epoch: Epoch,
+    /// The key epoch the document's published frontier was materialized at. Never ahead of
+    /// `epoch` (the Hub reads the frontier before the epoch, and the epoch only grows).
+    pub frontier_epoch: Epoch,
 }
 
 /// A handle to the machine that issued it.
@@ -576,6 +631,8 @@ pub struct Materialized {
     /// commit that was left undecided this is how the machine learns whether its frontier row
     /// was written.
     pub frontier_rev: Rev,
+    /// The key epoch the published frontier reflects, read with `frontier_rev`.
+    pub frontier_epoch: Epoch,
     pub blocked: Vec<ContentRef>,
     /// Whether the read left out stored items because their author has never held `Edit` over the
     /// document. The machine does not park or block on them (the document is complete as far as
@@ -608,11 +665,13 @@ pub struct Landed {
 }
 
 /// The frontier row that goes with a change: the heads after it, written only if the tree's
-/// revision before the batch is `if_prior_rev`.
+/// revision before the batch is `if_prior_rev`, and the key epoch the document was materialized
+/// at (the module docs' "The frontier's epoch").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontierRow {
     pub heads: Vec<ChangeHash>,
     pub if_prior_rev: Rev,
+    pub epoch: Epoch,
 }
 
 /// The rows of one document's write, by kind. The driver turns them into the stores' rows (the
@@ -747,6 +806,7 @@ pub enum Command<O> {
         call: CallId,
         heads: Vec<ChangeHash>,
         rev: Rev,
+        epoch: Epoch,
     },
     /// Abort a call in flight. Its outcome is still reported.
     Cancel {
@@ -764,6 +824,13 @@ pub enum Command<O> {
     /// revision nobody has asked about under the current keys); the driver only reads the tree's
     /// heads, asks, and writes the commit.
     Cover {
+        call: CallId,
+    },
+    /// Ask the backend whether the Keyline now rules out a change the live document applied (a
+    /// revocation arrived whose watermark does not reach it; see the backend's module docs),
+    /// answered by [`Document::audited`]. The machine decided that the question is worth asking
+    /// (a keyhive move left the document readable, and it is live); the driver only reads.
+    Audit {
         call: CallId,
     },
     /// The machine has been idle for the configured time and may be stopped.
@@ -786,7 +853,7 @@ struct Live {
     /// The latest read left out items whose author has never held `Edit`
     /// ([`Materialized::withheld`]): a keyhive epoch move reads again.
     withheld: bool,
-    /// The Keyline now rules some change this document applied out ([`Document::retracted`]): the
+    /// The Keyline now rules some change this document applied out ([`Document::audited`]): the
     /// live document is thrown away and hydrated again from storage, which leaves it out, as
     /// soon as no write holds the live document.
     rebuild: bool,
@@ -812,6 +879,7 @@ enum Frontier {
     Publishing {
         call: CallId,
         rev: Rev,
+        epoch: Epoch,
         heads: Vec<ChangeHash>,
     },
 }
@@ -969,6 +1037,11 @@ pub struct Document<O> {
     known_rev: Rev,
     /// The revision the published frontier reflects.
     frontier_rev: Rev,
+    /// The newest key epoch the Hub reported, and the one the published frontier was
+    /// materialized at. A frontier is owed while either trails: the tree's revision or the epoch
+    /// ([`Document::frontier_behind`]).
+    epoch: Epoch,
+    frontier_epoch: Epoch,
     phase: Phase,
     frontier: Frontier,
     writes: Writes<O>,
@@ -990,6 +1063,10 @@ pub struct Document<O> {
     /// commit), so a question is asked once per applied revision and once per epoch move.
     covering: Option<CallId>,
     covered: Option<Rev>,
+    /// A keyhive move ([`Document::epoch_moved`]) left the document readable and nobody has asked
+    /// the backend since whether it still stands ([`Command::Audit`]); and the audit in flight.
+    audit_due: bool,
+    auditing: Option<CallId>,
     /// The heads the last [`Command::Notify`] named: what the handles were last told, empty
     /// before the first. A hydration that ends on other heads notifies (law 9).
     told: Vec<ChangeHash>,
@@ -1002,6 +1079,10 @@ impl<O> Document<O> {
         assert!(
             start.frontier_rev <= start.known_rev,
             "a frontier cannot be ahead of the tree"
+        );
+        assert!(
+            start.frontier_epoch <= start.epoch,
+            "a frontier cannot be ahead of the key epoch"
         );
         #[cfg(test)]
         let plant = config.plant;
@@ -1017,8 +1098,12 @@ impl<O> Document<O> {
             idle: IdleClock::Busy,
             known_rev: start.known_rev,
             frontier_rev: start.frontier_rev,
+            epoch: start.epoch,
+            frontier_epoch: start.frontier_epoch,
             phase: Phase::Cold,
-            frontier: if start.frontier_rev == start.known_rev {
+            frontier: if start.frontier_rev == start.known_rev
+                && (start.known_rev == 0 || start.frontier_epoch == start.epoch)
+            {
                 Frontier::Current
             } else {
                 Frontier::Stale
@@ -1033,6 +1118,8 @@ impl<O> Document<O> {
             awaiting_actor: None,
             covering: None,
             covered: None,
+            audit_due: false,
+            auditing: None,
             told: Vec::new(),
             #[cfg(test)]
             plant,
@@ -1041,6 +1128,19 @@ impl<O> Document<O> {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Whether the published frontier trails the key epoch. A document whose tree was never
+    /// written has no heads to publish, so a move of its epoch (every founding and grant makes
+    /// one) owes it nothing.
+    fn epoch_owed(&self) -> bool {
+        self.known_rev > 0 && self.epoch > self.frontier_epoch
+    }
+
+    /// Whether the published frontier trails what the machine knows: the tree has moved past the
+    /// revision it reflects, or the key epoch past the epoch it was materialized at.
+    fn frontier_behind(&self) -> bool {
+        self.known_rev > self.frontier_rev || self.epoch_owed()
     }
 
     fn fresh_call(&mut self) -> CallId {

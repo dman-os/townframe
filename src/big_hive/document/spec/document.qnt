@@ -103,6 +103,12 @@ module document {
     // the applied revision the checkpoint question was last asked at, -1 for none (the question
     // is answered in the step that asks it: see "Checkpoints" in README.md)
     cov: int,
+    // a keyhive move left the document readable and its audit has not been asked yet; the audit
+    // in flight; the live document is to be thrown away and hydrated again (a revocation ruled
+    // out a change it applied)
+    aud: bool,
+    audIn: bool,
+    rebuild: bool,
     readable: bool,
     stopped: bool,
     // ---- the world ----
@@ -127,6 +133,10 @@ module document {
     acked: Set[int],
     owed: Set[int],
     unsettled: int,
+    // ghosts of law 16: the keyhive moves a readable document was told of, and how many of them
+    // the audit asked has covered
+    moves: int,
+    asked: int,
   }
   type X = { s: S, c: Set[Cmd] }
 
@@ -138,11 +148,11 @@ module document {
     phase: "cold", missing: Set(), remote: "-", applied: Set(), appliedRev: 0, known: 0, frev: 0,
     frontier: "cur", pubRev: 0, pubHeads: Set(), writes: "idle", wb: NOB, queue: List(),
     reads: false, h: false, interest: false, told: Set(), stopping: 0, backoff: false, aw: false,
-    cov: -1, readable: true, stopped: false,
+    cov: -1, aud: false, audIn: false, rebuild: false, readable: true, stopped: false,
     tree: List(), keys: Set(), wfrev: 0, epoch: 0, encEp: 0, hsnap: Set(), dsnap: Set(),
     hubKeys: Set(), hubEpoch: 0, rd: true, nextId: LBASE, membersLeft: MEMBERS,
     stopReq: false,
-    bad: Set(), heard: Set(), hasHeard: false, acked: Set(), owed: Set(), unsettled: 0,
+    bad: Set(), heard: Set(), hasHeard: false, acked: Set(), owed: Set(), unsettled: 0, moves: 0, asked: 0,
   }
 
   // ---- helpers ----
@@ -182,10 +192,15 @@ module document {
   pure def coverDue(s: S): bool =
     s.phase == "live" and s.readable and s.remote == "up" and s.writes == "idle" and s.cov != s.appliedRev
 
+  // `audit_pending`: a keyhive move is still to be audited, and the document is live (one that is
+  // not applied nothing, and what it hydrates next is judged afresh).
+  pure def audPending(s: S): bool = s.aud and s.phase == "live"
+
   pure def evictable(s: S): bool =
     not(s.h) and not(s.interest) and s.writes == "idle" and s.queue.length() == 0 and not(s.reads)
       and s.stopping == 0 and not(s.aw) and s.frontier != "pub" and s.phase != "hyd"
       and not(hasCatchUp(s)) and not(coverDue(s))
+      and not(s.audIn) and not(audPending(s))
 
   // ---- the machine's transitions ----
 
@@ -196,6 +211,7 @@ module document {
     val s = x.s
     val cancel = s.phase == "live" and s.remote == "applying"
     val x1 = upd(x, { ...s, phase: "cold", missing: Set(), remote: "-", applied: Set(),
+      rebuild: false,
       appliedRev: 0, dsnap: Set(), stopping: s.stopping + (if (cancel and not(ATOMIC_CANCEL)) 1 else 0),
       frontier: if (s.known > s.frev and s.frontier == "cur") "stale" else s.frontier })
     if (cancel) emit(x1, CANCEL) else x1
@@ -424,16 +440,23 @@ module document {
   pure def coverStep(x: X): X =
     if (coverDue(x.s)) emit(upd(x, { ...x.s, cov: x.s.appliedRev }), cmd("Cover")) else x
 
+  // `start_audit`: ask whether the Keyline now rules out something the live document applied, once
+  // per keyhive move. The question stays out until the driver answers (`aud_ans`).
+  pure def auditStep(x: X): X =
+    if (audPending(x.s) and not(x.s.audIn)) emit(upd(x, { ...x.s, aud: false, audIn: true, asked: x.s.moves }), cmd("Audit")) else x
+
   // `flush`: start what the inputs made possible.
   pure def pump(x: X): X = {
-    val x1 = if (not(x.s.readable)) dropLiveWhenIdle(refuseWaiting(x)) else x
+    val x1r = if (not(x.s.readable)) dropLiveWhenIdle(refuseWaiting(x)) else x
+    // the live document is rebuilt from storage once no write holds it
+    val x1 = if (x1r.s.phase == "live" and x1r.s.rebuild and x1r.s.writes == "idle") goCold(x1r) else x1r
     val s = x1.s
     if (s.phase == "cold") {
       if (wanted(s) and not(s.backoff) and not(s.aw))
         emit(check(upd(x1, { ...s, phase: "hyd", hsnap: s.keys }), "law8", not(s.readable)), cmd("Hydrate"))
       else x1
     } else if (s.phase == "hyd" or s.phase == "parked") x1
-    else coverStep(stepPipeline(serveReads(x1)))
+    else auditStep(coverStep(stepPipeline(serveReads(x1))))
   }
 
   // ---- the environment: events ----
@@ -459,6 +482,7 @@ module document {
       .union(results("enc", Set("done").union(failRes).union(if (FAILS) Set("denied") else Set())))
       .union(results("com", Set("done", "stale").union(failRes).union(if (FAILS and UNDECIDED) Set("failLanded") else Set())))
       .union(results("pub", Set("done").union(failRes)))
+      .union(results("aud_ans", Set("clean", "retracted")))
   }
 
   // Whether the event can fire: the model's guards. An answer to a call that is not out is not an
@@ -490,6 +514,7 @@ module document {
     else if (k == "cancel_report") s.stopping > 0
     else if (k == "actor") s.aw
     else if (k == "tick") s.backoff
+    else if (k == "aud_ans") s.audIn
     else if (k == "stop_req") STOP_QUEUED and not(s.stopReq)
     else if (k == "stop_ans")
       (s.stopReq or not(STOP_QUEUED)) and (if (e.res == "ask") (STOP_REFUSES or evictable(s)) else (STOP_REFUSES and evictable(s)))
@@ -538,7 +563,7 @@ module document {
       val s1 = { ...s, hubKeys: s.keys, hubEpoch: s.epoch, readable: s.rd, cov: -1 }
       if (not(s.rd)) pump(cancelReading(upd(x0, s1)))
       else {
-        val x1 = upd(x0, { ...s1, backoff: false })
+        val x1 = upd(x0, { ...s1, backoff: false, aud: true, moves: s.moves + (if (GHOSTS) 1 else 0) })
         val x2 = if (EPOCH_CANCELS_READ) cancelReading(x1) else x1
         val s2 = x2.s
         val x3 = if (s2.phase == "parked" and EPOCH_UNPARKS) upd(x2, { ...s2, phase: "cold", missing: Set() })
@@ -580,6 +605,9 @@ module document {
     else if (k == "cancel_report") pump(upd(x0, { ...s, stopping: s.stopping - 1 }))
     else if (k == "actor") pump(upd(x0, { ...s, aw: false }))
     else if (k == "tick") pump(upd(x0, { ...s, backoff: false }))
+    // the driver answers the audit: a retraction makes the live document rebuild (one that is not
+    // live applied nothing, and what it hydrates next is judged afresh)
+    else if (k == "aud_ans") pump(upd(x0, { ...s, audIn: false, rebuild: s.rebuild or (e.res == "retracted" and s.phase == "live") }))
     else if (k == "stop_req") x0.upd({ ...s, stopReq: true })
     else {
       // stop_ans: the driver grants a stop only if the machine is evictable and nothing waits
@@ -691,7 +719,16 @@ module document {
     st.cov <= st.tree.length(),
   }
 
-  val safety = and { noViolation, s1Uncommitted, s5Order, s5Current, s5NotAhead, s5Quiet, s6, s7, s9, sKeyOrder, sQueueOrdered, s15 }
+  // Law 16 (audit trigger): a live document has asked about every keyhive move it saw, and only a
+  // live one is rebuilt.
+  val s16 = and {
+    (st.phase == "live" and not(st.audIn)) implies not(st.aud),
+    st.rebuild implies st.phase == "live",
+    // a keyhive move is never missed: a live document with no audit out has asked since the last
+    GHOSTS implies ((st.phase == "live" and not(st.audIn)) implies st.asked == st.moves),
+  }
+
+  val safety = and { noViolation, s1Uncommitted, s5Order, s5Current, s5NotAhead, s5Quiet, s6, s7, s9, sKeyOrder, sQueueOrdered, s15, s16 }
 
   // ---- fairness and liveness ----
 
@@ -717,6 +754,7 @@ module document {
     weakFair(fireFrom(ofKinds(Set("actor"))), vars),
     weakFair(fireFrom(ofKinds(Set("tick"))), vars),
     weakFair(fireFrom(ofKinds(Set("feed"))), vars),
+    weakFair(fireFrom(ofKinds(Set("aud_ans"))), vars),
     weakFair(fireFrom(ofKinds(Set("epoch"))), vars),
     weakFair(fireFrom(ofKinds(Set("stop_ans"))), vars),
     failuresStop,

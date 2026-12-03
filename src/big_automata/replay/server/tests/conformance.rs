@@ -23,20 +23,20 @@ use super::*;
 
 const GRAPH: &str = include_str!("../../spec/server.graph.json");
 
-/// One session's state: `None` when the server does not hold it, else generation, held
+/// One session's state: `None` when the server does not hold it, else seq, held
 /// `(target, route index)` pairs in id order, and refused ids.
-type SessionState = Option<(Generation, Vec<(TargetId, u8)>, Vec<TargetId>)>;
+type SessionState = Option<(UpdateSeq, Vec<(TargetId, u8)>, Vec<TargetId>)>;
 
 /// The server's states for sessions `0..n`.
 type State = Vec<SessionState>;
 
 /// The model's answer: `None` for `close` and `sweep`.
-type Answer = Option<Result<(Generation, Vec<TargetId>), &'static str>>;
+type Answer = Option<Result<(UpdateSeq, Vec<TargetId>), &'static str>>;
 
 #[derive(Debug)]
 enum Event {
     Update {
-        generation: Generation,
+        seq: UpdateSeq,
         additions: Vec<(TargetId, u8)>,
         removals: Vec<TargetId>,
         admitted: Vec<u8>,
@@ -118,7 +118,7 @@ impl Graph {
                 "update" => {
                     assert_eq!(event["session"], 0, "the graph has one session");
                     Event::Update {
-                        generation: event["generation"].as_u64().unwrap(),
+                        seq: event["generation"].as_u64().unwrap(),
                         additions: pairs(&event["additions"]),
                         removals: ints(&event["removals"]),
                         admitted: ints(&event["admitted"]),
@@ -215,18 +215,19 @@ fn apply_counting(
 ) -> (Answer, usize) {
     match event {
         Event::Update {
-            generation,
+            seq,
             additions,
             removals,
             admitted,
         } => {
             let update = UpdateSession {
                 session_id: session_id(session_index),
-                generation: *generation,
+                seq: *seq,
                 additions: additions
                     .iter()
                     .map(|(id, route)| (*id, part_route(*route)))
                     .collect(),
+                generations: vec![],
                 removals: removals.clone(),
             };
             let mut asked = 0;
@@ -235,7 +236,7 @@ fn apply_counting(
                 admitted.contains(&route_index(route))
             });
             let answer = Some(match answer {
-                Ok(updated) => Ok((updated.generation, updated.refused)),
+                Ok(updated) => Ok((updated.seq, updated.refused)),
                 Err(SessionError::UnknownSession) => Err("unknown_session"),
                 Err(SessionError::Invalid(_)) => Err("invalid"),
                 Err(other) => panic!("the model has no answer for {other:?}"),
@@ -275,7 +276,7 @@ fn state(server: &ReplayServer, sessions: usize) -> State {
                         .map(|(id, route)| (*id, route_index(route)))
                         .collect();
                     targets.sort_unstable();
-                    (held.generation, targets, held.refused.clone())
+                    (held.seq, targets, held.refused.clone())
                 })
         })
         .collect()
@@ -302,7 +303,7 @@ fn every_edge_matches_the_model() {
                 "next state of {context}"
             );
             // Law 2: admission is asked only for the additions of an update that applies, and
-            // an update applies exactly when it changes the session (a new generation, or an
+            // an update applies exactly when it changes the session (a new seq, or an
             // opening).
             if let Event::Update { additions, .. } = event {
                 let applied = graph.nodes[node] != graph.nodes[to];

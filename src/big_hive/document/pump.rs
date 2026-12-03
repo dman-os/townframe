@@ -13,6 +13,7 @@ impl<O> Document<O> {
         self.read_clock(now);
         self.pump();
         self.start_cover();
+        self.start_audit();
         self.tick_idle(now);
         out.append(&mut self.pending);
         #[cfg(test)]
@@ -40,6 +41,8 @@ impl<O> Document<O> {
             && self.awaiting_actor.is_none()
             && self.covering.is_none()
             && !self.cover_due()
+            && self.auditing.is_none()
+            && !self.audit_pending()
             && self.pending.is_empty()
             && !matches!(self.frontier, Frontier::Publishing { .. })
             && !matches!(self.phase, Phase::Hydrating { .. })
@@ -73,7 +76,7 @@ impl<O> Document<O> {
             return false;
         }
         match &self.phase {
-            Phase::Cold => self.publishes && self.known_rev > self.frontier_rev,
+            Phase::Cold => self.publishes && self.frontier_behind(),
             Phase::Live(live) => match live.remote {
                 Remote::Behind | Remote::Applying { .. } => true,
                 Remote::UpToDate => self.publishes && matches!(self.frontier, Frontier::Stale),
@@ -130,7 +133,7 @@ impl<O> Document<O> {
                 || self.interest > 0
                 || !self.queue.is_empty()
                 || !self.reads.is_empty()
-                || (self.publishes && self.known_rev > self.frontier_rev))
+                || (self.publishes && self.frontier_behind()))
     }
 
     fn pump(&mut self) {
@@ -248,7 +251,7 @@ impl<O> Document<O> {
         self.phase = Phase::Cold;
         // A frontier that was current for what was applied is stale for the tree. (One being
         // published stays: its call is still out, and its outcome settles it.)
-        if self.known_rev > self.frontier_rev && matches!(self.frontier, Frontier::Current) {
+        if self.frontier_behind() && matches!(self.frontier, Frontier::Current) {
             self.frontier = Frontier::Stale;
         }
     }
@@ -347,6 +350,22 @@ impl<O> Document<O> {
             && self.covered != Some(live.applied_rev)
     }
 
+    /// Whether a keyhive move is still to be audited: asked once per move, of a live document
+    /// (a document that is not live applied nothing, and what it hydrates next is judged afresh).
+    fn audit_pending(&self) -> bool {
+        self.audit_due && matches!(self.phase, Phase::Live(_))
+    }
+
+    fn start_audit(&mut self) {
+        if self.auditing.is_some() || !self.audit_pending() {
+            return;
+        }
+        self.audit_due = false;
+        let call = self.fresh_call();
+        self.auditing = Some(call);
+        self.pending.push(Command::Audit { call });
+    }
+
     fn start_cover(&mut self) {
         if self.covering.is_some() || !self.cover_due() {
             return;
@@ -387,12 +406,19 @@ impl<O> Document<O> {
             rev
         };
         let heads = live.doc.get_heads();
+        let epoch = self.epoch;
         self.pending.push(Command::PublishFrontier {
             call,
             heads: heads.clone(),
             rev,
+            epoch,
         });
-        self.frontier = Frontier::Publishing { call, rev, heads };
+        self.frontier = Frontier::Publishing {
+            call,
+            rev,
+            epoch,
+            heads,
+        };
     }
 
     /// Make the front of the queue on the live document and start its commit (or answer the
@@ -628,6 +654,7 @@ impl<O> Document<O> {
             (self.publishes && matches!(live.remote, Remote::UpToDate)).then(|| FrontierRow {
                 heads: live.doc.get_heads(),
                 if_prior_rev: live.applied_rev,
+                epoch: self.epoch,
             });
         Ok(Drafted {
             drafts,

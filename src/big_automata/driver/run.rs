@@ -563,8 +563,9 @@ where
                     stored_cursor = held.rev,
                     peer_generation = %peer_generation,
                     peer_latest,
-                    "the peer's log is not the one our cursor is in (data loss or an unminted \
-                     restore); the part restarts from cursor 0"
+                    "the peer's part is not the one our cursor is in (data loss, an unreminted \
+                     restore, or the part was dropped and declared again); the part restarts \
+                     from cursor 0"
                 ),
                 // An edge of a part whose route was removed since is stale: the removal
                 // already published `Removed`.

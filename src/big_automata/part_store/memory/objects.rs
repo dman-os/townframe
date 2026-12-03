@@ -189,7 +189,7 @@ impl State {
     pub(super) fn add_members(&mut self, rev: Rev, members: &[(ObjKey, PartKey)]) -> bool {
         let mut stamped = false;
         for (obj, part) in members {
-            self.parts.entry(part.clone()).or_default();
+            self.ensure_part(part);
             match self.member_kind(obj, part) {
                 BucketMemberKind::Live(_) => {}
                 BucketMemberKind::Absent | BucketMemberKind::Dead => match self.objs.get(obj) {
@@ -268,5 +268,38 @@ impl State {
         self.member_rows(obj)
             .filter(|(_, live)| *live)
             .map(|(part, _)| part)
+    }
+}
+
+impl State {
+    /// Payload-free hard delete of every row of `part` (drop law 1): its member rows live and
+    /// removed, which no reader will be told of, its pending memberships, its buckets and its
+    /// row. Objects stay; a live member that leaves its object's last part makes it part-less.
+    pub(super) fn drop_part(&mut self, part: &PartKey) {
+        let members = self
+            .members
+            .range((part.clone(), 0, ObjKey::new(&[]))..)
+            .take_while(|(member_part, _, _)| member_part == part)
+            .map(|(_, _, obj)| obj.clone())
+            .collect::<Vec<_>>();
+        for obj in members {
+            self.members.remove(&(
+                part.clone(),
+                BuckId::deepest_from_obj_key(&obj).index(),
+                obj.clone(),
+            ));
+            self.log.erase(&LogKey::Member {
+                obj,
+                part: part.clone(),
+            });
+        }
+        // Rows this transaction stamped and now erases were never a change for anyone.
+        self.stamped
+            .retain(|LogKey::Member { part: row_part, .. }| row_part != part);
+        self.pending
+            .retain(|(_, pending_part)| pending_part != part);
+        self.buckets
+            .retain(|(bucket_part, _), _| bucket_part != part);
+        self.parts.remove(part);
     }
 }

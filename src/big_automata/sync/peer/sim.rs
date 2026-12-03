@@ -328,12 +328,14 @@ impl Sim {
                 } => {
                     assert!(
                         held.generation != peer_generation || peer_latest < held.rev,
-                        "{part} restarted though {held:?} is a position in the peer's log \
+                        "{part} restarted though {held:?} is a position in the peer's part \
                          (generation {peer_generation}, latest {peer_latest})"
                     );
-                    assert_eq!(
-                        peer_generation,
-                        self.remote.generation(),
+                    // the peer may have revoked the part since it summarized it
+                    assert!(
+                        self.remote
+                            .current_generation(&part)
+                            .is_none_or(|current| current == peer_generation),
                         "{part} restarted on a generation that is not the peer's"
                     );
                     self.rewound.insert(part.clone());

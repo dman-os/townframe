@@ -210,6 +210,7 @@ fn batch_sized(detail: &str) -> bool {
         || detail.contains("json_each")
         || detail.contains("VALUES CLAUSE")
         || detail == "SCAN delta"
+        || detail == "SCAN touched"
 }
 
 #[test]
@@ -227,6 +228,7 @@ fn every_statement_is_served_by_an_index() -> Res<()> {
         laws::removals_reach_every_route_above_its_bound(&backend).await?;
         laws::dirty_count_counts_log_rows(&backend).await?;
         laws::unchanged_writes_stamp_nothing(&backend).await?;
+        laws::a_dropped_part_is_gone(&backend).await?;
 
         let statements = backend.log.lock().expect(ERROR_MUTEX).clone();
         assert!(

@@ -30,6 +30,7 @@
 //! | `SettleEncrypt` | [`Cipher::settle`] |
 //! | `PublishFrontier` | a frontier-only commit, conditional on the tree still being at the revision the heads were read at |
 //! | `Cover` | read the tree's heads, ask [`Cipher::checkpoint`] whether one is due and, if so, write it as a commit of its own (`cover`); a checkpoint is no change of the document, so nothing else moves |
+//! | `Audit` | [`Backend::retracted`]: whether the Keyline now rules out a change `seen` holds; a `true` answer makes the machine rebuild from storage, the driver keeps no state for it |
 //! | `Reply`, `Ingested` | answer the caller's one-shot |
 //! | `Notify` | broadcast to subscribers ([`DocumentHandle::subscribe`]) |
 //! | `Prepared` | forward to the Write coordinator ([`CoordinatorHandle::prepared`]) |
@@ -266,14 +267,12 @@ impl<O> DocumentHandle<O> {
             plan_items: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_ticket: 0,
-            next_audit: CallId::MAX,
             plans,
             reports,
             notified: notified.clone(),
             consumed: 0,
             last_status: None,
             stopped: false,
-            audit_wanted: false,
         };
         (
             Self {
@@ -358,7 +357,7 @@ enum Call {
     /// The machine's [`Command::Cover`]: whether the tree is due a checkpoint, and writing it if
     /// so (see [`cover`]).
     Cover,
-    /// The driver's own: whether anything in `seen` is no longer admissible.
+    /// The machine's [`Command::Audit`]: whether anything in `seen` is no longer admissible.
     Audit {
         seen: Arc<Seen>,
     },
@@ -527,12 +526,21 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
                 write!(formatter, "SettleEncrypt({token}, {applied})")
             }
             Command::Notify { origin, heads } => write!(formatter, "Notify({origin:?}, {heads:?})"),
-            Command::PublishFrontier { call, heads, rev } => {
-                write!(formatter, "PublishFrontier({call}, {heads:?}, {rev:?})")
+            Command::PublishFrontier {
+                call,
+                heads,
+                rev,
+                epoch,
+            } => {
+                write!(
+                    formatter,
+                    "PublishFrontier({call}, {heads:?}, {rev:?}, {epoch})"
+                )
             }
             Command::Cancel { call } => write!(formatter, "Cancel({call})"),
             Command::NewActor { call } => write!(formatter, "NewActor({call})"),
             Command::Cover { call } => write!(formatter, "Cover({call})"),
+            Command::Audit { call } => write!(formatter, "Audit({call})"),
             Command::Evictable => formatter.write_str("Evictable"),
         }
     }
@@ -690,6 +698,7 @@ async fn read<B: Backend, C: Cipher>(
     let crate::backend::Read {
         rev,
         frontier_rev,
+        frontier_epoch,
         sealed,
         withheld,
     } = backend.read(doc, seen).await;
@@ -708,7 +717,7 @@ async fn read<B: Backend, C: Cipher>(
             skipped: Vec::new(),
         },
         Ok(opened) => {
-            let mut found = translate::materialize(rev, frontier_rev, &ids, opened);
+            let mut found = translate::materialize(rev, frontier_rev, frontier_epoch, &ids, opened);
             found.materialized.withheld = withheld > 0;
             Done::Read {
                 call,
@@ -749,9 +758,6 @@ struct Driver<B, C, O> {
     plan_items: BTreeMap<PlanId, Vec<SealedId>>,
     tickets: BTreeMap<Ticket, Answer<O>>,
     next_ticket: Ticket,
-    /// The id of the next audit call. The machine's calls count up from zero and the driver's own
-    /// count down from the top, so they never meet.
-    next_audit: CallId,
     plans: CoordinatorHandle<O>,
     reports: Reports,
     notified: broadcast::Sender<Notified>,
@@ -759,12 +765,6 @@ struct Driver<B, C, O> {
     consumed: u64,
     last_status: Option<Status>,
     stopped: bool,
-    /// The keyhive moved: ask the backend whether anything the machine applied is no longer
-    /// admissible (a revocation may have arrived; see the backend's module docs). It is the
-    /// driver's own call, not the machine's, so a keyhive move that retracts nothing changes
-    /// nothing in the machine.
-    /// (Its calls take their ids from `next_audit`.)
-    audit_wanted: bool,
 }
 
 impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
@@ -861,9 +861,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     self.machine.tree_changed(rev);
                 }
                 if let Some(readable) = notice.readable {
-                    self.machine.epoch_moved(readable);
-                    // (an unreadable document applies nothing to audit)
-                    self.audit_wanted |= readable;
+                    self.machine.epoch_moved(
+                        readable,
+                        notice
+                            .epoch
+                            .expect("a notice that moves readability names the epoch"),
+                    );
                 }
                 for _ in 0..notice.acquired {
                     self.machine.interest_acquired();
@@ -976,15 +979,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             }
             Done::Audited { call, retracted } => {
                 self.aborts.finish(&call);
-                if retracted {
-                    self.machine.retracted();
-                }
+                self.machine.audited(call, Outcome::Done(retracted));
             }
             Done::Cancelled { call, kind } => {
                 self.aborts.finish(&call);
                 match kind {
                     Kind::Cover => self.machine.covered(call, Outcome::Cancelled),
-                    Kind::Audit => {}
+                    Kind::Audit => self.machine.audited(call, Outcome::Cancelled),
                     Kind::Hydrate => {
                         self.cancelled.remove(&call);
                         self.machine.hydrated(call, Outcome::Cancelled);
@@ -1050,7 +1051,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     };
                     issued.push(self.issue(call, Kind::Commit, Call::Commit { write }));
                 }
-                Command::PublishFrontier { call, heads, rev } => {
+                Command::PublishFrontier {
+                    call,
+                    heads,
+                    rev,
+                    epoch,
+                } => {
                     let write = Write {
                         doc: self.doc,
                         changes: None,
@@ -1059,6 +1065,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                         frontier: Some(FrontierRow {
                             heads,
                             if_prior_rev: rev,
+                            epoch,
                         }),
                         if_epoch: None,
                     };
@@ -1106,15 +1113,13 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     self.notified.send(Notified { origin, heads }).ok();
                 }
                 Command::Cover { call } => issued.push(self.issue(call, Kind::Cover, Call::Cover)),
+                Command::Audit { call } => {
+                    let seen = Arc::clone(&self.seen);
+                    issued.push(self.issue(call, Kind::Audit, Call::Audit { seen }));
+                }
                 Command::NewActor { call } => self.report(Report::NeedsActor { call }),
                 Command::Evictable => self.report(Report::Evictable),
             }
-        }
-        if std::mem::take(&mut self.audit_wanted) {
-            let call = self.next_audit;
-            self.next_audit -= 1;
-            let seen = Arc::clone(&self.seen);
-            issued.push(self.issue(call, Kind::Audit, Call::Audit { seen }));
         }
         issued
     }

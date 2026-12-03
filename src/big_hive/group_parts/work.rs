@@ -11,6 +11,7 @@
 //! least Relay (any standing at all: `Some(_)`; revocations and disputes count). Candidates come
 //! from positive reach, which is append-only and so never misses a row a revocation took away.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
@@ -102,7 +103,9 @@ pub(crate) async fn arrivals_head(x: &impl QueryExecutor) -> u64 {
         .expect("the arrivals head reads")
         .optional::<i64>()
         .expect("the arrivals head decodes");
-    head.map_or(0, |head| u64::try_from(head).expect("a rev is not negative"))
+    head.map_or(0, |head| {
+        u64::try_from(head).expect("a rev is not negative")
+    })
 }
 
 /// The documents a Keyline range `(from, through]` may have moved: each certificate's subject,
@@ -257,6 +260,20 @@ async fn is_member(x: &impl QueryExecutor, document: Identifier, principal: Iden
         .is_some()
 }
 
+/// The generation of the part of `principal` in the part store: one life of a declaration (it is
+/// minted when the declaration makes the part and ends when the part is dropped), which the worker
+/// holds positions for. `None` when the store holds no such part.
+pub(crate) async fn life_of(x: &impl QueryExecutor, principal: Identifier) -> Option<Vec<u8>> {
+    x.query(
+        "SELECT generation FROM big_automata_parts WHERE part_key = ?",
+        (group_part(principal).blob(),),
+    )
+    .await
+    .expect("the generation reads")
+    .optional::<Vec<u8>>()
+    .expect("the generation decodes")
+}
+
 /// One job's contribution to a write: its part, the intent it held, and the position it reaches in
 /// its source if it is complete.
 pub(crate) struct Settling {
@@ -270,7 +287,10 @@ pub(crate) struct Settling {
 /// member of the carrier it walks), and the state transitions those positions earn.
 ///
 /// A part undeclared meanwhile (no row, or retiring) has its rows left out and its position
-/// untouched: the declaration is read in this transaction, which holds the writer. A part that
+/// untouched: the declaration is read in this transaction, which holds the writer. So has a part
+/// declared again meanwhile: `lives` is the generation each part had when the worker took the work
+/// up, and a part whose generation is another one now belongs to a declaration whose positions this
+/// work knows nothing of, so its rows and positions would corrupt the new backfill. A part that
 /// reaches the heads it was declared against (or raised for a rescan) turns `Ready` in the same
 /// transaction, and the polls over it are told once it commits.
 pub(crate) async fn write<D: SqliteDb>(
@@ -278,8 +298,21 @@ pub(crate) async fn write<D: SqliteDb>(
     source: Source,
     jobs: Vec<Settling>,
     carried: &[(Identifier, Pos)],
+    lives: &BTreeMap<Identifier, Vec<u8>>,
 ) -> Res<()> {
     let mut tx = parts.begin().await?;
+    let mut stale = BTreeSet::new();
+    for principal in jobs
+        .iter()
+        .map(|job| job.principal)
+        .chain(carried.iter().map(|(p, _)| *p))
+    {
+        if let Some(expected) = lives.get(&principal)
+            && life_of(tx.executor(), principal).await.as_ref() != Some(expected)
+        {
+            stale.insert(principal);
+        }
+    }
     let mut touched = BTreeSet::new();
     let mut add = Vec::new();
     let mut remove = Vec::new();
@@ -287,7 +320,7 @@ pub(crate) async fn write<D: SqliteDb>(
         let live = queries::declared_state(tx.executor(), job.principal.to_bytes().to_vec())
             .await?
             .map(PartitionState::from_sql);
-        if matches!(live, None | Some(PartitionState::Retiring)) {
+        if matches!(live, None | Some(PartitionState::Retiring)) || stale.contains(&job.principal) {
             continue;
         }
         add.extend(job.intent.add.iter().cloned());
@@ -311,7 +344,8 @@ pub(crate) async fn write<D: SqliteDb>(
     let positions = jobs
         .iter()
         .filter_map(|job| job.complete.map(|through| (job.principal, through)))
-        .chain(carried.iter().copied());
+        .chain(carried.iter().copied())
+        .filter(|(principal, _)| !stale.contains(principal));
     for (principal, through) in positions {
         let bytes = principal.to_bytes().to_vec();
         match source {
@@ -331,8 +365,13 @@ pub(crate) async fn write<D: SqliteDb>(
             continue;
         };
         let state = PartitionState::from_sql(row.state);
-        let reached = row.keyline_through >= row.keyline_head && row.trees_through >= row.trees_head;
-        if matches!(state, PartitionState::Backfilling | PartitionState::Rescanning) && reached {
+        let reached =
+            row.keyline_through >= row.keyline_head && row.trees_through >= row.trees_head;
+        if matches!(
+            state,
+            PartitionState::Backfilling | PartitionState::Rescanning
+        ) && reached
+        {
             queries::declared_set_state(tx.executor(), PartitionState::Ready.to_sql(), bytes)
                 .await?;
             changed.push(group_part(principal));

@@ -142,6 +142,7 @@ use crate::coordinator::driver::CoordinatorHandle;
 use crate::declared::GroupPartPolicy;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
+use crate::document::Epoch;
 use crate::document::Rejected;
 use crate::document::Work;
 use crate::document::driver::DocumentHandle;
@@ -641,6 +642,8 @@ pub struct DocHeadState {
     pub tree_rev: Rev,
     /// The tree revision the document's published frontier reflects (0 if it never published).
     pub frontier_rev: Rev,
+    /// The key epoch the published frontier was materialized at (0 if it never published).
+    pub frontier_epoch: Epoch,
     /// The loose commits the tree holds. The tree is stored minimal, so a document of many changes
     /// holds about as many as its history since its last fragment boundary.
     pub loose_commits: usize,
@@ -1067,6 +1070,13 @@ impl<D: SqliteDb> BigHive<D> {
         crate::executor::frontier_part(group)
     }
 
+    /// The frontier-scope part that lists **every** frontier the heads scope admits, including
+    /// those of documents in no group part, in
+    /// [`frontier_part_store`](Self::frontier_part_store).
+    pub fn frontier_all_part() -> PartKey {
+        crate::executor::frontier_all_part()
+    }
+
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
     /// subject (a document or a group), the whole set of principals that stand over it, written in
     /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
@@ -1104,8 +1114,9 @@ impl<D: SqliteDb> BigHive<D> {
     }
 
     /// Undeclare these principals: their parts are no longer served (a peer's route to one is
-    /// refused, and keeps its cursor), and the worker removes their membership in chunks and then
-    /// the declaration. Idempotent, one transaction.
+    /// refused, and keeps its cursor), and the worker drops them (every row, no tombstone) with
+    /// the declaration. A part declared again is a new generation, which a client that held the
+    /// old one restarts from 0 when it decides again. Idempotent, one transaction.
     pub async fn undeclare(&self, principals: &[Identifier]) {
         crate::declared::write(&self.parts, principals, None).await;
         self.group_parts.wake();
@@ -1508,12 +1519,13 @@ impl<D: SqliteDb> BigHive<D> {
     pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
         // the tree and the frontier are the document's, shared by its views: any one names them
         let doc = self.directory.any_view(*document_id)?;
-        let frontier_rev = self.backend.frontier_revs(&[doc]).await.remove(0);
+        let published = self.backend.frontiers(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
         let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
         Some(DocHeadState {
             tree_rev,
-            frontier_rev,
+            frontier_rev: published.rev,
+            frontier_epoch: published.epoch,
             loose_commits,
             fragments,
         })

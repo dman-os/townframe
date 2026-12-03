@@ -6,6 +6,8 @@ pub const MIGRATION_TABLE: &str = "_big_automata_sqlite_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
+    Migration { version: 2, name: "002_part_incarnation.sql", sql: include_str!("migrations/002_part_incarnation.sql") },
+    Migration { version: 3, name: "003_part_generation.sql", sql: include_str!("migrations/003_part_generation.sql") },
 ];
 
 pub const ACCESS_LEVEL_SQL: &str = include_str!("queries/access_level.sql");
@@ -87,12 +89,6 @@ pub const MEMBER_COUNT_SQL: &str = include_str!("queries/member_count.sql");
 pub async fn member_count(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
     let set = db.query(MEMBER_COUNT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.optional()
-}
-
-pub const META_GENERATION_SQL: &str = include_str!("queries/meta_generation.sql");
-pub async fn meta_generation(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<u8>> {
-    let set = db.query(META_GENERATION_SQL, &[]).await?;
-    set.one()
 }
 
 pub const META_REV_SQL: &str = include_str!("queries/meta_rev.sql");
@@ -191,16 +187,28 @@ pub async fn okv_unregister_consumer(db: &impl crate::sqlite_rs_alias::Executor,
     db.execute(OKV_UNREGISTER_CONSUMER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(consumer)]).await
 }
 
-pub const PART_LATEST_CURSOR_SQL: &str = include_str!("queries/part_latest_cursor.sql");
-pub async fn part_latest_cursor(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
-    let set = db.query(PART_LATEST_CURSOR_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
-    set.optional()
-}
-
 pub const PART_MEMBER_CHANGES_SQL: &str = include_str!("queries/part_member_changes.sql");
 pub async fn part_member_changes(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, since: i64) -> SqlResult<i64> {
     let set = db.query(PART_MEMBER_CHANGES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(since)]).await?;
     set.one()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartRowRow {
+    pub latest_cursor: i64,
+    pub generation: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for PartRowRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(PartRowRow { latest_cursor: row.get::<i64>("latest_cursor")?, generation: row.get::<Vec<u8>>("generation")? })
+    }
+}
+
+pub const PART_ROW_SQL: &str = include_str!("queries/part_row.sql");
+pub async fn part_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<PartRowRow>> {
+    let set = db.query(PART_ROW_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+    set.optional()
 }
 
 pub const PARTLESS_OBJECTS_SQL: &str = include_str!("queries/partless_objects.sql");
@@ -247,11 +255,6 @@ pub const ROUTE_PART_ROWS_SQL: &str = include_str!("queries/route_part_rows.sql"
 pub async fn route_part_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, lo: i64, hi: i64, limit: i64) -> SqlResult<Vec<RoutePartRowsRow>> {
     let set = db.query(ROUTE_PART_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(lo), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
-}
-
-pub const SET_META_GENERATION_SQL: &str = include_str!("queries/set_meta_generation.sql");
-pub async fn set_meta_generation(db: &impl crate::sqlite_rs_alias::Executor, generation: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(SET_META_GENERATION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(generation)]).await
 }
 
 pub const SET_META_REV_SQL: &str = include_str!("queries/set_meta_rev.sql");

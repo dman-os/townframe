@@ -110,7 +110,7 @@ pub(super) fn leaf_page(
 
 pub(super) fn updated(update: &UpdateSession) -> Reply<Result<SessionUpdated, SessionError>> {
     Reply::Answer(Ok(SessionUpdated {
-        generation: update.generation,
+        seq: update.seq,
         refused: vec![],
     }))
 }

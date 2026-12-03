@@ -161,17 +161,26 @@ impl<O> Document<O> {
         }
     }
 
-    /// The keyhive epoch for this document moved, and the document is `readable` now.
+    /// The keyhive epoch for this document moved to `epoch`, and the document is `readable` now.
     /// Content that was missing keys is tried again; losing access cancels what is being read
-    /// and drops the live document once nothing is in flight.
-    pub fn epoch_moved(&mut self, readable: bool) {
+    /// and drops the live document once nothing is in flight. A move with the heads unchanged
+    /// still owes the frontier a new row: the one published says the document was materialized
+    /// at the older epoch, and a consumer following the frontier learns of the move only from a
+    /// row that differs.
+    pub fn epoch_moved(&mut self, readable: bool, epoch: Epoch) {
         self.readable = readable;
+        self.epoch = self.epoch.max(epoch);
+        if matches!(self.frontier, Frontier::Current) && self.epoch_owed() {
+            self.frontier = Frontier::Stale;
+        }
         // a membership change alters the checkpoint rule's answer with no commit to show for it
         self.covered = None;
         if !readable {
             self.cancel_reading();
             return;
         }
+        // a revocation may have arrived with the move: ask whether what is applied still stands
+        self.audit_due = true;
         self.retry = Retry::default();
         // A read in flight began under the keys from before this move, and may answer
         // `blocked` for content whose key has just arrived. Nothing would wake the document
@@ -210,13 +219,27 @@ impl<O> Document<O> {
         self.publishes = publishes;
     }
 
-    /// The driver's audit after a keyhive move found that a change the live document applied is
-    /// no longer admissible (a revocation arrived whose watermark does not reach it). The
-    /// document is rebuilt from storage, which leaves the change out. A document that is not
-    /// live holds nothing applied: whatever it hydrates next is judged afresh.
-    pub fn retracted(&mut self) {
-        if let Phase::Live(live) = &mut self.phase {
-            live.rebuild = true;
+    /// A [`Command::Audit`] ended. `Done(true)`: a change the live document applied is no longer
+    /// admissible (a revocation arrived whose watermark does not reach it), so the document is
+    /// rebuilt from storage, which leaves the change out. A document that is not live holds
+    /// nothing applied: whatever it hydrates next is judged afresh. `Done(false)` changes
+    /// nothing; a cancelled audit never reached the backend and is asked again.
+    pub fn audited(&mut self, call: CallId, outcome: Outcome<bool>) {
+        if self.auditing != Some(call) {
+            return;
+        }
+        self.auditing = None;
+        match outcome {
+            Outcome::Done(false) => {}
+            Outcome::Done(true) => {
+                if let Phase::Live(live) = &mut self.phase {
+                    live.rebuild = true;
+                }
+            }
+            Outcome::Cancelled => self.audit_due = true,
+            Outcome::Failed => unreachable!("an audit reads and judges, it does not fail"),
+            Outcome::Denied => unreachable!("only an encryption is denied"),
+            Outcome::Stale { .. } => unreachable!("only a commit goes stale"),
         }
     }
 
@@ -284,7 +307,7 @@ impl<O> Document<O> {
             panic!("apply for plan {plan}, which holds no document");
         };
         assert_eq!(held, plan, "apply names the plan that holds the document");
-        self.land(frontier.map(|row| row.if_prior_rev), landed);
+        self.land(frontier.as_ref(), landed);
     }
 
     /// The plan did not commit: its change is thrown away with the live document, which is
@@ -341,9 +364,10 @@ impl<O> Document<O> {
                 }
                 self.known_rev = self.known_rev.max(found.rev);
                 self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
+                self.frontier_epoch = self.frontier_epoch.max(found.frontier_epoch);
                 // (a publication still out settles itself when it reports)
                 if !matches!(self.frontier, Frontier::Publishing { .. }) {
-                    self.frontier = if self.frontier_rev >= found.rev {
+                    self.frontier = if self.frontier_rev >= found.rev && !self.epoch_owed() {
                         Frontier::Current
                     } else {
                         Frontier::Stale
@@ -536,7 +560,7 @@ impl<O> Document<O> {
                     token,
                     applied: true,
                 });
-                self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
+                self.land(built.frontier.as_ref(), landed);
                 // the change is committed before the caller hears of it (law 3)
                 self.end_write(ticket, built, Ok(()));
             }
@@ -569,7 +593,7 @@ impl<O> Document<O> {
                 },
                 _ => unreachable!("a write holds a live document"),
             };
-            self.land(built.frontier.as_ref().map(|row| row.if_prior_rev), landed);
+            self.land(built.frontier.as_ref(), landed);
             self.end_write(ticket, built, Ok(()));
             return;
         }
@@ -621,6 +645,7 @@ impl<O> Document<O> {
         let Frontier::Publishing {
             call: c,
             rev,
+            epoch,
             heads,
         } = &self.frontier
         else {
@@ -629,17 +654,21 @@ impl<O> Document<O> {
         if *c != call {
             return;
         }
-        let (rev, heads) = (*rev, heads.clone());
+        let (rev, epoch, heads) = (*rev, *epoch, heads.clone());
         match outcome {
             Outcome::Done(()) => {
                 self.retry.failures = 0;
                 self.frontier_rev = rev;
+                self.frontier_epoch = self.frontier_epoch.max(epoch);
                 // What was published is current only if the document is still exactly that: a
-                // write may have started, or remote content been applied, since it was issued.
-                let unchanged = matches!(
-                    &self.phase,
-                    Phase::Live(live) if live.applied_rev == rev && live.doc.get_heads() == heads
-                );
+                // write may have started, remote content been applied, or the epoch moved, since
+                // it was issued.
+                let unchanged = !self.epoch_owed()
+                    && matches!(
+                        &self.phase,
+                        Phase::Live(live)
+                            if live.applied_rev == rev && live.doc.get_heads() == heads
+                    );
                 self.frontier = if unchanged {
                     Frontier::Current
                 } else {
@@ -658,14 +687,14 @@ impl<O> Document<O> {
 
     // ── shared transitions ──────────────────────────────────────────────────────────────────
 
-    /// The change in the live document is now committed. `row` is the `if_prior_rev` of the
-    /// frontier row the commit carried, if it carried one: the store wrote it exactly if the
-    /// tree was at that revision before the batch.
-    fn land(&mut self, row: Option<Rev>, landed: Landed) {
+    /// The change in the live document is now committed. `row` is the frontier row the commit
+    /// carried, if it carried one: the store wrote it exactly if the tree was at its
+    /// `if_prior_rev` before the batch.
+    fn land(&mut self, row: Option<&FrontierRow>, landed: Landed) {
         let Phase::Live(live) = &mut self.phase else {
             unreachable!("a write holds a live document");
         };
-        let wrote = row == Some(landed.prior_rev);
+        let wrote = row.map(|row| row.if_prior_rev) == Some(landed.prior_rev);
         #[cfg(test)]
         let wrote = if self.plant == Some(Plant::FrontierByCurrentRev) {
             row.is_some() && landed.prior_rev == live.applied_rev
@@ -686,7 +715,13 @@ impl<O> Document<O> {
         settle(live, self.known_rev);
         if wrote {
             self.frontier_rev = landed.rev;
-            self.frontier = if live.applied_rev == landed.rev {
+            self.frontier_epoch = self
+                .frontier_epoch
+                .max(row.expect("a row was written").epoch);
+            let applied = live.applied_rev == landed.rev;
+            // (the fields, not `epoch_owed`: `live` borrows the phase)
+            let owed = self.known_rev > 0 && self.epoch > self.frontier_epoch;
+            self.frontier = if applied && !owed {
                 Frontier::Current
             } else {
                 Frontier::Stale

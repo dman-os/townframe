@@ -20,7 +20,6 @@ use big_automata::BuckLevel;
 use big_automata::ObjKey;
 use big_automata::long_poll::LongPollHub;
 use big_automata::part_store::AuthorizedPage;
-use big_automata::part_store::Generation;
 use big_automata::part_store::LeafPage;
 use big_automata::part_store::LogInterest;
 use big_automata::part_store::LogRoutes;
@@ -57,10 +56,6 @@ impl PartStoreServe for Watched {
     fn long_poll(&self) -> LongPollHub<LogInterest> {
         self.watches.fetch_add(1, Ordering::SeqCst);
         self.inner.long_poll()
-    }
-
-    fn generation(&self) -> impl Future<Output = Res<Generation>> + Send {
-        self.inner.generation()
     }
 
     fn read_authorized(

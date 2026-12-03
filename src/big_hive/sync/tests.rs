@@ -29,9 +29,12 @@ use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::part_store::ObjPayload;
+use big_automata::part_store::PartStoreServe as _;
 use big_automata::part_store::PartStoreWrite;
+use big_automata::part_store::PartSummary;
 use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
+use big_automata::sync::PeerCursor;
 use big_automata::sync::rpc::in_process::InProcessClient;
 use big_automata::sync::rpc::in_process::InProcessServer;
 use big_automata_sqlite::SqlitePartStore;
@@ -283,6 +286,8 @@ struct Hive {
     /// Every loop this hive runs: a finished one is a crash.
     tasks: Vec<JoinHandle<()>>,
     drivers: Vec<PeerDriver<Wire>>,
+    /// What this hive's drivers say of their parts: synced or not.
+    facts: Facts,
 }
 
 impl Drop for Hive {
@@ -399,6 +404,7 @@ impl Hive {
             rounds,
             tasks,
             drivers: vec![],
+            facts: Facts::new(),
         }
     }
 
@@ -435,7 +441,7 @@ impl Hive {
         let (driver, driver_loop) = PeerDriver::start(
             config,
             Arc::new(web_time::Instant::now),
-            Facts::new(),
+            self.facts.clone(),
             self.sync.peer(source.key.clone()),
             SqlitePeerCursors::new(self.db.clone()),
             self.parts.clone(),
@@ -587,6 +593,28 @@ impl Hive {
             .map(|cursor| cursor.rev)
     }
 
+    /// The whole cursor stored for `source`'s group part: the generation it is a position in,
+    /// with the rev.
+    async fn stored(&self, source: &Self) -> Option<PeerCursor> {
+        SqlitePeerCursors::new(self.db.clone())
+            .read(&source.key, "hive", &[group()])
+            .await
+            .unwrap()
+            .remove(0)
+    }
+
+    /// The summary of this hive's group part that `reader` is served.
+    async fn summary(&self, reader: &PeerKey) -> PartSummary {
+        let [summary] = self
+            .parts
+            .part_summaries(reader, &[(group(), 0)])
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        summary.expect("the part is served to the reader")
+    }
+
     /// Poll until `cond` holds. A loop of the hive that ended is a crash, so it fails the test
     /// instead of leaving it to hang.
     async fn until<F: Future<Output = bool>>(&self, mut cond: impl FnMut() -> F) {
@@ -617,6 +645,73 @@ async fn two_hives(dir: &tempfile::TempDir) -> (Hive, Hive) {
     }
     Hive::dial(&b, &a).await;
     (a, b)
+}
+
+/// A part that A undeclares and declares again is a new life, which B, that was synced with the old
+/// one, restarts: B's route is refused while the part is undeclared, B decides again, finds
+/// another generation under the cursor it stored, starts the part from 0 and stores the cursor of
+/// the new life, under which it pulls what the new life holds. The document the new life no
+/// longer holds is no business of the pull: B's membership is B's own, and a removal of it
+/// is its own source's to make.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_part_undeclared_and_declared_again_on_a_is_restarted_by_b_under_its_new_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, mut b) = two_hives(&dir).await;
+    b.member_added(1).await;
+    b.member_added(2).await;
+    a.publish(1, &[0, 1], &b.key).await;
+    a.publish(2, &[2], &b.key).await;
+    b.follow(&a).await;
+    b.until(async || {
+        if b.heads(1).await != a.heads(1).await || b.heads(2).await != a.heads(2).await {
+            return false;
+        }
+        let latest = a.summary(&b.key).await.latest_cursor;
+        b.stored(&a)
+            .await
+            .is_some_and(|cursor| cursor.rev == latest)
+    })
+    .await;
+    let old = b.stored(&a).await.expect("synced with the old life");
+    assert_eq!(old.generation, a.summary(&b.key).await.generation);
+
+    // A undeclares: B's route is refused, and B asks again, with nobody to answer
+    crate::declared::write(&a.parts, &[group_id()], None).await;
+    b.until(async || b.facts.synced(&a.key, &group()) == Some(false))
+        .await;
+    assert_eq!(
+        b.stored(&a).await,
+        Some(old),
+        "an unknown part keeps the cursor"
+    );
+
+    // A declares it again, as the retirement ends it (no worker runs here): a new life, in
+    // which document 2 is gone and document 3 is new
+    crate::declared::write(&a.parts, &[group_id()], Some(PartitionState::Ready)).await;
+    a.publish(1, &[0, 1], &b.key).await;
+    a.publish(3, &[3], &b.key).await;
+    b.member_added(3).await;
+    let new = a.summary(&b.key).await;
+    assert_ne!(
+        new.generation, old.generation,
+        "a part declared again is a new life"
+    );
+    b.until(async || b.heads(3).await == a.heads(3).await).await;
+    b.until(async || {
+        b.stored(&a).await
+            == Some(PeerCursor {
+                generation: new.generation,
+                rev: new.latest_cursor,
+            })
+    })
+    .await;
+    b.until(async || b.facts.synced(&a.key, &group()) == Some(true))
+        .await;
+    assert_eq!(
+        b.heads(2).await,
+        a.heads(2).await,
+        "what B pulled of the old life stays: it is B's own to remove"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

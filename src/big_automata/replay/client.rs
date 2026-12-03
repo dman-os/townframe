@@ -7,16 +7,16 @@
 //! Each answer comes back paired with the request it answers, because answers carry no session
 //! id: the pairing is what tells a stale answer from a current one.
 //!
-//! One update is in flight at a time. A generation therefore names exactly one update's content
+//! One update is in flight at a time. A seq therefore names exactly one update's content
 //! for the life of a session, which is what lets the client trust law 2: an answer for the
-//! generation in flight describes that update, whether it is the first answer or a retry's.
+//! seq in flight describes that update, whether it is the first answer or a retry's.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::interlude::*;
 
-use crate::replay::wire::Generation;
+use crate::part_store::Generation;
 use crate::replay::wire::PageSession;
 use crate::replay::wire::Route;
 use crate::replay::wire::SessionError;
@@ -24,6 +24,7 @@ use crate::replay::wire::SessionId;
 use crate::replay::wire::SessionPage;
 use crate::replay::wire::SessionUpdated;
 use crate::replay::wire::TargetId;
+use crate::replay::wire::UpdateSeq;
 use crate::replay::wire::UpdateSession;
 use crate::replay::wire::Verdict;
 use crate::rev::Rev;
@@ -37,8 +38,8 @@ strike! {
     #[structstruck::each[derive(Debug)]]
     pub struct ReplayClient {
         session_id: SessionId,
-        /// The generation the next new update carries.
-        generation: Generation,
+        /// The seq the next new update carries.
+        seq: UpdateSeq,
         next_target: TargetId,
         /// Every wanted route and where it stands with the server. The other maps index it.
         routes: BTreeMap<Route, enum Standing {
@@ -52,6 +53,9 @@ strike! {
             /// Refused, by an update or a round; re-added by [`ReplayClient::retry_blocked`].
             Blocked,
         }>,
+        /// The generation each wanted part route was wanted under ([`ReplayClient::want_in`]),
+        /// stated with every addition of the route, whatever id it is added under.
+        lives: BTreeMap<Route, Generation>,
         /// The pending additions, by id: the next update's additions in id order.
         pending: BTreeMap<TargetId, Route>,
         /// The acknowledged targets, by id: what rounds name and answers resolve.
@@ -109,6 +113,10 @@ pub enum TargetOutcome {
     /// The client may not read the route now. The route is blocked and stays wanted; its
     /// cursor stays where it was (law 7).
     Refused,
+    /// The part is another generation than the one the route was wanted under (law 15): the
+    /// route is dropped as for a refusal, and the caller restarts the part from a fresh
+    /// decision, its cursor meaning nothing now.
+    GenerationChanged,
 }
 
 impl ReplayClient {
@@ -117,9 +125,10 @@ impl ReplayClient {
     pub fn new(session_id: SessionId) -> Self {
         Self {
             session_id,
-            generation: 0,
+            seq: 0,
             next_target: 0,
             routes: default(),
+            lives: default(),
             pending: default(),
             acked: default(),
             blocked: default(),
@@ -179,6 +188,17 @@ impl ReplayClient {
         self.pending.insert(id, route);
     }
 
+    /// [`want`](Self::want) the part route `route`, whose cursor is a position in the part's
+    /// `life`: every update that adds it states that generation, and the server answers
+    /// [`Verdict::GenerationChanged`] once the part is another (replay law 15).
+    pub fn want_in(&mut self, route: Route, life: Generation) {
+        if self.routes.contains_key(&route) {
+            return;
+        }
+        self.lives.insert(route.clone(), life);
+        self.want(route);
+    }
+
     /// Stop following `route`: it leaves every index, and an id the server may hold for it
     /// (acknowledged, or carried by the update in flight) is queued for removal. Unwanting a
     /// route that is not wanted changes nothing. A route wanted again later gets a fresh id,
@@ -188,6 +208,7 @@ impl ReplayClient {
         let Some(standing) = self.routes.remove(route) else {
             return;
         };
+        self.lives.remove(route);
         match standing {
             Standing::Pending(id) => {
                 self.pending.remove(&id);
@@ -230,16 +251,23 @@ impl ReplayClient {
             if self.pending.is_empty() && self.removals.is_empty() {
                 return None;
             }
+            let additions: Vec<(TargetId, Route)> =
+                std::mem::take(&mut self.pending).into_iter().collect();
+            let generations = additions
+                .iter()
+                .filter_map(|(id, route)| Some((*id, *self.lives.get(route)?)))
+                .collect();
             let update = UpdateSession {
                 session_id: self.session_id,
-                generation: self.generation,
-                additions: std::mem::take(&mut self.pending).into_iter().collect(),
+                seq: self.seq,
+                additions,
+                generations,
                 removals: std::mem::take(&mut self.removals).into_iter().collect(),
             };
             for (id, route) in &update.additions {
                 *self.routes.get_mut(route).expect(ERROR_IMPOSSIBLE) = Standing::InFlight(*id);
             }
-            self.generation = self.generation.checked_add(1).expect(ERROR_IMPOSSIBLE);
+            self.seq = self.seq.checked_add(1).expect(ERROR_IMPOSSIBLE);
             self.in_flight = Some(InFlight {
                 update,
                 sent: false,
@@ -250,12 +278,11 @@ impl ReplayClient {
         Some(&in_flight.update)
     }
 
-    /// Whether `request` is the update in flight. A session's generation names one update, so
+    /// Whether `request` is the update in flight. A session's seq names one update, so
     /// the pair is the whole identity.
     fn is_in_flight(&self, request: &UpdateSession) -> bool {
         self.in_flight.as_ref().is_some_and(|in_flight| {
-            in_flight.update.session_id == request.session_id
-                && in_flight.update.generation == request.generation
+            in_flight.update.session_id == request.session_id && in_flight.update.seq == request.seq
         })
     }
 
@@ -287,17 +314,17 @@ impl ReplayClient {
             return Ok(UpdateOutcome::Stale);
         }
         match answer {
-            Ok(updated) if updated.generation == request.generation => self
+            Ok(updated) if updated.seq == request.seq => self
                 .acknowledge(&updated.refused, acked)
                 .map(|blocked| UpdateOutcome::Applied { blocked }),
-            // Law 2 answers a repeat with the generation held, which is never below the
+            // Law 2 answers a repeat with the seq held, which is never below the
             // request's.
-            Ok(updated) if updated.generation < request.generation => Err(ferr!(
-                "the server answered generation {} with an older one, {}",
-                request.generation,
-                updated.generation
+            Ok(updated) if updated.seq < request.seq => Err(ferr!(
+                "the server answered seq {} with an older one, {}",
+                request.seq,
+                updated.seq
             )),
-            // The server holds a generation this client never sent on this session: a session
+            // The server holds a seq this client never sent on this session: a session
             // it cannot share with the server. Starting over is the one way back.
             Ok(_) => {
                 self.reset();
@@ -318,9 +345,9 @@ impl ReplayClient {
                 self.update_lost(request);
                 Ok(UpdateOutcome::Stale)
             }
-            Err(err @ (SessionError::UnknownTarget { .. } | SessionError::Invalid(_))) => Err(
-                ferr!("the server rejected update {}: {err}", request.generation),
-            ),
+            Err(err @ (SessionError::UnknownTarget { .. } | SessionError::Invalid(_))) => {
+                Err(ferr!("the server rejected update {}: {err}", request.seq))
+            }
         }
     }
 
@@ -392,7 +419,7 @@ impl ReplayClient {
         // a hash chain never revisits an id, and the machine draws nothing itself.
         let next = blake3::hash(self.session_id.as_bytes());
         self.session_id = Uuid::from_bytes(next.as_bytes()[..16].try_into().expect("16 bytes"));
-        self.generation = 0;
+        self.seq = 0;
         self.in_flight = None;
         self.pending.clear();
         self.acked.clear();
@@ -476,9 +503,13 @@ impl ReplayClient {
             let outcome = match verdict {
                 Verdict::Events { resume, drained } => TargetOutcome::Advance { resume, drained },
                 Verdict::Refused => TargetOutcome::Refused,
+                Verdict::GenerationChanged => TargetOutcome::GenerationChanged,
             };
             outcomes.push((id, route.clone(), outcome));
-            if outcome == TargetOutcome::Refused {
+            if matches!(
+                outcome,
+                TargetOutcome::Refused | TargetOutcome::GenerationChanged
+            ) {
                 // The server keeps holding the id; dropping it and re-adding the route under
                 // a fresh id lets admission (law 4) decide when the route is readable again.
                 let route = self.acked.remove(&id).expect(ERROR_IMPOSSIBLE);

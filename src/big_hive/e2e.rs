@@ -358,8 +358,12 @@ impl Backend for Faulty {
         self.inner.trees()
     }
 
-    async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
-        self.inner.frontier_revs(docs).await
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::backend::Published> {
+        self.inner.frontiers(docs).await
+    }
+
+    async fn epochs(&self, docs: &[DocId]) -> Vec<crate::document::Epoch> {
+        self.inner.epochs(docs).await
     }
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
@@ -1119,11 +1123,12 @@ impl<C: Cipher + 'static> World<C> {
             .get(&tree(doc))
             .copied()
             .unwrap_or_default();
-        let frontier_rev = self
+        let (frontier_rev, frontier_epoch) = self
             .rig
             .frontier(doc)
             .await
-            .map_or(0, |(frontier, _)| frontier.rev);
+            .map_or((0, 0), |(frontier, _)| (frontier.rev, frontier.epoch));
+        let epoch = self.rig.epoch(doc).await;
         // the document's own object is in the group, which its frontier joins
         let mut join = plan(vec![]).await;
         join.parts.add = vec![(doc_obj(doc), group())];
@@ -1150,6 +1155,8 @@ impl<C: Cipher + 'static> World<C> {
                 heads: true,
                 known_rev,
                 frontier_rev,
+                epoch,
+                frontier_epoch,
             },
             Arc::clone(&self.backend),
             Arc::clone(&self.cipher),

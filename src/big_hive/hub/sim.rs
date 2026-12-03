@@ -130,6 +130,7 @@ enum Ask {
     Publish {
         heads: Vec<automerge::ChangeHash>,
         rev: Rev,
+        epoch: u64,
     },
     Encrypt {
         changes: Vec<Draft>,
@@ -511,6 +512,8 @@ impl Sim {
                 heads: true,
                 known_rev: model.tree_rev,
                 frontier_rev: self.world.frontier_rev(doc),
+                epoch: model.epoch,
+                frontier_epoch: self.world.frontier_epoch(doc),
             },
         );
         self.machines.insert(
@@ -638,8 +641,13 @@ impl Sim {
         match command {
             C::Hydrate { call } => self.fly(doc, call, Ask::Hydrate),
             C::Decrypt { call, .. } => self.fly(doc, call, Ask::Decrypt),
-            C::PublishFrontier { call, heads, rev } => {
-                self.fly(doc, call, Ask::Publish { heads, rev });
+            C::PublishFrontier {
+                call,
+                heads,
+                rev,
+                epoch,
+            } => {
+                self.fly(doc, call, Ask::Publish { heads, rev, epoch });
             }
             C::NewActor { call } => {
                 self.reports
@@ -652,6 +660,13 @@ impl Sim {
                 .expect("a machine asks")
                 .doc
                 .covered(call, Outcome::Done(())),
+            // nor a keyline: nothing is ever ruled out
+            C::Audit { call } => self
+                .machines
+                .get_mut(&doc)
+                .expect("a machine asks")
+                .doc
+                .audited(call, Outcome::Done(false)),
             C::Evictable => self.reports.push_back((doc, generation, Report::Evictable)),
             C::Prepared { plan, result } => {
                 self.coordinator.prepared(doc as u64, plan, result);
@@ -819,11 +834,11 @@ impl Sim {
                     machine.doc.decrypted(call, outcome);
                 }
             }
-            Ask::Publish { heads, rev } => {
+            Ask::Publish { heads, rev, epoch } => {
                 let outcome = if refused {
                     refusal(cancelled)
                 } else {
-                    self.world.publish(doc, heads, rev);
+                    self.world.publish(doc, heads, rev, epoch);
                     Outcome::Done(())
                 };
                 if let Some(machine) = self.machines.get_mut(&doc) {

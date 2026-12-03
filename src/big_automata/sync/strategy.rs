@@ -13,9 +13,9 @@ use crate::sync::bucket::calc_working_level;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerPartStrat {
     /// Replay the peer's log up to `latest`, the summary's `latest_cursor`, from the cursor
-    /// the part lifecycle holds. The peer's `generation` rides along for the lifecycle to
-    /// compare with the one its cursor was stored under; this decision does not know the
-    /// cursor, so it cannot say where the replay starts.
+    /// the part lifecycle holds. The peer's `generation` and the part's `generation` ride along
+    /// for the lifecycle to compare with the ones its cursor was stored under; this decision does
+    /// not know the cursor, so it cannot say where the replay starts.
     Cursor { generation: Generation, latest: Rev },
     /// Walk the buckets down to `working_level`, then hand over to cursor replay at `latest`,
     /// the summary's `latest_cursor`: the walk reads state no older than the summary, so

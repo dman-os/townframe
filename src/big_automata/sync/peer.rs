@@ -180,15 +180,15 @@ pub(crate) enum PeerCommand {
     Cancel {
         call: CallId,
     },
-    /// Write `cursor` as the cursor consumed from this peer for `part`. It carries the peer's
+    /// Write `cursor` as the cursor consumed from this peer for `part`. It carries the part's
     /// generation, which replaces a stored cursor of another generation.
     PersistCursor {
         part: PartKey,
         cursor: PeerCursor,
     },
-    /// The part starts over from cursor 0 (`PartLifecycle` law 10): the peer is on
-    /// `peer_generation`, with its log ending at `peer_latest`, and no longer the one `held`
-    /// was stored under, or has fewer rows than `held` consumed. For the embedder to log.
+    /// The part starts over from cursor 0 (`PartLifecycle` law 10): the part is on
+    /// `peer_generation`, its log ending at `peer_latest`, and no longer the generation
+    /// `held` was stored under, or has fewer rows than `held` consumed. For the embedder to log.
     Restarted {
         part: PartKey,
         held: PeerCursor,
@@ -489,6 +489,19 @@ impl PeerSync {
         }
     }
 
+    /// Want the replay route of a part the lifecycle has just started, under the generation its
+    /// cursor is a position in (law 15).
+    fn want_part(&mut self, part: &PartKey) {
+        let route = Route::Part {
+            part_key: part.clone(),
+        };
+        let life = self
+            .lifecycle
+            .generation(part)
+            .expect("a started part has a generation");
+        self.client.want_in(route, life);
+    }
+
     /// Law 8: a retired part leaves every sub-machine in this step.
     fn retire(&mut self, part: PartKey) {
         self.cursor.remove_part(part.clone());
@@ -520,9 +533,7 @@ impl PeerSync {
                     self.outbox.push(PeerCommand::Summary { call: id, parts });
                 }
                 LifecycleCommand::StartCursor { part, .. } => {
-                    self.client.want(Route::Part {
-                        part_key: part.clone(),
-                    });
+                    self.want_part(&part);
                     self.touched.insert(part);
                 }
                 LifecycleCommand::Restart {
@@ -545,9 +556,7 @@ impl PeerSync {
                     else {
                         unreachable!("a walk starts on a bucket decision");
                     };
-                    self.client.want(Route::Part {
-                        part_key: part.clone(),
-                    });
+                    self.want_part(&part);
                     let mut machine =
                         BucketMachine::new(part.clone(), remote_depth, remote_len, since);
                     let mut walk_cmds = vec![];
@@ -711,7 +720,7 @@ impl PeerSync {
             .iter()
             .filter_map(|(id, verdict)| match verdict {
                 Verdict::Events { resume, .. } => Some((*id, (asked_from(request, *id)?, *resume))),
-                Verdict::Refused => None,
+                Verdict::Refused | Verdict::GenerationChanged => None,
             })
             .collect();
         let inside = |id: &TargetId, rev: Rev| {
@@ -838,7 +847,20 @@ impl PeerSync {
                         *cursor = (*cursor).max(*resume);
                     }
                 }
-                (route, TargetOutcome::Refused) => {
+                // Law 15 (via `PartLifecycle` law 11): the part is another generation than the
+                // one the route was wanted under, so the part decides again from the summary,
+                // which restarts it from 0 (law 10) instead of reading on from the session's
+                // own cursor.
+                (Route::Part { part_key }, TargetOutcome::GenerationChanged) => {
+                    self.drained.remove(part_key);
+                    self.touched.insert(part_key.clone());
+                    let mut cmds = vec![];
+                    self.lifecycle.generation_changed(part_key, &mut cmds);
+                    self.lifecycle_commands(cmds);
+                }
+                // an object route states no generation, so a server that answers one anyway is
+                // refusing it
+                (route, TargetOutcome::Refused | TargetOutcome::GenerationChanged) => {
                     if let Route::Part { part_key } = route {
                         self.drained.remove(part_key);
                         self.touched.insert(part_key.clone());

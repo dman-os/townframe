@@ -127,7 +127,11 @@ store_laws!(
     removing_then_dropping_in_one_transaction_is_valid,
     a_partless_object_is_listed_until_its_payload_is_dropped,
     dropping_is_atomic_with_its_transaction,
-    generations_identify_the_log,
+    a_dropped_part_is_gone,
+    a_part_made_again_is_a_new_generation,
+    a_read_names_the_generation_of_each_part_it_reads,
+    a_client_of_the_old_generation_ends_with_the_new_membership,
+    a_remint_gives_every_part_a_new_generation,
     leaf_pages_are_the_longest_prefix_within_the_byte_budget,
     grants_stamp_no_row_and_wake_polls_when_they_commit,
 );

@@ -38,9 +38,12 @@
 //! states are in the `hive_declared` row, so a restart resumes: every part not `Ready` simply
 //! walks from its stored positions.
 //!
-//! Undeclaring marks the row `Retiring` (unserved at once). The worker removes the part's members
-//! in chunks, tombstones left (the operator has not decided between tombstones and dropping the
-//! part), then the row.
+//! Undeclaring marks the row `Retiring` (unserved at once). The worker then drops the part and its
+//! frontier family ([`PartStoreWrite::drop_part`]: every row gone, no tombstone) and deletes the row
+//! in one transaction. A part declared again is a new generation
+//! ([`Generation`](big_automata::part_store::Generation)), so a client that held the old one
+//! restarts it from 0 and does not read the new rows as a continuation (operator decision,
+//! 2026-11-29: an undeclared part is dropped, not tombstoned).
 //!
 //! # The loop
 //!
@@ -78,18 +81,16 @@ use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Limits;
 use big_automata::rev::Page as RevPage;
 use big_automata::rev::RevSource;
+use futures::channel::oneshot;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
 use sqlite_rs::SqliteDb;
-use futures::channel::oneshot;
 use tokio::sync::watch;
 
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::frontier_part;
-use crate::facade::directory::frontier_key;
-use crate::facade::directory::object_key;
 use crate::scope::ScopeWatch;
 use crate::scope::group_part;
 use crate::sqlite::queries;
@@ -216,7 +217,9 @@ impl<D: SqliteDb> GroupParts<D> {
             .await
             .expect("the keyline head reads");
         let trees = arrivals_head(&x).await;
-        let all = queries::declared_all(&x).await.expect("the declarations read");
+        let all = queries::declared_all(&x)
+            .await
+            .expect("the declarations read");
         D::end_read(x).await.expect("the read ends");
         let settled = all
             .iter()
@@ -248,12 +251,12 @@ pub(crate) fn start<D: SqliteDb>(
     });
     // a first look at the table: the declarations of an earlier run resume
     wake.try_send(()).expect("the first wake fits");
-    let handle = GroupParts {
-        wake,
-        status,
-        db,
-    };
-    (handle, stop, run(env, config, clock, wakes, stopped, status_tx))
+    let handle = GroupParts { wake, status, db };
+    (
+        handle,
+        stop,
+        run(env, config, clock, wakes, stopped, status_tx),
+    )
 }
 
 /// What a call needs, shared.
@@ -278,6 +281,8 @@ struct Declared {
     trees: Pos,
     keyline_head: Pos,
     trees_head: Pos,
+    /// The generation of the declaration's part: which life of the part the positions are in.
+    life: Option<Vec<u8>>,
 }
 
 /// A call the loop's pool runs.
@@ -310,6 +315,8 @@ enum Call {
         batch: Option<WriteBatch<Identifier>>,
         jobs: Vec<Settling>,
         carried: Vec<(Identifier, Pos)>,
+        /// The lives the work was taken up under ([`work::write`]).
+        lives: BTreeMap<Identifier, Vec<u8>>,
     },
     /// Turn the parts that reached their heads while idle `Ready`.
     Settle(Vec<Identifier>),
@@ -339,6 +346,7 @@ enum Outcome {
         source: Source,
         batch: Option<WriteBatch<Identifier>>,
         carried: Vec<(Identifier, Pos)>,
+        lives: BTreeMap<Identifier, Vec<u8>>,
     },
     Settled,
     Retired(Identifier),
@@ -355,35 +363,31 @@ impl<D: SqliteDb> Env<D> {
         let rows = queries::declared_all(&x)
             .await
             .expect("the declarations read");
+        let mut declared = Vec::with_capacity(rows.len());
+        for row in rows {
+            let principal =
+                Identifier::from_bytes(row.principal.as_slice().try_into().expect("32 bytes"))
+                    .expect("a declared principal is an identifier");
+            declared.push(Declared {
+                principal,
+                state: PartitionState::from_sql(row.state),
+                keyline: from_sql(row.keyline_through),
+                trees: from_sql(row.trees_through),
+                keyline_head: from_sql(row.keyline_head),
+                trees_head: from_sql(row.trees_head),
+                life: work::life_of(&x, principal).await,
+            });
+        }
         D::end_read(x).await.expect("the read ends");
         Snapshot {
             keyline,
             trees,
-            declared: rows
-                .into_iter()
-                .map(|row| Declared {
-                    principal: Identifier::from_bytes(
-                        row.principal.as_slice().try_into().expect("32 bytes"),
-                    )
-                    .expect("a declared principal is an identifier"),
-                    state: PartitionState::from_sql(row.state),
-                    keyline: from_sql(row.keyline_through),
-                    trees: from_sql(row.trees_through),
-                    keyline_head: from_sql(row.keyline_head),
-                    trees_head: from_sql(row.trees_head),
-                })
-                .collect(),
+            declared,
         }
     }
 
     /// One page of a source after `after`: where it reached and whether it held anything.
-    async fn read_page(
-        &self,
-        source: Source,
-        after: Pos,
-        limit: usize,
-        until: Pos,
-    ) -> (Pos, bool) {
+    async fn read_page(&self, source: Source, after: Pos, limit: usize, until: Pos) -> (Pos, bool) {
         match source {
             Source::Keyline => {
                 let x = self.db.begin_read().await.expect("a read begins");
@@ -538,8 +542,9 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
             batch,
             jobs,
             carried,
+            lives,
         } => {
-            work::write(&env.parts, source, jobs, &carried)
+            work::write(&env.parts, source, jobs, &carried, &lives)
                 .await
                 .expect("the batch writes");
             Outcome::Wrote {
@@ -547,13 +552,20 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
                 source,
                 batch,
                 carried,
+                lives,
             }
         }
         Call::Settle(principals) => {
             let carried = env.keyline_carried(principals).await;
-            work::write(&env.parts, Source::Keyline, Vec::new(), &carried)
-                .await
-                .expect("the settlement writes");
+            work::write(
+                &env.parts,
+                Source::Keyline,
+                Vec::new(),
+                &carried,
+                &BTreeMap::new(),
+            )
+            .await
+            .expect("the settlement writes");
             Outcome::Settled
         }
         Call::Retire(principal) => {
@@ -563,65 +575,38 @@ async fn call<D: SqliteDb>(env: Arc<Env<D>>, call: Call) -> Outcome {
     }
 }
 
-/// Remove an undeclared part's members, in chunks of `chunk` rows per transaction, tombstones
-/// left, and then its declaration. The frontier family goes with the tree objects.
+/// Drop an undeclared part for good: its rows and its frontier family's go ([`PartStoreWrite::drop_part`],
+/// no tombstone, so a client that comes back to a part declared again learns it is a new life
+/// from its generation, not from rows it can never be told are gone), and then its declaration, all
+/// in one transaction. A hive's parts are dropped by one set-based delete each, with the writer
+/// held for as long as the part is large; the part has been unserved since it began retiring.
+///
+/// A part declared again while it retired is not dropped here: [`declared::write`] dropped it
+/// in the transaction of the redeclaration, which began its new life, and its row is not
+/// `Retiring` any more.
 async fn retire<D: SqliteDb>(env: &Env<D>, principal: Identifier) {
     let part = group_part(principal);
-    let selector = big_automata::part_store::LogSelector::Routes(
-        big_automata::part_store::LogRoutes {
-            parts: [(part.clone(), 0)].into_iter().collect(),
-            objects: BTreeMap::new(),
-        },
-    );
-    let mut cursor = 0;
-    let mut page = RevPage::default();
-    loop {
-        let until = RevSource::latest_rev(&env.parts)
-            .await
-            .expect("the latest rev reads");
-        if cursor >= until {
-            break;
-        }
-        env.parts
-            .read(
-                &selector,
-                cursor,
-                until,
-                Limits {
-                    max_entries: std::num::NonZeroUsize::new(env.tuning.chunk)
-                        .expect("a chunk is something"),
-                    max_bytes: None,
-                },
-                &mut page,
-            )
-            .await
-            .expect("the part's rows read");
-        let mut remove = Vec::new();
-        for entry in &page.entries {
-            let big_automata::part_store::LogKey::Member { obj, .. } = &entry.key;
-            if entry.value.is_some() {
-                remove.push((obj.clone(), part.clone()));
-                let doc = work::document_of_bytes(obj.as_bytes());
-                remove.push((frontier_key(doc), frontier_part(&part)));
-            }
-        }
-        if !remove.is_empty() {
-            let mut tx = env.parts.begin().await.expect("a write begins");
-            env.parts
-                .remove_members(&mut tx, &remove)
-                .await
-                .expect("the members are removed");
-            tx.commit().await.expect("the removal commits");
-        }
-        cursor = page.through;
+    let mut tx = env.parts.begin().await.expect("a write begins");
+    let state = queries::declared_state(tx.executor(), principal.to_bytes().to_vec())
+        .await
+        .expect("the declaration reads")
+        .map(PartitionState::from_sql);
+    if state != Some(PartitionState::Retiring) {
+        tx.rollback().await.expect("the transaction ends");
+        return;
     }
-    let tx = env.parts.begin().await.expect("a write begins");
+    env.parts
+        .drop_part(&mut tx, &part)
+        .await
+        .expect("the part is dropped");
+    env.parts
+        .drop_part(&mut tx, &frontier_part(&part))
+        .await
+        .expect("the frontier family is dropped");
     queries::delete_declared(tx.executor(), principal.to_bytes().to_vec())
         .await
         .expect("the declaration is deleted");
-    tx.commit().await.expect("the deletion commits");
-    // `object_key` names what the tree objects are keyed by, which `retire` reads back as bytes
-    let _ = object_key;
+    tx.commit().await.expect("the drop commits");
 }
 
 fn from_sql(position: i64) -> Pos {
@@ -656,6 +641,10 @@ struct Worker {
     held: BTreeMap<(Source, Identifier), Intent>,
     /// Where a job that owes more resumes: after this document.
     resume: BTreeMap<(Source, Identifier), DocumentId>,
+    /// The generation of each declared part's life the worker holds positions for. A table whose
+    /// row names another one is a declaration made again (or in place of one the worker never saw
+    /// retire): everything held for the part belongs to the old declaration and goes.
+    lives: BTreeMap<Identifier, Vec<u8>>,
     retiring: BTreeSet<Identifier>,
     /// A look at the tables is out, and one is owed (something moved since the last was asked).
     refreshing: bool,
@@ -720,13 +709,25 @@ impl Worker {
                 }
             }
         }
+        self.lives.retain(|principal, _| live.contains(principal));
         // parts declared since: tracked at their stored positions
         for row in &snapshot.declared {
             if !live.contains(&row.principal) {
                 continue;
             }
+            let life = row
+                .life
+                .clone()
+                .expect("a declared part exists in the part store");
+            if self.lives.get(&row.principal) != Some(&life) {
+                self.forget(row.principal);
+                self.lives.insert(row.principal, life);
+            }
             for (source, through) in [(Source::Keyline, row.keyline), (Source::Trees, row.trees)] {
-                if self.cohorts[index(source)].position(&row.principal).is_none() {
+                if self.cohorts[index(source)]
+                    .position(&row.principal)
+                    .is_none()
+                {
                     self.track(source, row.principal, through);
                 }
             }
@@ -742,6 +743,21 @@ impl Worker {
             }
         }
         self.retire_idle_carriers();
+    }
+
+    /// Everything the worker holds for `principal` besides its life: its positions, its place in
+    /// the carriers' walks, the job it holds and where that resumes. The part is tracked again from
+    /// its stored positions, which are those of the declaration now in the table.
+    fn forget(&mut self, principal: Identifier) {
+        for source in [Source::Keyline, Source::Trees] {
+            self.cohorts[index(source)].untrack(&principal);
+            for carrier in self.carriers.values_mut().filter(|c| c.source == source) {
+                carrier.members.remove(&principal);
+            }
+            self.resume.remove(&(source, principal));
+            self.held.remove(&(source, principal));
+        }
+        self.to_settle.remove(&principal);
     }
 
     /// Track `principal` at `position` in `source`: it joins the walk that has issued exactly
@@ -840,7 +856,9 @@ impl Worker {
         }
         if !self.to_settle.is_empty() && !self.settling {
             self.settling = true;
-            pool.extend([spawn(Call::Settle(std::mem::take(&mut self.to_settle).into_iter().collect()))]);
+            pool.extend([spawn(Call::Settle(
+                std::mem::take(&mut self.to_settle).into_iter().collect(),
+            ))]);
         }
         let retire: Vec<Identifier> = self
             .states
@@ -910,7 +928,13 @@ impl Worker {
                         .collect();
                     let carried = batch
                         .reaches
-                        .map(|reached| carrier.members.iter().map(|member| (*member, reached)).collect())
+                        .map(|reached| {
+                            carrier
+                                .members
+                                .iter()
+                                .map(|member| (*member, reached))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     calls.push(Call::Write {
                         carrier: id,
@@ -918,6 +942,7 @@ impl Worker {
                         batch: Some(batch),
                         jobs,
                         carried,
+                        lives: self.lives.clone(),
                     });
                 } else if carrier.walk.durable() > carrier.persisted {
                     // an empty page moved the position with no batch to carry it
@@ -928,7 +953,12 @@ impl Worker {
                         source,
                         batch: None,
                         jobs: Vec::new(),
-                        carried: carrier.members.iter().map(|member| (*member, reached)).collect(),
+                        lives: self.lives.clone(),
+                        carried: carrier
+                            .members
+                            .iter()
+                            .map(|member| (*member, reached))
+                            .collect(),
                     });
                 }
             }
@@ -996,15 +1026,27 @@ impl Worker {
                 source,
                 batch,
                 carried,
+                lives,
             } => {
                 // a write may have turned a part `Ready`, which only the table says
                 self.dirty = true;
+                // a part declared again since the work was taken up wrote nothing of it
+                let stale: BTreeSet<Identifier> = lives
+                    .iter()
+                    .filter(|(principal, life)| self.lives.get(principal) != Some(life))
+                    .map(|(principal, _)| *principal)
+                    .collect();
+                let current = |principal: &Identifier| !stale.contains(principal);
                 for (principal, position) in &carried {
-                    self.advance(source, *principal, *position);
+                    if current(principal) {
+                        self.advance(source, *principal, *position);
+                    }
                 }
                 if let Some(batch) = &batch {
                     for written in batch.jobs.iter().filter(|written| !written.more) {
-                        self.advance(source, written.key, written.through);
+                        if current(&written.key) {
+                            self.advance(source, written.key, written.through);
+                        }
                     }
                 }
                 if let Some(carrier) = self.carriers.get_mut(&carrier) {
@@ -1048,7 +1090,10 @@ impl Worker {
             && !self.settling
             && self.to_settle.is_empty()
             && self.retiring.is_empty()
-            && self.states.values().all(|state| *state == PartitionState::Ready)
+            && self
+                .states
+                .values()
+                .all(|state| *state == PartitionState::Ready)
             && self.carriers.values().all(|carrier| {
                 carrier.walk.caught_up()
                     && carrier.out == 0
@@ -1076,6 +1121,7 @@ impl Worker {
             states: BTreeMap::new(),
             held: BTreeMap::new(),
             resume: BTreeMap::new(),
+            lives: BTreeMap::new(),
             retiring: BTreeSet::new(),
             refreshing: false,
             dirty: true,
