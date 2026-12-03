@@ -123,11 +123,8 @@ when it acts toward remotes.
 
 ## 7. Open questions
 
-a. **Keyhive instance shape.** Keep one instance per individual with a node-scoped derived-key
-   lookup (smallest change; each boundary-machine law stays per instance), or one node instance
-   holding every local individual's leaf (one replay of the CGKA log instead of N, but every
-   boundary-machine law and its Quint model changes). Recommendation: the first, until a census
-   shows the N replays matter.
+a. **Keyhive instance shape: resolved (operator, 2026-12-03).** Instances stay one per individual, as built. The node-scoped
+   key lookup is automatic and internal (decrypting and sealing find a key any authorized sibling holds), not an API.
 b. **Two-steward admin acts: resolved (nodules, 2026-12-03), none needed.** Including a parent in a child is a membership
    written entirely in the CHILD (ADR 073 §6): the child's Drawer node (or its Links role) delegates to the parent's
    Drawer node, and the parent side admits nothing. The signer is the child's realm: its device for a direct inclusion,
