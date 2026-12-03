@@ -432,7 +432,14 @@ _: {
               else
                 export PATH="${mbx}/libexec/mbx:$PATH"
               fi
-              # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
+              # A machine with a bounded build volume (alpha: /home/dman-os/build, a fixed-size image) keeps
+            # build temporaries there too: `nix develop` points TMPDIR at /tmp/nix-shell.*, on the root
+            # filesystem, so a compile's temporary files (and anything else a build writes to TMPDIR)
+            # would otherwise grow root, which the host shares with its k3s node.
+            if [ -d "$HOME/build/tmp" ] && [ -w "$HOME/build/tmp" ]; then
+              export TMPDIR="$HOME/build/tmp"
+            fi
+            # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
               # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
               # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
               unset CC CXX
