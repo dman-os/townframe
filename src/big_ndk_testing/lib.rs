@@ -166,7 +166,7 @@ impl TestNodeBuilder {
             _runtime: runtime,
         };
         for cartridge in cartridges {
-            let pin = node.node.publish_fixture(&cartridge).await;
+            let pin = node.node.core.publish_fixture(&cartridge).await;
             node.nodules(InstallCartridge { cartridge: pin }).await;
         }
         node
@@ -307,7 +307,7 @@ impl TestNode {
         request: RequestContext,
     ) -> Result<Value, DispatchError> {
         self.node
-            .dispatch
+            .core.dispatch
             .client
             .call_with(
                 request,
@@ -400,7 +400,7 @@ impl TestNode {
             service_client_core_rs::UnaryTransport<M>,
     {
         self.node
-            .nodules
+            .core.nodules
             .client
             .call_with(
                 RequestContext::root(),

@@ -513,7 +513,7 @@ impl NodeClient {
         let response = running
             .0
             .node
-            .dispatch
+            .core.dispatch
             .client
             .call_with_metadata(envelope)
             .await?;

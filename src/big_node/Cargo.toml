@@ -10,8 +10,8 @@ workspace = true
 path = "lib.rs"
 
 [features]
-# Publishing cartridge fixtures through a booted node (`BigNode::publish_fixture`).
-test-support = ["big_cartridges_core/test-support"]
+# Publishing cartridge fixtures through a booted node (`CoreNode::publish_fixture`).
+test-support = ["big_node_core/test-support", "big_cartridges_core/test-support"]
 
 [dependencies]
 #
