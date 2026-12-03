@@ -3,11 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use big_automata::BuckId;
-use big_automata::PartKey;
-use big_automata::PeerKey;
 use big_automata::driver::memory::LwwPayload;
-use big_automata::fingerprint::FingerprintSeed;
 use big_automata::part_store::laws::add;
 use big_automata::part_store::laws::grant;
 use big_automata::part_store::laws::obj;
@@ -21,20 +17,24 @@ use big_automata::replay::client::ReplayClient;
 use big_automata::replay::client::RoundOutcome;
 use big_automata::replay::client::TargetOutcome;
 use big_automata::replay::client::UpdateOutcome;
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageEvent;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::ReplayProtocol;
-use big_automata::replay::wire::Route;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::TargetId;
-use big_automata::replay::wire::UpdateSession;
-use big_automata::sync::rpc::MAX_SUMMARY_PARTS;
-use big_automata::sync::rpc::bucket::BucketObjPageEntry;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageEvent;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::ReplayProtocol;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
+use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use service_client_core_rs::Client as CoreClient;
 use service_client_core_rs::UnaryTransport;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
@@ -54,17 +54,17 @@ use utils_rs::prelude::Uuid;
 use std::sync::Arc;
 
 use big_automata::sync::rpc::BigSyncRpcClient;
-use big_automata::sync::rpc::SyncRpcProtocol;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use method_core::ContextError;
 use service_utils_rs::StopToken;
 
-use crate::PeerRpcClient;
-use crate::serve::Replay;
-use crate::serve::ReplayBinding;
-use crate::serve::SyncRpcBinding;
-use crate::serve::boot;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::Replay;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
 
 // The crate's end-to-end tests are `e2e`, not `tests`: a `tests/` directory beside `lib.rs` is
 // Cargo's integration tests.
@@ -107,12 +107,14 @@ fn stranger() -> EndpointId {
     EndpointId::from_bytes([9; 32])
 }
 
-async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> u64 {
+/// Commits `writes` and answers the rev that stamped their rows. `None` is a commit that changed no
+/// row: a policy change (a grant or a revoke) stamps nothing, so it moves no rev.
+async fn commit(store: &MemoryPartStore, writes: Vec<PartWrite>) -> Option<u64> {
     let mut tx = store.begin();
     for write in writes {
         stage(store, &mut tx, write).await.unwrap();
     }
-    tx.commit().expect("the writes change a row")
+    tx.commit()
 }
 
 fn part_route(index: u8) -> Route {
@@ -249,8 +251,11 @@ async fn seed(store: &MemoryPartStore) -> (u64, u64) {
             add(&[(1, 1)]),
         ],
     )
-    .await;
-    let second = commit(store, vec![LwwPayload::set(&[(2, 20)]), add(&[(2, 1)])]).await;
+    .await
+    .expect("the writes change a row");
+    let second = commit(store, vec![LwwPayload::set(&[(2, 20)]), add(&[(2, 1)])])
+        .await
+        .expect("the writes change a row");
     (first, second)
 }
 
@@ -273,7 +278,9 @@ async fn a_client_machine_pulls_a_part_from_the_hosted_service() {
     assert_eq!(puller.cursors[&part_route(1)], second);
 
     // A write after the pull is the next round's row, from the cursor the client kept.
-    let third = commit(&store, vec![LwwPayload::set(&[(2, 21)])]).await;
+    let third = commit(&store, vec![LwwPayload::set(&[(2, 21)])])
+        .await
+        .expect("the writes change a row");
     puller.received.clear();
     puller.catch_up(&replay.client, 8).await;
     assert_eq!(puller.received, [changed(third, 2, 21)]);
@@ -595,7 +602,7 @@ async fn exercise_the_rpc_client(client: &impl BigSyncRpcClient, (first, second)
         fp: Some(BucketObjPageEntry::fingerprint(
             &seed,
             &obj(index),
-            big_automata::part_store::PayloadDigest::of(&LwwPayload::at(value)).unwrap(),
+            big_automata_rpc_core::part::PayloadDigest::of(&LwwPayload::at(value)).unwrap(),
         )),
     };
     assert_eq!(pages.len(), 2);
@@ -688,7 +695,7 @@ async fn the_rpc_client_calls_both_protocols_over_iroh() {
         .spawn();
     let wire = IrohHttp::new(client_endpoint.clone(), server.addr(), 1 << 20);
     // The browser's client: `IrohHttp` under the core client, no native transport.
-    let client = PeerRpcClient::over_iroh(wire);
+    let client = PeerRpcClient::over_wire(wire);
     exercise_the_rpc_client(&client, revs).await;
 
     server_router.shutdown().await.expect("router shutdown");
@@ -734,7 +741,7 @@ async fn a_driver_syncs_a_part_between_two_nodes_over_iroh() {
         )
         .spawn();
     let wire = IrohHttp::new(client_endpoint.clone(), server.addr(), 1 << 20);
-    let rpc = PeerRpcClient::over_iroh(wire);
+    let rpc = PeerRpcClient::over_wire(wire);
 
     let local = MemoryPartStore::default();
     let peer = principal(5);

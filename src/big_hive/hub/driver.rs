@@ -117,10 +117,10 @@ use big_automata::kit::calls::Event;
 use big_automata::kit::calls::Pool;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevStream;
 use big_automata::sessions::interest::Tier;
+use big_automata_rpc_core::Rev;
 use futures::channel::oneshot;
 use futures::future::Either;
 use sedimentree_core::id::SedimentreeId;
@@ -1625,7 +1625,7 @@ where
             Done::Dialed { call, ok } => self.hub.dialed(now, call, ok),
             Done::Round { call, outcome } => {
                 self.aborts.finish(&call);
-                self.hub.round_done(call, outcome);
+                self.hub.round_done(now, call, outcome);
             }
             Done::Fed {
                 feed,

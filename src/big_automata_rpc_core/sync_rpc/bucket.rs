@@ -2,16 +2,17 @@
 
 use crate::interlude::*;
 
+use crate::Rev;
+use crate::bucket_summary::BucketSummary;
 use crate::fingerprint::Fingerprint;
 use crate::fingerprint::FingerprintSeed;
-use crate::part_store::PayloadDigest;
-use crate::part_store::bucket_summary::BucketSummary;
-use crate::rev::Rev;
+use crate::part::PayloadDigest;
 
 /// Changed buckets are returned for every level from [`Self::offset`].level()
 /// through to [`Self::to_level`], in bucket order.
 ///
 /// If a level is exhausted, the next depth is started from the first bucket of that level.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetChangedBucketsRequest {
     pub part_key: PartKey,
@@ -33,6 +34,7 @@ pub type GetChangedBucketsResponse = Vec<BucketSummary>;
 
 structstruck::strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]]
+    #[structstruck::each[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]]
     pub struct LeafBucketsRequest {
         pub part_key: PartKey,
         /// A bucket unchanged past this cursor answers no entries.
@@ -57,6 +59,7 @@ pub type LeafBucketsResponse = Map<BuckId, LeafBucketPage>;
 
 structstruck::strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]]
+    #[structstruck::each[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]]
     pub struct LeafBucketPage {
         /// The `after` of the request this page answers, echoed so the walk can drop a page
         /// that answers a request it no longer has outstanding.
@@ -86,6 +89,7 @@ impl BucketObjPageEntry {
 }
 
 /// Why a bucket call was not answered. Shared by listing and leaves: both are per part.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error, displaydoc::Display,
 )]

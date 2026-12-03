@@ -131,11 +131,11 @@ use std::sync::Arc;
 use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_codec::traits::Decode;
 use keyhive_codec::traits::Encode;
@@ -633,7 +633,7 @@ where
             "a plan names each document and tree once"
         );
 
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let mut tx = self.parts.begin().await.map_err(at(Stage::Begin))?;
         let instr_begin = instr_start.elapsed(); // INSTR
         let written = match self.write(&mut tx, plan).await {

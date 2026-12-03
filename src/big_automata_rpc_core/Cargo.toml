@@ -1,0 +1,46 @@
+[package]
+name = "big_automata_rpc_core"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+# `Reconcile` and `Hydrate` for the ids, so a document can hold them
+automerge = ["dep:autosurgeon"]
+# `JsonSchema` for every wire type, so `method_lexicon` can publish the methods as Lexicons
+schemars = ["dep:schemars", "method_core/schemars"]
+
+[dependencies]
+#
+# internal
+utils_rs = { workspace = true, features = ["hash"] }
+method_core.workspace = true
+service_core_rs.workspace = true
+
+#
+# misc
+structstruck.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+blake3.workspace = true
+json-canon.workspace = true
+bs58.workspace = true
+tracing.workspace = true
+siphasher.workspace = true
+autosurgeon = { workspace = true, optional = true }
+schemars = { version = "1.2", features = ["uuid1"], optional = true }
+
+# `declare_service_protocol!` expands to `irpc::` paths in the caller. Natively the protocol enum
+# carries irpc's remote half (`rpc`); in the browser irpc has no QUIC transport and the macro
+# emits the in-process half only. Not `irpc.workspace`: its default features (noq, rustls,
+# aws-lc) do not build for wasm.
+[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
+irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans", "rpc"] }
+
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans"] }

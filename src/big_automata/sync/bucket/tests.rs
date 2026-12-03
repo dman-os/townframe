@@ -10,9 +10,9 @@ use super::*;
 
 use crate::part_store::ObjState;
 use crate::part_store::PartStoreServe;
-use crate::part_store::bucket_summary::BucketFingerprint;
 use crate::part_store::memory::MemoryPartStore;
-use crate::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketFingerprint;
 use std::collections::HashMap;
 
 fn part() -> PartKey {
@@ -155,9 +155,9 @@ fn filter_buckets_equal_counts_different_watermark_is_clean() {
 #[test]
 fn filter_objects_compares_payloads_by_stored_digest() {
     use crate::part_store::PartStoreWrite;
-    use crate::part_store::PayloadDigest;
     use crate::part_store::memory::MemoryPartStore;
-    use crate::sync::rpc::bucket::BucketObjPageEntry;
+    use big_automata_rpc_core::part::PayloadDigest;
+    use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry;
 
     let store = MemoryPartStore::default();
     let obj = ObjKey::new(&[7]);

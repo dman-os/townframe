@@ -5,8 +5,8 @@
 
 use automerge::ROOT;
 use automerge::transaction::Transactable;
-use big_automata::ObjKey;
 use big_automata::part_store::PartStoreRead as _;
+use big_automata_rpc_core::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 
 use crate::Config;
@@ -34,7 +34,7 @@ async fn published(hive: &Acting, doc: DocumentId) -> Option<Frontier> {
 async fn parts_of(
     hive: &Acting,
     doc: DocumentId,
-) -> std::collections::BTreeSet<big_automata::PartKey> {
+) -> std::collections::BTreeSet<big_automata_rpc_core::PartKey> {
     hive.frontier_part_store()
         .obj_states(&[ObjKey::new(&doc.to_bytes())])
         .await

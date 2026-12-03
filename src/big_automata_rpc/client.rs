@@ -1,29 +1,28 @@
 //! The calling half: [`PeerRpcClient`] is `BigSyncRpcClient` over typed clients of a host that
 //! serves both protocols. It builds for the browser (`wasm32-unknown-unknown`): it names no
-//! runtime, and its transport is whatever the embedder hands it, [`IrohHttp`] in the browser
-//! (relay-only there) and natively too.
+//! runtime, and its transport is whatever the embedder hands it: `IrohHttp` in the browser
+//! (relay-only there) and natively, or a host's in-process transports.
 
-use big_automata::replay::wire::CloseSession;
-use big_automata::replay::wire::PageSession;
-use big_automata::replay::wire::SessionError;
-use big_automata::replay::wire::SessionPage;
-use big_automata::replay::wire::SessionUpdated;
-use big_automata::replay::wire::UpdateSession;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
 use big_automata::sync::rpc::RpcError;
-use big_automata::sync::rpc::bucket::BucketsError;
-use big_automata::sync::rpc::bucket::GetChangedBucketsRequest;
-use big_automata::sync::rpc::bucket::GetChangedBucketsResponse;
-use big_automata::sync::rpc::bucket::LeafBucketsRequest;
-use big_automata::sync::rpc::bucket::LeafBucketsResponse;
-use big_automata::sync::rpc::summary::PartSummariesError;
-use big_automata::sync::rpc::summary::PartSummariesRequest;
-use big_automata::sync::rpc::summary::PartSummariesResponse;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 use method_core::Unary;
 use service_client_core_rs::Client;
 use service_client_core_rs::UnaryTransport;
-use service_client_iroh_rs::IrohHttp;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
 
@@ -32,7 +31,7 @@ use service_core_rs::RequestContext;
 /// request context; the transport states who is calling.
 ///
 /// `R` carries the replay protocol's three methods and `S` the sync rpc protocol's three. They
-/// are one transport over a wire that serves both ([`over_iroh`](Self::over_iroh)), or two
+/// are one transport over a wire that serves both ([`over_wire`](Self::over_wire)), or two
 /// bound ones (natively, a host's in-process transports).
 pub struct PeerRpcClient<R, S> {
     replay: Client<R>,
@@ -62,10 +61,10 @@ impl<R, S> PeerRpcClient<R, S> {
     }
 }
 
-impl PeerRpcClient<IrohHttp, IrohHttp> {
-    /// Both protocols over the one retained connection of `wire`: the browser's client, and a
-    /// native one's too.
-    pub fn over_iroh(wire: IrohHttp) -> Self {
+impl<W: Clone> PeerRpcClient<W, W> {
+    /// Both protocols over the one transport `wire`, which serves both and whose clones share its
+    /// connection (`IrohHttp` retains one): the browser's client, and a native one's too.
+    pub fn over_wire(wire: W) -> Self {
         Self::new(Client::new(wire.clone()), Client::new(wire))
     }
 }

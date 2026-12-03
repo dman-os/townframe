@@ -1,9 +1,9 @@
 //! The reads that need no authorization question, and the object states both audiences share.
 
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::ObjState;
-use big_automata::part_store::PayloadDigest;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
 

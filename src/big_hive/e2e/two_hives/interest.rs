@@ -222,8 +222,12 @@ async fn dropping_interest_stops_the_demand() {
 }
 
 /// The tree object a document's interest routes: its keyhive id.
-fn object_of(doc: keyhive_core::principal::document::id::DocumentId) -> big_automata::ObjKey {
-    big_automata::ObjKey::new(&keyhive_crypto::identifier::Identifier::from(doc).to_bytes())
+fn object_of(
+    doc: keyhive_core::principal::document::id::DocumentId,
+) -> big_automata_rpc_core::ObjKey {
+    big_automata_rpc_core::ObjKey::new(
+        &keyhive_crypto::identifier::Identifier::from(doc).to_bytes(),
+    )
 }
 
 /// A grants B a document that is in **no declared part** (no hive declares anything): only B's

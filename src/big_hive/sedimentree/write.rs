@@ -25,11 +25,11 @@ use sqlite_rs::SqliteDb;
 use subduction_crypto::signed::Signed;
 use subduction_crypto::verified_meta::VerifiedMeta;
 
-use big_automata::ObjKey;
-use big_automata::PartKey;
-use big_automata::part_store::ObjPayload;
 use big_automata::part_store::PartStoreWrite as _;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::ObjPayload;
 
 use super::Error;
 use super::SedimentreeStore;

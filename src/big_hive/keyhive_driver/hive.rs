@@ -28,9 +28,9 @@ pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
 use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
-use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::part_store::PolicyChange;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::FutureForm;
 use future_form::Sendable;
@@ -295,7 +295,7 @@ pub trait Founder<D: SqliteDb>: Send + Sync + 'static {
 
     /// The transaction `written` was written in is durable, and the part store's commit drew
     /// `parts_rev`: the stores' observers move (the tree's change feed, its caches).
-    fn committed(&self, written: Written, parts_rev: Option<big_automata::rev::Rev>);
+    fn committed(&self, written: Written, parts_rev: Option<big_automata_rpc_core::Rev>);
 }
 
 /// How the part store names the access feed's object and part. The key scheme is the embedder's;
@@ -810,7 +810,7 @@ where
     ) -> Result<(Prepared, Held), Fail> {
         let _call = self.shared();
         self.note("encrypt");
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         let instr_inst = instr_start.elapsed(); // INSTR
         let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
@@ -1099,7 +1099,7 @@ where
             .prepared
             .remove(&token)
             .expect("an apply is issued for a preparation that is held");
-        let instr_start = std::time::Instant::now(); // INSTR
+        let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         // In the order they were prepared: each was prepared as if the ones before it were applied.
         for content in contents {

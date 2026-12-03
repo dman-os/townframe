@@ -2,8 +2,8 @@
 //! lists, split to stay under SQLite's bound-variable limit.
 
 use big_automata::part_store::AccessLevel;
-use big_automata::part_store::Generation;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
 use sqlite_rs::BindTuple;
 use sqlite_rs::Executor;
 use sqlite_rs::Sql;

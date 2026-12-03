@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::part_store::bucket_summary::BucketFingerprint;
+use big_automata_rpc_core::bucket_summary::BucketFingerprint;
 
 /// The keys of the crowd.
 pub const CROWD: u8 = 8;

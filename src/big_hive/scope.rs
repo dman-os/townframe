@@ -81,7 +81,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use big_automata::PartKey;
+use big_automata_rpc_core::PartKey;
 use keyhive_crypto::identifier::Identifier;
 use tokio::sync::watch;
 

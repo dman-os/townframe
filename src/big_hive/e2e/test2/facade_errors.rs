@@ -144,3 +144,84 @@ async fn facade_errors_an_individual_without_keys_is_key_unavailable_and_not_reg
     );
     acting.shutdown().await;
 }
+
+/// A read that does not wait answers a readable document like any read, and a read at heads sees
+/// the document as it was and leaves no trace: the live document, its saved bytes and its next
+/// write are what they were. Each answers only what its docs name: heads the document does not
+/// hold are [`ReadError::UnknownHeads`], with the closure never run.
+#[tokio::test]
+async fn facade_reads_that_do_not_wait_and_reads_at_heads_commit_nothing() {
+    use automerge::ROOT;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+
+    let a = Node::open(1).await;
+    let doc = a.create_doc().await.unwrap();
+    write(&a, doc, "title", "one").await;
+    let handle = a.get_doc(&doc).await.unwrap().into_ready(doc).unwrap();
+    let past = handle.with_document_read(|d| d.get_heads()).await.unwrap();
+    write(&a, doc, "title", "two").await;
+    let saved = handle.export().await.unwrap();
+
+    // a readable document answers a read that does not wait, as any read
+    let title = handle
+        .try_with_document_read(|d| {
+            d.get(ROOT, "title")
+                .unwrap()
+                .map(|(v, _)| v.as_str().unwrap().to_owned())
+        })
+        .await
+        .expect("a readable document is not 'not yet'");
+    assert_eq!(title.as_deref(), Some("two"));
+
+    // at the past heads: the old value, and whatever the closure scribbles is rolled back
+    let seen = handle
+        .with_document_read_at(past, |tx| {
+            let seen = tx
+                .get(ROOT, "title")
+                .unwrap()
+                .map(|(v, _)| v.as_str().unwrap().to_owned());
+            tx.put(ROOT, "scribble", "x").unwrap();
+            tx.put(ROOT, "title", "scribbled").unwrap();
+            seen
+        })
+        .await
+        .unwrap();
+    assert_eq!(seen.as_deref(), Some("one"));
+    assert_eq!(
+        handle.export().await.unwrap(),
+        saved,
+        "the document's bytes are untouched"
+    );
+    let after = handle
+        .try_with_document_read_at(
+            handle.with_document_read(|d| d.get_heads()).await.unwrap(),
+            |tx| {
+                (
+                    tx.get(ROOT, "scribble").unwrap().is_none(),
+                    tx.get(ROOT, "title")
+                        .unwrap()
+                        .map(|(v, _)| v.as_str().unwrap().to_owned()),
+                )
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(after, (true, Some("two".to_owned())));
+    write(&a, doc, "title", "three").await;
+
+    // the heads of another document are not held here
+    let other = automerge::Automerge::new()
+        .transact::<_, _, automerge::AutomergeError>(|tx| tx.put(ROOT, "x", "y"))
+        .unwrap()
+        .hash
+        .unwrap();
+    assert_eq!(
+        handle
+            .with_document_read_at(vec![other], |_| panic!("not run"))
+            .await,
+        Err(crate::ReadError::UnknownHeads(vec![other]))
+    );
+    drop(handle);
+    a.shutdown().await;
+}

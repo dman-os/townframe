@@ -54,9 +54,9 @@ macro_rules! blob_key {
     )+};
 }
 blob_key!(
-    big_automata::ObjKey,
-    big_automata::PartKey,
-    big_automata::PeerKey
+    big_automata_rpc_core::ObjKey,
+    big_automata_rpc_core::PartKey,
+    big_automata_rpc_core::PeerKey
 );
 
 #[cfg(test)]
@@ -64,7 +64,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use big_automata::ObjKey;
+    use big_automata_rpc_core::ObjKey;
 
     proptest! {
         /// The blob order is the key order, across the inline/heap boundary and for

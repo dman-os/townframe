@@ -7,12 +7,12 @@
 //! them after the commit.
 
 use big_automata::kit::Rng;
-use big_automata::part_store::Generation;
 use big_automata::part_store::LogKey;
-use big_automata::part_store::ObjPayload;
-use big_automata::part_store::PayloadDigest;
-use big_automata::part_store::bucket_summary::BucketMemberKind;
-use big_automata::rev::Rev;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
@@ -306,7 +306,7 @@ pub async fn ensure_parts(x: &impl Executor, rng: &Rng, parts: &[PartKey]) -> Re
             (
                 part.blob(),
                 0_i64,
-                sql::generation_to_sql(Generation::mint(rng)),
+                sql::generation_to_sql(Generation::from_random_bytes(rng.bytes())),
             )
         })
         .collect();
@@ -589,7 +589,12 @@ pub async fn remint_generations(x: &impl Executor, rng: &Rng) -> Res<()> {
         .all::<Vec<u8>>()?;
     let rows = parts
         .into_iter()
-        .map(|part| (part, sql::generation_to_sql(Generation::mint(rng))))
+        .map(|part| {
+            (
+                part,
+                sql::generation_to_sql(Generation::from_random_bytes(rng.bytes())),
+            )
+        })
         .collect();
     sql::execute_values(
         x,

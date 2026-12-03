@@ -495,19 +495,24 @@ impl Sim {
         };
         self.round_flights.remove(&call);
         if !live {
-            self.hub.round_done(call, RoundResult::Cancelled);
+            self.hub.round_done(self.now, call, RoundResult::Cancelled);
         } else if ok {
             self.next_seq += 1;
             let seq = self.admission_head + self.next_seq % 3;
             self.completed_seq.insert(peer, seq);
-            self.hub.round_done(call, RoundResult::Done(seq));
-        } else {
-            // a failed round does not start again on a notification alone: the Hub drops it
+            // the Hub drops the retry of a round that reconciled
             if let Some(asks) = self.asks.get_mut(&peer) {
-                asks.remove(&RoundAsk::Notify);
+                asks.remove(&RoundAsk::Retry);
             }
-            self.hub
-                .round_done(call, RoundResult::Failed(RoundFailure::PeerFailed));
+            self.hub.round_done(self.now, call, RoundResult::Done(seq));
+        } else {
+            // a failed round is run again by the Hub on a backoff, with or without a waiter
+            self.asks.entry(peer).or_default().insert(RoundAsk::Retry);
+            self.hub.round_done(
+                self.now,
+                call,
+                RoundResult::Failed(RoundFailure::PeerFailed),
+            );
         }
     }
 

@@ -79,8 +79,8 @@ use std::sync::Arc;
 
 use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead;
-use big_automata::rev::Rev;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::Rev;
 use big_automata_sqlite::SqlitePartTx;
 use future_form::Sendable;
 use futures::future::BoxFuture;

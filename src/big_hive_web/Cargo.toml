@@ -11,13 +11,19 @@ edition.workspace = true
 workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-big_hive = { path = "../big_hive" }
-big_hive_iroh = { path = "../big_hive_iroh" }
-big_automata = { path = "../big_automata", default-features = false }
-big_automata_sqlite = { path = "../big_automata_sqlite" }
-keyhive_sqlite = { path = "../keyhive_sqlite" }
-keyline_sqlite = { path = "../keyline_sqlite" }
+#
+# internal
+big_hive = { workspace = true }
+big_hive_iroh = { workspace = true }
+big_automata = { workspace = true }
+big_automata_rpc_core = { workspace = true }
+big_automata_sqlite = { workspace = true }
+keyhive_sqlite = { workspace = true }
+keyline_sqlite = { workspace = true }
 sqlite_rs.workspace = true
+
+#
+# misc
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385" }
 keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "3de53ee205e6646528a7694417ad5e783f037385", default-features = false, features = ["std"] }

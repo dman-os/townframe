@@ -2,11 +2,12 @@
 
 use crate::interlude::*;
 
-use crate::part_store::PartSummary;
-use crate::rev::Rev;
+use crate::Rev;
+use crate::part::PartSummary;
 
 /// Summaries of `parts`, each as the asker sees it from the cursor it holds for the part. At
 /// most [`MAX_SUMMARY_PARTS`](super::MAX_SUMMARY_PARTS) parts.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartSummariesRequest {
     pub parts: Map<PartKey, Rev>,
@@ -16,6 +17,7 @@ pub struct PartSummariesRequest {
 /// the store does not know are both left out, so the answer never confirms that a part exists.
 pub type PartSummariesResponse = Map<PartKey, PartSummary>;
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error, displaydoc::Display,
 )]
