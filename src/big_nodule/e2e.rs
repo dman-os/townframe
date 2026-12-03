@@ -9,16 +9,25 @@ use crate::executor::NoduleExecutor;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet::Authority;
+use big_cabinet::hive::Acting;
+use big_cabinet::hive::Hive;
+use big_cabinet::keyline_drawers::access::KeylineAccess;
+use big_cabinet::keyline_drawers::host_service::DrawerHost;
+use big_cabinet::keyline_drawers::placement::Placement;
+use big_hive::BigHive;
+use big_hive::Embedder;
+use big_hive::KeyUnavailable;
+use big_hive::Seed;
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_sqlite::Kek;
 use big_cabinet::DocAccess;
 use big_cabinet::DocsConfig;
 use big_cabinet::DocsRepo;
-use big_cabinet::DrawerAccess as PolicyAccess;
-use big_cabinet::DrawerConfig;
-use big_cabinet::Drawers;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
-use big_cabinet::drawer::access::DrawerWorker;
 use big_cabinet::index::Indexes;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
@@ -45,9 +54,7 @@ use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::EntryAccess;
 use big_cabinet_core::drawer::protocol::DrawerId;
-use big_cabinet_core::drawer::protocol::DrawerScope;
-use big_cabinet_core::drawer::protocol::GrantDrawer;
-use big_cabinet_core::drawer::protocol::MintDrawerCapability;
+use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::ComponentExport;
@@ -96,9 +103,6 @@ use big_nodule_core::protocol::NoduleScope;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::NodulesMessage;
 use big_nodule_core::protocol::NodulesProtocol;
-use big_repo::BigRepo;
-use big_repo::BigRepoStopToken;
-use big_repo::Storage;
 use futures::StreamExt;
 use indexmap::IndexMap;
 use irpc::Channels;
@@ -113,9 +117,8 @@ use service_utils_rs::Envelope;
 use service_utils_rs::Reply;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
-use sqlite_rs::SqliteRuntime;
+use sqlite_rs::Database;
 use sqlite_rs::test_support;
-use sqlite_rs::test_support::TestDb;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
@@ -298,22 +301,60 @@ fn id(cartridge_id: &str) -> CartridgeId {
     cartridge_id.parse().unwrap()
 }
 
+/// What the hive asks its embedder for: the node's database, and the seed of the one individual
+/// the node acts as (the authority's node key, which attribution certificates are issued under).
+struct Embed {
+    db: Database,
+    individual: IndividualId,
+    seed: [u8; 32],
+}
+
+impl Embedder for Embed {
+    type Db = Database;
+    type Keks = Kek;
+    type Rng = rand08::rngs::OsRng;
+
+    fn db(&self) -> Database {
+        self.db.clone()
+    }
+
+    fn clock(&self) -> big_automata::kit::Clock {
+        Arc::new(web_time::Instant::now)
+    }
+
+    fn wall(&self) -> big_hive::WallClock {
+        big_hive::WallClock::system()
+    }
+
+    fn rng(&self) -> Self::Rng {
+        rand08::rngs::OsRng
+    }
+
+    fn seed(&self, who: IndividualId) -> BoxFuture<'_, Result<Seed, KeyUnavailable>> {
+        assert_eq!(who, self.individual);
+        futures::future::ready(Ok(Seed::new(self.seed))).boxed()
+    }
+
+    fn keks(&self, who: IndividualId) -> BoxFuture<'_, Result<Kek, KeyUnavailable>> {
+        assert_eq!(who, self.individual);
+        futures::future::ready(Ok(Kek::new(1, [7; 32]))).boxed()
+    }
+}
+
+/// A node booted the way `big_node` boots the parts the nodule service stands on: the authority,
+/// one hive and its individual, the datum index, the Keyline drawer host, docs, the blob store, the
+/// cartridge registry and dispatch. The registry's documents, the node's config document and each
+/// cartridge's config document are owned docs in the individual's default drawer.
 struct Node {
     authority: Authority,
     authority_stop: StopToken,
-    repo_stop: BigRepoStopToken,
+    hive: Arc<Hive>,
     index_stop: big_cabinet::index::StopToken,
-    policy_stop: StopToken,
-    docs_stop: StopToken,
-    worker: Option<DrawerWorker>,
-    worker_stop: StopToken,
+    drawers: DrawerHost,
     drawers_stop: StopToken,
-    drawers_actor: OpenedActor,
+    docs_stop: StopToken,
+    follow_stop: StopToken,
     nodules_actor: OpenedActor,
-    /// Where the pinned versions live (a registry drawer, as `big_node` creates it) and where
-    /// the cartridge config documents live (the shared config drawer the service creates).
-    registry_drawer: DrawerId,
-    shared_config_drawer: DrawerId,
     /// The blob store the registry stages component bytes from, and the registry service the
     /// nodule service resolves pinned versions through, booted as `big_node` boots them.
     blobs: big_blobs::Blobs,
@@ -324,8 +365,9 @@ struct Node {
     /// [`NodulesConfig::cartridges_authorization`]).
     cartridges_authorization: Authorization,
     docs: DocsRepo,
-    drawers: Drawers,
-    sql: TestDb,
+    /// The acting individual's default drawer, which holds every document the services keep.
+    placement: Placement,
+    sql: Database,
     schemas: Arc<SchemaRepo>,
     dispatch: Dispatch,
     dispatch_stop: StopToken,
@@ -355,13 +397,15 @@ async fn node_with_takeover(
     executor: Option<Arc<dyn NoduleExecutor>>,
     allow_slot_takeover: bool,
 ) -> Node {
+    if std::env::var_os("RUST_LOG_TEST").is_some() {
+        utils_rs::testing::setup_tracing_once();
+    }
     let keyring = keyring_core::mock::Store::new().expect("mock keyring")
         as Arc<keyring_core::CredentialStore>;
     let secrets = SecretStore::boot_with_store(keyring)
         .await
         .expect("mock keyring");
-    let sql = test_support::db(&[]).expect("database");
-    let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+    let sql = (*test_support::db(&[]).expect("database")).clone();
     let (authority, authority_stop) =
         big_cabinet::authority::boot(&secrets, "test-node", [7; 32], sql.clone())
             .await
@@ -380,94 +424,131 @@ async fn node_with_takeover(
     let drawers_actor = open("drawers").await.expect("drawers actor");
     let nodules_actor = open(NODULES_PATH).await.expect("nodules actor");
     let dispatch_actor = open("dispatch").await.expect("dispatch actor");
+    let cartridges_actor = open("cartridges").await.expect("cartridges actor");
+    let blobs_actor = open("blobs").await.expect("blobs actor");
+    let namespace = |actor: &OpenedActor| {
+        authority.service.open_namespace(actor.actor.actor_id)
+    };
+    let docs_namespace = namespace(&docs_actor).await.expect("docs namespace");
+    let drawers_namespace = namespace(&drawers_actor).await.expect("drawers namespace");
+    let cartridges_namespace = namespace(&cartridges_actor)
+        .await
+        .expect("cartridges namespace");
+    let blobs_namespace = namespace(&blobs_actor).await.expect("blobs namespace");
     let (dispatch, dispatch_stop) = Node::boot_dispatch(&authority, &dispatch_actor).await;
-    let docs_namespace = authority
-        .service
-        .open_namespace(docs_actor.actor.actor_id)
+
+    for (table, migrations) in BigHive::<Database>::migrations() {
+        sql.apply_migrations(table, migrations)
+            .await
+            .expect("the hive's schema applies");
+    }
+    let seed = authority.service.node_seed();
+    let individual =
+        IndividualId::try_from(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key())
+            .expect("an ed25519 key is a valid individual");
+    let hive = BigHive::open(
+        Arc::new(Embed {
+            db: sql.clone(),
+            individual,
+            seed,
+        }),
+        big_hive::Config {
+            actor_base: Some(big_cabinet::doc::actor_base()),
+            ..Default::default()
+        },
+    )
+    .await;
+    hive.register_individual(individual)
         .await
-        .expect("docs namespace");
-    let drawers_namespace = authority
-        .service
-        .open_namespace(drawers_actor.actor.actor_id)
-        .await
-        .expect("drawers namespace");
-    let (repo, repo_stop) = BigRepo::boot(big_repo::Config {
-        node_identity_seed: [19; 32],
-        storage: Storage::memory(&runtime).unwrap(),
-        scope_key: "big-nodule-e2e".into(),
-        hidden_parts: Default::default(),
-        automerge_frontier_group_scope: Default::default(),
-        causal_checkpoint_group_scope: Default::default(),
-        group_part_group_scope: Default::default(),
-    })
-    .await
-    .expect("repo boot");
+        .expect("the embedder holds the seed");
+    let acting = Acting::node(individual);
     let schemas = test_schemas();
     let (indexes, index_stop) = Indexes::boot(
-        Arc::clone(&repo),
+        Arc::clone(&hive),
+        acting,
         Arc::clone(&schemas),
-        (*sql).clone(),
+        sql.clone(),
         NonZeroUsize::new(2).unwrap(),
     )
     .await
     .expect("indexes boot");
-    let (drawer_access, provider, policy_stop) = PolicyAccess::open(
-        Arc::clone(&repo),
-        authority.client.clone(),
-        drawers_actor.capability,
-        drawers_namespace,
-        (*sql).clone(),
-        Arc::clone(&indexes.datum_set),
+    let (drawers, drawers_stop) = big_cabinet::keyline_drawers::host_service::boot_host(
+        big_cabinet::keyline_drawers::host_service::DrawerHostConfig {
+            hive: Arc::clone(&hive),
+            db: sql.clone(),
+            acting,
+            authority: authority.client.clone(),
+            namespace: drawers_namespace,
+            index: Arc::clone(&indexes.datum_set),
+        },
     )
     .await
-    .expect("drawer access");
+    .expect("drawer host boot");
     let (docs, docs_stop) = big_cabinet::doc::prepare(DocsConfig {
-        big_repo: Arc::clone(&repo),
+        hive: Arc::clone(&hive),
+        acting,
         schema_repo: Arc::clone(&schemas),
         authority: authority.client.clone(),
         issuer: docs_actor.capability,
         namespace: docs_namespace,
-        node_issuer: authority.node_issuer.clone(),
-        access: Arc::clone(&drawer_access) as Arc<dyn DocAccess>,
-        sql: (*sql).clone(),
+        access: Arc::new(KeylineAccess::new(
+            Arc::clone(&hive),
+            acting,
+            Arc::clone(&drawers.drawers),
+        )) as Arc<dyn DocAccess>,
+        sql: sql.clone(),
         datum_set: Some(Arc::clone(&indexes.datum_set)),
         datum_ref: Some(Arc::clone(&indexes.datum_ref)),
     })
     .await
     .expect("docs prepare");
-    let (worker, worker_stop) = provider.start(docs.client.clone());
     docs.recover().await.expect("docs recover");
-    let (drawers, drawers_stop) = big_cabinet::boot_drawers(DrawerConfig { worker: &worker })
-        .await
-        .expect("drawers boot");
-    let (registry_drawer, shared_config_drawer) = boot_config_drawers(
-        &drawers,
-        &drawers_actor,
-        &drawer_access,
+    // The node holds every document the drawers it stands in list, as `big_node` does.
+    let (follow_stop, follow_tasks) = StopToken::new();
+    {
+        let cancel = follow_tasks.clone();
+        let (drawers, hive) = (Arc::clone(&drawers.drawers), Arc::clone(&hive));
+        follow_tasks
+            .spawn(async move {
+                big_cabinet::keyline_drawers::follow::follow(drawers, hive, acting, cancel.cancelled())
+                    .await
+                    .unwrap()
+            })
+            .expect("a fresh stop token accepts tasks");
+    }
+    let placement = Placement::new(
+        Arc::clone(&drawers.drawers),
+        acting,
+        drawers.node_default_drawer().await.expect("default drawer"),
+    );
+    let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
+        upload_hold_grace: None,
+        storage: big_blobs::Storage::memory().expect("blob storage"),
+        sql: sql.clone(),
+        authority: authority.client.clone(),
+        namespace: blobs_namespace,
+    })
+    .await
+    .expect("blobs boot");
+    let (cartridges, cartridges_stop, cartridges_authorization) = Node::boot_registry(
+        &authority,
+        &docs,
+        &placement,
+        cartridges_actor,
+        cartridges_namespace,
+        &blobs,
         &nodules_actor,
         &sql,
     )
     .await;
-    let (blobs, blobs_stop, cartridges, cartridges_stop, cartridges_authorization) =
-        Node::boot_registry(
-            &authority,
-            &docs,
-            &drawers,
-            &drawers_actor,
-            &registry_drawer,
-            &nodules_actor,
-            &sql,
-        )
-        .await;
     let dispatch_authority =
         grant_nodule_dispatch(&authority, &dispatch, nodules_actor.actor.actor_id).await;
     let (nodules, stop) = boot_nodules(
         &authority,
         &docs,
         &drawers,
+        &placement,
         &nodules_actor,
-        &registry_drawer,
-        &shared_config_drawer,
         &dispatch,
         dispatch_authority,
         &cartridges,
@@ -484,24 +565,20 @@ async fn node_with_takeover(
     Node {
         authority,
         authority_stop,
-        repo_stop,
+        hive,
         index_stop,
-        policy_stop,
-        docs_stop,
-        worker: Some(worker),
-        worker_stop,
+        drawers,
         drawers_stop,
-        drawers_actor,
+        docs_stop,
+        follow_stop,
         nodules_actor,
-        registry_drawer,
-        shared_config_drawer,
         blobs,
         blobs_stop,
         cartridges,
         cartridges_stop,
         cartridges_authorization,
         docs,
-        drawers,
+        placement,
         sql,
         schemas,
         dispatch,
@@ -515,94 +592,6 @@ async fn node_with_takeover(
     }
 }
 
-/// The drawers the nodule service works in, as `big_node` boots them: the node's config drawer
-/// (Admin to the service), the registry drawer whose versions installs pin (Read), and the shared
-/// config drawer the service creates for the cartridge config documents. Returns the last two.
-async fn boot_config_drawers(
-    drawers: &Drawers,
-    drawers_actor: &OpenedActor,
-    drawer_access: &PolicyAccess,
-    nodules_actor: &OpenedActor,
-    sql: &TestDb,
-) -> (DrawerId, DrawerId) {
-    grant_drawer(
-        drawers,
-        drawers_actor,
-        &drawers.local().config_id,
-        nodules_actor.actor.actor_id,
-        DrawerAccess::Admin,
-    )
-    .await;
-    let registry_drawer =
-        big_cartridges::ensure_registry_drawer(big_cartridges::RegistryDrawerConfig {
-            drawers,
-            actor: drawers_actor,
-            access: drawer_access,
-            sql: (**sql).clone(),
-        })
-        .await
-        .expect("registry drawer");
-    grant_drawer(
-        drawers,
-        drawers_actor,
-        &registry_drawer,
-        nodules_actor.actor.actor_id,
-        DrawerAccess::Read,
-    )
-    .await;
-    let shared_config_drawer =
-        crate::ensure_shared_config_drawer(crate::SharedConfigDrawerConfig {
-            drawers,
-            actor: nodules_actor,
-            access: drawer_access,
-            sql: (**sql).clone(),
-        })
-        .await
-        .expect("shared config drawer");
-    (registry_drawer, shared_config_drawer)
-}
-
-/// The drawers actor, as the drawer's owner, grants `access` on `drawer_id` to `subject_id`.
-async fn grant_drawer(
-    drawers: &Drawers,
-    grantor: &OpenedActor,
-    drawer_id: &DrawerId,
-    subject_id: big_cabinet_core::dmeta::Uuid7,
-    access: DrawerAccess,
-) {
-    let cap = drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(grantor.capability).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::from([(drawer_id.clone(), DrawerAccess::Admin)]),
-                    create: false,
-                },
-                rights: Rights::USE | Rights::DELEGATE,
-                subject: None,
-            },
-        )
-        .await
-        .expect("mint drawer cap");
-    drawers
-        .client
-        .call(
-            RequestContext::root(),
-            GrantDrawer {
-                capability: cap.capability_id,
-                drawer_id: drawer_id.clone(),
-                subject_id,
-                access,
-                durable: false,
-            },
-        )
-        .await
-        .expect("grant drawer");
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "test wiring of already-built services"
@@ -610,16 +599,15 @@ async fn grant_drawer(
 async fn boot_nodules(
     authority: &Authority,
     docs: &DocsRepo,
-    drawers: &Drawers,
+    drawers: &DrawerHost,
+    placement: &Placement,
     nodules_actor: &OpenedActor,
-    registry_drawer: &DrawerId,
-    shared_config_drawer: &DrawerId,
     dispatch: &Dispatch,
     dispatch_authority: CapId,
     cartridges: &big_cartridges::Cartridges,
     cartridges_authorization: Authorization,
     blobs: &big_blobs::Blobs,
-    sql: &TestDb,
+    sql: &Database,
     schemas: &Arc<SchemaRepo>,
     executor: Option<Arc<dyn NoduleExecutor>>,
     allow_slot_takeover: bool,
@@ -676,7 +664,7 @@ async fn boot_nodules(
                     capability: None,
                     scope: DocScope {
                         drawers: BTreeMap::from([(
-                            shared_config_drawer.clone(),
+                            placement.drawer_doc(),
                             big_cabinet_core::doc::DrawerReach::all_kinds(DrawerAccess::Write),
                         )]),
                         ..DocScope::default()
@@ -711,9 +699,7 @@ async fn boot_nodules(
         authority: authority.client.clone(),
         docs: docs.client.clone(),
         drawers: drawers.client.clone(),
-        config_drawer: drawers.local().config_id.clone(),
-        registry_drawer: registry_drawer.clone(),
-        shared_config_drawer: shared_config_drawer.clone(),
+        placement: placement.clone(),
         actor: nodules_actor.clone(),
         actor_path: NODULES_PATH.into(),
         namespace,
@@ -734,7 +720,7 @@ async fn boot_nodules(
             delegators,
             grants: core_grants,
         },
-        sql: (**sql).clone(),
+        sql: sql.clone(),
         granted: cartridges.granted.clone(),
     })
     .await
@@ -769,68 +755,24 @@ impl Node {
         SchemaRegistrationGroup::new(Some(bundle), registrations, Vec::new())
     }
 
-    /// Boots the blob store and the registry service over `registry_drawer`, as `big_node` does,
-    /// and mints the read-only handle the nodule service presents to the registry.
+    /// Boots the registry service over the default drawer, as `big_node` does, and mints the
+    /// read-only handle the nodule service presents to it.
+    #[expect(clippy::too_many_arguments, reason = "test wiring of already-built services")]
     async fn boot_registry(
         authority: &Authority,
         docs: &DocsRepo,
-        drawers: &Drawers,
-        drawers_actor: &OpenedActor,
-        registry_drawer: &DrawerId,
+        placement: &Placement,
+        cartridges_actor: OpenedActor,
+        cartridges_namespace: big_cabinet_core::authority::Namespace,
+        blobs: &big_blobs::Blobs,
         nodules_actor: &OpenedActor,
-        sql: &TestDb,
-    ) -> (
-        big_blobs::Blobs,
-        StopToken,
-        big_cartridges::Cartridges,
-        StopToken,
-        Authorization,
-    ) {
-        let open = |path: &str| {
-            authority.client.call(
-                RequestContext::root(),
-                OpenActor {
-                    parent: authority.root,
-                    path: path.into(),
-                    rights: Rights::all(),
-                },
-            )
-        };
-        let cartridges_actor = open("cartridges").await.expect("cartridges actor");
-        let blobs_actor = open("blobs").await.expect("blobs actor");
-        let blobs_namespace = authority
-            .service
-            .open_namespace(blobs_actor.actor.actor_id)
-            .await
-            .expect("blobs namespace");
-        let (blobs, blobs_stop) = big_blobs::boot(big_blobs::Config {
-            upload_hold_grace: None,
-            storage: big_blobs::Storage::memory().expect("blob storage"),
-            sql: (*sql).clone(),
-            authority: authority.client.clone(),
-            namespace: blobs_namespace,
-        })
-        .await
-        .expect("blobs boot");
-        grant_drawer(
-            drawers,
-            drawers_actor,
-            registry_drawer,
-            cartridges_actor.actor.actor_id,
-            DrawerAccess::Admin,
-        )
-        .await;
-        let cartridges_namespace = authority
-            .service
-            .open_namespace(cartridges_actor.actor.actor_id)
-            .await
-            .expect("cartridges namespace");
+        sql: &Database,
+    ) -> (big_cartridges::Cartridges, StopToken, Authorization) {
         let (cartridges, cartridges_stop) =
             big_cartridges::boot(big_cartridges::CartridgesConfig {
                 authority: authority.client.clone(),
                 docs: docs.client.clone(),
-                drawers: drawers.client.clone(),
-                registry_drawer: registry_drawer.clone(),
+                placement: placement.clone(),
                 actor: cartridges_actor,
                 namespace: cartridges_namespace,
                 blobs: Arc::clone(&blobs.service),
@@ -849,7 +791,7 @@ impl Node {
                         }
                     }),
                 },
-                sql: (*sql).clone(),
+                sql: sql.clone(),
             })
             .await
             .expect("cartridges boot");
@@ -870,25 +812,46 @@ impl Node {
                 .capability_id,
             signer: nodules_actor.capability,
         };
-        (
-            blobs,
-            blobs_stop,
-            cartridges,
-            cartridges_stop,
-            cartridges_authorization,
-        )
+        (cartridges, cartridges_stop, cartridges_authorization)
     }
 
-    /// Writes `set` straight into the node's config drawer document, as any client holding a
+    /// A drawer the node's individual founds besides its default one: the operator's call to the
+    /// drawer host, as the CLI makes it. No cartridge holds anything in it until it is granted.
+    async fn created_drawer(&self) -> DrawerId {
+        let created = self
+            .drawers
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator().metadata(),
+                CreateDrawer {
+                    capability: None,
+                    accepts: None,
+                },
+            )
+            .await
+            .expect("the operator creates a drawer");
+        DocId::new(created.drawer.node().0)
+    }
+
+    /// The node config document the nodule service keeps its installs in.
+    async fn config_doc(&self) -> DocId {
+        crate::store::config_doc(&self.sql)
+            .await
+            .unwrap()
+            .expect("the nodule service created its config document")
+    }
+
+    /// Writes `set` straight into the node's config document, as any client holding a
     /// capability on it can, bypassing the nodule service's own validation.
     async fn write_config_datums(&self, set: BTreeMap<DatumKey, Value>) -> WriteReceipt {
-        let config_doc = DocId::from(self.drawers.local().config_id.clone());
+        let config_doc = self.config_doc().await;
         let doc_cap = self
             .docs
             .client
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(self.drawers_actor.capability).metadata(),
+                self.operator().metadata(),
                 MintDocCapability {
                     capability: None,
                     scope: DocScope {
@@ -992,9 +955,8 @@ impl Node {
             &self.authority,
             &self.docs,
             &self.drawers,
+            &self.placement,
             &self.nodules_actor,
-            &self.registry_drawer,
-            &self.shared_config_drawer,
             &self.dispatch,
             self.dispatch_authority,
             &self.cartridges,
@@ -1012,21 +974,56 @@ impl Node {
         Ok(())
     }
 
-    async fn shutdown(mut self) {
-        if let Some(stop) = self.stop.take() {
+    async fn shutdown(self) {
+        let Self {
+            authority: _,
+            authority_stop,
+            hive,
+            index_stop,
+            drawers,
+            drawers_stop,
+            docs_stop,
+            follow_stop,
+            nodules_actor: _,
+            blobs,
+            blobs_stop,
+            cartridges,
+            cartridges_stop,
+            cartridges_authorization: _,
+            docs,
+            placement,
+            sql: _,
+            schemas: _,
+            dispatch,
+            dispatch_stop,
+            dispatch_authority: _,
+            nodules,
+            executor,
+            allow_slot_takeover: _,
+            core_grants: _,
+            stop,
+        } = self;
+        if let Some(stop) = stop {
             stop.stop().await;
         }
-        self.cartridges_stop.stop().await;
-        self.blobs_stop.stop().await;
-        self.drawers_stop.stop().await;
-        self.worker_stop.stop().await;
-        drop(self.worker.take());
-        self.docs_stop.stop().await;
-        self.policy_stop.stop().await;
-        self.index_stop.stop().await;
-        self.repo_stop.stop().await.expect("repo stop");
-        self.dispatch_stop.stop().await;
-        self.authority_stop.stop().await;
+        cartridges_stop.stop().await;
+        dispatch_stop.stop().await;
+        follow_stop.stop().await;
+        docs_stop.stop().await;
+        drawers_stop.stop().await;
+        index_stop.stop().await;
+        blobs_stop.stop().await;
+        // What still holds the hive goes before it is waited on.
+        drop((
+            blobs, cartridges, docs, drawers, placement, dispatch, nodules, executor,
+        ));
+        // The tasks of a stopped service let go of the hive as they end, a moment after the stop
+        // returns; a reference that never goes is a leak, and the runner's timeout says so.
+        while Arc::strong_count(&hive) > 1 {
+            tokio::task::yield_now().await;
+        }
+        hive.shutdown().await;
+        authority_stop.stop().await;
     }
 
     fn operator(&self) -> Authorization {
@@ -1707,7 +1704,7 @@ async fn only_the_operator_and_handles_it_narrowed_administer_nodules() {
         node.set_grant(
             photos_only,
             example_cartridge!("schema"),
-            GrantKey::Drawer(node.drawers.local().present_id.clone()),
+            GrantKey::Drawer(node.placement.drawer_doc()),
             None
         )
         .await,
@@ -1816,303 +1813,73 @@ fn cartridge_with_undeclared_settings(id: &str, version: &str) -> FixtureCartrid
     cartridge
 }
 
-/// `micros` is the micro runtime as the service is the nodule runtime (ADR 049 section 6.1): the
-/// actor the delegators of everything a micro can be granted are bound to, which proves a
-/// reach over a drawer against its own standing. So a drawer granted to a cartridge that ships a
-/// micro is held by `micros` until the grant is revoked, and one granted to a cartridge with no
-/// micro is not.
-#[tokio::test]
-async fn micros_stands_on_a_drawer_granted_to_a_cartridge_with_a_micro_until_it_is_revoked() {
-    let node = node().await;
-    let operator = node.operator();
-    let present = node.drawers.local().present_id.clone();
-    let micros = node.micros_actor().await;
-    let reach = || DocScope {
-        drawers: BTreeMap::from([(
-            present.clone(),
-            big_cabinet_core::doc::DrawerReach::all_kinds(DrawerAccess::Read),
-        )]),
-        ..DocScope::default()
-    };
-    let micros_mints = async || {
-        node.docs
-            .client
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(micros.capability).metadata(),
-                MintDocCapability {
-                    capability: None,
-                    scope: reach(),
-                    rights: Rights::USE,
-                    subject: None,
-                },
-            )
-            .await
-            .map(|_| ())
-    };
-    node.admit(
-        operator,
-        cartridge_with_micro(example_cartridge!("photos"), "1.0.0"),
-    )
-    .await
-    .unwrap();
-    node.admit(
-        operator,
-        cartridge(example_cartridge!("schema"), "1.0.0", true),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        micros_mints().await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
-
-    // A cartridge with no micro gets the service its drawer and `micros` nothing.
-    node.set_grant(
-        operator,
-        example_cartridge!("schema"),
-        GrantKey::Drawer(present.clone()),
-        Some(GrantBody::access(DrawerAccess::Read.into())),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        micros_mints().await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
-
-    node.set_grant(
-        operator,
-        example_cartridge!("photos"),
-        GrantKey::Drawer(present.clone()),
-        Some(GrantBody::access(DrawerAccess::Read.into())),
-    )
-    .await
-    .unwrap();
-    micros_mints().await.expect("micros stands on the drawer");
-
-    // The standing ends with the last grant of the drawer to a cartridge that ships a micro.
-    node.set_grant(
-        operator,
-        example_cartridge!("photos"),
-        GrantKey::Drawer(present.clone()),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        micros_mints().await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
-    node.shutdown().await;
-}
-
+/// A drawer grant is recorded policy at a level (ADR 073): applying it, downgrading it, restarting
+/// the service and uninstalling the cartridge all show on the nodule's record, and a reinstall finds
+/// the grant its config document kept. It confers no standing on the nodule's actor.
 #[tokio::test]
 async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     let mut node = node().await;
     let operator = node.operator();
-    let present = node.drawers.local().present_id.clone();
-    let placement = format!("drawer {present}");
-    let note_key: DatumKey = format!("{NOTE}/main").parse().unwrap();
+    let present = node.placement.drawer_doc();
+    let photos = example_cartridge!("photos");
+    let granted = |desired| NoduleGrantStatus {
+        desired,
+        granted: true,
+        error: None,
+    };
 
-    // The grant call itself grants `present` to the service's actor on the operator's authority,
-    // so nothing is staged before it.
-    node.admit(
-        operator,
-        cartridge(example_cartridge!("photos"), "1.0.0", true),
-    )
-    .await
-    .unwrap();
-    let actor = node.actor_at(&id(example_cartridge!("photos"))).await;
-    assert!(matches!(
-        node.docs
-            .client
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(actor.capability).metadata(),
-                MintDocCapability {
-                    capability: None,
-                    scope: DocScope {
-                        create: BTreeSet::from([placement.clone()]),
-                        ..DocScope::default()
-                    },
-                    rights: Rights::USE,
-                    subject: None,
-                },
-            )
-            .await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
+    let admitted = node
+        .admit(operator, cartridge(photos, "1.0.0", true))
+        .await
+        .unwrap();
+    assert!(admitted.drawers.is_empty());
+    let actor = node.actor_at(&id(photos)).await;
 
-    // Once the operator grants the drawer, the nodule actor can mint doc capabilities on it.
     let applied = node
-        .set_drawers(
-            example_cartridge!("photos"),
-            BTreeMap::from([(present.clone(), DrawerAccess::Write)]),
-        )
+        .set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Write)]))
         .await;
     assert_eq!(applied.error, None);
-    assert_eq!(
-        applied.applied_heads.as_ref(),
-        Some(&applied.observed_heads)
-    );
+    assert_eq!(applied.applied_heads.as_ref(), Some(&applied.observed_heads));
     assert_eq!(
         applied.drawers.get(&present),
-        Some(&NoduleGrantStatus {
-            desired: DrawerAccess::Write,
-            granted: true,
-            error: None,
-        })
+        Some(&granted(DrawerAccess::Write))
     );
 
-    let create_cap = node
-        .docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(actor.capability).metadata(),
-            MintDocCapability {
-                capability: None,
-                scope: DocScope {
-                    create: BTreeSet::from([placement.clone()]),
-                    ..DocScope::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .expect("nodule actor can mint create cap");
-    let receipt = node
-        .docs
-        .client
-        .call(
-            RequestContext::root(),
-            CreateDoc {
-                capability: create_cap.capability_id,
-                command: CommandId::try_from("nodule-doc-1".to_owned()).unwrap(),
-                placement: placement.clone(),
-                datums: BTreeMap::from([(
-                    note_key.clone(),
-                    json!({"$type": NOTE, "value": "hello"}),
-                )]),
-            },
-        )
-        .await
-        .expect("nodule actor creates doc");
-
-    // Downgrading to Read retracts the Edit source capability (invalidating `create_cap`) and
-    // leaves only Read access.
     let downgraded = node
-        .set_drawers(
-            example_cartridge!("photos"),
-            BTreeMap::from([(present.clone(), DrawerAccess::Read)]),
-        )
+        .set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Read)]))
         .await;
     assert_eq!(
         downgraded.drawers.get(&present),
-        Some(&NoduleGrantStatus {
-            desired: DrawerAccess::Read,
-            granted: true,
-            error: None,
-        })
+        Some(&granted(DrawerAccess::Read))
     );
-    assert!(matches!(
-        node.docs
-            .client
-            .call(
-                RequestContext::root(),
-                CreateDoc {
-                    capability: create_cap.capability_id,
-                    command: CommandId::try_from("nodule-doc-2".to_owned()).unwrap(),
-                    placement: placement.clone(),
-                    datums: BTreeMap::from([(
-                        note_key.clone(),
-                        json!({"$type": NOTE, "value": "denied"}),
-                    )]),
-                },
-            )
-            .await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
-    let read_cap = node
-        .docs
-        .client
-        .call_with(
-            RequestContext::root(),
-            Authorization::identity(actor.capability).metadata(),
-            MintDocCapability {
-                capability: None,
-                scope: DocScope {
-                    read: DocScope::read_all([receipt.doc_id.clone()]),
-                    ..DocScope::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .expect("nodule actor can still mint read cap");
-    node.docs
-        .client
-        .call(
-            RequestContext::root(),
-            ReadDatums {
-                capability: read_cap.capability_id,
-                doc_id: receipt.doc_id.clone(),
-                at: At::Current,
-                datums: Some(BTreeSet::from([note_key.clone()])),
-                optimistic: false,
-            },
-        )
-        .await
-        .expect("nodule actor reads doc");
 
-    // Restarting nodules preserves the applied Read grant across restarts.
+    // The applied grant survives a restart of the service.
     node.restart_nodules().await.unwrap();
-    let after_restart = node
-        .get(operator, example_cartridge!("photos"))
-        .await
-        .unwrap();
-    assert_eq!(after_restart, downgraded);
+    assert_eq!(node.get(operator, photos).await.unwrap(), downgraded);
 
-    // Uninstalling removes the install datums and retracts the Read grant capability, while
-    // re-installing the same cartridge reopens the same durable actor and finds the grant
-    // the cartridge's config document kept.
+    // Revoking the only grant takes the status with it.
+    let revoked = node.set_drawers(photos, BTreeMap::new()).await;
+    assert!(revoked.drawers.is_empty());
+    node.set_drawers(photos, BTreeMap::from([(present.clone(), DrawerAccess::Read)]))
+        .await;
+
+    // Uninstalling removes the install, while re-installing the same cartridge reopens the same
+    // durable actor and finds the grant the cartridge's config document kept.
     node.call(
         operator,
         UninstallCartridge {
-            cartridge_id: id(example_cartridge!("photos")),
+            cartridge_id: id(photos),
         },
     )
     .await
     .unwrap();
     assert!(node.list(operator).await.unwrap().is_empty());
     assert!(matches!(
-        node.get(operator, example_cartridge!("photos")).await,
+        node.get(operator, photos).await,
         Err(NodulesError::UnknownCartridge(_))
     ));
-    assert!(matches!(
-        node.docs
-            .client
-            .call(
-                RequestContext::root(),
-                ReadDatums {
-                    capability: read_cap.capability_id,
-                    doc_id: receipt.doc_id.clone(),
-                    at: At::Current,
-                    datums: Some(BTreeSet::from([note_key])),
-                    optimistic: false,
-                },
-            )
-            .await,
-        Err(ClientError::Method(DocsError::Denied))
-    ));
     let readmitted = node
-        .admit(
-            operator,
-            cartridge(example_cartridge!("photos"), "1.0.0", true),
-        )
+        .admit(operator, cartridge(photos, "1.0.0", true))
         .await
         .unwrap();
     assert_eq!(
@@ -2125,14 +1892,11 @@ async fn drawer_grants_apply_downgrade_revoke_and_uninstall_cleanly() {
     );
     assert_eq!(
         readmitted.drawers.get(&present),
-        Some(&NoduleGrantStatus {
-            desired: DrawerAccess::Read,
-            granted: true,
-            error: None,
-        })
+        Some(&granted(DrawerAccess::Read))
     );
     node.shutdown().await;
 }
+
 
 #[tokio::test]
 async fn invalid_imported_grants_are_refused_per_nodule_and_repairable() {
@@ -2343,8 +2107,8 @@ async fn grants_are_separate_datums_so_two_made_separately_both_apply() {
     let node = node().await;
     let operator = node.operator();
     let photos = example_cartridge!("photos");
-    let present = node.drawers.local().present_id.clone();
-    let originated = node.drawers.local().originated_id.clone();
+    let present = node.placement.drawer_doc();
+    let originated = node.created_drawer().await;
     node.admit(operator, cartridge(photos, "1.0.0", true))
         .await
         .unwrap();

@@ -48,7 +48,15 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     ))
     .await
     .unwrap();
-    let config_doc = DocId::from(node.drawers.local().config_id.clone());
+    let config_doc: DocId = sql
+        .query("SELECT doc_id FROM nodule_config_doc", ())
+        .await
+        .unwrap()
+        .one::<(String,)>()
+        .unwrap()
+        .0
+        .parse()
+        .unwrap();
 
     let bytes = b"handler component bytes";
     let info = node

@@ -127,6 +127,15 @@ pub(crate) async fn forget(sql: &Database, drawer: &DocId) -> Res<BTreeSet<DocId
     Ok(held)
 }
 
+/// The drawers the mirror says list `doc`.
+pub(crate) async fn drawers_listing(sql: &Database, doc: &DocId) -> Res<Vec<String>> {
+    let rows: Vec<(String,)> = sql
+        .query("SELECT drawer_id FROM big_blobs_drawer_docs WHERE doc_id = ?", (doc.to_string(),))
+        .await?
+        .all()?;
+    Ok(rows.into_iter().map(|(drawer,)| drawer).collect())
+}
+
 /// The inventories the mirror holds for `drawer` by name, or `None` when the drawer is not mirrored.
 pub(crate) async fn inventories_of(
     sql: &Database,
@@ -360,6 +369,7 @@ impl Follower {
             };
             let docs: BTreeSet<DocId> = view.docs.iter().map(|listed| listed.doc.clone()).collect();
             let changed = mirror(&self.sql, &drawer, &docs, named.as_ref()).await?;
+            tracing::info!(%drawer, listed = docs.len(), moved_docs = changed.docs.len(), moved_inventories = changed.inventories, descriptor_read = named.is_some(), "INSTR follower mirrored drawer"); // INSTR
             // A moved inventory set moves where every doc's pins are written.
             let touched = if changed.inventories {
                 &docs | &changed.docs

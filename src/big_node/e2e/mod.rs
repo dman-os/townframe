@@ -28,24 +28,26 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 mod blob_caps;
+mod blobs;
 mod boot;
+mod cartridges;
 mod costs;
 mod dispatch;
+mod dispatch_nodules;
 mod harness;
 mod ladder;
 mod listeners;
+mod listeners_nodules;
 mod many_nodes;
+mod micros;
 mod network;
+mod nodule_wasm;
 mod peers;
 mod relay;
 mod stress;
 
-// Suites that are not in the module list while their dependencies move:
-//
-// - `blobs/`, `blob_discovery/`: the blobs lane. `blob_caps` holds the handful of blobs handles
-//   the other suites mint.
-// - `cartridges`, `nodule_wasm`, `micros`, `dispatch_nodules`, `listeners_nodules`: the nodule
-//   migration (the node does not boot a nodule service until then).
+// `blobs/` and `blob_discovery/` are the blobs lane's; `blob_caps` holds the handful of blobs
+// handles the other suites mint.
 
 const NOTE: &str = "org.example.note";
 
@@ -148,6 +150,11 @@ async fn try_mint_capability(
 /// host creates on first use.
 async fn placement(node: &BigNode) -> String {
     format!("drawer {}", node.drawers.node_default_drawer().await.unwrap().drawer)
+}
+
+/// The node's default drawer as the docs service names it in a scope or a placement.
+async fn default_drawer(node: &BigNode) -> DocId {
+    DocId::new(node.drawers.node_default_drawer().await.unwrap().drawer.node().0)
 }
 
 /// The operator's credential, which the node presents on calls made as the operator.

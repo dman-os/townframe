@@ -1,6 +1,6 @@
 //! The cartridge registry end to end: the service over the real drawer, docs and blob stack.
 
-use super::blobs::put_cap;
+use super::blob_caps::put_cap;
 use super::*;
 use big_blobs_core::BlobInfo;
 use big_cabinet_core::DatumPin;
@@ -744,12 +744,12 @@ async fn the_registry_is_rebuilt_from_its_drawer_after_a_restart() {
     let published = publish(&node, operator, photos(&node, "1.0.0", &info).await)
         .await
         .unwrap();
-    let drawer = node.registry_drawer.clone();
+    let drawer = default_drawer(&node).await;
     let before = list(&node).await;
     shutdown(node, stop).await;
 
     let (node, stop) = boot(Arc::new(SqliteRuntime::new(Default::default()))).await;
-    assert_eq!(node.registry_drawer, drawer);
+    assert_eq!(default_drawer(&node).await, drawer);
     // The scan reads the datum-set index, which may still be catching up with the documents, so
     // the registry converges on what was published rather than having it at the first look.
     while list(&node).await != before {
@@ -903,7 +903,7 @@ async fn a_node_installs_its_core_cartridge_at_boot_and_a_reboot_keeps_the_insta
             "org.example.daybook.blobs.mintCapability",
             "org.example.daybook.dispatch.mintCapability",
             "org.example.daybook.docs.mintDocCapability",
-            "org.example.daybook.drawers.mintDrawerCapability",
+            "org.example.daybook.drawerHost.mintHostCapability",
         ])
     );
     shutdown(node, stop).await;
@@ -1593,7 +1593,7 @@ async fn author_document(
     versions: &[FixtureCartridge],
     sign: impl Fn(usize, Cartridge) -> Cartridge,
 ) -> (DocId, Vec<Cartridge>) {
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = format!("drawer {}", default_drawer(&node).await);
     let (doc, envelopes) = write_registry_doc(node, placement, command, id, versions, sign).await;
     (doc, envelopes)
 }
@@ -1796,21 +1796,16 @@ pub(super) async fn write_registry_doc(
     (doc, envelopes)
 }
 
-/// Installs the cartridge document `doc_id`, found in `drawer`, into the registry as `authorization`
-/// asks. The operator lends the registry the two handles the import needs, one to read the
-/// document and one reaching it through `drawer`, and retracts them once the call returns: the
-/// registry keeps no standing access to `drawer`. The operator reaches every drawer without a
-/// grant, including one that synced in from a peer.
+/// Installs the cartridge document `doc_id` into the registry as `authorization` asks. The
+/// operator lends the registry a handle to read the document and retracts it once the call
+/// returns: the registry keeps no standing access to the document, which it supplies into the
+/// default drawer.
 pub(super) async fn import_document(
     node: &BigNode,
     authorization: Authorization,
-    drawer: &DocId,
     doc_id: &DocId,
 ) -> Result<big_cartridges_core::protocol::CartridgeRecord, CartridgesError> {
     use big_cabinet_core::authority::RetractCapability;
-    use big_cabinet_core::drawer::DrawerAccess;
-    use big_cabinet_core::drawer::protocol::DrawerScope;
-    use big_cabinet_core::drawer::protocol::MintDrawerCapability;
     let read = node
         .docs
         .client
@@ -1830,25 +1825,6 @@ pub(super) async fn import_document(
         .await
         .unwrap()
         .capability_id;
-    let reach = node
-        .drawers
-        .client
-        .call_with(
-            RequestContext::root(),
-            operator(node).metadata(),
-            MintDrawerCapability {
-                capability: None,
-                scope: DrawerScope {
-                    drawers: BTreeMap::from([(drawer.clone(), DrawerAccess::Read)]),
-                    create: false,
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .unwrap()
-        .capability_id;
     let imported = node
         .cartridges
         .client
@@ -1858,12 +1834,11 @@ pub(super) async fn import_document(
             ImportCartridgeDocument {
                 doc_id: doc_id.clone(),
                 read,
-                reach,
             },
         )
         .await
         .map_err(operation);
-    for capability in [read, reach] {
+    for capability in [read] {
         node.authority
             .client
             .call(
@@ -1884,7 +1859,6 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     let secrets = secrets().await;
     let (node, stop, _sql) = boot_memory(&secrets).await;
     let operator = operator(&node);
-    let present = node.drawers.local().present_id;
     let info = put(&node, b"authored handler").await;
 
     // Authored and signed by the namespace owner outside the registry.
@@ -1897,7 +1871,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     )
     .await;
     let genuine = authored.remove(0);
-    let record = import_document(&node, operator, &present, &doc)
+    let record = import_document(&node, operator, &doc)
         .await
         .unwrap();
     assert_eq!(record.id, cartridge_id("photos"));
@@ -1911,36 +1885,14 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     );
     // Importing it again is a no-op.
     assert_eq!(
-        import_document(&node, operator, &present, &doc)
+        import_document(&node, operator, &doc)
             .await
             .unwrap(),
         record
     );
-    // The document is the author's, entered at Read: the registry serves it and never writes it,
-    // so neither a new version nor a removal lands in it.
-    assert_eq!(
-        stage(&node, operator, &fixture(PHOTOS, "1.1.0", &info)).await,
-        Err(CartridgesError::Denied)
-    );
-    assert_eq!(
-        node.cartridges
-            .client
-            .call_with(
-                RequestContext::root(),
-                operator.metadata(),
-                RemoveCartridgeVersion {
-                    id: cartridge_id("photos"),
-                    version: "1.0.0".parse().unwrap(),
-                },
-            )
-            .await
-            .map_err(operation),
-        Err(CartridgesError::Denied)
-    );
-    assert_eq!(
-        get_version(&node, PHOTOS, "1.0.0").await.unwrap().envelope,
-        genuine
-    );
+    // Whether the registry may write an imported document is Keyline's standing, not a handle's
+    // level: here the node is the author, so it could; `a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_only_reads`
+    // checks the refusal for a member who only reads.
 
     // A tampered document: signed by another key, and one version edited after signing.
     let other = "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z/other";
@@ -1962,7 +1914,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
         },
     )
     .await;
-    let record = import_document(&node, operator, &present, &tampered)
+    let record = import_document(&node, operator, &tampered)
         .await
         .unwrap();
     assert_eq!(record.versions.len(), 2);
@@ -2010,7 +1962,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
         doc
     };
     assert!(matches!(
-        import_document(&node, operator, &present, &no_identity).await,
+        import_document(&node, operator, &no_identity).await,
         Err(CartridgesError::Rejected(_))
     ));
     let scoped = mint(
@@ -2030,7 +1982,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     )
     .await;
     assert!(matches!(
-        import_document(&node, scoped, &present, &outside).await,
+        import_document(&node, scoped, &outside).await,
         Err(CartridgesError::NamespaceNotPermitted { .. })
     ));
     let reader = mint(
@@ -2042,7 +1994,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     )
     .await;
     assert_eq!(
-        import_document(&node, reader, &present, &outside).await,
+        import_document(&node, reader, &outside).await,
         Err(CartridgesError::Denied)
     );
     shutdown(node, stop).await;
@@ -2233,7 +2185,7 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
     assert_eq!(record.readiness, Readiness::Ready, "{record:?}");
     assert_eq!(record.error, None);
     let DatumRead::Accepted { value, .. } =
-        &super::blobs::all_datums(&node, &doc).await.datums[&settings_key]
+        &super::blob_caps::all_datums(&node, &doc).await.datums[&settings_key]
     else {
         panic!("the settings survived the restart");
     };

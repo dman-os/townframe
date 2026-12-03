@@ -8,7 +8,6 @@ use big_dispatch_core::MintDispatchCapability;
 use method_core::Method;
 
 /// The operator's root capability narrowed to a dispatch handle that covers `scope` only.
-#[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) async fn narrowed(node: &BigNode, scope: DispatchScope) -> Authorization {
     let operator = Authorization::identity(node.authority.root);
     let capability = node
@@ -32,7 +31,6 @@ pub(super) async fn narrowed(node: &BigNode, scope: DispatchScope) -> Authorizat
     }
 }
 
-#[expect(dead_code, reason = "used by the parked nodule suites")]
 pub(super) fn operations(nsids: &[&str]) -> DispatchScope {
     DispatchScope {
         operations: nsids.iter().map(|nsid| (*nsid).to_owned()).collect(),
