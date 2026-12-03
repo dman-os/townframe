@@ -64,7 +64,7 @@ fn digest_parsing_rejects_external_garbage_without_panicking() {
         let bytes = vec![0xff; length];
         let input = format!("z{}", bs58::encode(&bytes).into_string());
         assert!(input.parse::<BlobId>().is_err(), "width {length}");
-        assert!(BlobId::try_from(&ObjKey::new(bytes)).is_err());
+        assert!(BlobId::try_from(&ObjKey::new(&bytes)).is_err());
     }
     for header in [[0x12, 0x20], [0x1e, 0x1f], [0x1e, 0x21], [0, 0x20]] {
         let mut bytes = header.to_vec();
@@ -587,9 +587,9 @@ fn protocol_requests_results_and_errors_round_trip() {
 #[test]
 fn a_scope_covers_drawer_reaches_only_at_equal_or_lower_access() {
     use big_cabinet_core::drawer::DrawerAccess;
-    let drawer = ObjKey::new(&[1; 32]);
-    let other = ObjKey::new(&[2; 32]);
-    let reach = |drawers: &[(&ObjKey, DrawerAccess)]| BlobsScope {
+    let drawer = big_cabinet_core::DocId::new(&[1; 32]);
+    let other = big_cabinet_core::DocId::new(&[2; 32]);
+    let reach = |drawers: &[(&big_cabinet_core::DocId, DrawerAccess)]| BlobsScope {
         drawers: drawers
             .iter()
             .map(|(drawer, access)| ((*drawer).clone(), *access))

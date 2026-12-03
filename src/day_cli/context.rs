@@ -286,6 +286,21 @@ impl NodeDir {
         Self { root, socket_dir }
     }
 
+    /// Removes the keyring entries of the node in this directory, for tearing it down for good
+    /// ([`big_node_core::delete_secrets`]). A node that booted has its `node.sqlite`, whose realm
+    /// index names the realm proxies' keys, so it is opened and handed over; a directory whose node
+    /// never booted has no database and nothing but the identity entries to remove.
+    #[cfg(test)]
+    pub async fn delete_secrets(&self, secrets: &SecretStore) -> Res<usize> {
+        let seed = self.settings()?.seed(secrets).await?;
+        let path = self.root().join("node.sqlite");
+        let runtime = SqliteRuntime::new(default());
+        let sql = path
+            .exists()
+            .then(|| runtime.database(path, &[], "_sqlite_rs_migrations"));
+        big_node_core::delete_secrets(secrets, &seed, sql.as_ref()).await
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

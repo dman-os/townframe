@@ -31,7 +31,7 @@ async fn call(
     operation: &str,
     input: Value,
 ) -> Result<Value, DispatchError> {
-    node.dispatch
+    node.core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -58,12 +58,12 @@ async fn built_in_and_nodule_operations_share_one_router_and_one_admission() {
     let record: NoduleRecord = set_enabled(&node, &spec, true).await;
     assert_eq!(record.readiness, big_dispatch_core::Readiness::Ready);
 
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let (create_op, read_op) = (CreateDoc::XRPC.nsid, ReadDatums::XRPC.nsid);
 
     // The operator is admitted everywhere. The docs call is the docs service's own: the
     // capability inside the request is minted by the docs service and checked by it.
-    let placement = format!("drawer {}", node.drawers.local().present_id);
+    let placement = format!("drawer {}", default_drawer(&node).await);
     let creating = operator_capability(
         &node,
         DocScope {
@@ -188,21 +188,21 @@ async fn second_caller(
     operations: &[&str],
 ) -> (big_cabinet_core::dmeta::Uuid7, Authorization) {
     let opened = node
-        .authority
+        .core.authority
         .client
         .call(
             RequestContext::root(),
             big_cabinet_core::authority::OpenActor {
-                parent: node.authority.root,
+                parent: node.core.authority.root,
                 path: "second".into(),
                 rights: Rights::all(),
             },
         )
         .await
         .unwrap();
-    let operator = Authorization::identity(node.authority.root);
+    let operator = Authorization::identity(node.core.authority.root);
     let handle = node
-        .dispatch
+        .core.dispatch
         .client
         .call_with(
             RequestContext::root(),
@@ -244,7 +244,7 @@ async fn raw(
         },
         None => big_dispatch_core::Invoke::json(operation, parameters, Default::default()),
     };
-    node.dispatch
+    node.core.dispatch
         .client
         .call_with(RequestContext::root(), authorization.metadata(), invoke)
         .await
@@ -332,7 +332,7 @@ async fn a_body_capability_presented_by_an_actor_it_is_not_bound_to_is_refused()
             caller,
             write_op,
             serde_json::to_value(big_cabinet_core::doc::WriteDatums {
-                drawer: node.default_drawer.drawer,
+                drawer: node.core.default_drawer.drawer,
                 capability: doc_write,
                 command: None,
                 doc_id: stored.doc_id.clone(),
@@ -376,11 +376,11 @@ async fn a_body_capability_presented_by_an_actor_it_is_not_bound_to_is_refused()
     // Controls: the same operations succeed under handles bound to the second actor, so the
     // refusals above are the holder check and nothing else.
     let own_doc_read = node
-        .docs
+        .core.docs
         .client
         .call_with(
             RequestContext::root(),
-            Authorization::identity(node.authority.root).metadata(),
+            Authorization::identity(node.core.authority.root).metadata(),
             MintDocCapability {
                 capability: None,
                 scope: DocScope {
