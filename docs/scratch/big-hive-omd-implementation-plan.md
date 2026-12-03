@@ -70,8 +70,8 @@ the ~100 `edit(` / ~97 `get_doc(` test sites are edited once.
   `contains_key`), `register(keyhive, individual)` (`:194`) becomes `register(keyhive)`, `lookup(keyhive, individual)` (`:304`)
   becomes `lookup(keyhive)`, `holds`/`any_view` (`:315,324`) merge into `lookup`, `views_of_individual` (`:336`) is deleted
   (see risk R3 for its one user), `view_of` (`:358`) becomes `keyhive_of(doc)`, `load` (`:164`), `documents` (`:347`).
-  `names_of(keyhive, individual)` (`:73`) becomes `names_of(keyhive)`. `NodeDocs.individual` (`:422-436`) is still needed
-  by `entitlement`? It is not (it reads `names.keyhive` only), so the field is deleted too, and `by_object` (`:428`).
+  `names_of(keyhive, individual)` (`:73`) becomes `names_of(keyhive)`. `NodeDocs.individual` (`:422-436`) is read only by
+  `by_object` (`:428`), since `entitlement` and `local_state` read `names.keyhive` alone, so the field is deleted too.
 - Module docs (`directory.rs:1-45`, `facade.rs:43-50`, `translate.rs:131-169`, `sqlite/migrations/003_hive_document.sql:1-12`)
   restate "a `DocId` names a document".
 - **Schema, in place (design 7c)**: `003_hive_document.sql` drops `individual_id` and the composite `UNIQUE`; `keyhive_doc`
