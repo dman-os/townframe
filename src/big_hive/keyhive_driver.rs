@@ -147,8 +147,23 @@
 //!
 //! # Decryption
 //!
-//! [`Cipher::decrypt`] takes a batch and the machine takes one payload, so a batch is its items
-//! asked one after another, in order, and answered in order. A key that has not arrived is
+//! **What old big_repo did.** It decrypted with keyhive's causal decrypt
+//! (`try_causal_decrypt_content`, `runtime2/native.rs`): an entrypoint was opened under the key
+//! the CGKA group derives, and the walk followed the ancestors its envelope lists, each with its
+//! key, over a store of the document's ciphertexts, remembering every key it read. The doc worker
+//! visited descendants first for that reason (`doc_worker.rs`), so content written in an epoch the
+//! reader could not derive (concurrently with its grant) opened through a later write that named
+//! it. **What big_hive did first** was open each item on its own under the CGKA key, and so left
+//! such content closed for good, parked on a key that never arrives with every keyhive event
+//! delivered. **What it does now:** [`Cipher::decrypt`] takes a batch and the machine takes one
+//! payload, so a batch is one decrypt call ([`codec::encode_batch`]), and
+//! [`Hive::decrypt`](hive::Hive::decrypt) opens it causally: every item under the CGKA key, then
+//! keyhive's walk (`try_causal_decrypt_from_keys`) from the ancestors the opened items list that
+//! are still closed, over the batch. The machine is unchanged: a decryption is still one call
+//! that holds the shared lock while out, and its payload and answer are opaque to it (the model's
+//! decryption slot and its conformance do not see what is inside). The cost is that a large first
+//! read holds the shared lock for the whole batch, where it used to be released between items.
+//! A key that has not arrived is
 //! [`Opened::NoKey`] (keyhive's `KeyNotFound`), which is how a document parks; the machine's
 //! answer carries the plaintext, so the loop tags what it hands the machine
 //! ([`codec::encode_decrypted`]) to let that distinction through. Ciphertext keyhive rejects for
@@ -160,6 +175,29 @@
 //! (content from before we could read, which arrived inside a later commit's envelope) is kept in
 //! the store as it is read, because a later write can name that content as a predecessor only if
 //! its key is there.
+//!
+//! **Descendants read in an earlier batch.** The walk's store is the batch, which is what the
+//! Document has not yet been given (a closed item is read again on every read until it opens). A
+//! descendant delivered before its ancestor reached the store has been read already and is not
+//! in the batch. Old big_repo reached it because its causal walk read the whole stored ciphertext
+//! set, and kept the descendant pending until the ancestor's ciphertext arrived. Here the keys an
+//! opened item lists for content we hold no key of, and no batch holds, are remembered in the
+//! instance ([`Inst`](hive::Inst)`::listed`) and open that content when it arrives. The index by
+//! PCS update (`SedimentreeStore::blobs_under`) is not the lookup this needs: it finds ciphertexts
+//! by the epoch they were made under, not the descendants that list a reference, and the tree
+//! stores only its minimized form (a fragment covers its loose commits), so a descendant is not
+//! always there to find. The cost is one read of the key cache per listed reference outside the
+//! batch (a parent already read has its key and is skipped), and an in-memory entry per reference
+//! still to arrive. The memory is lost with the instance, which is harmless: a restart reads the
+//! document's whole tree, so a batch holds descendant and ancestor both.
+//!
+//! **A learned key opens its content on its own.** Once a key found through a descendant has
+//! opened content, it is kept in `kh_learned_key` (`keyhive_sqlite`), and a later decryption of
+//! that content alone opens from it, a reload included. It is a table of its own, not the cached
+//! content keys: those also hold the key of content we wrote, and opening from them would make a
+//! write readable before its rotation is applied (the durability law above, law 9 of
+//! [`Cipher`]). A key goes in the learned table only after it opened the content it is kept for,
+//! so nothing we wrote is in it.
 //!
 //! # Serving a peer's round
 //!
@@ -278,6 +316,7 @@ use sqlite_rs::SqliteDb;
 
 pub use access::Access;
 pub use access::AccessError;
+pub use access::Closed;
 pub use access::Sessions;
 pub use wire::KeyhiveChanged;
 pub use wire::KeyhiveNotifyClient;
@@ -376,6 +415,9 @@ pub enum Notice {
     /// what the hub reads of keyhive in answer is at least this new. Only documents the machines
     /// named ([`Handle::name_doc`]) are listed.
     EpochMoved { docs: Vec<DocId> },
+    /// Every notice sent before this one has been handed on: the reply is answered by whoever
+    /// reads the notices, in order ([`Handle::notices_handed_on`]).
+    Barrier(oneshot::Sender<()>),
 }
 
 /// Why the loop ended.
@@ -406,8 +448,9 @@ enum Input {
     },
     Decrypt {
         doc: DocId,
+        /// A [`codec::encode_batch`] of the ciphertexts.
         payload: Vec<u8>,
-        reply: oneshot::Sender<Result<Opened, crate::cipher::Refused>>,
+        reply: oneshot::Sender<Result<Vec<Opened>, crate::cipher::Refused>>,
     },
     EpochKey {
         doc: DocId,
@@ -439,6 +482,8 @@ enum Input {
         by: IndividualId,
     },
     SessionClosed(SessionId),
+    /// Put a [`Notice::Barrier`] behind every notice sent so far.
+    Barrier(oneshot::Sender<()>),
 }
 
 /// The handle of a running driver. Clones share it; the loop ends when the last drops.
@@ -734,6 +779,20 @@ impl Handle {
     pub fn session_closed(&self, session: SessionId) {
         self.send(Input::SessionClosed(session));
     }
+
+    /// Wait until every notice the loop sent before this call (the [`Notice::EpochMoved`] of each
+    /// commit that landed) has been read from the notices and handed on, in order. A caller that
+    /// has just seen a locked operation commit (a round's ingest answered) uses it to know that
+    /// the Hub has been told which documents the commit moved: the old
+    /// `sync_keyhive_with_peer` waited for the projection that followed the exchange
+    /// (`big_repo/runtime2/handle.rs:478`). The notices' reader must answer
+    /// [`Notice::Barrier`].
+    pub async fn notices_handed_on(&self) {
+        let (reply, held) = oneshot::channel();
+        self.send(Input::Barrier(reply));
+        held.await
+            .expect("the notices' reader outlives the keyhive driver");
+    }
 }
 
 impl Handle {
@@ -764,30 +823,26 @@ impl Handle {
             .await
     }
 
-    /// Open `sealed` one after another, in order, each as a request of its own to the loop. The
-    /// loop could take them all at once, but a batch is a whole tree's worth on a document's
-    /// first read, and one at a time keeps a cancelled read from leaving thousands of keyhive
-    /// calls to run for nobody.
+    /// Open `sealed`, in order, as one request to the loop: keyhive opens an item through the
+    /// envelope of another one of the batch that lists it as an ancestor (see
+    /// [`Hive::decrypt`](hive::Hive::decrypt)), which it can do only if it is handed the batch.
+    /// A fragment is opened as a commit is: it is encrypted under its head's key (see
+    /// [`Cipher`], rule 4a), so its header names the head and the same call opens it.
     async fn open(
         &self,
         doc: DocId,
         sealed: Vec<Sealed>,
     ) -> Result<Vec<Opened>, crate::cipher::Refused> {
-        let mut opened = Vec::with_capacity(sealed.len());
-        for item in sealed {
-            // a fragment is opened as a commit is: it is encrypted under its head's key (see
-            // [`Cipher`], rule 4a), so its header names the head and the same call opens it
-            let payload = item.blob;
-            opened.push(
-                self.ask(|reply| Input::Decrypt {
-                    doc,
-                    payload,
-                    reply,
-                })
-                .await?,
-            );
+        if sealed.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(opened)
+        let payload = codec::encode_batch(sealed.into_iter().map(|item| item.blob));
+        self.ask(|reply| Input::Decrypt {
+            doc,
+            payload,
+            reply,
+        })
+        .await
     }
 
     /// The key `doc`'s members seal ephemeral messages under in its current epoch, with the
@@ -866,7 +921,7 @@ impl Cipher for Handle {
 /// Who waits for an answer a machine will produce.
 enum Waiter {
     Encrypt(oneshot::Sender<Result<crate::cipher::Prepared, crate::cipher::Refused>>),
-    Decrypt(oneshot::Sender<Result<Opened, crate::cipher::Refused>>),
+    Decrypt(oneshot::Sender<Result<Vec<Opened>, crate::cipher::Refused>>),
     EpochKey {
         view: EpochView,
         /// The read is of the current epoch.
@@ -969,7 +1024,7 @@ enum Call {
 enum Answer {
     Hydrate(Result<(), Fail>),
     Encrypt(Result<(Prepared, Held), Fail>),
-    Decrypt(Result<Decrypted, Fail>),
+    Decrypt(Result<Vec<Decrypted>, Fail>),
     EpochKey(Result<Option<Vec<u8>>, Fail>),
     Serve(Result<Served, Fail>),
     Apply(Result<(), Fail>),
@@ -1519,6 +1574,12 @@ where
                     .expect("a session that closes was open");
                 self.lane(by).machine.session_closed(session);
             }
+            Input::Barrier(reply) => {
+                // behind every notice this loop has sent: the channel is in order
+                self.notices
+                    .try_send(Notice::Barrier(reply))
+                    .expect("the hub outlives the keyhive driver");
+            }
         }
     }
 
@@ -1546,7 +1607,7 @@ where
                 self.shared_out -= 1;
                 // the machine's answer carries the plaintext, so whether there was a key travels
                 // inside it
-                let ended = self.ended(result.map(codec::encode_decrypted));
+                let ended = self.ended(result.map(codec::encode_decrypted_batch));
                 self.lane(who).machine.decrypted(call, ended);
             }
             Answer::EpochKey(result) => {
@@ -1732,7 +1793,7 @@ where
                     panic!("a decryption is answered to its asker");
                 };
                 let answer = match outcome {
-                    Outcome::Done(payload) => Ok(codec::decode_decrypted(payload)),
+                    Outcome::Done(payload) => Ok(codec::decode_decrypted_batch(payload)),
                     Outcome::Failed => Err(crate::cipher::Refused),
                     other => panic!("a decryption is done or failed: {other:?}"),
                 };

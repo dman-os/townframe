@@ -271,11 +271,11 @@ state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `docume
 
 | fixture              | module         | nodes | edges  | size    |
 |----------------------|----------------|-------|--------|---------|
-| `park.graph.json`    | `graphPark`    | 1,429 | 9,171  | 0.22 MB |
-| `write.graph.json`   | `graphWrite`   | 1,147 | 5,839  | 0.18 MB |
-| `mixed.graph.json`   | `graphMixed`   | 1,465 | 8,212  | 0.23 MB |
-| `cancel.graph.json`  | `graphCancel`  | 3,157 | 20,189 | 0.49 MB |
-| total                |                | 7,198 | 43,411 | 1.12 MB |
+| `park.graph.json`    | `graphPark`    | 1,229 | 7,871  | 0.19 MB |
+| `write.graph.json`   | `graphWrite`   | 884   | 4,577  | 0.14 MB |
+| `mixed.graph.json`   | `graphMixed`   | 1,157 | 6,536  | 0.18 MB |
+| `cancel.graph.json`  | `graphCancel`  | 2,685 | 17,153 | 0.42 MB |
+| total                |                | 5,955 | 36,137 | 0.93 MB |
 
 Regenerate with `python3 document.py regen` (about 4 minutes). `quint compile` starts an Apalache
 server on a fixed port, so the exporter retries while another `quint` holds it.
@@ -299,3 +299,10 @@ for the laws.
 * **The wake is the Hub's.** A parked document is woken by `epoch_moved`, never by the arrival of a
   key itself: `liveParkWakes` assumes the epoch move is delivered, and law 6 (`s6`) is the part that
   needs no assumption.
+* **A tree change wakes a parked document too.** A key can also arrive inside content: a write's
+  envelope lists the key of each predecessor it names, and keyhive's causal decrypt follows it, so
+  no epoch moves. The `feed` step sends a parked document back to `cold` (as it sends a blocked live
+  one to `behind`), as old big_repo re-walked a pending document on every received session. The model
+  reads the tree when a hydration answers, so it has no hydration that answers for a revision older
+  than the feed's; the machine does not park on one (`Document::hydrated`), which the model cannot
+  say and law 6's second test in `tests/laws.rs` pins.

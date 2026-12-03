@@ -13,12 +13,55 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
+use big_automata::kit::Instant;
+
 use super::Command;
 use super::Hub;
 use super::Plant;
 use super::Waiter;
 use crate::document::CallId;
-use crate::document::Outcome;
+
+/// Why a round did not complete, as the Keyhive boundary tells it. The old Hub kept this as the
+/// text of an error (`KeyhiveSyncFailed`, `hub.rs:2738`); a caller that wants to act on it
+/// (retry once the card arrives, report the peer) needs it typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundFailure {
+    /// We hold no contact card of the peer: keyhive cannot address it until the embedder gives
+    /// us one ([`BigHive::receive_keyhive_contact_card`](crate::BigHive::receive_keyhive_contact_card)).
+    NoContactCard,
+    /// Keyhive could not be asked (its storage or driver failed).
+    Unavailable,
+    /// The protocol could not send the round's first frame (the connection is going away).
+    NotStarted,
+    /// The peer's reply, or a frame of it, failed in the handler.
+    PeerFailed,
+}
+
+/// How a round's call ended, as the driver reports it to [`Hub::round_done`]: with the admission
+/// sequence number it covered, or failed, or was aborted by the Hub's own
+/// [`Command::CancelRound`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundResult {
+    Done(u64),
+    Failed(RoundFailure),
+    Cancelled,
+}
+
+/// How a caller's wait for a round ended ([`Command::RoundResolved`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundEnd {
+    /// A round that began after the caller asked ran to its end, and the admissions it covered
+    /// are projected.
+    Reconciled,
+    /// The round ran and did not complete.
+    Failed(RoundFailure),
+    /// The peer was not connected when the caller asked.
+    NotConnected,
+    /// The peer's connection was lost while the caller waited.
+    PeerLost,
+    /// The Hub is draining.
+    Draining,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundState {
@@ -33,8 +76,30 @@ pub enum RoundState {
     },
 }
 
+/// What names one connection of a peer to a node: unique across the hive (the node mints it).
+pub type Connection = u64;
+
+/// The connections a peer has as one of our principals: the **current** one, which is the newest,
+/// and the ones it replaced, oldest first. (The Hub keys what it holds by `(peer, principal)`;
+/// the connection is what a reconnect that lands before the old end is told apart by.)
+#[derive(Debug)]
+struct Connections {
+    current: Connection,
+    replaced: Vec<Connection>,
+}
+
+impl Connections {
+    fn new(current: Connection) -> Self {
+        Self {
+            current,
+            replaced: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PeerRound {
+    connections: Connections,
     state: RoundState,
     /// The waiters the round in flight resolves.
     admitted: BTreeSet<Waiter>,
@@ -42,16 +107,57 @@ pub struct PeerRound {
     waiting: BTreeSet<Waiter>,
     /// A want with no waiter arrived during the round.
     notify: bool,
+    /// When the round in flight was first seen by a flush (the Hub reads no clock between them).
+    started: Option<Instant>,
+    /// The round in flight was reported as slow ([`Command::RoundSlow`]): once per round.
+    slow_reported: bool,
 }
 
 impl PeerRound {
-    pub fn new() -> Self {
+    pub fn new(connection: Connection) -> Self {
         Self {
+            connections: Connections::new(connection),
             state: RoundState::Idle,
             admitted: BTreeSet::new(),
             waiting: BTreeSet::new(),
             notify: false,
+            started: None,
+            slow_reported: false,
         }
+    }
+}
+
+impl PeerRound {
+    /// A new connection replaces the current one, which stays until it ends.
+    pub(super) fn replace(&mut self, connection: Connection) {
+        assert!(
+            connection != self.connections.current
+                && !self.connections.replaced.contains(&connection),
+            "connection {connection} was reported twice"
+        );
+        let old = std::mem::replace(&mut self.connections.current, connection);
+        self.connections.replaced.push(old);
+    }
+
+    /// A connection ended. `true` if it was the peer's last, so the peer is gone; otherwise
+    /// `false`, with a survivor promoted if it was the current one.
+    pub(super) fn end(&mut self, connection: Connection) -> bool {
+        if connection != self.connections.current {
+            self.connections.replaced.retain(|held| *held != connection);
+            return false;
+        }
+        match self.connections.replaced.pop() {
+            Some(survivor) => {
+                self.connections.current = survivor;
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// The connection the peer is current on.
+    pub fn current(&self) -> Connection {
+        self.connections.current
     }
 }
 
@@ -60,14 +166,24 @@ where
     P: Ord + Clone + Debug,
     L: Ord + Clone + Debug,
 {
+    /// The connection the peer is current on as `principal`, if it is connected.
+    pub fn connection_of(&self, peer: &P, principal: &L) -> Option<Connection> {
+        self.peers
+            .get(&(peer.clone(), principal.clone()))
+            .map(PeerRound::current)
+    }
+
     /// Somebody wants the peer's keyhive state reconciled: a caller that waits (`waiter`), or a
-    /// notification that the peer has something. Refused at once (`ok: false`) for a peer that
-    /// is not connected, and while draining.
+    /// notification that the peer has something. A waiter is refused at once for a peer that is
+    /// not connected ([`RoundEnd::NotConnected`]), and while draining ([`RoundEnd::Draining`]).
     pub fn keyhive_wanted(&mut self, peer: &P, principal: &L, waiter: Option<Waiter>) {
         let key = (peer.clone(), principal.clone());
-        let usable = self.life == super::Life::Open && self.peers.contains_key(&key);
-        if !usable {
-            self.resolve(waiter.into_iter());
+        if self.life != super::Life::Open {
+            self.resolve(waiter.into_iter(), RoundEnd::Draining);
+            return;
+        }
+        if !self.peers.contains_key(&key) {
+            self.resolve(waiter.into_iter(), RoundEnd::NotConnected);
             return;
         }
         let round = self.peers.get_mut(&key).expect("checked above");
@@ -85,8 +201,27 @@ where
         }
     }
 
+    /// A caller gave up waiting. Its waiter is forgotten wherever it is: one that was queued for
+    /// the next round no longer asks for it, so **a cancelled waiter never starts or keeps a
+    /// follow-up round that nobody holds** (law 9b; the old `KeyhiveSyncWaiterGuard`,
+    /// `handle.rs:759`, `hub.rs:1001`). The round already in flight is not aborted: it is the
+    /// peer's, other waiters may have been admitted to it, and what it ingests is wanted whoever
+    /// asked. A waiter that was already resolved is unknown here, which a late cancel leaves
+    /// alone.
+    pub fn keyhive_cancelled(&mut self, waiter: Waiter) {
+        let cascades = self.planted(Plant::CascadeCancelled);
+        for round in self.peers.values_mut() {
+            let admitted = round.admitted.remove(&waiter);
+            // planted: a cancelled waiter stays queued for the next round, which starts for it
+            let queued = !cascades && round.waiting.remove(&waiter);
+            if admitted || queued {
+                return;
+            }
+        }
+    }
+
     /// A round ended: with the admission sequence number it covered, or not.
-    pub fn round_done(&mut self, call: CallId, outcome: Outcome<u64>) {
+    pub fn round_done(&mut self, call: CallId, result: RoundResult) {
         if self.cancelled.remove(&call) {
             return;
         }
@@ -104,8 +239,8 @@ where
         else {
             panic!("an outcome for a round that is not in flight");
         };
-        match outcome {
-            Outcome::Done(seq) => {
+        match result {
+            RoundResult::Done(seq) => {
                 let round = self.peers.get_mut(&key).expect("found above");
                 // the deferral is sticky: a later report cannot lower what is required
                 let required = match round.state {
@@ -115,12 +250,13 @@ where
                 if required > self.admitted_head {
                     round.state = RoundState::Deferred { call, required };
                 } else {
-                    self.finish_round(&key, true);
+                    self.finish_round(&key, RoundEnd::Reconciled);
                 }
             }
-            Outcome::Failed | Outcome::Cancelled => self.finish_round(&key, false),
-            Outcome::Denied => unreachable!("only an encryption is denied, not a round"),
-            Outcome::Stale { .. } => unreachable!("only a commit is answered stale, not a round"),
+            RoundResult::Failed(why) => self.finish_round(&key, RoundEnd::Failed(why)),
+            RoundResult::Cancelled => {
+                unreachable!("a round is aborted only by the Hub, which discards its outcome")
+            }
         }
     }
 
@@ -138,7 +274,7 @@ where
             })
             .collect();
         for key in ready {
-            self.finish_round(&key, true);
+            self.finish_round(&key, RoundEnd::Reconciled);
         }
     }
 
@@ -146,6 +282,50 @@ where
         self.peers
             .get(&(peer.clone(), principal.clone()))
             .map(|round| round.state)
+    }
+
+    /// Report each round that has been in flight (active, or deferred on the admitted head) for
+    /// [`Config::slow_round`], **once per round**. There is deliberately no deadline: a round
+    /// may run over a slow network, and an application-level deadline belongs to the caller, who
+    /// can drop its wait safely (law 9b). A round that outlives the threshold is suspicious, so
+    /// it is reported and waited on (old `KEYHIVE_SYNC_SLOW_ROUND_WARN`, `hub.rs:161-175`,
+    /// `report_unresolved_keyhive_round`, `hub.rs:3480`).
+    pub(super) fn tick_rounds(&mut self, now: Instant) {
+        let slow = self.config.slow_round;
+        let mut reports = Vec::new();
+        for ((peer, principal), round) in &mut self.peers {
+            let call = match round.state {
+                RoundState::Idle => continue,
+                RoundState::Active { call } | RoundState::Deferred { call, .. } => call,
+            };
+            let Some(started) = round.started else {
+                round.started = Some(now);
+                continue;
+            };
+            let age = now.saturating_duration_since(started);
+            if !round.slow_reported && age >= slow {
+                round.slow_reported = true;
+                reports.push(Command::RoundSlow {
+                    call,
+                    peer: peer.clone(),
+                    principal: principal.clone(),
+                    age,
+                    admitted: round.admitted.len(),
+                    waiting: round.waiting.len(),
+                });
+            }
+        }
+        self.pending.extend(reports);
+    }
+
+    /// When the earliest round in flight that was not reported yet becomes slow.
+    pub(super) fn rounds_next_due(&self) -> Option<Instant> {
+        self.peers
+            .values()
+            .filter(|round| !round.slow_reported)
+            .filter_map(|round| round.started)
+            .map(|started| started + self.config.slow_round)
+            .min()
     }
 
     pub(super) fn rounds_quiet(&self) -> bool {
@@ -162,7 +342,10 @@ where
             return;
         };
         self.cancel(&round);
-        self.resolve(round.admitted.into_iter().chain(round.waiting));
+        self.resolve(
+            round.admitted.into_iter().chain(round.waiting),
+            RoundEnd::PeerLost,
+        );
     }
 
     /// Draining: cancel every round in flight, and resolve what waited on it.
@@ -177,7 +360,7 @@ where
                 .collect();
             round.notify = false;
             self.cancel_state(state);
-            self.resolve(waiters.into_iter());
+            self.resolve(waiters.into_iter(), RoundEnd::Draining);
         }
     }
 
@@ -187,6 +370,8 @@ where
         let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Active { call };
         round.admitted = admitted;
+        round.started = None;
+        round.slow_reported = false;
         self.pending.push(Command::StartRound {
             call,
             peer: key.0.clone(),
@@ -196,7 +381,7 @@ where
 
     /// The round ended: resolve its waiters, then start the one follow-up the demand that
     /// arrived meanwhile asks for.
-    fn finish_round(&mut self, key: &(P, L), ok: bool) {
+    fn finish_round(&mut self, key: &(P, L), end: RoundEnd) {
         let round = self.peers.get_mut(key).expect("a connected peer");
         round.state = RoundState::Idle;
         let admitted = std::mem::take(&mut round.admitted);
@@ -208,14 +393,18 @@ where
         } else {
             None
         };
-        self.resolve_with(admitted.into_iter(), ok);
+        let reconciled = end == RoundEnd::Reconciled;
+        self.resolve(admitted.into_iter(), end);
         // a failed round does not start again on the notification alone: only a waiter asks for
         // another
         match follow_up {
-            Some(next) if self.life == super::Life::Open && (ok || !next.is_empty()) => {
+            Some(next) if self.life == super::Life::Open && (reconciled || !next.is_empty()) => {
                 self.start_round(key, next);
             }
-            Some(next) => self.resolve_with(next.into_iter(), false),
+            // (a failed round's follow-up of a notification alone has no waiter to resolve; a
+            // Hub that is draining resolves them all, which is the only way to get here with
+            // some)
+            Some(next) => self.resolve(next.into_iter(), RoundEnd::Draining),
             None => {}
         }
     }
@@ -232,17 +421,13 @@ where
         }
     }
 
-    fn resolve(&mut self, waiters: impl Iterator<Item = Waiter>) {
-        self.resolve_with(waiters, false);
-    }
-
-    fn resolve_with(&mut self, waiters: impl Iterator<Item = Waiter>, ok: bool) {
-        if !ok && self.planted(Plant::LoseWaiters) {
+    fn resolve(&mut self, waiters: impl Iterator<Item = Waiter>, end: RoundEnd) {
+        if end != RoundEnd::Reconciled && self.planted(Plant::LoseWaiters) {
             // planted: a waiter whose round did not complete is never answered
             return;
         }
         for waiter in waiters {
-            self.pending.push(Command::RoundResolved { waiter, ok });
+            self.pending.push(Command::RoundResolved { waiter, end });
         }
     }
 }

@@ -10,6 +10,8 @@ use crate::document::Rejected;
 use crate::hub::Notice;
 
 #[test]
+// Fake cipher: needs a stale epoch at a chosen write (`bump_epoch_after_next_encryption`), and
+// counts the encryptions the stale one adds.
 fn every_call_runs_once_and_reports_once() {
     local(async {
         let mut world = World::new().await;
@@ -55,7 +57,7 @@ fn every_call_runs_once_and_reports_once() {
 #[test]
 fn a_cancelled_call_stops_and_still_reports() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         // the hydration is held in the backend
         let release = world.backend.hold_next_read();
@@ -85,6 +87,7 @@ fn a_cancelled_call_stops_and_still_reports() {
 }
 
 #[test]
+// Fake cipher: needs content whose key has not arrived and then does (`withheld`).
 fn a_parked_document_wakes_when_its_keys_arrive() {
     local(async {
         let mut world = World::new().await;
@@ -103,7 +106,7 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
             world
                 .statuses
                 .clone()
-                .wait_for(|all| all.get(&0).is_some_and(|status| status.parked))
+                .wait_for(|all| all.get(&0).is_some_and(|status| status.parked()))
                 .await
                 .unwrap();
             world.cipher.withheld.lock().unwrap().clear();
@@ -128,7 +131,7 @@ fn a_parked_document_wakes_when_its_keys_arrive() {
 #[test]
 fn a_handle_opened_for_a_caller_that_stopped_waiting_is_closed() {
     local(async {
-        let mut world = World::new().await;
+        let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         {
             let open = std::pin::pin!(doc.open());

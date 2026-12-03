@@ -5,10 +5,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use big_automata_sqlite::SqlitePartStore;
+use keyhive_codec::traits::Encode;
+use keyhive_content::application_secret::ApplicationSecret;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
+use keyhive_crypto::digest::Digest;
+use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::CountLeadingZeroBytes;
@@ -16,6 +20,7 @@ use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::Database;
 
 use super::locked::epoch;
+use super::remote_parents::child_of;
 use super::world::Author;
 use super::world::DOC;
 use super::world::Mine;
@@ -234,6 +239,149 @@ async fn an_encryption_names_the_callers_head_and_carries_its_rows() {
         handle.settle(prepared.token, false);
     })
     .await;
+}
+
+/// The founder writes A and then B on top of it, and grants us. A is sealed again as content
+/// whose group-secret header names an epoch the CGKA group has no secret for, under the key B's
+/// envelope lists for it: a key that is reachable only through B, as for content written in an
+/// update our membership was not part of.
+async fn concurrent_epoch_pair(world: &World<Database>) -> (Scene, Plain, Plain, Sealed, Sealed) {
+    let scene = world.founded().await;
+    let a = Author::new().change("a");
+    let (written, a_key) = scene
+        .founder
+        .try_encrypt_content_keyed(scene.doc, a.head.as_bytes(), &[], &a.bytes)
+        .await
+        .expect("the founder encrypts");
+    let written = written.encrypted_content();
+    let doc_id: Identifier = scene.doc.into();
+    let (sealed_a_blob, _) = ApplicationSecret::new(
+        a_key,
+        Digest::from([0xa1; 32]),
+        Digest::from([0xa2; 32]),
+        *a.head.as_bytes(),
+        written.pred_refs,
+    )
+    .try_encrypt::<Vec<u8>>(doc_id, &[], &a.bytes)
+    .expect("A has no predecessors");
+    let sealed_a = Sealed {
+        kind: Kind::Commit,
+        head: a.head,
+        parents: a.parents.clone(),
+        blob: sealed_a_blob.encode().into_bytes(),
+    };
+    let b = child_of(&[a.head], 2);
+    let sealed_b = Sealed {
+        kind: Kind::Commit,
+        head: b.head,
+        parents: b.parents.clone(),
+        blob: scene
+            .founder
+            .try_encrypt_content(
+                scene.doc,
+                b.head.as_bytes(),
+                &[*a.head.as_bytes()],
+                &b.bytes,
+            )
+            .await
+            .expect("the founder encrypts on top of its own content")
+            .encrypted_content()
+            .encode()
+            .into_bytes(),
+    };
+    let scene = Scene {
+        events: world.events_for_us(&scene).await,
+        ..scene
+    };
+    (scene, a, b, sealed_a, sealed_b)
+}
+
+/// The descendant is opened in a batch of its own, and the ancestor arrives in a later one: the
+/// descendant's envelope listed the ancestor's key, which opens it though nothing of the second
+/// batch names it. (Old big_repo walked the whole stored ciphertext set, and kept a descendant
+/// pending until the ancestor's ciphertext arrived.)
+#[tokio::test]
+async fn an_ancestor_opens_through_a_descendant_that_arrived_in_an_earlier_batch() {
+    let mut world = World::on(fresh_db().await).await;
+    let (scene, a, b, sealed_a, sealed_b) = concurrent_epoch_pair(&world).await;
+    let (first, second) = driven(&world, quick(), async |handle, _| {
+        joined(&handle, &scene).await;
+        let first = handle.decrypt(DOC, vec![sealed_b.clone()]).await;
+        (first, handle.decrypt(DOC, vec![sealed_a.clone()]).await)
+    })
+    .await
+    .0;
+    assert_eq!(first, Ok(vec![Opened::Plain(b.bytes.clone())]));
+    assert_eq!(second, Ok(vec![Opened::Plain(a.bytes.clone())]));
+
+    // what was opened is kept: after a restart the content opens on its own, and a write on it
+    // encrypts
+    world.restart().await;
+    driven(&world, quick(), async |handle, _| {
+        handle.name_doc(DOC, scene.doc).await;
+        assert_eq!(
+            handle.decrypt(DOC, vec![sealed_a.clone()]).await,
+            Ok(vec![Opened::Plain(a.bytes.clone())]),
+            "the key learned through the descendant opens the content alone"
+        );
+        let prepared = handle
+            .prepare_encrypt(DOC, vec![child_of(&[a.head], 3)])
+            .await
+            .expect("the key learned through the earlier descendant is stored");
+        handle.settle(prepared.token, false);
+    })
+    .await;
+}
+
+/// Content written in an epoch we cannot derive from the CGKA group (concurrently with our
+/// grant) opens through a later write that names it as a predecessor: that write's envelope
+/// carries the key. The decryption has to follow it, whatever the order of the batch, and keep
+/// the key it learned (a write of ours on top of the old content names it as a predecessor).
+#[tokio::test]
+async fn content_from_before_our_grant_opens_through_a_descendants_ancestor_keys() {
+    for descendant_first in [true, false] {
+        let mut world = World::on(fresh_db().await).await;
+        let (scene, a, b, sealed_a, sealed_b) = concurrent_epoch_pair(&world).await;
+        let batch = if descendant_first {
+            vec![sealed_b.clone(), sealed_a.clone()]
+        } else {
+            vec![sealed_a.clone(), sealed_b.clone()]
+        };
+        let expected = if descendant_first {
+            vec![
+                Opened::Plain(b.bytes.clone()),
+                Opened::Plain(a.bytes.clone()),
+            ]
+        } else {
+            vec![
+                Opened::Plain(a.bytes.clone()),
+                Opened::Plain(b.bytes.clone()),
+            ]
+        };
+
+        let (opened, alone) = driven(&world, quick(), async |handle, _| {
+            joined(&handle, &scene).await;
+            // content from before the grant, without its descendant, has no key here
+            let alone = handle.decrypt(DOC, vec![sealed_a.clone()]).await;
+            (handle.decrypt(DOC, batch.clone()).await, alone)
+        })
+        .await
+        .0;
+        assert_eq!(alone, Ok(vec![Opened::NoKey]));
+        assert_eq!(opened, Ok(expected), "descendant first: {descendant_first}");
+
+        // the key it learned is durable: a write on the old content encrypts after a restart
+        world.restart().await;
+        driven(&world, quick(), async |handle, _| {
+            handle.name_doc(DOC, scene.doc).await;
+            let prepared = handle
+                .prepare_encrypt(DOC, vec![child_of(&[a.head], 3)])
+                .await
+                .expect("the key learned through the descendant is stored");
+            handle.settle(prepared.token, false);
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

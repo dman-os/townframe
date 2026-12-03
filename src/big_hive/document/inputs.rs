@@ -144,13 +144,20 @@ impl<O> Document<O> {
         if let Frontier::Current = self.frontier {
             self.frontier = Frontier::Stale;
         }
-        if let Phase::Live(live) = &mut self.phase {
-            match live.remote {
+        match &mut self.phase {
+            Phase::Live(live) => match live.remote {
                 Remote::UpToDate => live.remote = Remote::Behind,
                 // new content may unblock what was blocked, or be blocked itself: ask again
                 Remote::Blocked { .. } => live.remote = Remote::Behind,
                 Remote::Behind | Remote::Applying { .. } => {}
-            }
+            },
+            // The same for a parked document: a write's envelope lists the key of each predecessor
+            // it names, so content that arrives later can open what is parked on without any
+            // epoch move (keyhive's causal decrypt). It reads the tree again from the start,
+            // which is what a hydration does.
+            Phase::Parked { .. } => self.phase = Phase::Cold,
+            // (a hydration in flight is told when it answers: see `hydrated`)
+            Phase::Cold | Phase::Hydrating { .. } => {}
         }
     }
 
@@ -290,8 +297,15 @@ impl<O> Document<O> {
         match outcome {
             Outcome::Done(found) if !found.blocked.is_empty() => {
                 self.retry.failures = 0;
-                self.phase = Phase::Parked {
-                    missing: found.blocked,
+                // The tree moved on while this was read (`tree_changed` finds a hydration in
+                // flight and leaves it): the content that arrived may carry the keys it lacks,
+                // and nothing else would wake a parked document, so it reads again.
+                self.phase = if found.rev < self.known_rev {
+                    Phase::Cold
+                } else {
+                    Phase::Parked {
+                        missing: found.blocked,
+                    }
                 };
             }
             Outcome::Done(found) => {

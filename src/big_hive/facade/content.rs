@@ -18,18 +18,19 @@
 //!   relay included (the keyhive driver writes the membership, and the principal's access to the
 //!   part, in the transaction that changes keyhive's membership). The part carries no frontier:
 //!   a frontier is in the frontier scope's parts, which nobody is granted, so the replay never
-//!   names one;
-//! - the outbox's connection to the peer, so the wants the driver records are fetched from it. A
-//!   want is a document's tree object, fetched by a subduction pull of its sedimentree
-//!   ([`SubductionPull`]) over the connection, which the peer's policy answers by Keyline
-//!   standing and ours accepts by the peer's standing in our Keyline.
+//!   names one.
 //!
-//! A tree object we are not yet a member of (keyhive has not told us of the grant) is wanted at
-//! once all the same: the peer replayed the part to us because, by its Keyline, we may read it,
-//! and its answer to the pull is by the same Keyline. A pull the peer does not serve (a
-//! revocation can land between its replay and our fetch) is its final answer for that object: the
-//! outbox drops the peer from the want without a retry, and the peer's next notification of the
-//! object brings it back.
+//! The same driver fetches what it replays: a replayed tree object is a fetch of that document's
+//! sedimentree by a subduction pull ([`SubductionPull`]) over the connection, which the peer's
+//! policy answers by Keyline standing and ours accepts by the peer's standing in our Keyline.
+//! The part's cursor passes the object only once its fetch finished, so a restart resumes where
+//! it was (see the [sync module](crate::sync)).
+//!
+//! A tree object we are not yet a member of (keyhive has not told us of the grant) is fetched
+//! all the same, once our own Keyline recognises the standing the pull needs; until then the
+//! fetch fails before pulling and the driver backs off. A pull the peer does not serve (a
+//! revocation can land between its replay and our fetch) is its final answer for that object,
+//! and the peer's next notification of it brings it back.
 //!
 //! # Routes
 //!
@@ -39,18 +40,18 @@
 //! for it are not served (see `sync`). They are accepted and do nothing.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use big_automata::ObjKey;
 use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
 use big_automata::driver::RouteUpdate;
-use big_automata::durable_outbox::DriverConfig as OutboxConfig;
-use big_automata::durable_outbox::OutboxHandle;
 use big_automata::kit::Clock;
 use big_automata::replay::wire::CloseSession;
 use big_automata::replay::wire::PageSession;
@@ -79,9 +80,18 @@ use subduction_core::peer::session::Session;
 
 use super::directory::NodeDocs;
 use super::net::Node;
+use crate::hub::RoundEnd;
+use crate::hub::driver::HubHandle;
+use crate::keyhive_boundary::SessionId;
+use crate::keyhive_driver::Handle;
 use crate::sedimentree::SedimentreeStore;
+use crate::sync::Documents;
+use crate::sync::Entitlement;
 use crate::sync::HiveSync;
+use crate::sync::Reconcile;
 use crate::sync::SubductionPull;
+use crate::sync::SyncDocFailure;
+use crate::translate::DocNames;
 
 /// How fast the content path retries, which a test wants small and a deployment wants backed
 /// off.
@@ -191,27 +201,97 @@ type SessionOf = Box<dyn Fn(&PeerKey) -> Option<Session> + Send + Sync>;
 pub(super) type Puller<D> =
     SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>;
 
-type SyncOf<D> = HiveSync<D, Puller<D>, NodeDocs<D>>;
+/// A keyhive round with a peer, through the Hub: what a refused fetch reconciles with before it
+/// classifies the refusal (E17).
+/// The round is of the session (peer, our principal), as the Hub keys them.
+pub(super) struct HubReconcile(HubHandle<super::Output, PeerId, PeerId>, PeerId);
 
-/// The content path of the hive: the sync backend, the outbox, and a driver per connected peer.
+impl Reconcile for HubReconcile {
+    async fn reconcile(&self, peer: &PeerKey) -> bool {
+        let id: [u8; 32] = peer.as_bytes().try_into().expect("a peer key is 32 bytes");
+        self.0.reconcile(PeerId::new(id), self.1).await == RoundEnd::Reconciled
+    }
+}
+
+/// The registry sync fetches through. **Registering a document here also names it to the keyhive
+/// driver**: once the directory knows a document (`doc_of`), anything that holds a tree id may ask
+/// the keyhive driver about it (an ephemeral publish asks for its epoch key), and the driver
+/// panics on a document it was not told the identity of. The Hub's catalog names a document
+/// before it reads its readability, but a fetch registers a peer's document as soon as its tree is
+/// notified, which is before any Document of it starts. (Missed before: the outbox's pacing
+/// made that window longer than the one test that asks, `e2e::ephemeral`'s document-topic case.)
+pub(super) struct Naming<D: SqliteDb> {
+    docs: NodeDocs<D>,
+    keyhive: Handle,
+    /// The documents already named, so a steady state costs no round trip to the driver.
+    named: Mutex<BTreeSet<crate::coordinator::DocId>>,
+}
+
+impl<D: SqliteDb> Documents for Naming<D> {
+    fn by_object(&self, object: &ObjKey) -> Option<DocNames> {
+        self.docs.by_object(object)
+    }
+
+    async fn entitlement(&self, names: &DocNames, who: &PeerKey) -> Entitlement {
+        self.docs.entitlement(names, who).await
+    }
+
+    async fn local_state(&self, names: &DocNames, provider: &PeerKey, us: &PeerKey) -> String {
+        self.docs.local_state(names, provider, us).await
+    }
+
+    async fn register(&self, names: &DocNames) {
+        let doc = self
+            .docs
+            .directory
+            .register(names.keyhive, names.individual)
+            .await;
+        let known = self
+            .named
+            .lock()
+            .expect("never held across a panic")
+            .contains(&doc);
+        if !known {
+            self.keyhive
+                .name_doc(doc, names.keyhive, names.individual)
+                .await;
+            self.named
+                .lock()
+                .expect("never held across a panic")
+                .insert(doc);
+        }
+    }
+}
+
+type SyncOf<D> = HiveSync<Puller<D>, Naming<D>, HubReconcile>;
+
+/// What the content path holds of one peer: the part-store service of each of its connections
+/// (oldest first, the last is the newest), and the driver pulling over one of them, with that
+/// connection's id.
+#[derive(Default)]
+struct PeerLinks {
+    rpcs: Vec<(SessionId, Arc<dyn PeerRpc>)>,
+    driver: Option<(SessionId, PeerDriver<Rpc>)>,
+}
+
+/// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
     sync: SyncOf<D>,
-    outbox: OutboxHandle,
     db: D,
     parts: SqlitePartStore<D>,
     clock: Clock,
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     backoff: Backoff,
-    drivers: Mutex<BTreeMap<[u8; 32], PeerDriver<Rpc>>>,
+    drivers: Mutex<BTreeMap<[u8; 32], PeerLinks>>,
     /// The loops, to be joined at shutdown: a panic in one is reported there.
     loops: Mutex<JoinSet<()>>,
 }
 
 impl<D: SqliteDb> Content<D> {
-    /// Open the content path over `parts` and start the outbox.
+    /// Open the content path over `parts`. No peer is connected yet.
     #[expect(clippy::too_many_arguments, reason = "the pieces of one content path")]
-    pub(super) async fn start(
+    pub(super) fn start(
         db: D,
         parts: SqlitePartStore<D>,
         clock: Clock,
@@ -220,68 +300,53 @@ impl<D: SqliteDb> Content<D> {
         trees: SedimentreeStore<D, CountLeadingZeroBytes>,
         us: PeerId,
         ours: PartKey,
+        keyhive: Handle,
+        hub: HubHandle<super::Output, PeerId, PeerId>,
         backoff: Backoff,
     ) -> Self {
-        // Each node has a wants table of its own: a want is advertised by a peer of one
-        // node and fetched over that node's session, and landing it must not take it from
-        // another's.
-        let scope = us
-            .as_bytes()
-            .iter()
-            .fold(String::from("/"), |mut scope, byte| {
-                use std::fmt::Write as _;
-                write!(scope, "{byte:02x}").expect("a string is written");
-                scope
-            });
         let sessions: SessionOf = Box::new(move |peer: &PeerKey| {
             let bytes: [u8; 32] = peer.as_bytes().try_into().ok()?;
             Some(Session::new(PeerId::new(bytes), us))
         });
-        let now_ms: crate::sync::NowMs = Arc::new(|| {
-            u64::try_from(
-                web_time::SystemTime::now()
-                    .duration_since(web_time::UNIX_EPOCH)
-                    .expect("the clock is after the Unix epoch")
-                    .as_millis(),
-            )
-            .expect("milliseconds fit")
-        });
-        let sync = HiveSync::open(
-            parts.clone(),
+        // (The replay cursors need no scope per node: they are keyed by the part, and a node's
+        // part is its principal's.)
+        let sync = HiveSync::new(
             SubductionPull::new(node, sessions, trees),
-            docs,
+            Naming {
+                docs,
+                keyhive,
+                named: Mutex::default(),
+            },
+            HubReconcile(hub, us),
             PeerKey::new(us.as_bytes()),
-            now_ms,
-            &scope,
-        )
-        .await
-        .expect("the sync backend opens");
-        let mut outbox_config = OutboxConfig::new("hive");
-        outbox_config.outbox.min_backoff = backoff.min;
-        outbox_config.outbox.max_backoff = backoff.max;
-        let (outbox, outbox_loop) = OutboxHandle::start(
-            outbox_config,
-            Arc::clone(&clock),
-            sync.wants_store(),
-            sync.clone(),
         );
-        let mut loops = JoinSet::new();
-        loops.spawn(outbox_loop);
         Self {
             sync,
-            outbox,
             db,
             parts,
             clock,
             ours,
             backoff,
             drivers: Mutex::default(),
-            loops: Mutex::new(loops),
+            loops: Mutex::new(JoinSet::new()),
         }
     }
 
-    /// A connection to `peer` is up, with `rpc` to its part store: pull our part from it.
-    pub(super) async fn attach(&self, peer: PeerId, rpc: Arc<dyn PeerRpc>) {
+    /// Pull the tree of `names` from `provider` on a caller's behalf, registering the document
+    /// first ([`HiveSync::sync_doc`]).
+    pub(super) async fn sync_doc(
+        &self,
+        provider: PeerId,
+        names: &DocNames,
+    ) -> Result<(), SyncDocFailure> {
+        self.sync
+            .sync_doc(&PeerKey::new(provider.as_bytes()), names)
+            .await
+    }
+
+    /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
+    /// cursors are one row per part, and two drivers would race on it.
+    async fn start_driver(&self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
         let key = PeerKey::new(peer.as_bytes());
         let mut config = DriverConfig::new(key.clone(), "hive");
         config.min_backoff = self.backoff.min;
@@ -305,38 +370,75 @@ impl<D: SqliteDb> Content<D> {
                 ..RouteUpdate::default()
             })
             .await;
-        self.outbox.peer_connected(key);
-        let previous = self
-            .drivers
-            .lock()
-            .expect("never held across a panic")
-            .insert(*peer.as_bytes(), driver);
-        assert!(previous.is_none(), "a peer has one connection at a time");
+        driver
     }
 
-    /// The connection to `peer` is gone: its driver ends and its wants wait for another provider.
-    pub(super) fn detach(&self, peer: PeerId) {
-        let driver = self
-            .drivers
-            .lock()
-            .expect("never held across a panic")
-            .remove(peer.as_bytes());
-        if let Some(driver) = driver {
-            driver.disconnect();
-            self.outbox.peer_disconnected(PeerKey::new(peer.as_bytes()));
+    /// A connection `connection` to `peer` is up, with `rpc` to its part store: pull our part
+    /// from it. A peer that already has a connection (a reconnect that lands before the old end
+    /// is reported) is **replaced**: the new connection's driver takes over, the old driver ends,
+    /// and the old connection's `rpc` is kept so that, if the new one ends first, the old one
+    /// is pulled from again (old `native.rs` `close`: "closing the owning connection while
+    /// another transport remains, immediately install that transport"). Callers are serialized
+    /// (the node's lifecycle).
+    pub(super) async fn attach(&self, peer: PeerId, connection: SessionId, rpc: Arc<dyn PeerRpc>) {
+        let driver = self.start_driver(peer, Arc::clone(&rpc)).await;
+        let replaced = {
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let links = drivers.entry(*peer.as_bytes()).or_default();
+            links.rpcs.push((connection, rpc));
+            links.driver.replace((connection, driver))
+        };
+        if let Some((_, old)) = replaced {
+            old.disconnect();
         }
     }
 
-    /// End every loop: the drivers (when their handles drop), then the outbox (its handle).
+    /// Connection `connection` to `peer` ended. If its driver was the peer's, it ends, with the
+    /// fetches in flight (a cancelled fetch is cancel-safe, and the next replay resumes from the
+    /// cursor), and the newest connection that remains, if any, is pulled from. The end of a
+    /// connection that was replaced changes nothing.
+    pub(super) async fn detach(&self, peer: PeerId, connection: SessionId) {
+        let (ended, survivor) = {
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let Some(links) = drivers.get_mut(peer.as_bytes()) else {
+                return;
+            };
+            links.rpcs.retain(|(held, _)| *held != connection);
+            let driving = links
+                .driver
+                .as_ref()
+                .is_some_and(|(held, _)| *held == connection);
+            let ended = driving.then(|| links.driver.take()).flatten();
+            let survivor = driving
+                .then(|| {
+                    links
+                        .rpcs
+                        .last()
+                        .map(|(held, rpc)| (*held, Arc::clone(rpc)))
+                })
+                .flatten();
+            if links.rpcs.is_empty() {
+                drivers.remove(peer.as_bytes());
+            }
+            (ended, survivor)
+        };
+        if let Some((_, driver)) = ended {
+            driver.disconnect();
+        }
+        if let Some((held, rpc)) = survivor {
+            let driver = self.start_driver(peer, rpc).await;
+            let mut drivers = self.drivers.lock().expect("never held across a panic");
+            let links = drivers
+                .get_mut(peer.as_bytes())
+                .expect("the survivor's peer is still held: callers are serialized");
+            links.driver = Some((held, driver));
+        }
+    }
+
+    /// End every loop: the drivers, when their handles drop.
     pub(super) async fn stop(self) {
-        let Self {
-            drivers,
-            outbox,
-            loops,
-            ..
-        } = self;
+        let Self { drivers, loops, .. } = self;
         drop(drivers);
-        drop(outbox);
         let mut loops = loops.into_inner().expect("never held across a panic");
         while let Some(ended) = std::future::poll_fn(|cx| loops.poll_join_next(cx)).await {
             ended.expect("a content loop ended cleanly");

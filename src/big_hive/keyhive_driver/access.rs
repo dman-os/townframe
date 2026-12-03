@@ -117,9 +117,23 @@ pub struct Sessions {
     inner: Arc<Mutex<SessionTable>>,
 }
 
+/// What ending one of a peer's sessions left ([`Sessions::close`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// It was the peer's only session: the peer is no longer reachable.
+    Last,
+    /// It was the current one and an older session remains, which is current now (old
+    /// `close_connection_async` promoted the survivor, `hub.rs:1700-1733`).
+    Promoted(SessionId),
+    /// It had been replaced by a newer one, which is untouched.
+    Superseded,
+}
+
 #[derive(Debug, Default)]
 struct SessionTable {
-    by_peer: BTreeMap<[u8; 32], SessionId>,
+    /// A peer's open sessions, oldest first: the last is the current one, the one frames are
+    /// ingested under and cards are held for.
+    by_peer: BTreeMap<[u8; 32], Vec<SessionId>>,
 }
 
 impl Sessions {
@@ -131,15 +145,17 @@ impl Sessions {
         }
     }
 
-    /// Open the session with the peer that signs as `peer`: a new [`SessionId`] (a reconnect gets
+    /// Open a session with the peer that signs as `peer`: a new [`SessionId`] (a reconnect gets
     /// another, which is how the machine keeps "once per connection"), told to the driver with
-    /// the peer's principal. One session per peer at a time.
+    /// the peer's principal. A peer may have several at once: a reconnect that lands before the
+    /// old session ended (the old transport is still being torn down) **replaces** it as the
+    /// current one, as the old hub's registration did (`hub.rs:2614-2657`), and the replaced one
+    /// stays until it ends, so its end changes nothing of the peer's.
     pub fn open(&self, handle: &Handle, peer: &KeyhivePeerId, who: IndividualId) -> SessionId {
         let mut table = self.inner.lock().expect("never held across a panic");
         let session = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
         let key = *peer.verifying_key();
-        let previous = table.by_peer.insert(key, session);
-        assert!(previous.is_none(), "a peer has one session at a time");
+        table.by_peer.entry(key).or_default().push(session);
         handle.session_opened(
             session,
             Identifier::from_bytes(key).expect("a peer's identity is a valid key"),
@@ -148,16 +164,27 @@ impl Sessions {
         session
     }
 
-    /// End the session with `peer`. Returns its id, or `None` if there was none.
-    pub fn close(&self, handle: &Handle, peer: &KeyhivePeerId) -> Option<SessionId> {
-        let session = self
-            .inner
-            .lock()
-            .expect("never held across a panic")
+    /// End `session`: the peer's key and what its end left of the peer ([`Closed`]), or `None` if
+    /// it was not open (it ended already: an end reported twice is not a second end).
+    pub fn close(&self, handle: &Handle, session: SessionId) -> Option<([u8; 32], Closed)> {
+        let mut table = self.inner.lock().expect("never held across a panic");
+        let (key, open) = table
             .by_peer
-            .remove(peer.verifying_key())?;
+            .iter_mut()
+            .find(|(_, open)| open.contains(&session))?;
+        let key = *key;
+        let was_current = open.last() == Some(&session);
+        open.retain(|held| *held != session);
+        let closed = match open.last() {
+            None => Closed::Last,
+            Some(next) if was_current => Closed::Promoted(*next),
+            Some(_) => Closed::Superseded,
+        };
+        if closed == Closed::Last {
+            table.by_peer.remove(&key);
+        }
         handle.session_closed(session);
-        Some(session)
+        Some((key, closed))
     }
 
     /// The peer that signs as the key of an open `session`, if it is still open.
@@ -167,7 +194,18 @@ impl Sessions {
             .expect("never held across a panic")
             .by_peer
             .iter()
-            .find_map(|(key, open)| (*open == session).then_some(*key))
+            .find_map(|(key, open)| open.contains(&session).then_some(*key))
+    }
+
+    /// Every open session with the peer that signs as `key`, oldest first.
+    pub fn all_of(&self, key: &[u8; 32]) -> Vec<SessionId> {
+        self.inner
+            .lock()
+            .expect("never held across a panic")
+            .by_peer
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The keys of the peers a session is open with.
@@ -181,14 +219,14 @@ impl Sessions {
             .collect()
     }
 
-    /// The session open with the peer that signs as `key`.
+    /// The current session with the peer that signs as `key`: the newest that is open.
     pub fn of(&self, key: &[u8; 32]) -> Option<SessionId> {
         self.inner
             .lock()
             .expect("never held across a panic")
             .by_peer
             .get(key)
-            .copied()
+            .and_then(|open| open.last().copied())
     }
 }
 

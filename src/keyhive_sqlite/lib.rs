@@ -17,6 +17,7 @@
 //! | `kh_cgka_op_pred` | `(doc, digest, predecessor)` | the CGKA dependency graph without the operations, with a reverse index `(doc, predecessor, digest)` |
 //! | `kh_content_heads` | doc | the content heads the application last set, replaced on each set |
 //! | `kh_content_key` | `(individual, doc, content ref)` | the key of each piece of content an individual wrote or read. **Sealed, per individual.** |
+//! | `kh_learned_key` | `(individual, doc, content ref)` | the key of content an individual learned through a later write's envelope and opened it with; kept apart from `kh_content_key` because a key there (content the individual wrote) must not open anything before its rotation is applied. **Sealed, per individual.** |
 //! | `kh_pending_event` | `(individual, digest)` | events that waited for a dependency in an individual's replica, as received |
 //! | `kh_dek` | `(individual, kind, version)` | the wrapped data-encryption keys of an individual's sealed columns |
 //!
