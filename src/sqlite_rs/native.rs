@@ -731,6 +731,13 @@ impl Database {
         params: Vec<SqlValue>,
         statement: StatementFn<T>,
     ) -> SqlResult<T> {
+        // Under the browser rules a statement on the handle takes the one lock too, for as long as
+        // it runs: in the browser it runs on the one connection, so a statement issued while the
+        // same task holds a transaction waits on itself, and the mode names that deadlock.
+        let _rules = match &self.inner.web_rules {
+            Some(rules) => Some(rules.lock(write).await),
+            None => None,
+        };
         let lease = self.lease(write).await?;
         if self.runtime.exec.is_inline() {
             let result = statement(

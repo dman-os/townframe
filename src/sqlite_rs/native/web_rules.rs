@@ -266,6 +266,28 @@ mod tests {
         read_under_own_writer(&db).await.unwrap();
     }
 
+    /// A statement on the handle, not a transaction, while the task holds the writer: natively it
+    /// runs on a reader connection, in the browser on the one connection the writer holds.
+    #[tokio::test]
+    #[should_panic(expected = "web-backend self-deadlock")]
+    async fn under_the_mode_a_statement_on_the_handle_under_the_tasks_own_writer_is_a_named_deadlock()
+     {
+        let runtime = runtime(true);
+        let db = runtime.ephemeral(&[]).unwrap();
+        let writer = db.begin_write().await.unwrap();
+        db.query("SELECT 1", ()).await.unwrap();
+        writer.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_the_mode_a_statement_on_the_handle_runs_beside_the_writer() {
+        let runtime = runtime(false);
+        let db = runtime.ephemeral(&[]).unwrap();
+        let writer = db.begin_write().await.unwrap();
+        db.query("SELECT 1", ()).await.unwrap();
+        writer.rollback().await.unwrap();
+    }
+
     /// And the reverse: the writer asked for while the same task holds a snapshot.
     #[tokio::test]
     #[should_panic(expected = "asks for a write")]
