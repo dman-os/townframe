@@ -381,13 +381,15 @@ async fn a_known_drawers_roster_streams_without_mirroring_it() {
         let repo = Arc::clone(&node.repo);
         async move {
             match repo.get_doc(&drawer).await.unwrap() {
-                big_repo::DocLookup::Ready(handle) => handle
-                    .with_document_read(|doc| {
-                        let mut heads = doc.get_heads();
-                        heads.sort();
-                        heads
-                    })
-                    .await,
+                big_repo::DocLookup::Ready(handle) => {
+                    handle
+                        .with_document_read(|doc| {
+                            let mut heads = doc.get_heads();
+                            heads.sort();
+                            heads
+                        })
+                        .await
+                }
                 _ => Vec::new(),
             }
         }

@@ -1710,6 +1710,9 @@ async fn stale_cipher_blob_behind_an_empty_blob_is_rebuilt() -> Res<()> {
     let report = stale_cipher_without_plaintexts(&vec![7u8; (1 << 20) + 4096], b"").await?;
     assert!(report.deferred.is_empty(), "{:?}", report.deferred);
     assert_eq!(report.retained.len(), 1, "{:?}", report.retained);
-    assert_eq!(report.retained[0].plaintext, BlobId::new(*Hash::EMPTY.as_bytes()));
+    assert_eq!(
+        report.retained[0].plaintext,
+        BlobId::new(*Hash::EMPTY.as_bytes())
+    );
     Ok(())
 }
