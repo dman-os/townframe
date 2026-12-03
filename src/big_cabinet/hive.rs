@@ -105,10 +105,11 @@ impl Acting {
     }
 
     /// The individual a read of `doc` opens as: the most senior local individual with access
-    /// ([`senior_reader`]), the node's identity individual when none has any (a doc this node holds
-    /// for others, or one still being admitted to). A read carries no realm.
-    pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> IndividualId {
-        senior_reader(hive, doc).await.unwrap_or(self.node)
+    /// ([`senior_reader`]). A read carries no realm. `None` when no local individual reads the doc
+    /// (held for others, or still being admitted to): the identity individual would be denied by the
+    /// graph, so the caller decides, answering an access error or waiting for the admission.
+    pub async fn for_doc(&self, hive: &Hive, doc: &DocId) -> Option<IndividualId> {
+        senior_reader(hive, doc).await
     }
 
     /// The individual a write through `drawer` is made as: this node's realm device there.

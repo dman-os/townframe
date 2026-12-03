@@ -82,10 +82,14 @@ impl Handler<PollDatums> for DocsService {
         let mut interests = Vec::new();
         for anchor in &anchors {
             if let Anchor::Doc { doc_id } = anchor {
+                // a doc no local individual reads yet is not held for this poll; it is held once admitted
+                let Some(reader) = self.acting.for_doc(&self.hive, doc_id).await else {
+                    continue;
+                };
                 interests.push(
                     self.hive
                         .interest(
-                            self.acting.for_doc(&self.hive, doc_id).await,
+                            reader,
                             big_hive::Subject::Document(crate::hive::document_id(doc_id)?),
                         )
                         .await

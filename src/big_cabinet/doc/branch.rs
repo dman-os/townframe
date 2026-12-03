@@ -213,7 +213,11 @@ impl DocsService {
                         .map_err(repository)
                     })
                     .await??;
-                let individual = self.acting.for_doc(&self.hive, &origin).await;
+                let individual = self
+                    .acting
+                    .for_doc(&self.hive, &origin)
+                    .await
+                    .ok_or(DocsError::Denied)?;
                 let plan = Plan {
                     document: origin.clone(),
                     doc_uuid: Uuid7::new(),

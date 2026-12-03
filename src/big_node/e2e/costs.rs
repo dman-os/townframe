@@ -268,7 +268,7 @@ async fn document(node: &BigNode, doc: &DocId) -> (usize, usize) {
     let document = big_cabinet::hive::document_id(doc).unwrap();
     let handle = node
         .hive
-        .get_doc(node.acting.for_doc(&node.hive, doc).await, &document, big_hive::OpenOptions::default())
+        .get_doc(node.acting.for_doc(&node.hive, doc).await.unwrap(), &document, big_hive::OpenOptions::default())
         .await
         .unwrap();
     assert!(handle.is_held().await, "{doc} is not held");

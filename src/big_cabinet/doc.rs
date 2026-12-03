@@ -642,7 +642,13 @@ impl DocsService {
     /// read, or is parked on keys that have not arrived) is `Pending`. A document catching up
     /// is waited for, which ends by itself.
     async fn handle(&self, doc_id: &DocId) -> Result<DocHandle, DocsError> {
-        self.handle_as(doc_id, self.acting.for_doc(&self.hive, doc_id).await).await
+        // no local individual reads the doc: a clean access error, not a later denial by the graph
+        let reader = self
+            .acting
+            .for_doc(&self.hive, doc_id)
+            .await
+            .ok_or(DocsError::Denied)?;
+        self.handle_as(doc_id, reader).await
     }
 
     /// [`Self::handle`] as `individual`: a write opens the doc as the realm device of the drawer it

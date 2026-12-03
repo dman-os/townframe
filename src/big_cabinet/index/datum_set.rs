@@ -1193,8 +1193,12 @@ impl RevisionedStore for DatumSetStore {
 async fn held(hive: &Arc<Hive>, acting: &Acting, doc_id: &DocId) -> Res<Option<DocHandle>> {
     let document = crate::hive::document_id(doc_id).map_err(|error| ferr!("{error:?}"))?;
     // a read carries no realm: it opens as the most senior local individual with access
+    // no local individual reads the doc (held for others): nothing to index
+    let Some(reader) = acting.for_doc(hive, doc_id).await else {
+        return Ok(None);
+    };
     let handle = hive
-        .get_doc(acting.for_doc(hive, doc_id).await, &document, OpenOptions::default())
+        .get_doc(reader, &document, OpenOptions::default())
         .await
         .map_err(|error| ferr!("{error:?}"))?;
     Ok(handle.is_held().await.then_some(handle))

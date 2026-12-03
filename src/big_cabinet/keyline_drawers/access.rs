@@ -88,7 +88,10 @@ impl KeylineAccess {
     /// The power the individual that acts on a document (the realm device of the drawer that lists
     /// it) holds over it now.
     async fn over_doc(&self, doc: &DocId) -> Result<Option<Power>, AccessError> {
-        let who = self.acting.for_doc(&self.hive, doc).await;
+        // no local individual reads the doc: it holds no power over it
+        let Some(who) = self.acting.for_doc(&self.hive, doc).await else {
+            return Ok(None);
+        };
         let node = Identifier::from_bytes(
             doc.to_bytes32()
                 .map_err(|_| AccessError::Refused("not a document id".into()))?,
