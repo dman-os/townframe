@@ -72,7 +72,7 @@ impl Harness {
         let (blobs, blob_stop) = crate::boot(crate::Config {
             upload_hold_grace: None,
             storage: match path {
-                Some(path) => crate::Storage::filesystem(path.join("blobs")).await?,
+                Some(path) => crate::service::tests::filesystem_storage(path.join("blobs")).await?,
                 None => crate::Storage::memory()?,
             },
             sql: sql.clone(),

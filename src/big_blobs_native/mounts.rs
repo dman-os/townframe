@@ -2,7 +2,7 @@
 //! ordinary files.
 //!
 //! A [`WorkingMount`] is one directory per workload, empty at start. The host preopens it into the
-//! guest read-write and puts blobs in it on request ([`BlobService::materialize`]). A complete
+//! guest read-write and puts blobs in it on request ([`WorkingMount::materialize`]). A complete
 //! blob that lives in the store as a file is hard-linked in, so no bytes are copied and the guest
 //! reads the store's own inode. The store never opens that file for writing, and the mount makes
 //! the shared inode read-only first, so a guest cannot write through its link either. A blob that
@@ -16,21 +16,29 @@
 //! open keeps reading (the inode lives until closed), and a later open fails as not found, which
 //! is how a hard-linked file already behaves when its name goes away.
 
-use super::*;
+use big_blobs::BlobService;
+use big_blobs_core::BlobId;
+use big_blobs_core::BlobInfo;
+use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
-use big_sync_core::revisioned_store::RevisionRead;
-use big_sync_core::revisioned_store::RevisionReadLimits;
-use big_sync_core::revisioned_store::RevisionedStoreReader as _;
-use method_core::ContextError;
+use big_cabinet_core::authority::CapId;
+use iroh_blobs::Hash;
+use service_utils_rs::RequestContext;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use utils_rs::prelude::Res;
 
 /// The node's working mounts, all under one root that is emptied when the node starts.
 pub struct WorkingMounts {
     root: PathBuf,
+    /// The blob store's directory, where its files are linked from; `None` for a memory store,
+    /// whose blobs are always copied out.
+    store_root: Option<PathBuf>,
     /// A memory store has no directory to live under, so its mounts live in a scratch directory
     /// that is removed with the service.
     _scratch: Option<tempfile::TempDir>,
@@ -39,7 +47,7 @@ pub struct WorkingMounts {
 impl WorkingMounts {
     /// Opens `<store root>/mounts`, creating it and removing every mount a previous run left
     /// behind. The store's owner lock is held by the caller, so no live mount is removed.
-    pub(super) async fn open(store_root: Option<&Path>) -> Res<Self> {
+    pub async fn open(store_root: Option<&Path>) -> Res<Self> {
         let (root, scratch) = match store_root {
             Some(store_root) => (store_root.join("mounts"), None),
             None => {
@@ -60,6 +68,7 @@ impl WorkingMounts {
         }
         Ok(Self {
             root,
+            store_root: store_root.map(Path::to_owned),
             _scratch: scratch,
         })
     }
@@ -78,6 +87,7 @@ impl WorkingMounts {
         tokio::fs::create_dir(&dir).await?;
         Ok(Arc::new(WorkingMount {
             dir,
+            store_root: self.store_root.clone(),
             closed: CancellationToken::new(),
             placed: Mutex::default(),
         }))
@@ -87,6 +97,7 @@ impl WorkingMounts {
 /// One workload's working mount.
 pub struct WorkingMount {
     dir: PathBuf,
+    store_root: Option<PathBuf>,
     /// Cancelled when the mount is removed, which ends the tasks following its handles.
     closed: CancellationToken,
     /// The blobs placed in the mount and the handles each was placed under. A name is unlinked
@@ -117,14 +128,14 @@ impl WorkingMount {
     /// Records that `handle` placed `blob_id`, and whether a task should start following the
     /// handle (it is the first it placed in this mount). Recorded before the file exists, so a
     /// retraction that races the placement unlinks it rather than missing it.
-    pub(super) fn track(&self, blob_id: BlobId, handle: CapId) -> bool {
+    fn track(&self, blob_id: BlobId, handle: CapId) -> bool {
         let mut placed = self.placed.lock().expect("working mount lock");
         placed.by_blob.entry(blob_id).or_default().insert(handle);
         placed.followed.insert(handle)
     }
 
     /// Takes back a [`Self::track`] whose placement failed.
-    pub(super) fn untrack(&self, blob_id: &BlobId, handle: CapId) {
+    fn untrack(&self, blob_id: &BlobId, handle: CapId) {
         let mut placed = self.placed.lock().expect("working mount lock");
         if let Some(handles) = placed.by_blob.get_mut(blob_id) {
             handles.remove(&handle);
@@ -136,7 +147,7 @@ impl WorkingMount {
 
     /// Unlinks what only `handle` placed. Done under the lock the placements record under, so a
     /// concurrent placement of the same blob under another handle is never unlinked.
-    pub(super) fn revoke(&self, handle: CapId) -> std::io::Result<()> {
+    fn revoke(&self, handle: CapId) -> std::io::Result<()> {
         let mut placed = self.placed.lock().expect("working mount lock");
         let mut orphaned = Vec::new();
         placed.by_blob.retain(|blob_id, handles| {
@@ -157,7 +168,7 @@ impl WorkingMount {
     }
 }
 
-/// What [`BlobService::materialize`] made readable.
+/// What [`WorkingMount::materialize`] made readable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Materialized {
     pub info: BlobInfo,
@@ -166,99 +177,56 @@ pub struct Materialized {
     pub name: String,
 }
 
-pub(super) fn file_name(blob_id: &BlobId) -> String {
+fn file_name(blob_id: &BlobId) -> String {
     data_encoding::HEXLOWER.encode(&blob_id.to_bytes32())
 }
 
-impl BlobService {
-    /// Makes `blob_id` readable as a file in `mount`, fetching nothing the node does not already
-    /// hold, and answers its name.
+impl WorkingMount {
+    /// Makes `blob_id` readable as a file in this mount, fetching nothing the node does not
+    /// already hold, and answers its name.
     ///
-    /// The authority is the blobs handle `authorization.authority`, exactly as for a read: it must
-    /// be live, bound to the presenting actor (`authorization.signer`) and reach the blob, and
-    /// nothing else is consulted. A blob this node does not hold yet is waited for on the
-    /// availability feed (the blob workers fetch what an inventory pins), until the call's
-    /// deadline or cancellation, so the file is only ever whole.
+    /// The authority is the blobs handle `authorization.authority`, exactly as for a read, and a
+    /// blob the node does not hold yet is waited for (both are [`BlobService::reach`]), so the
+    /// file is only ever whole.
     pub async fn materialize(
         self: &Arc<Self>,
+        blobs: &Arc<BlobService>,
         context: &RequestContext,
         authorization: Authorization,
         blob_id: BlobId,
-        mount: &Arc<WorkingMount>,
     ) -> Result<Materialized, BlobsError> {
-        let invocation = self
-            .capabilities
-            .source::<BlobsScope>(context, authorization)
-            .await
-            .map_err(authority_error)?;
-        let DomainAuthority::Scoped(scope) = invocation.authority else {
-            return Err(BlobsError::Denied);
-        };
-        self.authorize_read(&scope, &blob_id).await?;
-        let info = self.local(context, &blob_id).await?;
-
-        let handle = invocation.handle;
-        let follow = mount.track(blob_id, handle);
+        let reached = blobs.reach(context, authorization, blob_id).await?;
+        let handle = reached.handle;
+        let follow = self.track(blob_id, handle);
         let name = file_name(&blob_id);
-        if let Err(error) = self.place(mount, &blob_id, &name).await {
-            mount.untrack(&blob_id, handle);
-            return Err(storage_error(error));
+        if let Err(error) = self.place(blobs, &blob_id, &name).await {
+            self.untrack(&blob_id, handle);
+            return Err(BlobsError::Storage {
+                reason: error.to_string(),
+            });
         }
         if follow {
-            self.follow(mount, handle);
+            self.follow(blobs, handle);
         }
-        Ok(Materialized { info, name })
-    }
-
-    /// The blob's info once the node holds it whole: now, or when the availability feed announces
-    /// it. The feed's position is read before the first look, so an announcement between the two
-    /// is replayed.
-    pub(super) async fn local(
-        &self,
-        context: &RequestContext,
-        blob_id: &BlobId,
-    ) -> Result<BlobInfo, BlobsError> {
-        let head = self.availability_revision().await.map_err(storage_error)?;
-        if let Some(info) = self.stat(blob_id).await.map_err(storage_error)? {
-            return Ok(info);
-        }
-        let mut feed = self.open_availability(head).await.map_err(storage_error)?;
-        loop {
-            let read = tokio::select! {
-                biased;
-                () = context.cancellation.cancelled() => {
-                    return Err(ContextError::Cancelled.into());
-                }
-                () = context.expired() => {
-                    return Err(ContextError::DeadlineExceeded.into());
-                }
-                read = feed.next(RevisionReadLimits::default()) => read.map_err(storage_error)?,
-            };
-            let RevisionRead::Entries { entries, .. } = read else {
-                continue;
-            };
-            if let Some(info) = entries
-                .into_iter()
-                .find_map(|entry| (entry.key == *blob_id).then_some(entry.value).flatten())
-            {
-                return Ok(info);
-            }
-        }
+        Ok(Materialized {
+            info: reached.info,
+            name,
+        })
     }
 
     /// Writes `name` into the mount by linking the store's file or, failing that, copying, always
     /// through a temporary name in the mount and a rename, so the guest sees the whole file or
     /// none, and a name the guest had put there is replaced.
-    pub(super) async fn place(
+    async fn place(
         &self,
-        mount: &WorkingMount,
+        blobs: &BlobService,
         blob_id: &BlobId,
         name: &str,
     ) -> std::io::Result<()> {
-        let temporary = mount
+        let temporary = self
             .dir
             .join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
-        let linked = match &self.root {
+        let linked = match &self.store_root {
             Some(root) => {
                 let stored = root.join("data").join(format!("{name}.data"));
                 let temporary = temporary.clone();
@@ -269,29 +237,32 @@ impl BlobService {
             None => false,
         };
         if !linked {
-            let mut reader = self.store.blobs().reader(Hash::from(blob_id.to_bytes32()));
+            let mut reader = blobs
+                .store()
+                .blobs()
+                .reader(Hash::from(blob_id.to_bytes32()));
             let mut file = tokio::fs::File::create_new(&temporary).await?;
             tokio::io::copy(&mut reader, &mut file).await?;
             drop(file);
             read_only(&temporary).await?;
         }
-        tokio::fs::rename(&temporary, mount.dir.join(name)).await
+        tokio::fs::rename(&temporary, self.dir.join(name)).await
     }
 
     /// Follows `handle` for as long as the mount lives, unlinking what only it placed when it is
     /// retracted. The task outlives the call that placed the file, so it has a context of its
     /// own rather than the call's deadline.
-    fn follow(self: &Arc<Self>, mount: &Arc<WorkingMount>, handle: CapId) {
-        let capabilities = self.capabilities.clone();
-        let mount = Arc::clone(mount);
-        let stop = self.tasks.clone();
-        self.tasks
+    fn follow(self: &Arc<Self>, blobs: &Arc<BlobService>, handle: CapId) {
+        let mount = Arc::clone(self);
+        let blobs = Arc::clone(blobs);
+        let stop = blobs.spawner().clone();
+        stop.clone()
             .spawn(async move {
                 let context = RequestContext::root();
                 let retracted = tokio::select! {
                     () = stop.cancelled() => return,
                     () = mount.closed.cancelled() => return,
-                    retracted = capabilities.retracted(&context, handle) => retracted,
+                    retracted = blobs.retracted(&context, handle) => retracted,
                 };
                 retracted.expect("observing a blobs handle");
                 mount

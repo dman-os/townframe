@@ -12,7 +12,8 @@
 
 use async_trait::async_trait;
 use big_blobs::BlobService;
-use big_blobs::service::mount::WorkingMount;
+use big_blobs_native::WorkingMount;
+use big_blobs_native::WorkingMounts;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
@@ -23,15 +24,18 @@ use service_utils_rs::RequestContext;
 use std::path::Path;
 use std::sync::Arc;
 
-/// The mounts of the nodule executor, over one blob service.
-pub struct BlobMounts(pub Arc<BlobService>);
+/// The mounts of the nodule executor, over one blob service and the mounts beside its store.
+pub struct BlobMounts {
+    pub service: Arc<BlobService>,
+    pub mounts: Arc<WorkingMounts>,
+}
 
 #[async_trait]
 impl Mounts for BlobMounts {
     async fn create(&self) -> std::io::Result<Arc<dyn Mount>> {
         Ok(Arc::new(BlobMount {
-            service: Arc::clone(&self.0),
-            mount: self.0.working_mounts().create().await?,
+            service: Arc::clone(&self.service),
+            mount: self.mounts.create().await?,
         }))
     }
 }
@@ -54,8 +58,8 @@ impl Mount for BlobMount {
         blob: BlobId,
     ) -> Result<Materialized, BlobsError> {
         let materialized = self
-            .service
-            .materialize(context, authorization, blob, &self.mount)
+            .mount
+            .materialize(&self.service, context, authorization, blob)
             .await?;
         Ok(Materialized {
             info: materialized.info,

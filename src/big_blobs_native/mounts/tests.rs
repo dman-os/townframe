@@ -1,8 +1,13 @@
 use super::*;
+use big_blobs::Blobs;
+use big_blobs::Config;
+use big_blobs::boot;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::dmeta::Uuid7;
+use bytes::Bytes;
+use service_utils_rs::StopToken;
 use futures::future::BoxFuture;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::InlineRoute;
@@ -19,11 +24,12 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
 }
 
 /// A node's blob service over a store in a fresh directory, which is also where its mounts are.
-async fn node(directory: &Path) -> (Blobs, StopToken) {
+async fn node(directory: &Path) -> (Blobs, WorkingMounts, StopToken) {
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
-    boot(Config {
+    let native = crate::filesystem(directory.join("store")).await.unwrap();
+    let (blobs, stop) = boot(Config {
         upload_hold_grace: None,
-        storage: Storage::filesystem(directory.join("store")).await.unwrap(),
+        storage: native.storage,
         sql: runtime.ephemeral(&[]).unwrap(),
         authority: Client::new(Transport::direct(
             Arc::new(UnusedAuthority),
@@ -35,15 +41,17 @@ async fn node(directory: &Path) -> (Blobs, StopToken) {
         },
     })
     .await
-    .unwrap()
+    .unwrap();
+    (blobs, native.mounts, stop)
 }
 
 async fn put(blobs: &Blobs, bytes: Vec<u8>) -> BlobInfo {
     blobs
         .service
-        .put(ByteBody::from_bytes(Bytes::from(bytes)), MAX_PUT_OCTETS)
+        .import_stream(futures::stream::iter([Ok(Bytes::from(bytes))]))
         .await
         .unwrap()
+        .info
 }
 
 fn is_read_only(path: &Path) -> bool {
@@ -57,9 +65,9 @@ fn is_read_only(path: &Path) -> bool {
 #[tokio::test]
 async fn a_stored_file_is_hard_linked_and_an_inline_blob_is_copied() {
     let directory = tempfile::tempdir().unwrap();
-    let (blobs, stop) = node(directory.path()).await;
+    let (blobs, mounts, stop) = node(directory.path()).await;
     let service = &blobs.service;
-    let mount = service.working_mounts().create().await.unwrap();
+    let mount = mounts.create().await.unwrap();
 
     let large: Vec<u8> = (0..40_000).map(|index| (index % 251) as u8).collect();
     let large_info = put(&blobs, large.clone()).await;
@@ -67,8 +75,8 @@ async fn a_stored_file_is_hard_linked_and_an_inline_blob_is_copied() {
     let small_info = put(&blobs, small.clone()).await;
 
     let large_name = file_name(&large_info.blob_id);
-    service
-        .place(&mount, &large_info.blob_id, &large_name)
+    mount
+        .place(service, &large_info.blob_id, &large_name)
         .await
         .unwrap();
     let linked = mount.dir().join(&large_name);
@@ -104,8 +112,8 @@ async fn a_stored_file_is_hard_linked_and_an_inline_blob_is_copied() {
             .exists(),
         "a blob this small is inline in the store's database"
     );
-    service
-        .place(&mount, &small_info.blob_id, &small_name)
+    mount
+        .place(service, &small_info.blob_id, &small_name)
         .await
         .unwrap();
     let copied = mount.dir().join(&small_name);
@@ -116,8 +124,8 @@ async fn a_stored_file_is_hard_linked_and_an_inline_blob_is_copied() {
     // The guest replaced the name with a file of its own: placing the blob again restores it.
     std::fs::remove_file(&copied).unwrap();
     std::fs::write(&copied, b"not the blob").unwrap();
-    service
-        .place(&mount, &small_info.blob_id, &small_name)
+    mount
+        .place(service, &small_info.blob_id, &small_name)
         .await
         .unwrap();
     assert_eq!(std::fs::read(&copied).unwrap(), small);
@@ -140,18 +148,18 @@ async fn a_mount_on_another_filesystem_gets_a_copy() {
         std::fs::metadata(elsewhere.path()).unwrap().dev(),
         "the test needs two filesystems"
     );
-    let (blobs, stop) = node(directory.path()).await;
+    let (blobs, mounts, stop) = node(directory.path()).await;
     let mount = WorkingMount {
         dir: elsewhere.path().to_owned(),
+        store_root: Some(directory.path().join("store")),
         closed: CancellationToken::new(),
         placed: Mutex::default(),
     };
     let bytes: Vec<u8> = (0..40_000).map(|index| (index % 249) as u8).collect();
     let info = put(&blobs, bytes.clone()).await;
     let name = file_name(&info.blob_id);
-    blobs
-        .service
-        .place(&mount, &info.blob_id, &name)
+    mount
+        .place(&blobs.service, &info.blob_id, &name)
         .await
         .unwrap();
 
@@ -200,9 +208,9 @@ async fn leftover_mounts_are_reaped_at_open_and_a_mount_is_removed_whole() {
 #[tokio::test]
 async fn revoking_a_handle_unlinks_only_what_no_other_handle_placed() {
     let directory = tempfile::tempdir().unwrap();
-    let (blobs, stop) = node(directory.path()).await;
+    let (blobs, mounts, stop) = node(directory.path()).await;
     let service = &blobs.service;
-    let mount = service.working_mounts().create().await.unwrap();
+    let mount = mounts.create().await.unwrap();
     let (first, second) = (CapId::from_bytes([1; 16]), CapId::from_bytes([2; 16]));
 
     let both = put(&blobs, b"reached by both handles".to_vec()).await;
@@ -211,8 +219,8 @@ async fn revoking_a_handle_unlinks_only_what_no_other_handle_placed() {
         for handle in handles {
             mount.track(info.blob_id, handle);
         }
-        service
-            .place(&mount, &info.blob_id, &file_name(&info.blob_id))
+        mount
+            .place(service, &info.blob_id, &file_name(&info.blob_id))
             .await
             .unwrap();
     }
@@ -239,35 +247,5 @@ async fn revoking_a_handle_unlinks_only_what_no_other_handle_placed() {
     mount.revoke(second).unwrap();
 
     drop(blobs);
-    stop.stop().await;
-}
-
-/// A blob the node does not hold yet is waited for, and the wait ends with the call's deadline.
-#[tokio::test]
-async fn a_blob_that_is_not_local_is_waited_for_until_it_arrives_or_the_call_expires() {
-    let directory = tempfile::tempdir().unwrap();
-    let (blobs, stop) = node(directory.path()).await;
-    let service = Arc::clone(&blobs.service);
-    let bytes = b"arrives after the call began".to_vec();
-    let blob_id = BlobId::new(*iroh_blobs::Hash::new(&bytes).as_bytes());
-
-    let mut expiring = RequestContext::root();
-    expiring = expiring.with_time_budget(std::time::Duration::from_millis(50));
-    assert_eq!(
-        service.local(&expiring, &blob_id).await.unwrap_err(),
-        BlobsError::Context(ContextError::DeadlineExceeded)
-    );
-
-    let waiting = tokio::spawn({
-        let service = Arc::clone(&service);
-        async move { service.local(&RequestContext::root(), &blob_id).await }
-    });
-    // Whether the put lands before or after the waiter looks, it is found: the waiter reads the
-    // feed's position before its first look.
-    let info = put(&blobs, bytes).await;
-    assert_eq!(waiting.await.unwrap().unwrap(), info);
-
-    drop(blobs);
-    drop(service);
     stop.stop().await;
 }

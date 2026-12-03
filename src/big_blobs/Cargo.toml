@@ -42,11 +42,10 @@ rand.workspace = true
 bytes.workspace = true
 futures.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync"] }
-rustix = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 tracing.workspace = true
 iroh.workspace = true
-iroh-blobs.workspace = true
+iroh-blobs = { workspace = true, features = ["rpc"] }
 bao-tree.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true
@@ -54,12 +53,12 @@ sha2.workspace = true
 data-encoding.workspace = true
 irpc.workspace = true
 surelock.workspace = true
-fs4.workspace = true
 url.workspace = true
-tempfile.workspace = true
 ed25519-dalek.workspace = true
 
 [dev-dependencies]
+iroh-blobs = { workspace = true, features = ["fs-store"] }
+tempfile.workspace = true
 keyhive_sqlite.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true

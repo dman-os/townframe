@@ -60,7 +60,7 @@ pub struct Config {
     pub secrets: Arc<SecretStore>,
     pub index_concurrency: NonZeroUsize,
     /// The blob store, opened by the composition root.
-    pub blob_storage: big_blobs::Storage,
+    pub blob_storage: big_blobs_native::NativeStorage,
     /// The database of the blob part store (what peers read of the node's inventories). Not `sql`: a
     /// part store's tables are named by its migrations, so the hive's database cannot hold a second
     /// one. One per node.
@@ -101,7 +101,7 @@ pub struct Bindings {
     pub sql: Database,
     /// The database of the blob part store.
     pub blob_parts: Database,
-    pub blobs: big_blobs::Storage,
+    pub blobs: big_blobs_native::NativeStorage,
 }
 
 impl Bindings {
@@ -119,7 +119,7 @@ impl Bindings {
                 &[],
                 "_sqlite_rs_migrations",
             ),
-            blobs: big_blobs::Storage::filesystem(directory.join("blobs")).await?,
+            blobs: big_blobs_native::filesystem(directory.join("blobs")).await?,
         })
     }
 }
@@ -199,7 +199,12 @@ impl NodeComposition for NativeComposition {
         })
     }
 
-    async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
+    async fn executor(&mut self,         let allow_host_loopback = config.allow_host_loopback;
+        let mounts = Arc::clone(&config.blob_storage.mounts);
+        Self::boot_with(config, move |deps| async move {
+            let (wasm, stop) =
+                big_nodule_wasm::boot(deps.blobs, mounts, deps.dispatch, allow_host_loopback)
+                    .await?;: ExecutorDeps) -> Res<HostedExecutor> {
         (self.host.take().expect("the executor is built once"))(deps).await
     }
 }
@@ -227,7 +232,7 @@ impl BigNode {
         Hosting: Future<Output = Res<HostedExecutor>> + Send + 'static,
     {
         let composition = NativeComposition {
-            storage: Some(config.blob_storage),
+            storage: Some(config.blob_storage.storage),
             parts: Some(config.blob_parts),
             upload_hold_grace: config.upload_hold_grace,
             host: Some(Box::new(move |deps| Box::pin(host(deps)))),

@@ -13,6 +13,7 @@ path = "lib.rs"
 #
 # internal
 big_blobs.workspace = true
+big_blobs_native.workspace = true
 big_blobs_core.workspace = true
 big_cabinet_core.workspace = true
 big_nodule_rt.workspace = true

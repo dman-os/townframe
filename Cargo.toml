@@ -20,6 +20,7 @@ members = [
   "./src/big_ndk_testing/",
   "./src/big_blobs/",
   "./src/big_blobs_core/",
+  "./src/big_blobs_native/",
   "./src/big_automata_rpc_core/",
   "./src/big_automata/",
   "./src/big_automata_rpc/",
@@ -173,6 +174,7 @@ big_cabinet = { path = "./src/big_cabinet/" }
 big_cabinet_core = { path = "./src/big_cabinet_core/", default-features = false }
 big_blobs = { path = "./src/big_blobs/" }
 big_blobs_core = { path = "./src/big_blobs_core/" }
+big_blobs_native = { path = "./src/big_blobs_native/" }
 macros = { path = "./src/macros/" }
 method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
@@ -421,7 +423,7 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "cf0d792fd9b9b14d502e0f2836519e39a0ee8604", default-features = false }
 
 
 #

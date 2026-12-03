@@ -23,6 +23,18 @@ impl InlineRoute<AuthorityProtocol> for UnusedAuthority {
     }
 }
 
+/// A filesystem store as a composition builds one, without the owner lock `big_blobs_native` adds:
+/// what the restart tests here need is a store that outlives a service, not the lock.
+pub(crate) async fn filesystem_storage(root: std::path::PathBuf) -> Res<Storage> {
+    tokio::fs::create_dir_all(&root).await?;
+    let (filesystem, virtuals) = iroh_blobs::store::fs::FsStore::load_with_virtuals(
+        root.join("blobs.db"),
+        iroh_blobs::store::fs::options::Options::new(&root),
+    )
+    .await?;
+    Storage::new(Store::from(filesystem), &virtuals)
+}
+
 async fn reopen(
     runtime: &sqlite_rs::SqliteRuntime,
     directory: &std::path::Path,
@@ -30,7 +42,7 @@ async fn reopen(
     let sql = runtime.database(directory.join("local.sqlite"), &[], "test_migrations");
     let (blobs, stop) = boot(Config {
         upload_hold_grace: None,
-        storage: Storage::filesystem(directory.join("store")).await?,
+        storage: filesystem_storage(directory.join("store")).await?,
         sql: sql.clone(),
         authority: Client::new(Transport::direct(
             Arc::new(UnusedAuthority),
@@ -155,7 +167,7 @@ async fn shutdown_recovers_pending_effects_after_service_handles_drop() -> Res<(
     let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
     for storage in [
         Storage::memory().unwrap(),
-        Storage::filesystem(directory.path().join("store")).await?,
+        filesystem_storage(directory.path().join("store")).await?,
     ] {
         let sql = runtime.ephemeral(&[])?;
         let (blobs, stop) = boot(Config {
@@ -731,5 +743,39 @@ async fn a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin() -> Res<()>
     drop(blobs);
     stop.stop().await;
     admission_stop.stop().await;
+    Ok(())
+}
+
+/// A blob the node does not hold yet is waited for, and the wait ends with the call's deadline.
+#[tokio::test]
+async fn a_blob_that_is_not_local_is_waited_for_until_it_arrives_or_the_call_expires() -> Res<()> {
+    let directory = tempfile::tempdir()?;
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let (blobs, stop, _sql) = reopen(&runtime, directory.path()).await?;
+    let service = Arc::clone(&blobs.service);
+    let bytes = b"arrives after the call began".to_vec();
+    let blob_id = BlobId::new(*Hash::new(&bytes).as_bytes());
+
+    let expiring = RequestContext::root().with_time_budget(std::time::Duration::from_millis(50));
+    assert_eq!(
+        service.local(&expiring, &blob_id).await.unwrap_err(),
+        BlobsError::Context(method_core::ContextError::DeadlineExceeded)
+    );
+
+    let waiting = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { service.local(&RequestContext::root(), &blob_id).await }
+    });
+    // Whether the put lands before or after the waiter looks, it is found: the waiter reads the
+    // feed's position before its first look.
+    let info = service
+        .put(ByteBody::from_bytes(Bytes::from(bytes)), MAX_PUT_OCTETS)
+        .await
+        .unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), info);
+
+    drop(blobs);
+    drop(service);
+    stop.stop().await?;
     Ok(())
 }

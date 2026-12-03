@@ -91,7 +91,7 @@ fn config(secrets: Arc<SecretStore>, sql: Database) -> Config {
         blob_parts: SqliteRuntime::new(Default::default())
             .ephemeral(&[])
             .unwrap(),
-        blob_storage: big_blobs::Storage::memory().unwrap(),
+        blob_storage: big_blobs_native::memory().await.unwrap(),
         listeners: Default::default(),
         peers: None,
         allow_slot_takeover: false,
@@ -301,7 +301,7 @@ async fn disk_config(
         Arc::clone(secrets),
         sql.clone(),
     );
-    config.blob_storage = big_blobs::Storage::filesystem(directory.join("blobs"))
+    config.blob_storage = big_blobs_native::filesystem(directory.join("blobs"))
         .await
         .unwrap();
     config
