@@ -49,6 +49,11 @@ fn passed(step: &str) {
     post(serde_json::json!({ "step": step }));
 }
 
+/// Tells the page the worker is going down, and why.
+pub fn failed(reason: &str) {
+    post(serde_json::json!({ "failed": reason }));
+}
+
 fn test_data(size: usize, salt: usize) -> Bytes {
     (0..size)
         .map(|i| ((i * 7 + salt) % 251) as u8)

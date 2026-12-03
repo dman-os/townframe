@@ -13,6 +13,12 @@ fn main() {
     if web_sys::window().is_some() {
         host::page();
     } else {
+        // The page learns why the worker died: a panic is posted before the console hook reports it.
+        let console_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            worker::failed(&info.to_string());
+            console_hook(info);
+        }));
         wasm_bindgen_futures::spawn_local(worker::serve());
     }
 }

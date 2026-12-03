@@ -7,6 +7,8 @@ const port = Number(process.env.IROH_BLOBS_OPFS_WEB_PORT ?? "4521");
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
+  // a cold start builds wasm32 and the scenario hashes megabytes, twice
+  timeout: 6 * 60 * 1000,
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",
   use: {

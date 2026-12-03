@@ -63,11 +63,22 @@ pub fn page() {
             passed(step);
         } else if message["done"].as_bool() == Some(true) {
             status("ok");
+        } else if let Some(reason) = message["failed"].as_str() {
+            status(&format!("failed: {reason}"));
         }
     });
     worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     on_message.forget();
     let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+        // the worker's own report of a panic names the cause; the error event only says it died
+        let current = document()
+            .get_element_by_id("status")
+            .expect("the page has #status")
+            .text_content();
+        if current.as_deref() == Some("running") {
+            status(&format!("failed: {}", event.message()));
+        }
+    });|event: ErrorEvent| {
         status(&format!("failed: {}", event.message()));
     });
     worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
