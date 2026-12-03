@@ -516,11 +516,11 @@ fn tracing_if_asked() {
     }
 }
 
-/// `BIG_HIVE_COSTS_CALLERS=1` samples who takes SQLite leases (every 16th lease's backtrace, slow):
+/// `BIG_HIVE_COSTS_CALLERS=1` switches on the sampling of who takes SQLite leases (every 16th lease's backtrace, slow; off otherwise):
 /// [`callers_reset`] before the operation, [`callers_dump`] after.
 fn callers_reset() {
     if std::env::var_os("BIG_HIVE_COSTS_CALLERS").is_some() {
-        *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = None;
+        *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = Some(std::collections::HashMap::new());
     }
 }
 
