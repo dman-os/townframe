@@ -230,10 +230,15 @@ impl DocsService {
         if caught_up && events.is_empty() && !hold.is_zero() {
             // A live revision may only touch documents the predicate does not select, so
             // keep reading against the same deadline until there is something to answer.
-            let deadline = tokio::time::Instant::now() + hold;
+            let deadline = n0_future::time::Instant::now() + hold;
             // The hold expiring with nothing to answer ends the loop as a normal empty page,
             // not an error.
-            while let Ok(read) = tokio::time::timeout_at(deadline, reader.next(limit_reads)).await {
+            while let Ok(read) = n0_future::time::timeout(
+                deadline.saturating_duration_since(n0_future::time::Instant::now()),
+                reader.next(limit_reads),
+            )
+            .await
+            {
                 let read = read.map_err(repository)?;
                 match read {
                     RevisionRead::Entries { revision, entries } => {
