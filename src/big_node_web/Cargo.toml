@@ -1,0 +1,53 @@
+[package]
+name = "big_node_web"
+version.workspace = true
+edition.workspace = true
+
+# The browser composition of the node: a dedicated worker boots `big_node_core` over the worker's
+# OPFS databases, the WebCrypto-sealed secret store and the OPFS blob store, and answers calls
+# in process. `x/big-node-web.ts` builds and serves it, and `e2e/*.spec.ts` drives it.
+
+[lints]
+workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+#
+# internal
+big_blobs.workspace = true
+big_blobs_web.workspace = true
+big_cabinet.workspace = true
+big_cabinet_core.workspace = true
+big_cartridges_core.workspace = true
+big_dispatch.workspace = true
+big_dispatch_core.workspace = true
+big_hive.workspace = true
+big_node_core.workspace = true
+method_core.workspace = true
+big_nodule_exec.workspace = true
+secret_utils_rs.workspace = true
+service_client_core_rs.workspace = true
+service_core_rs.workspace = true
+service_port_host_rs.workspace = true
+service_port_rs.workspace = true
+service_utils_rs.workspace = true
+sqlite_rs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
+async-trait.workspace = true
+futures.workspace = true
+console_error_panic_hook = "0.1.7"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+getrandom.workspace = true
+js-sys.workspace = true
+send_wrapper = { workspace = true, features = ["futures"] }
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["DedicatedWorkerGlobalScope", "MessagePort", "console"] }
+
+[[bin]]
+name = "big_node_web"
+path = "main.rs"

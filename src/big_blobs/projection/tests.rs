@@ -1021,7 +1021,10 @@ async fn failed_cursor_write_rolls_back_parking_rows_frontier_and_route_revision
 #[tokio::test]
 async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deletion() -> Res<()> {
     let runtime = SqliteRuntime::new(Default::default());
-    let projection = BlobProjection::new(runtime.ephemeral(&[])?).await?;
+    // leaked: the reader task below is 'static and borrows it
+    let projection = &*Box::leak(Box::new(
+        BlobProjection::new(runtime.ephemeral(&[])?).await?,
+    ));
     let route = route(1, "main");
     let previous = BlobId::new([24; 32]);
     let replacement = BlobId::new([25; 32]);
@@ -1051,8 +1054,11 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
         frontier.next(RevisionReadLimits::default()).await?,
         RevisionRead::ReplayComplete { through: 1 }
     );
-    let mut waiting = Box::pin(frontier.next(RevisionReadLimits::default()));
-    assert!(futures::poll!(waiting.as_mut()).is_pending());
+    // its own task: a poll of the future by the test's task can stop inside the reader's snapshot read,
+    // and a browser database (one connection) would then make the test's next write wait for it
+    let waiting = tokio::spawn(async move { frontier.next(RevisionReadLimits::default()).await });
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
     Sql::new(
         r#"CREATE TRIGGER big_blobs_projection_fail_frontier
              BEFORE INSERT ON generic_frontier_entries
@@ -1084,7 +1090,7 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
         vec![route.clone()]
     );
     assert!(projection.query_digest(&replacement).await?.is_empty());
-    assert!(futures::poll!(waiting.as_mut()).is_pending());
+    assert!(!waiting.is_finished());
     Sql::new("DROP TRIGGER big_blobs_projection_fail_frontier")
         .execute(&projection.sql)
         .await?;
@@ -1095,7 +1101,7 @@ async fn failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deleti
             .is_continue()
     );
     assert_eq!(
-        waiting.await?,
+        waiting.await.expect("the reader task does not panic")?,
         RevisionRead::Entries {
             revision: 2,
             entries: vec![FrontierEntry {
@@ -1159,7 +1165,10 @@ async fn cancellation_during_typed_read_leaves_projection_unchanged() -> Res<()>
 #[tokio::test]
 async fn frontier_handoff_observes_commits_before_and_during_wait() -> Res<()> {
     let runtime = SqliteRuntime::new(Default::default());
-    let projection = BlobProjection::new(runtime.ephemeral(&[])?).await?;
+    // leaked: the reader task below is 'static and borrows it
+    let projection = &*Box::leak(Box::new(
+        BlobProjection::new(runtime.ephemeral(&[])?).await?,
+    ));
     let route = route(1, "main");
     let blob_id = BlobId::new([7; 32]);
     let mut reader = projection.open(0).await?;
@@ -1186,13 +1195,15 @@ async fn frontier_handoff_observes_commits_before_and_during_wait() -> Res<()> {
             }],
         }
     );
-    let mut waiting = Box::pin(reader.next(RevisionReadLimits::default()));
-    assert!(futures::poll!(waiting.as_mut()).is_pending());
+    // its own task, for the reason given in `failed_parked_retry_rolls_back_rows_frontier_revision_and_parked_deletion`
+    let waiting = tokio::spawn(async move { reader.next(RevisionReadLimits::default()).await });
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
     projection
         .settle(&route, None, 2, Progress::Complete(2))
         .await?;
     assert_eq!(
-        waiting.await?,
+        waiting.await.expect("the reader task does not panic")?,
         RevisionRead::Entries {
             revision: 2,
             entries: vec![FrontierEntry {

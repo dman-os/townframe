@@ -198,11 +198,7 @@ impl WcmpStoreState {
 /// incarnation's driver ticks it. Nothing else would wake the driver for that, so the new task
 /// would sit unpolled until an unrelated wake: a collection feed's long poll expiring (30 s) is
 /// the only one a layout has.
-pub fn first_poll<F: Future>(
-    call: F,
-    waker: &Waker,
-    export: impl std::fmt::Display,
-) -> F::Output {
+pub fn first_poll<F: Future>(call: F, waker: &Waker, export: impl std::fmt::Display) -> F::Output {
     let entered = match std::pin::pin!(call).poll(&mut Context::from_waker(waker)) {
         Poll::Ready(output) => output,
         Poll::Pending => panic!(
@@ -848,7 +844,10 @@ impl WcmpRuntime {
             Err(trap) => {
                 guard.take();
                 drop(guard);
-                self.trapped(writer, format!("guest trapped in presentation.dispatch: {trap}"));
+                self.trapped(
+                    writer,
+                    format!("guest trapped in presentation.dispatch: {trap}"),
+                );
                 EventResponse::default()
             }
         }

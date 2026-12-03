@@ -811,12 +811,18 @@ impl DocumentBlobs {
                     if offset == reader.plaintext_len() {
                         return Ok(None);
                     }
+                    // `read_plaintext_at` reads through the store's synchronous reader (a pread on the
+                    // filesystem store), so native hands it to the blocking pool; a browser has none,
+                    // and its in-memory store reads without blocking.
+                    #[cfg(not(target_arch = "wasm32"))]
                     let (reader, chunk) = tokio::task::spawn_blocking(move || {
                         let chunk = reader.read_plaintext_at(offset, 64 * 1024);
                         (reader, chunk)
                     })
                     .await
                     .expect("plaintext decoding task panicked");
+                    #[cfg(target_arch = "wasm32")]
+                    let chunk = reader.read_plaintext_at(offset, 64 * 1024);
                     let chunk = chunk.map_err(std::io::Error::other)?;
                     let next = offset + chunk.len() as u64;
                     Ok(Some((chunk, (reader, next))))

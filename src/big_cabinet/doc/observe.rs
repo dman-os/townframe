@@ -40,7 +40,9 @@ impl Handler<PollDatums> for DocsService {
         request: Envelope<PollDatums>,
     ) -> Result<ResponseEnvelope<DatumPage>, DocsError> {
         let params = request.params;
-        let caller = self.invocation(&request.context, &request.metadata, params.capability).await?;
+        let caller = self
+            .invocation(&request.context, &request.metadata, params.capability)
+            .await?;
         let anchors = params.predicate.anchors().map_err(|_| DocsError::Denied)?;
         // An unanchored predicate is a node-wide request: one indexed question across the node. A
         // scoped caller may make one only when its scope reaches drawers, and then every event of the
@@ -228,10 +230,15 @@ impl DocsService {
         if caught_up && events.is_empty() && !hold.is_zero() {
             // A live revision may only touch documents the predicate does not select, so
             // keep reading against the same deadline until there is something to answer.
-            let deadline = tokio::time::Instant::now() + hold;
+            let deadline = n0_future::time::Instant::now() + hold;
             // The hold expiring with nothing to answer ends the loop as a normal empty page,
             // not an error.
-            while let Ok(read) = tokio::time::timeout_at(deadline, reader.next(limit_reads)).await {
+            while let Ok(read) = n0_future::time::timeout(
+                deadline.saturating_duration_since(n0_future::time::Instant::now()),
+                reader.next(limit_reads),
+            )
+            .await
+            {
                 let read = read.map_err(repository)?;
                 match read {
                     RevisionRead::Entries { revision, entries } => {

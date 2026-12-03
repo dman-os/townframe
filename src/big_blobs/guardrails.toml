@@ -40,6 +40,12 @@ features = []
 
 [builds.native]
 
+# big_blobs_web and big_node_core build it for the browser.
+[builds.wasm32-unknown-unknown]
+features = []
+required_features = []
+default_features = true
+
 [migrations]
 "src/big_blobs/admission/discovery/sqlite/migrations/001_drawer_inventory_discovery.sql" = "87e14dd14cd402d624601aa65e3ee0b22ccde7c297aa40082c97b7ac2e101a22"
 "src/big_blobs/admission/discovery/sqlite/migrations/002_reconciliation_scratch.sql" = "e066a57c57f8cfc2debe1cedc4a3e6408a7fe9506aeddc7a2ac5e92e875e3139"

@@ -1,7 +1,7 @@
 {
   "generated_by": "document.py regen; see README.md",
   "module": "graphCancel",
-  "config": {"remotes":1,"nlocal":0,"burst":1,"qcap":1,"stale_max":1,"members":1,"toggle_readable":false,"interest":true,"fails":true,"undecided":false,"atomic_cancel":false,"stop_queued":true},
+  "config": {"remotes":1,"nlocal":0,"burst":1,"writers":1,"qcap":1,"stale_max":1,"members":1,"toggle_readable":false,"interest":true,"fails":true,"undecided":false,"atomic_cancel":false,"stop_queued":true},
   "tlc": {"states_generated":65657,"distinct_states":9776},
   "nodes": [
     "c- A-@0 K0 F0c M- Wi Q- r0h0i0 T- S0 b0a0R1V-1U000 |T- k- w0 e0/0 s-/- H-/0 d1 n1 m1 q0",

@@ -35,6 +35,7 @@ futures.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

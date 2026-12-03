@@ -34,6 +34,7 @@ serde_json.workspace = true
 #
 # errors and state
 thiserror.workspace = true
+n0-future.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

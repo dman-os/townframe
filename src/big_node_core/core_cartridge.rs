@@ -7,7 +7,8 @@
 //! ([`defs_lexicon`]), so the store's copy is a record of what the node provides, for `day carts`,
 //! audit and other cartridges' references, and never an input.
 //!
-//! **Identity.** Its id is `<the node's publisher DID>/core`. The node signs envelopes in its own
+//! **Identity.** Its id is `<the node's publisher DID>/core`. The node signs
+//! envelopes in its own
 //! namespace with its own key (`big_cartridges`' publish), so the node publishes its core
 //! cartridge the way a person publishes theirs, and no build-time signing key exists.
 //!
@@ -131,7 +132,6 @@ fn methods() -> [(XrpcMethod, Necessity, bool); 12] {
 /// declares a permbind on, `privileged` for the reads, which the service holds for the boot and
 /// never writes to the cartridge's config document (a person could not have granted them, and
 /// `setCartridgeGrant` refuses the core cartridge).
-
 pub(crate) fn pin(
     publisher: &str,
     micros: OpenedActor,

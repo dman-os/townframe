@@ -1,7 +1,7 @@
-use big_blobs_core::BlobId;
-use big_cabinet_core::DocId;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
+use big_blobs_core::BlobId;
+use big_cabinet_core::DocId;
 use sqlite_rs::Database;
 use sqlite_rs::Tx;
 use std::collections::BTreeMap;
@@ -340,6 +340,23 @@ impl State {
         let state = Self::state_in(&tx, inventory, digest).await?;
         tx.commit().await?;
         Ok(state)
+    }
+
+    /// The store lost the bytes of these digests (a browser evicted them): every pair that held them
+    /// has no bytes now and is dirty, so the projection withdraws what the node advertised and the
+    /// workers fetch again what an inventory still pins.
+    pub async fn bytes_lost(&self, digests: &[BlobId]) -> Res<()> {
+        let mut changed = 0;
+        for digest in digests {
+            changed += sqlite::queries::bytes_lost(&self.sql, digest.to_string())
+                .await?
+                .rows_affected;
+        }
+        if changed > 0 {
+            self.changes.send_modify(|revision| *revision += 1);
+            self.changed.notify_one();
+        }
+        Ok(())
     }
 
     pub async fn available(&self, inventory: &DocId, digest: BlobId, available: bool) -> Res<()> {

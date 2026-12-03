@@ -67,12 +67,12 @@ use big_cartridges_core::protocol::PublishedCartridgeVersion;
 use big_cartridges_core::protocol::RemoveCartridge;
 use big_cartridges_core::protocol::RemoveCartridgeVersion;
 use big_cartridges_core::protocol::ResolveCartridgePin;
-use method_core::Method as _;
 use big_cartridges_core::protocol::ResolveCartridgeVersion;
 use big_cartridges_core::protocol::StageCartridgeVersion;
 use big_cartridges_core::protocol::WatchCartridges;
 use big_cartridges_core::registry::registry_universe;
 use big_cartridges_core::signature::did_key;
+use method_core::Method as _;
 use registry::Registry;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
@@ -89,7 +89,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
-use tokio::time::Instant;
+use n0_future::time::Instant;
 
 /// The prefix of every capability object this domain mints; the scope follows it as JSON.
 const SCOPE_PREFIX: &str = "CartridgeService/scope/v1/";
@@ -489,7 +489,7 @@ impl CartridgeService {
             tokio::select! {
                 biased;
                 _ = self.tasks.cancelled() => return Ok(page),
-                woken = tokio::time::timeout(remaining, changed.changed()) => {
+                woken = n0_future::time::timeout(remaining, changed.changed()) => {
                     if let Ok(result) = woken {
                         result.expect("the registry outlives its watchers");
                     }

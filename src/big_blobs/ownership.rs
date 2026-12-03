@@ -20,10 +20,11 @@ use utils_rs::prelude::eyre;
 
 type Operation = Box<dyn for<'a> FnOnce(&'a mut State) -> BoxFuture<'a, ()> + Send>;
 
-/// Unix seconds now.
+/// Unix seconds now. `web_time`'s clock, because `std::time::SystemTime::now()` panics in a
+/// browser.
 pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
         .as_secs()
         .try_into()
@@ -39,7 +40,6 @@ struct State {
     sql: Database,
     store: Store,
     provider: Arc<CipherBlobProvider>,
-    roots: PairRoots,
     tags: Vec<TempTag>,
 }
 
@@ -146,6 +146,45 @@ impl ByteOwnership {
     ) -> Res<T> {
         self.run(move |state| {
             Box::pin(async move { operation(&mut OwnershipPublication { state }).await })
+        })
+        .await
+    }
+
+    /// The digests a store that lost `lost` no longer has bytes for: each lost hash itself (a plaintext
+    /// blob is stored under its digest) and the plaintext of every blob stored as that hash's
+    /// ciphertext (`big_blobs_byte_dependencies`).
+    pub(crate) async fn lost_digests(
+        &self,
+        lost: &[Hash],
+    ) -> Res<std::collections::HashSet<BlobId>> {
+        let lost = lost.to_vec();
+        self.run(move |state| {
+            Box::pin(async move {
+                let mut digests = std::collections::HashSet::new();
+                for hash in lost {
+                    let own = BlobId::new(*hash.as_bytes());
+                    for digest in sqlite::queries::lost_digests(&state.sql, own.to_string()).await?
+                    {
+                        digests.insert(digest.parse()?);
+                    }
+                }
+                Ok(digests)
+            })
+        })
+        .await
+    }
+
+    /// Whether something other than an inventory pin claims `id`: an upload held, a staged document.
+    /// A pin's bytes are fetched again when lost; these cannot be.
+    pub(crate) async fn held_outside_inventories(&self, id: BlobId) -> Res<bool> {
+        self.run(move |state| {
+            Box::pin(async move {
+                Ok(
+                    !sqlite::queries::held_outside_inventories(&state.sql, id.to_string())
+                        .await?
+                        .is_empty(),
+                )
+            })
         })
         .await
     }
@@ -316,7 +355,8 @@ impl ByteOwnership {
 
 impl State {
     async fn new(sql: Database, store: Store, provider: Arc<CipherBlobProvider>) -> Res<Self> {
-        let roots = PairRoots::boot(sql.clone()).await?;
+        // boots the pair roots tables; nothing here reads them through a handle (see `is_claimed`)
+        PairRoots::boot(sql.clone()).await?;
         sql.apply_migrations(
             "big_blobs_byte_ownership_migrations",
             sqlite::queries::MIGRATIONS,
@@ -327,7 +367,6 @@ impl State {
             store,
             provider,
             tags: Vec::new(),
-            roots,
         };
         ownership.recover().await?;
         Ok(ownership)
@@ -412,7 +451,7 @@ impl State {
         for (digest, hash, retained, pinned, _) in effects {
             let tx = self.sql.begin_write().await?;
             let dependencies = sqlite::queries::dependencies(&tx, digest.clone()).await?;
-            let preclaim = self.roots.is_claimed(hash).await?;
+            let preclaim = PairRoots::is_claimed(&tx, hash).await?;
             let pin = self
                 .store
                 .tags()

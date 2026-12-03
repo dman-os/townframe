@@ -117,6 +117,7 @@ use crate::translate::Write;
 
 pub(super) mod closure;
 pub(super) mod ops;
+pub(crate) mod shared_keys;
 pub(crate) mod sibling;
 use ops::Applied;
 use ops::Operation;
@@ -668,7 +669,7 @@ struct Preparation {
 /// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
 /// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
 #[cfg(test)]
-static LOCK_TAKEN: Mutex<Option<std::time::Instant>> = Mutex::new(None); // INSTR
+static LOCK_TAKEN: Mutex<Option<web_time::Instant>> = Mutex::new(None); // INSTR
 #[cfg(test)]
 pub(crate) static LOCK_HOLDS: Mutex<Vec<std::time::Duration>> = Mutex::new(Vec::new()); // INSTR
 
@@ -1196,6 +1197,7 @@ where
         let instr_start = web_time::Instant::now(); // INSTR
         let inst = self.inst(who).await?;
         let instr_inst = instr_start.elapsed(); // INSTR
+        shared_keys::adopt_predecessors(self, &inst, who, doc, items).await?;
         let (contents, ciphertexts, events, held) = self.prepare(&inst, doc, items).await?;
         let instr_prepare = instr_start.elapsed() - instr_inst; // INSTR
         // Read here, still under the shared lock and before any row of this preparation is
@@ -1576,19 +1578,14 @@ where
             }
         }
         if verdict.is_ok() {
-            // A key learned before through a descendant, and kept, opens its content on its own
-            // (the learned keys are kept apart from the cached ones, see `Inst`).
-            let wanted: Vec<Ref> = items
-                .iter()
-                .zip(&plains)
-                .filter(|(_, plain)| plain.is_none())
-                .map(|(item, _)| item.content_ref)
-                .collect();
-            if !wanted.is_empty() {
-                let kept = self.kept_keys(&inst, doc, &wanted, true).await?;
-                open_with(doc, &items, &mut plains, &mut listed, |content_ref| {
-                    kept.get(content_ref).cloned()
-                });
+            // Keys kept before open what is closed: our own learned ones, then a sibling's (see
+            // `shared_keys`); a sibling's are new to us and are kept as ours.
+            let from_siblings =
+                shared_keys::open_kept(self, &inst, who, doc, &items, &mut plains, &mut listed)
+                    .await?;
+            for (content_ref, key) in from_siblings {
+                keys.push((content_ref, key.clone()));
+                learned_out.push((content_ref, key));
             }
             // What items of earlier batches listed (kept below) opens what is closed here: a
             // descendant that was read first has no need to be in this batch. A key a peer's
@@ -1898,7 +1895,7 @@ where
         #[cfg(test)]
         {
             *LOCK_TAKEN.lock().expect("never held across a panic") =
-                Some(std::time::Instant::now()); // INSTR
+                Some(web_time::Instant::now()); // INSTR
         }
     }
 

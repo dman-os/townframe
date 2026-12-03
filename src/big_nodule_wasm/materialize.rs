@@ -122,9 +122,8 @@ impl Egress {
             authority: request.capability,
             signer,
         };
-        match self
-            .blobs
-            .materialize(&context.next_hop(), authorization, blob_id, &mount)
+        match mount
+            .materialize(&self.blobs, &context.next_hop(), authorization, blob_id)
             .await
         {
             Ok(materialized) => (

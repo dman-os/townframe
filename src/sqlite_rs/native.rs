@@ -55,7 +55,7 @@
 //!
 //! Migration bodies are compiled into the executable, not loaded at deployment.
 //! Registration is lazy; `migrate()` eagerly applies pending versions. Ordinary
-//! operations also migrate on first use. `migration_status()` never applies migrations
+//! operations also migrate on first use. `migration_status` never applies migrations
 //! or creates a missing database. History must be a contiguous prefix of the supplied
 //! migration list; changed checksums and unknown versions are errors. There is no SQLx
 //! history adoption. Each migration has its own transaction.
@@ -70,7 +70,7 @@
 //!     sql: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sqlite/migrations/001_init.sql")),
 //! }];
 //! let db = runtime.database("state.sqlite", MIGRATIONS, "_app_migrations");
-//! let status = db.migration_status().await?;
+//! let status = db.migration_status("_app_migrations", MIGRATIONS).await?;
 //! db.migrate().await?;
 //! let inserted = db.execute(
 //!     "INSERT INTO items (name) VALUES (:name) RETURNING id",
@@ -244,6 +244,7 @@ mod exec;
 mod gate;
 mod migrations;
 mod transaction;
+mod web_rules;
 use crate::MigrationState;
 use crate::portable::checksum;
 use crate::portable::judge_history;
@@ -332,6 +333,13 @@ pub struct RuntimeConfig {
     /// behaviour is a function of its seed must not change with it: a simulation runs once
     /// with and once without a delay and compares traces.
     pub statement_delay: Duration,
+    /// Run every database of the runtime under the browser's single-connection rules
+    /// (`web_rules.rs`): a transaction takes the one semaphore `WebDb` has, so a snapshot opened
+    /// while the same task holds the writer (or the reverse) panics instead of working as it
+    /// does on WAL, and `supports_concurrent_readers` is false. Defaults to the environment
+    /// variable `SQLITE_RS_WEB_RULES=1`, which puts an existing suite under the browser's rules
+    /// with no change of types.
+    pub web_rules: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -344,6 +352,7 @@ impl Default for RuntimeConfig {
             cache_size_kib: -8000,
             statement_cache_size: 64,
             statement_delay: Duration::ZERO,
+            web_rules: web_rules::requested_by_env(),
         }
     }
 }
@@ -512,6 +521,8 @@ struct DbInner {
     path: PathBuf,
     migrations: Vec<Migration<'static>>,
     migration_table: String,
+    /// The browser's exclusion rules, when the runtime runs under them.
+    web_rules: Option<Arc<web_rules::WebRules>>,
     writer: StdMutex<Option<ConnSlot>>,
     writer_gate: Arc<Gate>,
     readers: StdMutex<Vec<ConnSlot>>,
@@ -720,6 +731,13 @@ impl Database {
         params: Vec<SqlValue>,
         statement: StatementFn<T>,
     ) -> SqlResult<T> {
+        // Under the browser rules a statement on the handle takes the one lock too, for as long as
+        // it runs: in the browser it runs on the one connection, so a statement issued while the
+        // same task holds a transaction waits on itself, and the mode names that deadlock.
+        let _rules = match &self.inner.web_rules {
+            Some(rules) => Some(rules.lock(write).await),
+            None => None,
+        };
         let lease = self.lease(write).await?;
         if self.runtime.exec.is_inline() {
             let result = statement(
@@ -761,9 +779,10 @@ impl Database {
     /// writer and each reader are separate WAL connections. A single-connection backend (a
     /// browser, or a guest whose host cannot promise it) says false: there, a snapshot held
     /// by a task that then waits for the writer is a deadlock, so keep snapshots short and
-    /// never open one first.
+    /// never open one first. Under `RuntimeConfig::web_rules` this is false too, since the
+    /// database then holds its transactions to the browser's rules.
     pub fn supports_concurrent_readers(&self) -> bool {
-        true
+        self.inner.web_rules.is_none()
     }
 
     /// Resolves once every job queued before this call has finished on the
@@ -795,7 +814,13 @@ impl Database {
     }
 
     async fn begin(&self, write: bool) -> SqlResult<Tx> {
+        // Before the lease, as the browser takes its semaphore before it begins.
+        let rules = match &self.inner.web_rules {
+            Some(rules) => Some(rules.lock(write).await),
+            None => None,
+        };
         let transaction = Tx {
+            _rules: rules,
             db: self.clone(),
             lease: Some(self.lease(write).await?),
             queue: (!self.runtime.exec.is_inline()).then(Arc::default),
@@ -825,63 +850,92 @@ impl Database {
         self.ensure_initialized().await
     }
 
+    /// Bring the database to `migrations`, recorded in the table `table`: each pending one runs
+    /// with its history row in one transaction. This is [`crate::SqliteDb::apply_migrations`], which
+    /// `WebDb` implements with the same rules.
     pub async fn apply_migrations(
         &self,
         table: &str,
-        migrations: &[Migration<'static>],
+        migrations: &[Migration<'_>],
     ) -> SqlResult<()> {
+        // The statement runs on a worker, which owns what it runs on: the text is copied once
+        // and each `Migration` is rebuilt over the copy.
         let table = table.to_owned();
-        let migrations = migrations.to_vec();
+        let owned = own_migrations(migrations);
         self.run(true, move |connection| {
-            run_migrations(connection, &table, &migrations)
+            run_migrations(connection, &table, &borrow_migrations(&owned))
         })
         .await
     }
 
-    /// Status of the migrations this handle was registered with.
-    pub async fn migration_status(&self) -> SqlResult<Vec<(Migration<'static>, MigrationState)>> {
-        self.migration_status_for(&self.inner.migration_table, &self.inner.migrations)
-            .await
-    }
-
-    /// Status of any migration list against its history table, including
-    /// lists other units applied to this database with `apply_migrations`.
-    /// Opens a separate read-only connection: it reports on the file as it
-    /// is and does not initialize (migrate) the handle.
-    pub async fn migration_status_for(
+    /// Where each of `migrations` stands in the history table `table`, including lists other
+    /// units applied to this database with `apply_migrations`. This is
+    /// [`crate::SqliteDb::migration_status`]. Opens a separate read-only connection: it reports on the
+    /// file as it is and does not initialize (migrate) the handle.
+    pub async fn migration_status<'sql>(
         &self,
         table: &str,
-        migrations: &[Migration<'static>],
-    ) -> SqlResult<Vec<(Migration<'static>, MigrationState)>> {
+        migrations: &[Migration<'sql>],
+    ) -> SqlResult<Vec<(Migration<'sql>, MigrationState)>> {
         let database = Arc::clone(&self.inner);
         let table = table.to_owned();
-        let migrations = migrations.to_vec();
-        self.runtime
+        let owned = own_migrations(migrations);
+        let states = self
+            .runtime
             .call(move || {
-                let path = &database.path;
-                if !path
+                let migrations = borrow_migrations(&owned);
+                let status = if database
+                    .path
                     .try_exists()
                     .map_err(|error| SqlError::Unexpected(error.to_string()))?
                 {
-                    return migration_status(
-                        &RusConnection::open_in_memory()?,
-                        &table,
-                        &migrations,
-                    );
-                }
-                let connection = RusConnection::open_with_flags(
-                    path,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )?;
-                migration_status(&connection, &table, &migrations)
+                    let connection = RusConnection::open_with_flags(
+                        &database.path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )?;
+                    migration_status(&connection, &table, &migrations)?
+                } else {
+                    migration_status(&RusConnection::open_in_memory()?, &table, &migrations)?
+                };
+                Ok(status
+                    .into_iter()
+                    .map(|(_, state)| state)
+                    .collect::<Vec<_>>())
             })
-            .await
+            .await?;
+        Ok(migrations.iter().copied().zip(states).collect())
     }
 
     /// Close this database's idle connections now, if unused.
     pub async fn evict_idle(&self) {
         self.inner.evict_if_idle(&self.runtime.cfg);
     }
+}
+
+/// `migrations` as text a worker can own.
+fn own_migrations(migrations: &[Migration<'_>]) -> Vec<(i64, String, String)> {
+    migrations
+        .iter()
+        .map(|migration| {
+            (
+                migration.version,
+                migration.name.to_owned(),
+                migration.sql.to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// [`own_migrations`]' text as migrations again, borrowing it.
+fn borrow_migrations(owned: &[(i64, String, String)]) -> Vec<Migration<'_>> {
+    owned
+        .iter()
+        .map(|(version, name, sql)| Migration {
+            version: *version,
+            name,
+            sql,
+        })
+        .collect()
 }
 
 impl DbInner {
@@ -1008,6 +1062,7 @@ impl SqliteRuntime {
             path,
             migrations: migrations.to_vec(),
             migration_table: migration_table.to_string(),
+            web_rules: self.inner.cfg.web_rules.then(web_rules::WebRules::new),
             writer: StdMutex::new(None),
             writer_gate: Gate::new(1),
             readers: StdMutex::new(Vec::new()),
@@ -1257,6 +1312,10 @@ pub mod test_support {
     impl Executor for TestDb {
         async fn execute(&self, sql: &str, params: impl IntoParams) -> SqlResult<ExecuteResult> {
             self.database.execute(sql, params).await
+        }
+
+        async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+            self.database.execute_batch(sql).await
         }
     }
 

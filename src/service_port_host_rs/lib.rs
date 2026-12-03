@@ -123,10 +123,18 @@ async fn answer(
     };
     // A request's body chunk is acked when the router's handler takes it.
     let acking = outbox.clone();
-    let body = Body::from_stream(body.map(move |chunk| {
-        drop(acking.unbounded_send(Down::Ack { id }));
-        chunk
-    }));
+    let body = if matches!(method.as_str(), "GET" | "HEAD") {
+        // No body: the router refuses a query whose body is a stream, empty or not, so the empty
+        // end chunk the page sends is acked here and never reaches it.
+        drop(body);
+        send(Down::Ack { id });
+        Body::empty()
+    } else {
+        Body::from_stream(body.map(move |chunk| {
+            drop(acking.unbounded_send(Down::Ack { id }));
+            chunk
+        }))
+    };
     let mut request = match Request::builder()
         .method(method.as_str())
         .uri(format!("/{}", path.trim_start_matches('/')))

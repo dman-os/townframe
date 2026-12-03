@@ -33,6 +33,11 @@ pub enum BlobsError {
     Denied,
     #[error("blob is not locally available")]
     NotFound,
+    /// The blob was in this node's store when it last ran and the storage has since lost it (a browser
+    /// evicted its files), and something that cannot fetch it again holds it: an upload the caller
+    /// staged and has not recorded. A pin re-fetches and is answered like any blob not yet here.
+    #[error("the blob was lost from this node's storage")]
+    Lost,
     /// The item is over the node's size limit for one put (ADR 042 §6). For a batch import this is
     /// the refusal of that item alone.
     #[error("the item is over the {limit_octets} octet limit")]

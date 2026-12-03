@@ -53,9 +53,10 @@ impl<O> Document<O> {
 
     // ── requests of handles ─────────────────────────────────────────────────────────────────
 
-    /// Queue a write. Its closure runs when the write reaches the front of the queue and the
+    /// Queue a write by the individual `by`: its change is made under `by`'s actor and encrypted
+    /// and judged as `by`. Its closure runs when the write reaches the front of the queue and the
     /// document is live and idle; the reply comes after the change is committed and applied.
-    pub fn write(&mut self, ticket: Ticket, handle: Handle, edit: Edit<O>) {
+    pub fn write(&mut self, ticket: Ticket, handle: Handle, by: IndividualId, edit: Edit<O>) {
         if !self.is_open(handle) {
             self.pending.push(Command::Wrote {
                 ticket,
@@ -64,6 +65,7 @@ impl<O> Document<O> {
         } else {
             self.queue.push_back(Queued::Write {
                 ticket,
+                by,
                 work: Work::Op(edit),
             });
         }
@@ -72,14 +74,15 @@ impl<O> Document<O> {
     /// Queue changes an external author built on a document of their own, as automerge changes.
     /// They are applied, persisted and released like a write, and the answer is
     /// [`Command::Ingested`]. Changes the document already holds are a no-op. Needs no handle:
-    /// the author is not one of ours.
+    /// the author is not one of ours; `by` is the individual that commits them (encrypts and
+    /// signs), whose standing decides whether they are accepted.
     ///
     /// `changes` come in causal order (a change after those it depends on, as automerge's
     /// `get_changes` gives them). They are a burst: one write, made all at once, encrypted as one
     /// batch and committed in one transaction as a sedimentree commit each (named by its hash,
     /// parented by its dependencies), and the answer comes after that commit. A burst is all or
     /// nothing (see the module docs).
-    pub fn ingest(&mut self, ticket: Ticket, changes: Vec<Change>) {
+    pub fn ingest(&mut self, ticket: Ticket, by: IndividualId, changes: Vec<Change>) {
         let mut later = BTreeSet::new();
         for change in changes.iter().rev() {
             assert!(
@@ -90,6 +93,7 @@ impl<O> Document<O> {
         }
         self.queue.push_back(Queued::Write {
             ticket,
+            by,
             work: Work::Changes(changes),
         });
     }
@@ -123,10 +127,29 @@ impl<O> Document<O> {
 
     /// The Hub's answer to [`Command::NewActor`].
     pub fn actor_assigned(&mut self, call: CallId, actor: ActorId) {
-        if self.awaiting_actor == Some(call) {
+        if let Some((awaited, by)) = self.awaiting_actor
+            && awaited == call
+        {
             self.awaiting_actor = None;
-            self.actor = actor;
+            self.actors.insert(by, actor);
         }
+    }
+
+    /// Mark the writers whose actor is one of `held_back` for replacement, and answer whether any
+    /// is.
+    fn retire_held_back(&mut self, held_back: &BTreeSet<ActorId>) -> bool {
+        for (by, actor) in &self.actors {
+            if held_back.contains(actor) {
+                self.retire_actor.insert(*by);
+            }
+        }
+        !self.retire_actor.is_empty()
+    }
+
+    /// The actor `by`'s changes are made under: the Hub's, until it replaces it.
+    pub(super) fn actor_for(&mut self, by: IndividualId) -> ActorId {
+        let of = &self.actor_of;
+        self.actors.entry(by).or_insert_with(|| of.of(by)).clone()
     }
 
     pub(super) fn reply(&mut self, ticket: Ticket, result: Result<O, Rejected<O>>) {
@@ -301,30 +324,32 @@ impl<O> Document<O> {
 
     // ── the Write coordinator ───────────────────────────────────────────────────────────────
 
-    /// Queue the preparation of a change for `plan`. It is answered with [`Command::Prepared`]
-    /// when it reaches the front of the queue and the document is idle, and then the document is
-    /// held for the plan.
-    pub fn prepare(&mut self, plan: PlanId, edit: Edit<O>) {
+    /// Queue the preparation of a change by `by` for `plan`. It is answered with
+    /// [`Command::Prepared`] when it reaches the front of the queue and the document is idle, and
+    /// then the document is held for the plan.
+    pub fn prepare(&mut self, plan: PlanId, by: IndividualId, edit: Edit<O>) {
         self.queue.push_back(Queued::Plan {
             plan,
+            by,
             work: Work::Op(edit),
         });
     }
 
     /// [`Document::prepare`] or [`Document::prepare_ingest`], by what the work is.
-    pub fn prepare_work(&mut self, plan: PlanId, work: Work<O>) {
+    pub fn prepare_work(&mut self, plan: PlanId, by: IndividualId, work: Work<O>) {
         match work {
-            Work::Op(edit) => self.prepare(plan, edit),
-            Work::Changes(changes) => self.prepare_ingest(plan, changes),
+            Work::Op(edit) => self.prepare(plan, by, edit),
+            Work::Changes(changes) => self.prepare_ingest(plan, by, changes),
         }
     }
 
     /// As [`Document::prepare`], for the changes (a burst, in causal order) an external author
     /// built. A plan carries one batch per document: the batch is prepared together, and its
     /// changes may name one another as predecessors (see the module docs).
-    pub fn prepare_ingest(&mut self, plan: PlanId, changes: Vec<Change>) {
+    pub fn prepare_ingest(&mut self, plan: PlanId, by: IndividualId, changes: Vec<Change>) {
         self.queue.push_back(Queued::Plan {
             plan,
+            by,
             work: Work::Changes(changes),
         });
     }
@@ -350,16 +375,17 @@ impl<O> Document<O> {
         match &self.writes {
             Writes::HeldForPlan {
                 plan: held,
+                by,
                 changed,
                 ..
             } if *held == plan => {
-                let changed = *changed;
+                let (by, changed) = (*by, *changed);
                 self.writes = Writes::Idle;
                 // A plan that changed nothing has nothing to forget. Otherwise the coordinator
                 // may have sent the commit before it gave up on the plan, so the change is
-                // thrown away and the next one is made under a fresh actor.
+                // thrown away and the writer's next one is made under a fresh actor.
                 if changed {
-                    self.forget_write(true);
+                    self.forget_write(true, by);
                 }
             }
             _ => self
@@ -380,12 +406,13 @@ impl<O> Document<O> {
         match outcome {
             Outcome::Done(found) => {
                 self.retry.failures = 0;
-                let mut doc = Automerge::new().with_actor(self.actor.clone());
+                let mut doc = Automerge::new().with_actor(unwritten());
                 let mut stuck = Stuck::default();
-                let own_held_back = apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
-                if own_held_back {
-                    // a document that does not hold its own stored change is not written to under
-                    // that actor (law 12): another is asked for, and the tree is read again under it
+                let held_back = apply_found(&mut doc, &mut stuck, found.bundles, found.changes);
+                if self.retire_held_back(&held_back) {
+                    // a document that does not hold a writer's own stored change is not written
+                    // to under that actor (law 12): another is asked for, and the tree is read
+                    // again under it
                     self.phase = Phase::Cold;
                     self.ask_actor();
                     return;
@@ -429,6 +456,7 @@ impl<O> Document<O> {
                     },
                     withheld: found.withheld,
                     rebuild: false,
+                    held_back,
                 };
                 settle(&mut live, self.known_rev);
                 // A hydration is a document appearing, or reappearing after a park, a failed
@@ -474,11 +502,16 @@ impl<O> Document<O> {
                 );
                 self.retry.failures = 0;
                 let before = live.doc.get_heads();
-                if apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes) {
-                    // as a hydration's: the pump moves to another actor once no write holds the
-                    // live document
-                    self.retire_actor = true;
+                let held_back =
+                    apply_found(&mut live.doc, &mut live.stuck, found.bundles, found.changes);
+                // as a hydration's: the pump moves a writer to another actor once no write holds
+                // the live document
+                for (by, actor) in &self.actors {
+                    if held_back.contains(actor) {
+                        self.retire_actor.insert(*by);
+                    }
                 }
+                live.held_back.extend(held_back);
                 // A write holds the live document (it may be a plan's, waiting on other documents,
                 // or a change that made nothing): it is not thrown away from under it.
                 if matches!(self.writes, Writes::Idle) && unservable(&live.doc, &found.blocked) {
@@ -554,13 +587,13 @@ impl<O> Document<O> {
             Outcome::Done(enc) => enc,
             // keyhive refused the writer: nothing was applied, and retrying cannot help
             Outcome::Denied => {
-                self.forget_write(false);
+                self.forget_write(false, built.by);
                 self.end_write(ticket, built, Err(Rejected::Denied));
                 return;
             }
             // (an encryption is never stale: only a commit checks an epoch)
             Outcome::Failed | Outcome::Cancelled | Outcome::Stale { .. } => {
-                self.forget_write(false);
+                self.forget_write(false, built.by);
                 self.end_write(ticket, built, Err(Rejected::Failed));
                 return;
             }
@@ -614,8 +647,8 @@ impl<O> Document<O> {
                     token,
                     applied: false,
                 });
-                // a commit that failed may have landed: the next change takes a fresh actor
-                self.forget_write(true);
+                // a commit that failed may have landed: the writer's next change takes a fresh actor
+                self.forget_write(true, built.by);
                 self.end_write(ticket, built, Err(Rejected::Failed));
             }
         }
@@ -644,13 +677,14 @@ impl<O> Document<O> {
         }
         if attempts >= self.config.max_stale_retries {
             // the commit wrote nothing, so no actor is at risk: the change is just forgotten
-            self.forget_write(false);
+            self.forget_write(false, built.by);
             self.end_write(ticket, built, Err(Rejected::Stale));
             return;
         }
         let call = self.fresh_call();
         self.pending.push(Command::PrepareEncrypt {
             call,
+            by: built.by,
             changes: built.drafts.clone(),
         });
         self.writes = Writes::Encrypting {
@@ -805,6 +839,12 @@ fn unservable(doc: &Automerge, blocked: &[ContentRef]) -> bool {
     !blocked.is_empty() && doc.get_heads().is_empty()
 }
 
+/// The actor a live document carries before a write gives it its writer's: no change is ever made
+/// under it, and a fixed value keeps the machine from taking randomness.
+fn unwritten() -> ActorId {
+    ActorId::from(&[0u8; 16][..])
+}
+
 fn settle(live: &mut Live, known_rev: Rev) {
     if matches!(live.remote, Remote::UpToDate | Remote::Blocked { .. })
         && known_rev > live.applied_rev
@@ -827,20 +867,20 @@ fn settle(live: &mut Live, known_rev: Rev) {
 ///
 /// Bundles were checked loadable by the driver, so a failure to load one is a bug.
 ///
-/// Answers whether a change under the document's own actor was given and is not in the document:
-/// it waits in automerge's queue (or in `stuck`) behind a change that is withheld or whose key
-/// has not arrived. The actor must not write again, since its next change would take the
-/// sequence number that change has (law 12): the caller moves to another actor.
+/// Answers the actors of the changes that were given and are not in the document: each waits in
+/// automerge's queue (or in `stuck`) behind a change that is withheld or whose key has not
+/// arrived. A writer under such an actor must not write again, since its next change would take
+/// the sequence number that change has (law 12): the caller moves it to another actor.
 fn apply_found(
     doc: &mut Automerge,
     stuck: &mut Stuck,
     bundles: Vec<Vec<u8>>,
     changes: Vec<Change>,
-) -> bool {
+) -> BTreeSet<ActorId> {
     stuck.bundles.extend(bundles);
     stuck.changes.extend(changes);
     if stuck.bundles.is_empty() && stuck.changes.is_empty() {
-        return false;
+        return BTreeSet::new();
     }
     let actor = doc.get_actor().clone();
     let mut waiting = std::mem::take(&mut stuck.bundles);
@@ -899,13 +939,14 @@ fn apply_found(
             .map(seen)
             .collect();
         panic!(
-            "committed changes apply: {error:?}; this machine writes as {actor}; the document holds {held:#?}; incoming {incoming:#?}"
+            "committed changes apply: {error:?}; this machine's document is under {actor}; the document holds {held:#?}; incoming {incoming:#?}"
         );
     }
-    let own_held_back = changes.iter().any(|change| {
-        change.actor_id() == &actor
-            && automerge::ReadDoc::get_change_by_hash(&*doc, &change.hash()).is_none()
-    });
+    let held_back: BTreeSet<ActorId> = changes
+        .iter()
+        .filter(|change| automerge::ReadDoc::get_change_by_hash(&*doc, &change.hash()).is_none())
+        .map(|change| change.actor_id().clone())
+        .collect();
     if doc.get_heads().is_empty() {
         // still nothing to stand on: keep it all, and drop the half-applied queue
         stuck.bundles = waiting;
@@ -914,7 +955,7 @@ fn apply_found(
     } else {
         load_bundles(doc, waiting);
     }
-    own_held_back
+    held_back
 }
 
 /// Load `bundles` into `doc`; those that left it empty are returned.

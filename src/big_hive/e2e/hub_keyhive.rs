@@ -36,11 +36,11 @@ use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::tests::world::peer;
 
 /// The database every simulated and e2e hive stores in: the real one behind the fault injector
-/// (which passes everything through until a test arms it), under the browser's exclusion rules when
-/// asked (`BIG_HIVE_WEB_RULES=1`, or `Exclusive::strict`): a site where a task holds a snapshot and
+/// (which passes everything through until a test arms it). Under the browser's exclusion rules when
+/// asked (`SQLITE_RS_WEB_RULES=1`, or [`TestEmbedder::strict`]): a site where a task holds a snapshot and
 /// asks for the writer, or the reverse, then panics naming both acquisitions where on the browser it
-/// would hang ([`crate::executor::suite::exclusive`]).
-pub(crate) type TestDb = crate::executor::suite::exclusive::Exclusive<FaultyDb<Database>>;
+/// would hang (`sqlite_rs::RuntimeConfig::web_rules`).
+pub(crate) type TestDb = FaultyDb<Database>;
 
 /// The name the simulated and e2e tests use for [`TestDb`].
 pub(super) type Db = TestDb;
@@ -51,6 +51,14 @@ pub(super) static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLo
     SqliteRuntime::new(RuntimeConfig {
         workers: std::env::var("BIG_HIVE_COSTS_WORKERS")
             .map_or(2, |workers| workers.parse().expect("a count")), // INSTR
+        ..RuntimeConfig::default()
+    })
+});
+
+/// [`SQLITE`] under the browser's exclusion rules, whatever the environment says.
+static SQLITE_STRICT: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
+    SqliteRuntime::new(RuntimeConfig {
+        web_rules: true,
         ..RuntimeConfig::default()
     })
 });
@@ -98,29 +106,24 @@ impl TestEmbedder {
 
     /// An embedder over `db` (empty: the hive's schemas are applied here) and `env`.
     pub(super) async fn on(db: Database, env: Env) -> Arc<Self> {
-        Self::over(db, env, Db::new).await
-    }
-
-    /// [`new`](Self::new) on a database that excludes as the browser's does, whatever the
-    /// environment says ([`Exclusive::strict`](crate::executor::suite::exclusive::Exclusive::strict)).
-    pub(super) async fn strict() -> Arc<Self> {
-        Self::over(
-            SQLITE.ephemeral(&[]).expect("an ephemeral database"),
-            Env::real(),
-            Db::strict,
-        )
-        .await
-    }
-
-    async fn over(db: Database, env: Env, wrap: fn(FaultyDb<Database>) -> Db) -> Arc<Self> {
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         Arc::new(Self {
-            db: wrap(FaultyDb::new(db)),
+            db: FaultyDb::new(db),
             seeds: Default::default(),
             env,
         })
+    }
+
+    /// [`new`](Self::new) on a database that excludes as the browser's does, whatever the
+    /// environment says (`RuntimeConfig::web_rules`).
+    pub(super) async fn strict() -> Arc<Self> {
+        Self::on(
+            SQLITE_STRICT.ephemeral(&[]).expect("an ephemeral database"),
+            Env::real(),
+        )
+        .await
     }
 
     /// The database the hive stored in, which no fault touches: to look at what is in the file.

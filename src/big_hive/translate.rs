@@ -465,18 +465,19 @@ fn extras(prepared: Prepared, items: Vec<Item>) -> (EncryptedBatch, Box<Extras>)
 /// Encrypt the changes in `drafts` (the bytes the Document machine made, in causal order, each
 /// with the bundle of the fragment it heads, if it does) for `doc` as one batch: the machines'
 /// [`EncryptedBatch`] and what the commits need besides. [`Outcome::Denied`] if keyhive refuses
-/// (the writer may not write the document), [`Outcome::Failed`] if a change has more
+/// (`by`, the writer, may not write the document), [`Outcome::Failed`] if a change has more
 /// dependencies than a commit can name parents, or a fragment more boundary or checkpoints than
 /// the wire format holds.
 pub(crate) async fn encrypt<C: Cipher>(
     cipher: &C,
     doc: DocId,
+    by: IndividualId,
     drafts: Vec<Draft>,
 ) -> Outcome<(EncryptedBatch, Box<Extras>)> {
     let Some((plains, items)) = plain_batch(drafts) else {
         return Outcome::Failed;
     };
-    match cipher.prepare_encrypt(doc, plains).await {
+    match cipher.prepare_encrypt(doc, by, plains).await {
         Err(Refused) => Outcome::Denied,
         Ok(prepared) => Outcome::Done(extras(prepared, items)),
     }
@@ -536,6 +537,8 @@ impl Genesis {
 #[derive(Clone)]
 pub struct Unsealed {
     pub(crate) doc: DocId,
+    /// The individual that wrote the changes: the run encrypts them as it.
+    pub by: IndividualId,
     pub(crate) plains: Vec<Plain>,
     items: Vec<Item>,
     frontier: Option<FrontierRow>,
@@ -544,10 +547,16 @@ pub struct Unsealed {
 impl Unsealed {
     /// `None` if a change has more dependencies than a commit can name parents, or a fragment is
     /// larger than the wire format holds (as [`encrypt`] answers [`Outcome::Failed`]).
-    pub fn of(doc: DocId, drafts: Vec<Draft>, frontier: Option<FrontierRow>) -> Option<Self> {
+    pub fn of(
+        doc: DocId,
+        by: IndividualId,
+        drafts: Vec<Draft>,
+        frontier: Option<FrontierRow>,
+    ) -> Option<Self> {
         let (plains, items) = plain_batch(drafts)?;
         Some(Self {
             doc,
+            by,
             plains,
             items,
             frontier,
@@ -576,6 +585,7 @@ impl Unsealed {
 pub(crate) async fn checkpoint<C: Cipher>(
     cipher: &C,
     doc: DocId,
+    by: IndividualId,
     plain: Plain,
 ) -> Outcome<(EncryptedBatch, Box<Extras>)> {
     let (head, parents) = (plain.head, plain.parents.clone());
@@ -586,7 +596,7 @@ pub(crate) async fn checkpoint<C: Cipher>(
         );
         return Outcome::Failed;
     }
-    match cipher.prepare_encrypt(doc, vec![plain]).await {
+    match cipher.prepare_encrypt(doc, by, vec![plain]).await {
         Err(Refused) => Outcome::Denied,
         Ok(prepared) => Outcome::Done((
             EncryptedBatch {

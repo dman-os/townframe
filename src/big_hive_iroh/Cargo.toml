@@ -60,7 +60,7 @@ service_client_core_rs.workspace = true
 # misc
 keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
-automerge = "0.12.0"
+automerge.workspace = true
 # the e2e builds a challenge frame by hand, to test the endpoint's routing bounds
 subduction_crypto = { git = "https://github.com/dman-os/subduction", rev = "13c2126a698f16c1cfed26976ff1f25e648c7954" }
 ed25519-dalek.workspace = true

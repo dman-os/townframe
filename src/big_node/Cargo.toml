@@ -17,6 +17,7 @@ test-support = ["big_node_core/test-support", "big_cartridges_core/test-support"
 #
 # internal
 big_node_core.workspace = true
+big_blobs_native.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
 big_automata.workspace = true
@@ -57,7 +58,7 @@ serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 data-encoding.workspace = true
-iroh-blobs.workspace = true
+iroh-blobs = { workspace = true, features = ["rpc"] }
 tracing.workspace = true
 ed25519-dalek.workspace = true
 keyhive_sqlite.workspace = true
