@@ -65,7 +65,7 @@ pub struct Opened<F> {
 /// Opens the store over `files` and `db` (see [`FilePersistence::open`]).
 pub async fn open<F: BlobFiles>(files: F, db: Db, opts: Options) -> io::Result<Opened<F>> {
     let (persistence, dropped) = FilePersistence::open(files, db).await?;
-    let (store, providers) = MemStore::open(opts, persistence.clone()).await?;
+    let (store, providers) = MemStore::open(opts, Arc::clone(&persistence) as _).await?;
     Ok(Opened {
         store,
         providers,

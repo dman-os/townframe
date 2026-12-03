@@ -1,5 +1,10 @@
 # OPFS-backed iroh-blobs store for web nodes (node-142): design for review
 
+Status: Design, B1 approved by the manager (2026-12-02). S1 (fork seam) and S2 (`iroh_blobs_opfs` with in-memory and directory backends) are implemented; S3 (OPFS backend and the browser test) is next. Sections 0-7 are the reviewed design, section 8 the browser patterns it follows.
+Owner: nodules lane (node-142)
+Updated: 2026-12-03
+Scope: A durable iroh-blobs store for web nodes: persistence seam in the fork, file backends, SQLite metadata, crash consistency, testing.
+
 Status: design only, no implementation until reviewed. Reads against the fork `dman-os/iroh-blobs`
 `townframe/rebase-main` @ cf0d792f (upstream main + virtual blobs, ranged fetches, `SyncReader`), and against
 `docs/scratch/big-blobs-web-design.md` (node-140) sections 2.1, 2.4 and question 4.

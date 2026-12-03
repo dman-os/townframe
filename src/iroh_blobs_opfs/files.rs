@@ -41,15 +41,19 @@ pub trait BlobFiles: Send + Sync + 'static {
     fn list(&self) -> PersistFuture<'_, io::Result<Vec<(u64, FileKind)>>>;
 }
 
+/// Files by name, shared.
+type Registry<T> = Arc<Mutex<BTreeMap<(u64, FileKind), Arc<T>>>>;
+
 /// Files in memory. Clones share the files.
 #[derive(Debug, Clone, Default)]
-pub struct MemFiles(Arc<Mutex<BTreeMap<(u64, FileKind), Arc<MemFile>>>>);
+pub struct MemFiles(Registry<MemFile>);
 
 impl BlobFiles for MemFiles {
     fn open(&self, id: u64, kind: FileKind) -> PersistFuture<'_, io::Result<Arc<dyn SyncFile>>> {
         Box::pin(async move {
             let mut files = self.0.lock().expect("mem files lock poisoned");
-            let file: Arc<dyn SyncFile> = files.entry((id, kind)).or_default().clone();
+            let file: Arc<dyn SyncFile> =
+                Arc::<MemFile>::clone(files.entry((id, kind)).or_default());
             Ok(file)
         })
     }
@@ -191,7 +195,6 @@ pub use crash::CrashFiles;
 
 #[cfg(any(test, feature = "test-support"))]
 mod crash {
-    use std::collections::BTreeMap;
     use std::io;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -288,7 +291,7 @@ mod crash {
     #[derive(Debug, Clone)]
     pub struct CrashFiles<F> {
         inner: Arc<F>,
-        open: Arc<Mutex<BTreeMap<(u64, FileKind), Arc<CrashFile>>>>,
+        open: super::Registry<CrashFile>,
     }
 
     impl<F: BlobFiles> CrashFiles<F> {
@@ -352,7 +355,7 @@ mod crash {
                     .expect("crash files lock poisoned")
                     .get(&(id, kind))
                 {
-                    let file: Arc<dyn SyncFile> = file.clone();
+                    let file: Arc<dyn SyncFile> = Arc::<CrashFile>::clone(file);
                     return Ok(file);
                 }
                 let inner = self.inner.open(id, kind).await?;
@@ -364,7 +367,7 @@ mod crash {
                 self.open
                     .lock()
                     .expect("crash files lock poisoned")
-                    .insert((id, kind), file.clone());
+                    .insert((id, kind), Arc::clone(&file));
                 let file: Arc<dyn SyncFile> = file;
                 Ok(file)
             })

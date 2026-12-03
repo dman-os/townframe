@@ -222,7 +222,7 @@ impl<F: BlobFiles> FilePersistence<F> {
             failure: Mutex::new(None),
             crashed: AtomicBool::new(false),
         });
-        n0_future::task::spawn(writer(rx, files.clone(), db, shared.clone()));
+        n0_future::task::spawn(writer(rx, Arc::clone(&files), db, Arc::clone(&shared)));
         let this = Arc::new(Self {
             files,
             next_id: AtomicU64::new(max_id + 1),
@@ -309,16 +309,19 @@ async fn writer<F: BlobFiles>(
         }
         let dead = shared.crashed.load(Ordering::SeqCst);
         let failed = shared.check().is_err();
-        if !dead && !failed {
-            if let Err(error) = apply(files.as_ref(), &db, changes).await {
-                tracing::error!(%error, "the blob store could not make a change durable");
-                *shared.failure.lock().expect("failure lock poisoned") =
-                    Some((error.kind(), error.to_string()));
-            }
+        if !dead
+            && !failed
+            && let Err(error) = apply(files.as_ref(), &db, changes).await
+        {
+            tracing::error!(%error, "the blob store could not make a change durable");
+            *shared.failure.lock().expect("failure lock poisoned") =
+                Some((error.kind(), error.to_string()));
         }
         for done in barriers {
-            // A caller that stopped waiting for its barrier is not an error.
-            done.send(()).ok();
+            // A caller that stopped waiting for its barrier cancelled its sync; nothing is lost.
+            if done.send(()).is_err() {
+                tracing::debug!("a sync was cancelled before the writer reached it");
+            }
         }
     }
 }
@@ -329,10 +332,10 @@ async fn apply<F: BlobFiles>(files: &F, db: &Db, changes: Vec<Change>) -> io::Re
     let mut seen = HashSet::new();
     let mut kept = Vec::with_capacity(changes.len());
     for change in changes.into_iter().rev() {
-        if let Change::Progress { hash, .. } = &change {
-            if !seen.insert(*hash) {
-                continue;
-            }
+        if let Change::Progress { hash, .. } = &change
+            && !seen.insert(*hash)
+        {
+            continue;
         }
         kept.push(change);
     }
@@ -340,11 +343,11 @@ async fn apply<F: BlobFiles>(files: &F, db: &Db, changes: Vec<Change>) -> io::Re
 
     let mut flushed = HashSet::new();
     for change in &kept {
-        if let Change::Progress { backing, .. } | Change::Complete { backing, .. } = change {
-            if flushed.insert(backing.id) {
-                backing.data.flush()?;
-                backing.outboard.flush()?;
-            }
+        if let Change::Progress { backing, .. } | Change::Complete { backing, .. } = change
+            && flushed.insert(backing.id)
+        {
+            backing.data.flush()?;
+            backing.outboard.flush()?;
         }
     }
 
@@ -380,10 +383,10 @@ async fn apply_change(
         row: Row,
     ) -> Result<(), SqlError> {
         let key = hash.as_bytes().to_vec();
-        if let Some(Some(old)) = queries::entry_file_id(&*tx, key.clone()).await? {
-            if Some(old) != row.file_id {
-                freed.push(old as u64);
-            }
+        if let Some(Some(old)) = queries::entry_file_id(&*tx, key.clone()).await?
+            && Some(old) != row.file_id
+        {
+            freed.push(old as u64);
         }
         queries::upsert_entry(
             tx,
