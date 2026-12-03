@@ -11,6 +11,7 @@ use keyhive_core::principal::document::id::DocumentId;
 
 use crate::Config;
 use crate::GroupScope;
+use crate::HiveNamespaces as _;
 use crate::e2e::hub_keyhive::TestEmbedder;
 use crate::e2e::nodes::Acting;
 use crate::e2e::nodes::Node;
@@ -19,7 +20,7 @@ use crate::executor::Frontier;
 
 /// The heads the hive has published for `doc`, if any.
 async fn published(hive: &Acting, doc: DocumentId) -> Option<Frontier> {
-    let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+    let frontier = crate::heads::key(doc);
     let state = hive
         .automerge_heads_part_store()
         .obj_states(&[frontier])
@@ -36,6 +37,7 @@ async fn parts_of(
     doc: DocumentId,
 ) -> std::collections::BTreeSet<big_automata_rpc_core::PartKey> {
     hive.automerge_heads_part_store()
+        .docs()
         .obj_states(&[ObjKey::new(&doc.to_bytes())])
         .await
         .unwrap()

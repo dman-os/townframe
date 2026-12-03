@@ -313,10 +313,13 @@ pub enum Opened {
 /// spawns the Document loops that await them, and a harness generic over the cipher has to prove
 /// that loop `Send` itself (ADR 062 section 7, rule 3).
 pub trait Cipher {
-    /// Encrypt `plains` for `doc` as one preparation, in order. Changes no keyhive memory.
+    /// Encrypt `plains` for `doc` as one preparation, in order, as the individual `by` that wrote
+    /// them: its leaf's keys seal them and its standing is what keyhive judges ([`Refused`] if it
+    /// may not write the document). Changes no keyhive memory.
     fn prepare_encrypt(
         &self,
         doc: DocId,
+        by: IndividualId,
         plains: Vec<Plain>,
     ) -> impl Future<Output = Result<Prepared, Refused>> + Send;
 
@@ -331,14 +334,16 @@ pub trait Cipher {
         sealed: Vec<Sealed>,
     ) -> impl Future<Output = Result<Vec<Opened>, Refused>> + Send;
 
-    /// The checkpoint `doc` is due, if any (rule 13): `heads` are the heads of the document's
-    /// tree, each with its stored ciphertext (whose header names the CGKA operation it was
-    /// encrypted under). Changes nothing; the checkpoint is encrypted and committed like a write.
+    /// The checkpoint `doc` is due, if any (rule 13), with the individual that is to write it:
+    /// `heads` are the heads of the document's tree, each with its stored ciphertext (whose
+    /// header names the CGKA operation it was encrypted under). Changes nothing; the checkpoint is
+    /// encrypted ([`prepare_encrypt`](Self::prepare_encrypt) as that individual) and committed
+    /// like a write.
     fn checkpoint(
         &self,
         doc: DocId,
         heads: Vec<(CommitId, Vec<u8>)>,
-    ) -> impl Future<Output = Result<Option<Plain>, Refused>> + Send;
+    ) -> impl Future<Output = Result<Option<(IndividualId, Plain)>, Refused>> + Send;
 
     /// Run `op` as a locked keyhive operation whose transaction also commits the plan's
     /// `entries`, so the operation and the plan are one commit or neither is. The operation takes
@@ -383,21 +388,34 @@ pub enum PlanEntries {
 /// A membership batch a plan carries, run as `by`: its steps in the order the caller wrote them,
 /// and the documents the plan founds, in order (founded after the batch's groups and before its
 /// changes). `groups` is where the run leaves the id of each group the steps founded, by step
-/// position, once the plan committed.
+/// position, once the plan committed; `reserved` the key each group founded under a reservation
+/// signs under, by step position.
 #[derive(Clone)]
 pub struct Batched {
     pub by: IndividualId,
     pub(crate) steps: Vec<BatchStep>,
+    pub(crate) reserved: Vec<(usize, Arc<ReservedKey>)>,
     pub documents: Vec<Foundation>,
     pub groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
 }
 
-/// The signing key a document's identity is reserved under ([`crate::DocReservation`]), shared by
-/// the reservation and the foundings that take it: they hold the one cell, never a copy of the key.
+/// The signing key a document's or a group's identity is reserved under ([`crate::DocReservation`],
+/// [`crate::GroupReservation`]), shared by the reservation and the foundings that take it: they
+/// hold the one cell, never a copy of the key.
 /// The key is read (as its seed, to be signed under inside the keyhive run) while a founding runs,
 /// and **spent** by the founding that commits, which drops it (and so wipes it). A founding that
 /// does not commit leaves it in the cell, for the caller's retry under the same identity.
 pub struct ReservedKey(std::sync::Mutex<Option<ed25519_dalek::SigningKey>>);
+
+/// Only whether the key is spent: the key is the identity's signing authority.
+impl std::fmt::Debug for ReservedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let spent = self.0.lock().expect("never held across a panic").is_none();
+        f.debug_struct("ReservedKey")
+            .field("spent", &spent)
+            .finish()
+    }
+}
 
 impl ReservedKey {
     pub fn new(key: ed25519_dalek::SigningKey) -> Self {

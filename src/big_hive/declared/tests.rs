@@ -13,7 +13,6 @@ use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
-use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -45,11 +44,10 @@ impl Rig {
     async fn open() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = file_db(&dir.path().join("hive.sqlite")).await;
-        let parts = SqlitePartStore::open(
+        let parts = crate::declared::open_parts(
             db.clone(),
             std::sync::Arc::new(web_time::Instant::now),
             Rng::os(),
-            GroupPartPolicy::default(),
         )
         .await
         .unwrap();
@@ -143,8 +141,8 @@ impl Rig {
 const READ: Verdict = Verdict::Granted(big_automata::part_store::AccessLevel::Read);
 
 /// The verdict follows the declaration and the Keyline's effective standing: not declared and
-/// declared-but-not-ready are `UnknownPart` whatever the standing, a frontier part is never
-/// served, standing is `Granted`, none is `Denied`, and a revoked route stops being standing
+/// declared-but-not-ready are `UnknownPart` whatever the standing, standing is `Granted`, none is
+/// `Denied`, and a revoked route stops being standing
 /// though raw reach still holds it.
 #[tokio::test]
 async fn verdicts_follow_the_declaration_and_the_effective_standing() {
@@ -184,18 +182,6 @@ async fn verdicts_follow_the_declaration_and_the_effective_standing() {
         rig.verdict(&part, principal).await,
         READ,
         "a principal holds its own part"
-    );
-    assert_eq!(
-        rig.verdict(&crate::executor::frontier_part(&part), peer)
-            .await,
-        Verdict::UnknownPart,
-        "a frontier part is local: nobody is granted it, whoever holds the principal's"
-    );
-    assert_eq!(
-        rig.verdict(&crate::executor::frontier_all_part(), peer)
-            .await,
-        Verdict::UnknownPart,
-        "nor the hive-wide frontier part"
     );
     assert_eq!(
         rig.verdict(&PartKey::new(b"not an identifier"), peer).await,
@@ -449,4 +435,203 @@ async fn declaring_and_undeclaring_wake_the_polls_over_the_part() {
         rig.read(&part, peer, 0).await.parts,
         [ReadVerdict::UnknownPart]
     );
+}
+
+/// The heads, frontier and access namespaces are local-only: the store refuses every remote's
+/// request naming one (a replay read, a summary, a bucket listing, an object read) like an
+/// unknown part, before any policy runs, even for a principal with full standing over the
+/// document whose frontier it lists. The same rows in the served docs namespace are read, so the
+/// refusal is the namespace's and not the peer's.
+#[tokio::test]
+async fn a_local_only_namespace_is_refused_to_a_remote_with_full_standing() {
+    use big_automata::part_store::PartStoreHost;
+
+    let rig = Rig::open().await;
+    let (principal, peer) = (id(70), id(71));
+    let part = group_part(principal);
+    rig.declare(principal).await;
+    rig.delegate(principal, peer, Power::Admin).await;
+    let who = PeerKey::new(&peer.to_bytes());
+
+    let doc = big_automata_rpc_core::ObjKey::new(&principal.to_bytes());
+    for namespace in [&*HIVE_DOCS, &*HIVE_HEADS, &*HIVE_ACCESS] {
+        let mut tx = rig.parts.begin().await.unwrap();
+        let held = rig.parts.store().ns(namespace);
+        held.set_payloads(&mut tx, vec![(doc.clone(), serde_json::json!(1))])
+            .await
+            .unwrap();
+        held.add_members(&mut tx, &[(doc.clone(), part.clone())])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    for (namespace, served) in [
+        (&*HIVE_DOCS, true),
+        (&*HIVE_HEADS, false),
+        (&*HIVE_ACCESS, false),
+    ] {
+        let remote = rig.parts.store().serve(namespace);
+        let head = PartStoreServe::latest_rev(&remote).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        remote
+            .read_authorized(
+                &who,
+                &LogRoutes {
+                    parts: [(part.clone(), Cursor::whole(0))].into(),
+                    objects: [(doc.clone(), Cursor::whole(0))].into(),
+                },
+                &Cursor::whole(0),
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        let summary = remote
+            .part_summaries(&who, &[(part.clone(), 0)])
+            .await
+            .unwrap()
+            .remove(0);
+        let buckets = remote
+            .bucket_list(&who, &part, big_automata_rpc_core::BuckId::ROOT, 1, 0, 16)
+            .await
+            .unwrap();
+        let objects = remote
+            .readable_obj_states(&who, std::slice::from_ref(&doc))
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            page.parts == [ReadVerdict::Permitted],
+            served,
+            "{namespace}: replay"
+        );
+        assert_eq!(page.rows.entries.is_empty(), !served, "{namespace}: rows");
+        assert_eq!(page.payloads.is_empty(), !served, "{namespace}: payloads");
+        assert_eq!(summary.is_some(), served, "{namespace}: summary");
+        assert_eq!(buckets.is_some(), served, "{namespace}: buckets");
+        assert_eq!(objects.is_some(), served, "{namespace}: object read");
+        if !served {
+            assert_eq!(page.parts, [ReadVerdict::UnknownPart], "{namespace}");
+        }
+    }
+}
+
+/// Grants every part to one principal and nothing else: a policy of another type than the hive's,
+/// which reads nothing of the store.
+struct OnlyFor(PeerKey);
+
+impl<X: ?Sized + Sync> AccessPolicy<X> for OnlyFor {
+    async fn verdict(&self, _: &X, _: &PartKey, principal: &PeerKey) -> Res<Verdict> {
+        Ok(if *principal == self.0 {
+            Verdict::Granted(big_automata::part_store::AccessLevel::Read)
+        } else {
+            Verdict::Denied
+        })
+    }
+
+    async fn object_verdict(
+        &self,
+        _: &X,
+        _: &big_automata_rpc_core::ObjKey,
+        _: &PeerKey,
+    ) -> Res<Verdict> {
+        Ok(Verdict::Denied)
+    }
+}
+
+/// An individual's serving view of the store ([`BigHive`'s `ServingNode::part_store`] makes one)
+/// replaces the policy of [`HIVE_DOCS`] and of no other namespace: the registered policy lists
+/// every row of a part it grants, the individual's endpoint lists only documents it serves (the
+/// row of a key that is no document's goes), while a namespace added after open keeps its own
+/// policy, and the principal it judges, under the view and under the store alike.
+#[tokio::test]
+async fn an_individuals_serving_view_overrides_hive_docs_only() {
+    use big_automata::part_store::PartStoreHost;
+
+    let rig = Rig::open().await;
+    let (principal, peer, me, stranger) = (id(80), id(81), id(82), id(83));
+    let part = group_part(principal);
+    rig.declare(principal).await;
+    rig.delegate(principal, peer, Power::Admin).await;
+    rig.publish(&part).await;
+    let who = PeerKey::new(&peer.to_bytes());
+
+    let late = Namespace::literal("org.townframe.hive.test.late");
+    let added = rig
+        .parts
+        .store()
+        .add_namespace(late.clone(), Holding::served(OnlyFor(who.clone())))
+        .await
+        .unwrap();
+    let mut tx = rig.parts.begin().await.unwrap();
+    let obj = big_automata_rpc_core::ObjKey::new(b"doc");
+    added
+        .set_payloads(&mut tx, vec![(obj.clone(), serde_json::json!(2))])
+        .await
+        .unwrap();
+    added
+        .add_members(&mut tx, &[(obj, part.clone())])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let store = rig.parts.store().clone();
+    let view = store.with_policy_for(&HIVE_DOCS, GroupPartPolicy::serving(me));
+    let read = async |host: &big_automata_sqlite::SqlitePartStore<Database>,
+                      namespace: &Namespace,
+                      reader: &PeerKey| {
+        let remote = host.serve(namespace);
+        let head = PartStoreServe::latest_rev(&remote).await.unwrap();
+        let mut page = AuthorizedPage::default();
+        remote
+            .read_authorized(
+                reader,
+                &LogRoutes {
+                    parts: [(part.clone(), Cursor::whole(0))].into(),
+                    objects: Default::default(),
+                },
+                &Cursor::whole(0),
+                head,
+                Limits {
+                    max_entries: std::num::NonZeroUsize::MAX,
+                    max_bytes: None,
+                },
+                &mut page,
+            )
+            .await
+            .unwrap();
+        page
+    };
+
+    // hive.docs: the same grant, a different listing.
+    let registered = read(&store, &HIVE_DOCS, &who).await;
+    assert_eq!(registered.parts, [ReadVerdict::Permitted]);
+    assert_eq!(
+        registered.rows.entries.len(),
+        1,
+        "the hive's own policy lists every row"
+    );
+    let overridden = read(&view, &HIVE_DOCS, &who).await;
+    assert_eq!(overridden.parts, [ReadVerdict::Permitted]);
+    assert!(
+        overridden.rows.entries.is_empty(),
+        "the endpoint lists the row of a key that is no document's nowhere"
+    );
+
+    // The late namespace: its own policy under both, whoever serves.
+    let stranger = PeerKey::new(&stranger.to_bytes());
+    for host in [&store, &view] {
+        let granted = read(host, &late, &who).await;
+        assert_eq!(granted.parts, [ReadVerdict::Permitted]);
+        assert_eq!(granted.rows.entries.len(), 1);
+        assert_eq!(
+            read(host, &late, &stranger).await.parts,
+            [ReadVerdict::Denied]
+        );
+    }
 }

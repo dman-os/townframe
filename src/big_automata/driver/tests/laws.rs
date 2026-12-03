@@ -17,7 +17,6 @@ use crate::interlude::*;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
 use crate::sync::PeerCursor;
 
 /// Law 1: route changes, outcomes and timers all reach the machine through the one loop, so a
@@ -200,10 +199,15 @@ impl PeerCursors for SlowFirst {
 async fn law_5_cursor_writes_land_in_order_and_never_go_back() {
     let table = MemoryPeerCursors::default();
     let peer = ScriptedPeer::new();
-    let local = MemoryPartStore::default();
+    let local = crate::part_store::laws::memory_store();
     let backend = ScriptedBackend::new(local.clone(), peer.store().clone());
     peer.follow(&local);
-    let config = DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os());
+    let config = DriverConfig::new(
+        principal(LOCAL_PEER),
+        crate::part_store::laws::NAMESPACE.clone(),
+        "memory",
+        crate::kit::Rng::os(),
+    );
     let (driver, driver_loop) = PeerDriver::start(
         config.clone(),
         clock(),
@@ -280,9 +284,14 @@ async fn law_1_the_loop_runs_locally_over_a_backend_that_is_not_send() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let peer = ScriptedPeer::new();
-            let local = MemoryPartStore::default();
+            let local = crate::part_store::laws::memory_store();
             let facts = Facts::new();
-            let config = DriverConfig::new(principal(LOCAL_PEER), "memory", crate::kit::Rng::os());
+            let config = DriverConfig::new(
+                principal(LOCAL_PEER),
+                crate::part_store::laws::NAMESPACE.clone(),
+                "memory",
+                crate::kit::Rng::os(),
+            );
             peer.follow(&local);
             let (driver, driver_loop) = PeerDriver::start(
                 config.clone(),

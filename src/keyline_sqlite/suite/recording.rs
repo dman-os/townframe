@@ -93,6 +93,10 @@ impl Executor for RecordingWrite {
         record(&self.log, &self.counts, sql, &params);
         self.tx.execute(sql, params).await
     }
+
+    async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        self.tx.execute_batch(sql).await
+    }
 }
 
 impl QueryExecutor for RecordingRead {

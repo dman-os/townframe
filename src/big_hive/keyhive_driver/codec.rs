@@ -9,8 +9,8 @@
 //!   `1 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ power(1)` for an add, and
 //!   `2 ‖ who(32) ‖ kind(1) ‖ resource(32) ‖ retain(1)` for a revocation, where `kind` is `G` for
 //!   a group and `D` for a document.
-//! - **A founding** is a tag (`1` a document, `2` a group), for a document a flag and the 32 bytes
-//!   of the signing key its identity is reserved with, then the coparents and the initial members:
+//! - **A founding** is a tag (`1` a document, `2` a group), a flag and the 32 bytes of the
+//!   signing key its identity is reserved with (zeros for none), then the coparents and the initial members:
 //!   a count (4 bytes, little endian) and that many `who(32)` for the coparents, and a count and
 //!   that many `who(32) ‖ power(1)` for the members ([`Found::encode`]).
 //! - **An encryption's request** is the change's bytes, the fragment's bundle if it heads one, the parents, their count and the head
@@ -24,6 +24,7 @@ use keyhive_core::cgka::EphemeralEpoch;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -265,10 +266,9 @@ pub enum Founded {
 pub(crate) enum FoundKind {
     /// A document whose identity is the verifying key of `reserved` if it is given, else a fresh
     /// one.
-    Document {
-        reserved: Option<[u8; 32]>,
-    },
-    Group,
+    Document { reserved: Option<[u8; 32]> },
+    /// A group whose identity is the verifying key of `reserved` if it is given, else a fresh one.
+    Group { reserved: Option<[u8; 32]> },
 }
 
 impl Founding {
@@ -279,14 +279,13 @@ impl Founding {
     }
 
     fn encode_into(&self, kind: FoundKind, out: &mut Vec<u8>) {
-        match kind {
-            FoundKind::Document { reserved } => {
-                out.push(1);
-                out.push(u8::from(reserved.is_some()));
-                out.extend_from_slice(&reserved.unwrap_or_default());
-            }
-            FoundKind::Group => out.push(2),
-        }
+        let (tag, reserved) = match kind {
+            FoundKind::Document { reserved } => (1, reserved),
+            FoundKind::Group { reserved } => (2, reserved),
+        };
+        out.push(tag);
+        out.push(u8::from(reserved.is_some()));
+        out.extend_from_slice(&reserved.unwrap_or_default());
         self.roots.encode_into(out);
         out.extend_from_slice(
             &u32::try_from(self.members.len())
@@ -307,15 +306,13 @@ impl Founding {
     }
 
     fn decode_from(reader: &mut Reader<'_>) -> (FoundKind, Self) {
-        let kind = match reader.byte() {
-            1 => {
-                let reserved = reader.byte() != 0;
-                let key: [u8; 32] = reader.take(32).try_into().expect("32 bytes");
-                FoundKind::Document {
-                    reserved: reserved.then_some(key),
-                }
-            }
-            2 => FoundKind::Group,
+        let tag = reader.byte();
+        let held = reader.byte() != 0;
+        let key: [u8; 32] = reader.take(32).try_into().expect("32 bytes");
+        let reserved = held.then_some(key);
+        let kind = match tag {
+            1 => FoundKind::Document { reserved },
+            2 => FoundKind::Group { reserved },
             other => panic!("a founding payload has a kind, not {other}"),
         };
         let roots = Roots::decode_from(reader);
@@ -546,6 +543,11 @@ pub(crate) fn encode_request(request: Request) -> Vec<u8> {
     }
 }
 
+/// Whether `payload` is a [`Request::Cover`].
+pub(crate) fn is_cover(payload: &[u8]) -> bool {
+    payload[0] == COVER
+}
+
 pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     let rest = payload.split_off(1);
     match payload[0] {
@@ -566,12 +568,14 @@ pub(crate) fn decode_request(mut payload: Vec<u8>) -> Request {
     }
 }
 
-/// A checkpoint's answer: nothing, or the id and the covered heads (the plaintext is fixed).
-pub(crate) fn encode_cover_answer(due: Option<Plain>) -> Vec<u8> {
-    let Some(plain) = due else {
+/// A checkpoint's answer: nothing, or the individual that is to write it, the id and the covered
+/// heads (the plaintext is fixed).
+pub(crate) fn encode_cover_answer(due: Option<(IndividualId, Plain)>) -> Vec<u8> {
+    let Some((who, plain)) = due else {
         return vec![0];
     };
     let mut out = vec![1];
+    out.extend_from_slice(who.as_bytes());
     out.extend_from_slice(plain.head.as_bytes());
     for parent in &plain.parents {
         out.extend_from_slice(parent.as_bytes());
@@ -579,23 +583,31 @@ pub(crate) fn encode_cover_answer(due: Option<Plain>) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decode_cover_answer(payload: &[u8]) -> Option<Plain> {
+pub(crate) fn decode_cover_answer(payload: &[u8]) -> Option<(IndividualId, Plain)> {
     let (tag, rest) = payload.split_first().expect("a cover answer is tagged");
     if *tag == 0 {
         return None;
     }
+    let (who, rest) = rest.split_at(32);
+    let who = IndividualId::from(
+        Identifier::from_bytes(who.try_into().expect("32 bytes"))
+            .expect("a cover answer names a valid individual"),
+    );
     let (head, parents) = rest.split_at(32);
-    Some(Plain {
-        head: CommitId::new(head.try_into().expect("32 bytes")),
-        parents: parents
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|parent| CommitId::new(*parent))
-            .collect(),
-        bytes: crate::cipher::CHECKPOINT.to_vec(),
-        fragment: None,
-    })
+    Some((
+        who,
+        Plain {
+            head: CommitId::new(head.try_into().expect("32 bytes")),
+            parents: parents
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .map(|parent| CommitId::new(*parent))
+                .collect(),
+            bytes: crate::cipher::CHECKPOINT.to_vec(),
+            fragment: None,
+        },
+    ))
 }
 
 /// A decryption's answer as the machine carries it, in the plaintext's place: the plaintext and
@@ -720,7 +732,10 @@ mod tests {
             FoundKind::Document {
                 reserved: Some([9; 32]),
             },
-            FoundKind::Group,
+            FoundKind::Group { reserved: None },
+            FoundKind::Group {
+                reserved: Some([8; 32]),
+            },
         ] {
             assert_eq!(
                 Founding::decode(&founding.encode(kind)),
@@ -729,8 +744,8 @@ mod tests {
         }
         let empty = Founding::default();
         assert_eq!(
-            Founding::decode(&empty.encode(FoundKind::Group)),
-            (FoundKind::Group, empty)
+            Founding::decode(&empty.encode(FoundKind::Group { reserved: None })),
+            (FoundKind::Group { reserved: None }, empty)
         );
     }
 

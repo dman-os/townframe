@@ -22,7 +22,7 @@ default_features = true
 [migrations]
 "src/big_hive/sqlite/migrations/001_init.sql" = "f5a701df42cb8029734dabc4c941fe78485042d014b0284f3908ea1ccb30ae22"
 "src/big_hive/sqlite/migrations/002_hub_feed_cursor.sql" = "446dc1d0330aaca854a0e65758b221fa64ebdaa5fa348dfd2d72cc47268b465f"
-"src/big_hive/sqlite/migrations/003_hive_document.sql" = "5c37d8b7a38f498baf5c63a8738c89fe7704193f10739e738fb6602ed343dac9"
+"src/big_hive/sqlite/migrations/003_hive_document.sql" = "07170718cc267475a01a8820bdfe975638b597fc0a517a730c3b2d48d0dad3a5"
 "src/big_hive/sqlite/migrations/004_fragment_covers.sql" = "062902b1e7e5e920b94434e8856fe4e8ad699f667b03e26d8d8b4ab593ed55f6"
 "src/big_hive/sqlite/migrations/005_declared.sql" = "ac753938e12821f4b6e5f7522be32d3bac5adc48792ab16ead3442c9b9da46aa"
 
@@ -30,9 +30,9 @@ default_features = true
 code = "ERROR_SEND_DISCARDED"
 path = "src/big_hive/document/driver.rs"
 symbol = "module::Driver < B , C , O >::flush"
-ceiling = 3
+ceiling = 4
 class = "ARCHITECTURAL_EXCEPTION"
-reason = "two are a caller's one-shot answer (a read, write or ingest whose caller dropped its future before the answer, which is the caller's right: the write itself already happened or failed), and one is the broadcast of a heads notification, which has zero or more subscribers and is not a lifecycle signal"
+reason = "three are a caller's one-shot answer (a read, write or ingest whose caller dropped its future before the answer, which is the caller's right: the write itself already happened or failed), and one is the broadcast of a heads notification, which has zero or more subscribers and is not a lifecycle signal"
 reference = "docs/scratch/big-hive-runtime.md"
 
 [[exemptions]]

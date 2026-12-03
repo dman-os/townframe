@@ -13,12 +13,13 @@ path = "lib.rs"
 # `Reconcile` and `Hydrate` for the ids, so a document can hold them
 automerge = ["dep:autosurgeon"]
 # `JsonSchema` for every wire type, so `method_lexicon` can publish the methods as Lexicons
-schemars = ["dep:schemars", "method_core/schemars"]
+schemars = ["dep:schemars", "method_core/schemars", "datum_core/schemars"]
 
 [dependencies]
 #
 # internal
 utils_rs = { workspace = true, features = ["hash"] }
+datum_core.workspace = true
 method_core.workspace = true
 service_core_rs.workspace = true
 
@@ -44,3 +45,6 @@ irpc = { version = "0.17.0", default-features = false, features = ["derive", "sp
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 irpc = { version = "0.17.0", default-features = false, features = ["derive", "spans"] }
+
+[dev-dependencies]
+serde_json.workspace = true

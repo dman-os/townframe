@@ -54,10 +54,12 @@ fn state_from_row(
     .into()
 }
 
-/// Apply `transitions` in order, stamping every bucket they touch with `rev`. Each touched
+/// Apply `transitions` of namespace `ns` in order, stamping every bucket they touch with `rev`.
+/// Each touched
 /// bucket row is read once and written once, however many transitions pass through it.
 pub async fn apply(
     executor: &(impl Executor + Sync),
+    ns: i64,
     rev: Rev,
     transitions: Vec<Transition>,
 ) -> Res<()> {
@@ -74,7 +76,7 @@ pub async fn apply(
         .collect::<BTreeSet<_>>();
 
     let mut states = BTreeMap::new();
-    for chunk in sql::chunk_rows(keys.iter().collect(), 2, 0) {
+    for chunk in sql::chunk_rows(keys.iter().collect(), 3, 0) {
         let mut query = Sql::new(
             "SELECT part_key
                   , buck_id
@@ -84,11 +86,13 @@ pub async fn apply(
                   , live_fp
                   , dead_fp
                FROM big_automata_buckets
-              WHERE (part_key, buck_id) IN (",
+              WHERE (namespace_id, part_key, buck_id) IN (",
         );
         sql::push_values(
             &mut query,
-            chunk.iter().map(|(part, id)| (part.blob(), buck_raw(*id))),
+            chunk
+                .iter()
+                .map(|(part, id)| (ns, part.blob(), buck_raw(*id))),
         );
         query.push(")");
         for row in query.query(executor).await?.all::<Raw>()? {
@@ -117,6 +121,7 @@ pub async fn apply(
         .map(|((part, id), state)| {
             let raw = state.raw();
             (
+                ns,
                 part.blob(),
                 buck_raw(id),
                 sql::rev_to_sql(raw.changed_at),
@@ -131,7 +136,8 @@ pub async fn apply(
         executor,
         Sql::new(
             "INSERT INTO big_automata_buckets (
-               part_key
+               namespace_id
+             , part_key
              , buck_id
              , changed_at
              , live_count
@@ -141,8 +147,8 @@ pub async fn apply(
          ) ",
         ),
         rows,
-        7,
-        " ON CONFLICT (part_key, buck_id) DO UPDATE SET
+        8,
+        " ON CONFLICT (namespace_id, part_key, buck_id) DO UPDATE SET
               changed_at = excluded.changed_at
             , live_count = excluded.live_count
             , dead_count = excluded.dead_count
@@ -157,14 +163,16 @@ pub fn from_raw(raw: i64) -> BuckId {
     BuckId::new((raw >> 16) as u8, raw as u16)
 }
 
-/// The part's summaries of the buckets asked, in order; a bucket with no row is the empty one.
+/// The part's summaries, in namespace `ns`, of the buckets asked, in order; a bucket with no row
+/// is the empty one.
 pub async fn summaries(
     executor: &impl QueryExecutor,
+    ns: i64,
     part: &PartKey,
     ids: &[BuckId],
 ) -> Res<Vec<BucketSummary>> {
     let mut found = BTreeMap::new();
-    for chunk in sql::chunk_rows(ids.to_vec(), 1, 1) {
+    for chunk in sql::chunk_rows(ids.to_vec(), 1, 2) {
         let mut query = Sql::new(
             "SELECT part_key
                   , buck_id
@@ -174,9 +182,13 @@ pub async fn summaries(
                   , live_fp
                   , dead_fp
                FROM big_automata_buckets
-              WHERE part_key = ",
+              WHERE namespace_id = ",
         );
-        query.bind(part.blob()).push(" AND buck_id IN ");
+        query
+            .bind(ns)
+            .push(" AND part_key = ")
+            .bind(part.blob())
+            .push(" AND buck_id IN ");
         query.bind_list(chunk.iter().map(|id| buck_raw(*id)));
         for row in query.query(executor).await?.all::<Raw>()? {
             found.insert(row.1, state_from_row(row));

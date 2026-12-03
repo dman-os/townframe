@@ -26,7 +26,8 @@ use crate::kit::Instant;
 use crate::part_store::AccessLevel;
 use crate::part_store::PartStoreRead;
 use crate::part_store::PartStoreWrite;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::MemoryAccessRows;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::replay::responder::Responder;
 use crate::replay::responder::Timer;
 use crate::replay::server::ReplayServer;
@@ -111,8 +112,8 @@ impl Timer for NeverTimer {
 }
 
 struct PeerInner {
-    rpc: RpcResponder<MemoryPartStore>,
-    responder: futures::lock::Mutex<Responder<MemoryPartStore, NeverTimer>>,
+    rpc: RpcResponder<NamespacedMemoryStore>,
+    responder: futures::lock::Mutex<Responder<NamespacedMemoryStore, NeverTimer>>,
     server: Mutex<ReplayServer>,
     meter: Meter,
     rtt: Duration,
@@ -134,7 +135,7 @@ fn part() -> PartKey {
 }
 
 impl MeteredPeer {
-    fn new(store: MemoryPartStore, rtt: Duration) -> Self {
+    fn new(store: NamespacedMemoryStore, rtt: Duration) -> Self {
         Self {
             inner: Arc::new(PeerInner {
                 rpc: RpcResponder::new(store.clone()),
@@ -265,11 +266,12 @@ impl BigSyncRpcClient for MeteredPeer {
 }
 
 /// A serving node holding `objects` live members of one part, readable by the pulling node.
-async fn serving_store(objects: usize) -> MemoryPartStore {
-    let store = MemoryPartStore::default();
+async fn serving_store(objects: usize) -> NamespacedMemoryStore {
+    let store = crate::part_store::laws::memory_store();
     let mut tx = store.begin();
     store
-        .policy()
+        .policy::<MemoryAccessRows>()
+        .expect("a served namespace has its policy")
         .grant(&mut tx, &[(part(), me(), AccessLevel::Read)]);
     tx.commit();
     for start in (0..objects).step_by(WRITE_BATCH) {
@@ -315,7 +317,7 @@ pub async fn sync_once(
 ) -> SyncReport {
     let source = serving_store(objects).await;
     let peer = MeteredPeer::new(source.clone(), rtt);
-    let local = MemoryPartStore::default();
+    let local = crate::part_store::laws::memory_store();
     // The node's own membership source says every object is a member of the part: a peer's
     // jobs never change membership, and the sync is about the payloads.
     {
@@ -339,7 +341,12 @@ pub async fn sync_once(
     }
     let pulled_into = local.clone();
     let facts = Facts::new();
-    let mut driver_config = DriverConfig::new(PeerKey::new(&[9]), "bench", crate::kit::Rng::os());
+    let mut driver_config = DriverConfig::new(
+        PeerKey::new(&[9]),
+        crate::part_store::laws::NAMESPACE.clone(),
+        "bench",
+        crate::kit::Rng::os(),
+    );
     config(&mut driver_config);
     let peer_key = driver_config.peer.clone();
     let (driver, driver_loop) = PeerDriver::start(

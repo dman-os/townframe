@@ -81,7 +81,9 @@ impl DrawerService {
         params: RemoveDoc,
     ) -> Result<WriteReceipt, DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, metadata, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         let actor = &caller.signer;
         core.authorize(context, &caller.authority, &params.drawer_id, Access::Write)
             .await?;

@@ -776,31 +776,34 @@ type GroupAgents = Arc<HashMap<PeerKey, keyhive_core::access::Access>>;
 
 #[derive(Default)]
 struct GroupAgentsMemo {
-    agents: tokio::sync::Mutex<HashMap<[u8; 32], GroupAgents>>,
+    // One cell per group: the map lock is held only to find or insert the cell (no await under it),
+    // and the cell lets racing docs await one resolution, so each group is still asked of Keyhive once.
+    agents: std::sync::Mutex<HashMap<[u8; 32], Arc<tokio::sync::OnceCell<GroupAgents>>>>,
 }
 
 impl GroupAgentsMemo {
-    async fn agents_for(
-        &self,
-        keyhive: &BigKeyhiveHandle,
-        group_id: [u8; 32],
-    ) -> Res<Arc<HashMap<PeerKey, keyhive_core::access::Access>>> {
-        let mut cached = self.agents.lock().await;
-        if let Some(agents) = cached.get(&group_id) {
-            return Ok(Arc::clone(agents));
-        }
-        // The lock is held across the query so each group resolves exactly once even
-        // when docs race. `agents_for_membered` does not re-enter this memo.
-        let agents = Arc::new(
-            keyhive
-                .agents_for_membered(group_identifier(group_id)?)
-                .await
-                .into_iter()
-                .map(|(principal, access)| (PeerKey::new(principal.to_bytes()), access))
-                .collect::<HashMap<_, _>>(),
+    async fn agents_for(&self, keyhive: &BigKeyhiveHandle, group_id: [u8; 32]) -> Res<GroupAgents> {
+        let cell = Arc::clone(
+            self.agents
+                .lock()
+                .expect("the group agents memo lock is never poisoned")
+                .entry(group_id)
+                .or_default(),
         );
-        cached.insert(group_id, Arc::clone(&agents));
-        Ok(agents)
+        let agents = cell
+            .get_or_try_init(|| async {
+                // `agents_for_membered` does not re-enter this memo.
+                Res::<GroupAgents>::Ok(Arc::new(
+                    keyhive
+                        .agents_for_membered(group_identifier(group_id)?)
+                        .await
+                        .into_iter()
+                        .map(|(principal, access)| (PeerKey::new(principal.to_bytes()), access))
+                        .collect::<HashMap<_, _>>(),
+                ))
+            })
+            .await?;
+        Ok(Arc::clone(agents))
     }
 }
 

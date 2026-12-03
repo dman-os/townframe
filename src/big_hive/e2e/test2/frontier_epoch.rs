@@ -31,12 +31,10 @@ use super::super::nodes::Node;
 use super::super::nodes::introduce;
 use super::super::nodes::until;
 use super::write;
-use crate::BigHive;
 use crate::executor::Frontier;
-use crate::facade::directory::frontier_key;
 use crate::facade::directory::object_key;
+use crate::heads::key as automerge_heads_key;
 use crate::scope::group_part;
-use sqlite_rs::Database;
 
 /// A [`Walk`] over one document's frontier object that records every row it reads, in the order
 /// the walk computes its jobs.
@@ -71,7 +69,7 @@ impl Follower {
     /// Run the walk until it has nothing outstanding, against `node`'s frontier part store.
     async fn follow(&mut self, node: &Node) {
         let store = node.automerge_heads_part_store();
-        let object = frontier_key(self.doc);
+        let object = automerge_heads_key(self.doc);
         loop {
             let head = RevSource::latest_rev(&store).await.expect("the head reads");
             self.walk.head(head);
@@ -257,24 +255,26 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         state.automerge_heads_rev == state.tree_rev
     })
     .await;
-    let object = frontier_key(doc);
+    let object = automerge_heads_key(doc);
     let local = owner.automerge_heads_part_store();
-    assert!(
-        local
-            .obj_states(std::slice::from_ref(&object))
-            .await
-            .unwrap()
-            .remove(0)
-            .and_then(|state| state.content)
-            .is_some(),
-        "the owner holds a frontier row for the peers to be refused"
-    );
+    let frontier = local
+        .obj_states(std::slice::from_ref(&object))
+        .await
+        .unwrap()
+        .remove(0)
+        .and_then(|state| state.content)
+        .expect("the owner holds a frontier row for the peers to be refused")
+        .0;
 
-    let parts = owner.node().part_store();
+    let store = owner.node().part_store();
+    let served = |namespace: &big_automata_rpc_core::Namespace| {
+        big_automata::part_store::PartStoreHost::serve(&store, namespace)
+    };
     for peer in [&reader, &admin] {
         let own = group_part(peer.local_peer_id());
         let reader_key = PeerKey::new(&peer.local_peer_id().to_bytes());
-        let read = async |routes: LogRoutes| {
+        let read = async |namespace: &big_automata_rpc_core::Namespace, routes: LogRoutes| {
+            let parts = served(namespace);
             // the head at the time of the read: a replay is judged against what the store holds now
             let head = PartStoreServe::latest_rev(&parts).await.unwrap();
             let mut page = AuthorizedPage::default();
@@ -296,17 +296,17 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
         };
 
         // every frontier route is refused and reads nothing
-        let frontier_parts = [
-            BigHive::<Database>::automerge_heads_part(&own),
-            BigHive::<Database>::automerge_heads_all_part(),
-        ];
-        let page = read(LogRoutes {
-            parts: frontier_parts
-                .iter()
-                .map(|part| (part.clone(), Cursor::whole(0)))
-                .collect(),
-            objects: [(object.clone(), Cursor::whole(0))].into(),
-        })
+        let frontier_parts = [crate::heads::part(&own), crate::heads::all_part()];
+        let page = read(
+            &crate::HIVE_HEADS,
+            LogRoutes {
+                parts: frontier_parts
+                    .iter()
+                    .map(|part| (part.clone(), Cursor::whole(0)))
+                    .collect(),
+                objects: [(object.clone(), Cursor::whole(0))].into(),
+            },
+        )
         .await;
         assert!(
             page.parts
@@ -330,13 +330,18 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             objects: Default::default(),
         };
         until("the peer's part lists the tree object", async || {
-            read(own_routes()).await.rows.entries.iter().any(|entry| {
-                let LogKey::Member { obj, .. } = &entry.key;
-                *obj == object_key(doc)
-            })
+            read(&crate::HIVE_DOCS, own_routes())
+                .await
+                .rows
+                .entries
+                .iter()
+                .any(|entry| {
+                    let LogKey::Member { obj, .. } = &entry.key;
+                    *obj == object_key(doc)
+                })
         })
         .await;
-        let page = read(own_routes()).await;
+        let page = read(&crate::HIVE_DOCS, own_routes()).await;
         assert_eq!(page.parts, vec![ReadVerdict::Permitted]);
         let named: Vec<_> = page
             .rows
@@ -351,12 +356,12 @@ async fn a_peers_replay_can_never_name_a_frontier_object() {
             named.contains(&object_key(doc)),
             "the control: the peer's part replays the document's tree object"
         );
+        // the frontier of a document is keyed by the document's id, as its tree object is, but in
+        // another namespace: the key is replayed (it is the tree's), the frontier's payload is not
         assert!(
-            !named.contains(&object),
-            "a peer's own part replays a frontier object"
-        );
-        assert!(
-            page.payloads.iter().all(|(obj, _)| *obj != object),
+            page.payloads
+                .iter()
+                .all(|(_, payload)| *payload != frontier),
             "a replay carried a frontier payload"
         );
     }

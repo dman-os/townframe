@@ -11,8 +11,8 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
 ];
 
 pub const ACCESS_LEVEL_SQL: &str = include_str!("queries/access_level.sql");
-pub async fn access_level(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>, part_key: Vec<u8>) -> SqlResult<Option<Option<i64>>> {
-    let set = db.query(ACCESS_LEVEL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+pub async fn access_level(db: &impl crate::sqlite_rs_alias::QueryExecutor, principal: Vec<u8>, namespace: String, part_key: Vec<u8>) -> SqlResult<Option<Option<i64>>> {
+    let set = db.query(ACCESS_LEVEL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(principal), crate::sqlite_rs_alias::IntoValue::into_value(namespace), crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.optional()
 }
 
@@ -32,14 +32,15 @@ impl crate::sqlite_rs_alias::FromRow for AllMemberRowsRow {
 }
 
 pub const ALL_MEMBER_ROWS_SQL: &str = include_str!("queries/all_member_rows.sql");
-pub async fn all_member_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, lo_rev: i64, lo_obj: Vec<u8>, lo_part: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<AllMemberRowsRow>> {
-    let set = db.query(ALL_MEMBER_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_obj), crate::sqlite_rs_alias::IntoValue::into_value(lo_part), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+#[allow(clippy::too_many_arguments)]
+pub async fn all_member_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, lo_rev: i64, lo_obj: Vec<u8>, lo_part: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<AllMemberRowsRow>> {
+    let set = db.query(ALL_MEMBER_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_obj), crate::sqlite_rs_alias::IntoValue::into_value(lo_part), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 
 pub const BUCKET_CHANGED_AT_SQL: &str = include_str!("queries/bucket_changed_at.sql");
-pub async fn bucket_changed_at(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, buck_id: i64) -> SqlResult<Option<i64>> {
-    let set = db.query(BUCKET_CHANGED_AT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(buck_id)]).await?;
+pub async fn bucket_changed_at(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>, buck_id: i64) -> SqlResult<Option<i64>> {
+    let set = db.query(BUCKET_CHANGED_AT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(buck_id)]).await?;
     set.optional()
 }
 
@@ -58,8 +59,9 @@ impl crate::sqlite_rs_alias::FromRow for BucketLeavesRow {
 }
 
 pub const BUCKET_LEAVES_SQL: &str = include_str!("queries/bucket_leaves.sql");
-pub async fn bucket_leaves(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, start: i64, end_exclusive: i64, after_buck: i64, after_key: Vec<u8>, limit: i64) -> SqlResult<Vec<BucketLeavesRow>> {
-    let set = db.query(BUCKET_LEAVES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(start), crate::sqlite_rs_alias::IntoValue::into_value(end_exclusive), crate::sqlite_rs_alias::IntoValue::into_value(after_buck), crate::sqlite_rs_alias::IntoValue::into_value(after_key), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+#[allow(clippy::too_many_arguments)]
+pub async fn bucket_leaves(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>, start: i64, end_exclusive: i64, after_buck: i64, after_key: Vec<u8>, limit: i64) -> SqlResult<Vec<BucketLeavesRow>> {
+    let set = db.query(BUCKET_LEAVES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(start), crate::sqlite_rs_alias::IntoValue::into_value(end_exclusive), crate::sqlite_rs_alias::IntoValue::into_value(after_buck), crate::sqlite_rs_alias::IntoValue::into_value(after_key), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 
@@ -80,14 +82,14 @@ impl crate::sqlite_rs_alias::FromRow for BucketListRow {
 }
 
 pub const BUCKET_LIST_SQL: &str = include_str!("queries/bucket_list.sql");
-pub async fn bucket_list(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, from_id: i64, last_id: i64, since: i64, limit: i64) -> SqlResult<Vec<BucketListRow>> {
-    let set = db.query(BUCKET_LIST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(from_id), crate::sqlite_rs_alias::IntoValue::into_value(last_id), crate::sqlite_rs_alias::IntoValue::into_value(since), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+pub async fn bucket_list(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>, from_id: i64, last_id: i64, since: i64, limit: i64) -> SqlResult<Vec<BucketListRow>> {
+    let set = db.query(BUCKET_LIST_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(from_id), crate::sqlite_rs_alias::IntoValue::into_value(last_id), crate::sqlite_rs_alias::IntoValue::into_value(since), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 
 pub const MEMBER_COUNT_SQL: &str = include_str!("queries/member_count.sql");
-pub async fn member_count(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
-    let set = db.query(MEMBER_COUNT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+pub async fn member_count(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>) -> SqlResult<Option<i64>> {
+    let set = db.query(MEMBER_COUNT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.optional()
 }
 
@@ -95,6 +97,17 @@ pub const META_REV_SQL: &str = include_str!("queries/meta_rev.sql");
 pub async fn meta_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(META_REV_SQL, &[]).await?;
     set.one()
+}
+
+pub const NAMESPACE_ID_SQL: &str = include_str!("queries/namespace_id.sql");
+pub async fn namespace_id(db: &impl crate::sqlite_rs_alias::QueryExecutor, name: String) -> SqlResult<i64> {
+    let set = db.query(NAMESPACE_ID_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(name)]).await?;
+    set.one()
+}
+
+pub const NAMESPACE_REGISTER_SQL: &str = include_str!("queries/namespace_register.sql");
+pub async fn namespace_register(db: &impl crate::sqlite_rs_alias::Executor, name: String, served: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(NAMESPACE_REGISTER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(name), crate::sqlite_rs_alias::IntoValue::into_value(served)]).await
 }
 
 pub const OKV_CONSUMER_CURSOR_SQL: &str = include_str!("queries/okv_consumer_cursor.sql");
@@ -188,8 +201,8 @@ pub async fn okv_unregister_consumer(db: &impl crate::sqlite_rs_alias::Executor,
 }
 
 pub const PART_MEMBER_CHANGES_SQL: &str = include_str!("queries/part_member_changes.sql");
-pub async fn part_member_changes(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, since: i64) -> SqlResult<i64> {
-    let set = db.query(PART_MEMBER_CHANGES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(since)]).await?;
+pub async fn part_member_changes(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>, since: i64) -> SqlResult<i64> {
+    let set = db.query(PART_MEMBER_CHANGES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(since)]).await?;
     set.one()
 }
 
@@ -206,14 +219,14 @@ impl crate::sqlite_rs_alias::FromRow for PartRowRow {
 }
 
 pub const PART_ROW_SQL: &str = include_str!("queries/part_row.sql");
-pub async fn part_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>) -> SqlResult<Option<PartRowRow>> {
-    let set = db.query(PART_ROW_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
+pub async fn part_row(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>) -> SqlResult<Option<PartRowRow>> {
+    let set = db.query(PART_ROW_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key)]).await?;
     set.optional()
 }
 
 pub const PARTLESS_OBJECTS_SQL: &str = include_str!("queries/partless_objects.sql");
-pub async fn partless_objects(db: &impl crate::sqlite_rs_alias::QueryExecutor, after_key: Vec<u8>, limit: i64) -> SqlResult<Vec<Vec<u8>>> {
-    let set = db.query(PARTLESS_OBJECTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(after_key), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+pub async fn partless_objects(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, after_key: Vec<u8>, limit: i64) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(PARTLESS_OBJECTS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(after_key), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 
@@ -232,8 +245,9 @@ impl crate::sqlite_rs_alias::FromRow for RouteObjectRowsRow {
 }
 
 pub const ROUTE_OBJECT_ROWS_SQL: &str = include_str!("queries/route_object_rows.sql");
-pub async fn route_object_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, obj_key: Vec<u8>, lo_rev: i64, lo_part: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<RouteObjectRowsRow>> {
-    let set = db.query(ROUTE_OBJECT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(obj_key), crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_part), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+#[allow(clippy::too_many_arguments)]
+pub async fn route_object_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, obj_key: Vec<u8>, lo_rev: i64, lo_part: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<RouteObjectRowsRow>> {
+    let set = db.query(ROUTE_OBJECT_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(obj_key), crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_part), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 
@@ -252,8 +266,9 @@ impl crate::sqlite_rs_alias::FromRow for RoutePartRowsRow {
 }
 
 pub const ROUTE_PART_ROWS_SQL: &str = include_str!("queries/route_part_rows.sql");
-pub async fn route_part_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, part_key: Vec<u8>, lo_rev: i64, lo_obj: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<RoutePartRowsRow>> {
-    let set = db.query(ROUTE_PART_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_obj), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+#[allow(clippy::too_many_arguments)]
+pub async fn route_part_rows(db: &impl crate::sqlite_rs_alias::QueryExecutor, namespace_id: i64, part_key: Vec<u8>, lo_rev: i64, lo_obj: Vec<u8>, with_tie: i64, hi: i64, limit: i64) -> SqlResult<Vec<RoutePartRowsRow>> {
+    let set = db.query(ROUTE_PART_ROWS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(namespace_id), crate::sqlite_rs_alias::IntoValue::into_value(part_key), crate::sqlite_rs_alias::IntoValue::into_value(lo_rev), crate::sqlite_rs_alias::IntoValue::into_value(lo_obj), crate::sqlite_rs_alias::IntoValue::into_value(with_tie), crate::sqlite_rs_alias::IntoValue::into_value(hi), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
     set.all()
 }
 

@@ -69,7 +69,9 @@ impl Drawers {
                 Some(record) => Some(record),
                 None => core.ensure_drawer(context, &drawer_id).await?,
             };
-            let groups = record.as_ref().and_then(|record| record.descriptor.groups());
+            let groups = record
+                .as_ref()
+                .and_then(|record| record.descriptor.groups());
             let Some(groups) = groups else {
                 mirrored.docs.insert(drawer_id);
                 continue;

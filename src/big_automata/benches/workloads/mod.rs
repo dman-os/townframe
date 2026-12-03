@@ -19,7 +19,8 @@ use big_automata::part_store::AuthorizedPage;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
-use big_automata::part_store::memory::MemoryPartStore;
+use big_automata::part_store::memory::MemoryAccessRows;
+use big_automata::part_store::memory::NamespacedMemoryStore;
 use big_automata::replay::server::ReplayServer;
 use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
@@ -118,12 +119,13 @@ fn reader() -> PeerKey {
 }
 
 /// A part of `members` live members, readable by the reader.
-pub fn filled_part(members: usize) -> MemoryPartStore {
-    let store = MemoryPartStore::default();
+pub fn filled_part(members: usize) -> NamespacedMemoryStore {
+    let store = big_automata::part_store::laws::memory_store();
     block_on(async {
         let mut tx = store.begin();
         store
-            .policy()
+            .policy::<MemoryAccessRows>()
+            .expect("a served namespace has its policy")
             .grant(&mut tx, &[(part(), reader(), AccessLevel::Read)]);
         tx.commit();
         for start in (0..members).step_by(100) {
@@ -154,7 +156,7 @@ pub fn filled_part(members: usize) -> MemoryPartStore {
 }
 
 /// The part's log through the authorized read, 256 rows a page.
-pub fn part_store_page_the_log(store: MemoryPartStore) -> u64 {
+pub fn part_store_page_the_log(store: NamespacedMemoryStore) -> u64 {
     let latest = block_on(PartStoreServe::latest_rev(&store)).expect("latest");
     let routes = LogRoutes {
         parts: [(part(), Cursor::whole(0))].into(),
@@ -185,6 +187,7 @@ fn route(row: usize) -> TargetAddition {
 pub fn opened(targets: usize) -> (usize, ReplayServer) {
     let mut server = ReplayServer::default();
     let open = UpdateSession {
+        namespace: big_automata::part_store::laws::NAMESPACE.clone(),
         session_id: uuid::Uuid::from_u128(1),
         seq: 0,
         additions: (0..targets).map(route).collect(),
@@ -201,6 +204,7 @@ pub fn opened(targets: usize) -> (usize, ReplayServer) {
 /// was once quadratic.
 pub fn replay_replace_every_target((targets, mut server): (usize, ReplayServer)) -> u64 {
     let replace = UpdateSession {
+        namespace: big_automata::part_store::laws::NAMESPACE.clone(),
         session_id: uuid::Uuid::from_u128(1),
         seq: 1,
         additions: (targets..2 * targets).map(route).collect(),

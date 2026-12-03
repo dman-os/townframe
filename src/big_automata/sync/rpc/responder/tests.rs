@@ -1,4 +1,4 @@
-//! The responder's laws (see [`crate::sync::rpc`]) against a `MemoryPartStore`, with the part
+//! The responder's laws (see [`crate::sync::rpc`]) against a `NamespacedMemoryStore`, with the part
 //! oracle as the reference where a law is a count or an order. The differential proptest is in
 //! [`differential`].
 
@@ -16,7 +16,7 @@ use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::laws::revoke;
 use crate::part_store::laws::stage;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartOracle;
 use crate::part_store::oracle::PartWrite;
 use crate::rev::Limits;
@@ -88,10 +88,19 @@ impl Rig {
 }
 
 /// A store that counts how many calls the responder makes of it (law 2).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct CountingStore {
-    pub inner: MemoryPartStore,
+    pub inner: NamespacedMemoryStore,
     calls: Arc<AtomicUsize>,
+}
+
+impl Default for CountingStore {
+    fn default() -> Self {
+        Self {
+            inner: crate::part_store::laws::memory_store(),
+            calls: default(),
+        }
+    }
 }
 
 impl CountingStore {
@@ -180,6 +189,7 @@ fn list_request(
     limit_hint: u32,
 ) -> GetChangedBucketsRequest {
     GetChangedBucketsRequest {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         part_key,
         offset: BuckId::ROOT,
         to_level,
@@ -195,6 +205,7 @@ fn leaf_request(
     limit_hint: Option<u32>,
 ) -> LeafBucketsRequest {
     LeafBucketsRequest {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         part_key,
         since,
         buckets: buckets
@@ -208,6 +219,7 @@ fn leaf_request(
 
 fn summaries_of(parts: &[(u8, Rev)]) -> PartSummariesRequest {
     PartSummariesRequest {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         parts: parts
             .iter()
             .map(|&(index, since)| (part(index), since))
@@ -338,16 +350,14 @@ fn law_2_each_answer_is_one_store_call() {
             .part_summaries(&asker, summaries_of(&[(1, 0), (2, 0), (3, 0)]))
             .await
             .unwrap()
-            .unwrap()
-            .summaries;
+            .unwrap();
         assert_eq!(calls(), 1, "a summary of three parts is one store call");
 
         responder
             .changed_buckets(&asker, list_request(part(1), 2, 0, 100))
             .await
             .unwrap()
-            .unwrap()
-            .buckets;
+            .unwrap();
         assert_eq!(calls(), 2);
 
         let buckets = (0..5)
@@ -357,8 +367,7 @@ fn law_2_each_answer_is_one_store_call() {
             .leaf_buckets(&asker, leaf_request(part(1), buckets, 0, Some(10)))
             .await
             .unwrap()
-            .unwrap()
-            .pages;
+            .unwrap();
         assert_eq!(
             calls(),
             3,
@@ -443,6 +452,7 @@ fn law_3_a_request_over_the_cap_is_refused_whole_and_one_at_the_cap_is_answered(
         let responder = rig.responder();
         let asker = asker();
         let naming = |count: usize| PartSummariesRequest {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             parts: (0..count)
                 .map(|index| (PartKey::new(&[u8::try_from(index).unwrap()]), 0))
                 .collect(),
@@ -483,7 +493,13 @@ fn law_3_a_request_over_the_cap_is_refused_whole_and_one_at_the_cap_is_answered(
         parts.insert(part(1), 0);
         assert!(
             responder
-                .part_summaries(&asker, PartSummariesRequest { parts })
+                .part_summaries(
+                    &asker,
+                    PartSummariesRequest {
+                        namespace: crate::part_store::laws::NAMESPACE.clone(),
+                        parts
+                    }
+                )
                 .await
                 .unwrap()
                 .is_err()

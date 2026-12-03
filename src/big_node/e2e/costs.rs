@@ -385,7 +385,7 @@ async fn a_note_costs_no_more_to_create_in_a_fuller_drawer() {
             .collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     }; // INSTR
-    *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = None; // INSTR
+    *sqlite_rs::INSTR_SQL_CALLERS.lock().unwrap() = Some(std::collections::HashMap::new()); // INSTR
     for ordinal in 0..NOTES {
         let instr_cpu_before = instr_cpu(); // INSTR
         INSTR_PHASE.store(

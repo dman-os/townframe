@@ -272,11 +272,15 @@ where
                 .await
                 .map_err(read_fault)?,
         ),
-        ServeRequest::PendingEventHashes => Served::PendingEventHashes(
-            KeyhiveAccess::<Sendable>::pending_event_hashes(keyhive)
+        ServeRequest::PendingEventHashes => {
+            // a set: keyhive lists it in its hash set's order, which differs between processes,
+            // so it is sorted here to make the answer (and a seeded simulation run) one value
+            let mut hashes = KeyhiveAccess::<Sendable>::pending_event_hashes(keyhive)
                 .await
-                .map_err(read_fault)?,
-        ),
+                .map_err(read_fault)?;
+            hashes.sort_unstable();
+            Served::PendingEventHashes(hashes)
+        }
         ServeRequest::IsKnownAgent(id) => {
             let id = agent(id);
             keyhive
@@ -559,7 +563,17 @@ where
                 }
             }
         }
-        FoundKind::Group => match keyhive.generate_group_with_roots(roots).await {
+        FoundKind::Group { reserved } => match match reserved {
+            Some(seed) => {
+                keyhive
+                    .generate_group_with_reserved_signer(
+                        ed25519_dalek::SigningKey::from_bytes(&seed),
+                        roots,
+                    )
+                    .await
+            }
+            None => keyhive.generate_group_with_roots(roots).await,
+        } {
             Ok(id) => Founded::Group { id },
             Err(GenerateGroupError::KeylineStorage(error)) => return Err(fault(error)),
             Err(error) => {
@@ -736,7 +750,25 @@ where
         };
         epochs.push((*head, *encrypted.group_secret_origin_hash.raw.as_bytes()));
     }
-    let due = uncovered_heads(&ops, &epochs);
+    let mut due = uncovered_heads(&ops, &epochs);
+    // Keyhive issues the CGKA add of a reader when the certificate is inserted, and only for
+    // documents the inserting replica holds, or as the preliminary of a member's write
+    // (`reconcile_before_writing`). A reader admitted by someone who had not yet received the
+    // document (a drawer's owner admits a member while a partitioned peer still holds the note
+    // it wrote) is in no CGKA group of it, `uncovered_heads` (which reasons about adds the graph
+    // holds) finds nothing due, and nothing else writes, so the reader would stay closed to the
+    // document for good. The checkpoint is that write: it is due, covering every head, while
+    // keyhive says a write would add someone. The set is keyhive's own (the one the write
+    // adds), so once the checkpoint's write has added them it is empty and the next ask is None.
+    if due.is_empty()
+        && !keyhive
+            .implied_cgka_adds(doc)
+            .await
+            .map_err(super::fault)?
+            .is_empty()
+    {
+        due = heads.iter().map(|(head, _)| *head).collect();
+    }
     if due.is_empty() {
         return Ok(None);
     }
@@ -753,12 +785,11 @@ where
     Ok(Some(crate::cipher::checkpoint_of(&epoch, due)))
 }
 
-/// The hive's name for the view of `who` of a document a run made, as a row of the run's
-/// transaction, so a founding that does not commit leaves no name behind. (A founding that
-/// found its document already made committed its row the first time, so it writes none.)
+/// The hive's name for a document a run made, as a row of the run's transaction, so a founding
+/// that does not commit leaves no name behind. (A founding that found its document already made
+/// committed its row the first time, so it writes none.)
 pub(super) async fn write_name<D: SqliteDb>(
     tx: &big_automata_sqlite::SqlitePartTx<D>,
-    who: IndividualId,
     naming: &[(DocId, DocumentId)],
     founded: &[Founded],
 ) -> Result<(), Fail> {
@@ -776,7 +807,6 @@ pub(super) async fn write_name<D: SqliteDb>(
             tx.executor(),
             id,
             keyhive_doc.to_bytes().to_vec(),
-            Identifier::from(who).to_bytes().to_vec(),
         )
         .await
         .map_err(fault)?;
@@ -822,7 +852,11 @@ where
     use keyhive_core::principal::group::RevokeMemberError;
     use keyhive_core::update::MembershipBatchError;
     use keyhive_core::update::MembershipChange;
-    let Batch { documents, steps } = batch;
+    let Batch {
+        documents,
+        steps,
+        reserved,
+    } = batch;
     let mut groups: BTreeMap<usize, GroupId> = BTreeMap::new();
     for (at, step) in steps.iter().enumerate() {
         let BatchStep::FoundGroup(roots) = step else {
@@ -832,7 +866,10 @@ where
             roots: roots.clone(),
             members: Vec::new(),
         };
-        match found(keyhive, FoundKind::Group, founding, &groups).await {
+        let kind = FoundKind::Group {
+            reserved: reserved.get(&at).copied(),
+        };
+        match found(keyhive, kind, founding, &groups).await {
             Ok(Founded::Group { id }) => groups.insert(at, id),
             Ok(Founded::Document { .. }) => unreachable!("a group founding makes a group"),
             Err(Fail::Refused) => return Err(Fail::Membership(at)),

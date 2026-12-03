@@ -189,7 +189,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     // a frontier (automerge heads, which only a node that materializes has) is local. The owner
     // and the reader publish one, listed by the frontier scope of the document's group parts; the
     // relay, which has no heads, publishes none
-    let frontier = ObjKey::new(&[b"frontier/".as_slice(), &doc.to_bytes()].concat());
+    let frontier = crate::heads::key(doc);
     let object = ObjKey::new(&doc.to_bytes());
     for node in [&owner, &relay, &reader] {
         let store = node.automerge_heads_part_store();
@@ -198,7 +198,10 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             .await
             .unwrap()
             .remove(0);
-        let object_parts = store
+        let object_parts = node
+            .node()
+            .part_store()
+            .ns(&crate::HIVE_DOCS)
             .obj_states(std::slice::from_ref(&object))
             .await
             .unwrap()
@@ -219,20 +222,24 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
             let mut wanted: std::collections::BTreeSet<_> = object_parts
                 .iter()
                 .filter(|part| **part != crate::sedimentree::object_lane_part())
-                .map(crate::BigHive::<sqlite_rs::Database>::automerge_heads_part)
+                .map(crate::heads::part)
                 .collect();
-            wanted.insert(crate::BigHive::<sqlite_rs::Database>::automerge_heads_all_part());
+            wanted.insert(crate::heads::all_part());
             assert_eq!(listed, wanted, "frontiers are listed by group part");
             assert!(!wanted.is_empty());
         }
     }
-    // and no peer is served one: the owner's own part is served to the reader, a frontier-scope
-    // part is not (nobody is granted it), whoever asks
-    let ask = async |from: &Node, asker: &Node, part: big_automata_rpc_core::PartKey| {
+    // and no peer is served one: the owner's own part is served to the reader, a part of the
+    // local-only heads namespace is not (the store refuses the namespace), whoever asks
+    let ask = async |from: &Node,
+                     asker: &Node,
+                     namespace: &big_automata_rpc_core::Namespace,
+                     part: big_automata_rpc_core::PartKey| {
         let client = super::super::nodes::Client::to(from.node(), asker.local_peer_id());
         crate::PeerRpc::part_summaries(
             &client,
             big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest {
+                namespace: namespace.clone(),
                 parts: [(part, 0)].into_iter().collect(),
             },
         )
@@ -241,7 +248,9 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
         .expect("the request is well formed")
     };
     let group_part: Vec<big_automata_rpc_core::PartKey> = owner
-        .automerge_heads_part_store()
+        .node()
+        .part_store()
+        .ns(&crate::HIVE_DOCS)
         .obj_states(std::slice::from_ref(&object))
         .await
         .unwrap()
@@ -253,15 +262,21 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
     assert!(!group_part.is_empty());
     let reader_part = big_automata_rpc_core::PartKey::new(&reader.local_peer_id().to_bytes());
     assert!(
-        !ask(&owner, &reader, reader_part).await.summaries.is_empty(),
+        !ask(&owner, &reader, &crate::HIVE_DOCS, reader_part)
+            .await
+            .summaries
+            .is_empty(),
         "the reader is served its own part (the control: the asker is allowed)"
     );
     for node in [&owner, &relay] {
         for asker in [&reader, &relay] {
             for part in &group_part {
-                let local = crate::BigHive::<sqlite_rs::Database>::automerge_heads_part(part);
+                let local = crate::heads::part(part);
                 assert!(
-                    ask(node, asker, local).await.summaries.is_empty(),
+                    ask(node, asker, &crate::HIVE_HEADS, local)
+                        .await
+                        .summaries
+                        .is_empty(),
                     "a peer was told of a frontier-scope part"
                 );
             }
@@ -288,6 +303,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
                 ask(
                     node,
                     asker,
+                    &crate::HIVE_ACCESS,
                     crate::BigHive::<sqlite_rs::Database>::access_part()
                 )
                 .await

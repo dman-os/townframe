@@ -32,8 +32,10 @@
 //!
 //! The worker binds one iroh endpoint, keyed by the node's seed and relay-only (a browser has no
 //! UDP), through the relay named by `fixture.json` beside the worker script, and serves the node
-//! on it with `big_hive_iroh`. The endpoint id is the node's identity: a peer is named by it (its
-//! 64 hex digits), and `identity` reports it with the node's contact card, which a peer takes
+//! on it with `big_hive_iroh`. The endpoint is keyed by the node's one individual, so one id names
+//! both the endpoint and the identity a peer dials (`big_hive_iroh` does not require it: a webnode
+//! hosting several individuals keys its endpoint by the node and dials each by its own id). A peer
+//! is named by that id (its 64 hex digits), and `identity` reports it with the node's contact card, which a peer takes
 //! (`introduce`) before it can grant this node access or dial it. `dial` opens a connection to a
 //! peer through the relay; the peer's own handler accepts it. `grant` gives a peer `Edit`
 //! standing over a document, `sync_doc` pulls a document from a connected peer and answers when
@@ -262,16 +264,17 @@ async fn race(hive: &std::sync::Arc<BigHive<WebDb>>, me: IndividualId) -> String
     let mut held = Vec::new();
     for doc in docs {
         let handle = hive
-            .get_doc(me, &doc, OpenOptions::default())
+            .get_doc(&doc, OpenOptions::default())
             .await
             .expect("the hive runs");
         held.push(handle);
     }
     let writes = futures::future::join_all((0..WRITES).flat_map(|i| {
         held.iter().map(move |handle| {
-            handle.edit(big_hive::DocEdit::plain(move |tx| {
-                tx.put(ROOT, format!("k{i}"), format!("v{i}"))
-            }))
+            handle.edit(
+                me,
+                big_hive::DocEdit::plain(move |tx| tx.put(ROOT, format!("k{i}"), format!("v{i}"))),
+            )
         })
     }));
     let reads =
@@ -350,12 +353,17 @@ impl Net {
                 Reply::Value { id, value: None }
             }
             NetworkOp::Dial { peer } => {
-                let (endpoint, _) = match peer_of(&peer) {
+                // a fixture peer's endpoint is keyed by its individual, so its id names both
+                let (endpoint, to) = match peer_of(&peer) {
                     Ok(peer) => peer,
                     Err(error) => return Reply::Refused { id, error },
                 };
                 let addr = iroh::EndpointAddr::new(endpoint).with_relay_url(net.relay.clone());
-                match net.iroh.dial(addr).await {
+                match net
+                    .iroh
+                    .dial(Identifier::from(net.node.individual()), addr, to)
+                    .await
+                {
                     Ok(connection) => {
                         net.dialed.borrow_mut().push(connection);
                         Reply::Value { id, value: None }
@@ -498,18 +506,23 @@ async fn answer_storage(
                 Err(error) => return Reply::Refused { id, error },
             };
             let held = hive
-                .get_doc(me, &doc, OpenOptions::default())
+                .get_doc(&doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
-            if held.availability().await == big_hive::Availability::Missing {
+            // held, not `availability`: a just-founded document has no content yet, so it is
+            // `Missing` there while the hive holds it.
+            if !held.is_held().await {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
                 };
             }
-            held.edit(big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)))
-                .await
-                .expect("the write commits");
+            held.edit(
+                me,
+                big_hive::DocEdit::plain(move |tx| tx.put(ROOT, key, value)),
+            )
+            .await
+            .expect("the write commits");
             Reply::Value { id, value: None }
         }
         StorageOp::Read { doc, key } => {
@@ -518,10 +531,12 @@ async fn answer_storage(
                 Err(error) => return Reply::Refused { id, error },
             };
             let held = hive
-                .get_doc(me, &doc, OpenOptions::default())
+                .get_doc(&doc, OpenOptions::default())
                 .await
                 .expect("the hive runs");
-            if held.availability().await == big_hive::Availability::Missing {
+            // held, not `availability`: a just-founded document has no content yet, so it is
+            // `Missing` there while the hive holds it.
+            if !held.is_held().await {
                 return Reply::Refused {
                     id,
                     error: "the hive does not hold that document".to_owned(),
@@ -581,8 +596,12 @@ pub async fn serve() {
     let relay = fetch_relay().await;
     let endpoint = embedder.endpoint(relay.clone()).await;
     let node = Arc::new(hive.serve(me).await.expect("the browser holds its seed"));
-    let iroh = IrohHive::new(endpoint.clone(), Arc::clone(&node), None)
-        .expect("the endpoint is keyed by the node's seed");
+    let iroh = IrohHive::new(
+        endpoint.clone(),
+        None,
+        big_hive_iroh::RouteLimits::default(),
+    );
+    iroh.add(Arc::clone(&node));
     // the router and the endpoint live as long as the worker
     std::mem::forget(
         iroh.register(iroh::protocol::Router::builder(endpoint.clone()))

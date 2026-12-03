@@ -1975,7 +1975,7 @@ mod tests {
         );
 
         // The in-process path is not gated: this is a peer-facing rule.
-        let local = store
+        let mut local = store
             .page_events_local(SubPartsRequest {
                 lower_bound: 0,
                 targets: HashSet::from([target(hidden)]),
@@ -2092,7 +2092,7 @@ mod tests {
             .add_obj_to_parts(first.clone(), vec![part.clone()])
             .await?;
 
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: 0,
@@ -2110,7 +2110,7 @@ mod tests {
         // it must not be lost in either case.
         store.add_obj_to_parts(second.clone(), vec![part]).await?;
 
-        let seen = host_contract::collect_sub_events(&rx)
+        let seen = host_contract::collect_sub_events(&mut rx)
             .await?
             .into_iter()
             .filter_map(|event| match event {
@@ -2148,7 +2148,7 @@ mod tests {
         store.set_part_members(part.clone(), agents.clone()).await?;
 
         // Subscribe as reader — should receive the Added event.
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: 0,
@@ -2234,7 +2234,7 @@ mod tests {
         agents.insert(peer.clone(), keyhive_core::access::Access::Read);
         store.set_part_members(part.clone(), agents).await?;
 
-        let rx = store
+        let mut rx = store
             .page_events(
                 SubPartsRequest {
                     lower_bound: 0,

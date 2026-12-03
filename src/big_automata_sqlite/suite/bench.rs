@@ -17,6 +17,7 @@ use big_automata::rev::Limits;
 use futures::executor::block_on;
 
 use super::Store;
+use crate::SqliteAccessRows;
 use crate::interlude::*;
 
 const BATCH: usize = 100;
@@ -78,7 +79,8 @@ fn bench_commit_and_serve_baseline() -> Res<()> {
         let (part, principal) = (PartKey::new(b"bench-part"), PeerKey::new(b"bench-peer"));
         let mut tx = store.begin().await?;
         store
-            .policy()
+            .policy::<SqliteAccessRows>()
+            .expect("a served namespace has its policy")
             .grant(
                 &mut tx,
                 &[(part.clone(), principal.clone(), AccessLevel::Read)],

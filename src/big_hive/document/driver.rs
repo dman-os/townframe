@@ -109,6 +109,7 @@ use big_automata::kit::calls::Aborts;
 use big_automata::kit::calls::Event;
 use big_automata::kit::calls::Pool;
 use futures::channel::oneshot;
+use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::loose_commit::id::CommitId;
 use tokio::sync::broadcast;
 
@@ -132,6 +133,7 @@ use super::Rejected;
 use super::Start;
 use super::Ticket;
 use super::Work;
+use super::Written;
 use crate::backend::Backend;
 use crate::backend::Seen;
 use crate::cipher::Cipher;
@@ -152,6 +154,9 @@ use crate::translate::Write;
 /// Where a read or a write's answer goes.
 pub type Reply<O> = oneshot::Sender<Result<O, Rejected<O>>>;
 
+/// Where a write's answer goes: the output and the heads its commit left.
+pub type WriteReply<O> = oneshot::Sender<Result<Written<O>, Rejected<O>>>;
+
 /// What reaches a Document's loop.
 pub enum Input<O> {
     /// A handle asks to open the document: [`Document::opened`].
@@ -160,8 +165,10 @@ pub enum Input<O> {
     Close(Handle),
     Write {
         handle: Handle,
+        /// The individual that writes: its actor, its signature and its standing.
+        by: IndividualId,
         edit: Edit<O>,
-        reply: Reply<O>,
+        reply: WriteReply<O>,
     },
     Read {
         handle: Handle,
@@ -173,15 +180,21 @@ pub enum Input<O> {
     },
     /// Changes an external author built, to commit as a write of their own.
     Ingest {
+        /// The individual that commits the changes.
+        by: IndividualId,
         changes: Vec<Change>,
-        reply: oneshot::Sender<Result<(), Rejected<O>>>,
+        reply: oneshot::Sender<Result<Vec<ChangeHash>, Rejected<O>>>,
     },
     /// What the Hub knows, as one message.
     Notice(Notice),
     /// The Hub's answer to a `NeedsActor` report.
     ActorAssigned { call: CallId, actor: ActorId },
-    /// From the Write coordinator: prepare `work` for `plan`.
-    Prepare { plan: PlanId, work: Work<O> },
+    /// From the Write coordinator: prepare `work` by `by` for `plan`.
+    Prepare {
+        plan: PlanId,
+        by: IndividualId,
+        work: Work<O>,
+    },
     /// From the Write coordinator: the plan committed.
     Apply { plan: PlanId, landed: Landed },
     /// From the Write coordinator: the plan did not commit.
@@ -309,10 +322,16 @@ impl<O> DocumentHandle<O> {
 
     /// Run `op` in a transaction on the live document and commit it. Answered once the change is
     /// durable.
-    pub async fn write(&self, handle: Handle, edit: Edit<O>) -> Result<O, Rejected<O>> {
+    pub async fn write(
+        &self,
+        handle: Handle,
+        by: IndividualId,
+        edit: Edit<O>,
+    ) -> Result<Written<O>, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
         self.send(Input::Write {
             handle,
+            by,
             edit,
             reply,
         });
@@ -353,10 +372,14 @@ impl<O> DocumentHandle<O> {
         answer.await.expect("the loop answers every request")
     }
 
-    /// Commit changes an external author built.
-    pub async fn ingest(&self, changes: Vec<Change>) -> Result<(), Rejected<O>> {
+    /// Commit changes an external author built, as `by`.
+    pub async fn ingest(
+        &self,
+        by: IndividualId,
+        changes: Vec<Change>,
+    ) -> Result<Vec<ChangeHash>, Rejected<O>> {
         let (reply, answer) = oneshot::channel();
-        self.send(Input::Ingest { changes, reply });
+        self.send(Input::Ingest { by, changes, reply });
         answer.await.expect("the loop answers every request")
     }
 
@@ -378,6 +401,7 @@ enum Call {
     Hydrate,
     Decrypt,
     Encrypt {
+        by: IndividualId,
         changes: Vec<Draft>,
     },
     Commit {
@@ -507,18 +531,20 @@ impl<O> std::fmt::Debug for Input<O> {
         match self {
             Input::Open(_) => formatter.write_str("Open"),
             Input::Close(handle) => write!(formatter, "Close({handle:?})"),
-            Input::Write { handle, .. } => write!(formatter, "Write({handle:?})"),
+            Input::Write { handle, by, .. } => write!(formatter, "Write({handle:?}, {by:?})"),
             Input::Read { handle, .. } => write!(formatter, "Read({handle:?})"),
-            Input::Ingest { changes, .. } => write!(
+            Input::Ingest { by, changes, .. } => write!(
                 formatter,
-                "Ingest({:?})",
+                "Ingest({by:?}, {:?})",
                 changes.iter().map(Change::hash).collect::<Vec<_>>()
             ),
             Input::Notice(notice) => write!(formatter, "{notice:?}"),
             Input::ActorAssigned { call, actor } => {
                 write!(formatter, "ActorAssigned(call {call}, {actor:?})")
             }
-            Input::Prepare { plan, work } => write!(formatter, "Prepare({plan:?}, {work:?})"),
+            Input::Prepare { plan, by, work } => {
+                write!(formatter, "Prepare({plan:?}, {by:?}, {work:?})")
+            }
             Input::Apply { plan, landed } => write!(formatter, "Apply({plan:?}, {landed:?})"),
             Input::Abort { plan } => write!(formatter, "Abort({plan:?})"),
             Input::Stop => formatter.write_str("Stop"),
@@ -543,6 +569,9 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
             Command::Reply { ticket, result } => {
                 write!(formatter, "Reply({ticket}, {})", verdict(result))
             }
+            Command::Wrote { ticket, result } => {
+                write!(formatter, "Wrote({ticket}, {})", verdict(result))
+            }
             Command::Ingested { ticket, result } => {
                 write!(formatter, "Ingested({ticket}, {})", verdict(result))
             }
@@ -550,8 +579,8 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
             Command::Decrypt { call, heads, rev } => {
                 write!(formatter, "Decrypt({call}, {heads:?}, {rev:?})")
             }
-            Command::PrepareEncrypt { call, changes } => {
-                write!(formatter, "PrepareEncrypt({call}, {changes:?})")
+            Command::PrepareEncrypt { call, by, changes } => {
+                write!(formatter, "PrepareEncrypt({call}, {by:?}, {changes:?})")
             }
             Command::Commit { call, plan } => write!(formatter, "Commit({call}, {plan:?})"),
             Command::SettleEncrypt { token, applied } => {
@@ -570,7 +599,7 @@ impl<O> std::fmt::Debug for Shape<'_, O> {
                 )
             }
             Command::Cancel { call } => write!(formatter, "Cancel({call})"),
-            Command::NewActor { call } => write!(formatter, "NewActor({call})"),
+            Command::NewActor { call, by } => write!(formatter, "NewActor({call}, {by:?})"),
             Command::Cover { call } => write!(formatter, "Cover({call})"),
             Command::Audit { call } => write!(formatter, "Audit({call})"),
             Command::Evictable => formatter.write_str("Evictable"),
@@ -610,9 +639,9 @@ async fn run_call<B: Backend, C: Cipher>(
             call,
             outcome: cover(&*backend, &*cipher, doc).await,
         },
-        Call::Encrypt { changes } => Done::Encrypted {
+        Call::Encrypt { by, changes } => Done::Encrypted {
             call,
-            outcome: translate::encrypt(&*cipher, doc, changes).await,
+            outcome: translate::encrypt(&*cipher, doc, by, changes).await,
         },
         Call::Commit { write } => {
             let items = write
@@ -695,10 +724,10 @@ async fn cover<B: Backend, C: Cipher>(backend: &B, cipher: &C, doc: DocId) -> Ou
     let Ok(due) = due else {
         return Outcome::Failed;
     };
-    let Some(plain) = due else {
+    let Some((by, plain)) = due else {
         return Outcome::Done(());
     };
-    let Outcome::Done((batch, extras)) = translate::checkpoint(cipher, doc, plain).await else {
+    let Outcome::Done((batch, extras)) = translate::checkpoint(cipher, doc, by, plain).await else {
         tracing::debug!("a checkpoint is due and could not be written");
         return Outcome::Done(());
     };
@@ -781,7 +810,8 @@ async fn read<B: Backend, C: Cipher>(
 /// What a ticket's caller waits on.
 enum Answer<O> {
     Output(Reply<O>),
-    Ingest(oneshot::Sender<Result<(), Rejected<O>>>),
+    Write(WriteReply<O>),
+    Ingest(oneshot::Sender<Result<Vec<ChangeHash>, Rejected<O>>>),
 }
 
 struct Driver<B, C, O> {
@@ -886,11 +916,12 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             Input::Close(handle) => self.machine.handle_dropped(handle),
             Input::Write {
                 handle,
+                by,
                 edit,
                 reply,
             } => {
-                let ticket = self.ticket(Answer::Output(reply));
-                self.machine.write(ticket, handle, edit);
+                let ticket = self.ticket(Answer::Write(reply));
+                self.machine.write(ticket, handle, by, edit);
             }
             Input::Read {
                 handle,
@@ -901,9 +932,9 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 let ticket = self.ticket(Answer::Output(reply));
                 self.machine.ask(ticket, handle, read, wait);
             }
-            Input::Ingest { changes, reply } => {
+            Input::Ingest { by, changes, reply } => {
                 let ticket = self.ticket(Answer::Ingest(reply));
-                self.machine.ingest(ticket, changes);
+                self.machine.ingest(ticket, by, changes);
             }
             Input::Notice(notice) => {
                 self.consumed += 1;
@@ -932,7 +963,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 self.consumed += 1;
                 self.machine.actor_assigned(call, actor);
             }
-            Input::Prepare { plan, work } => self.machine.prepare_work(plan, work),
+            Input::Prepare { plan, by, work } => self.machine.prepare_work(plan, by, work),
             Input::Apply { plan, landed } => {
                 if let Some(items) = self.plan_items.remove(&plan) {
                     Arc::make_mut(&mut self.seen).extend(items);
@@ -1094,8 +1125,8 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 Command::Decrypt { call, .. } => {
                     issued.push(self.issue(call, Kind::Decrypt, Call::Decrypt));
                 }
-                Command::PrepareEncrypt { call, changes } => {
-                    issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { changes }));
+                Command::PrepareEncrypt { call, by, changes } => {
+                    issued.push(self.issue(call, Kind::Encrypt, Call::Encrypt { by, changes }));
                 }
                 Command::Commit { call, plan } => {
                     let extras = self
@@ -1161,6 +1192,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     }
                     _ => unreachable!("a reply names a write or a read that is waiting"),
                 },
+                Command::Wrote { ticket, result } => match self.tickets.remove(&ticket) {
+                    Some(Answer::Write(reply)) => {
+                        // as for a read: a caller that dropped its future has no use for the answer (the write
+                        // itself already happened or failed)
+                        reply.send(result).ok();
+                    }
+                    _ => unreachable!("a write answer names a write that is waiting"),
+                },
                 Command::Ingested { ticket, result } => match self.tickets.remove(&ticket) {
                     Some(Answer::Ingest(reply)) => {
                         reply.send(result).ok();
@@ -1176,7 +1215,7 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                     let seen = Arc::clone(&self.seen);
                     issued.push(self.issue(call, Kind::Audit, Call::Audit { seen }));
                 }
-                Command::NewActor { call } => self.report(Report::NeedsActor { call }),
+                Command::NewActor { call, by } => self.report(Report::NeedsActor { call, by }),
                 Command::Evictable => self.report(Report::Evictable),
             }
         }

@@ -1,10 +1,11 @@
 //! Full-graph conformance of [`Document`] with the Quint model `spec/document.qnt`.
 //!
-//! TLC enumerates the whole reachable graph of four of the model's configurations (`graphPark`:
+//! TLC enumerates the whole reachable graph of five of the model's configurations (`graphPark`:
 //! parking and waking on keys, readability, an interest lease; `graphWrite`: the write flow with
-//! queued writes, bursts as one batch, stale epochs and failures; `graphMixed`: a remote change meeting a write;
-//! `graphCancel`: parking with the driver's reports of cancelled reads and the stop request as steps
-//! of their own) and `spec/document.py` exports them as `spec/*.graph.json` (how to regenerate
+//! queued writes, bursts as one batch, stale epochs and failures; `graphWriters`: the write flow
+//! with two writers of one document, each under an actor of its own; `graphMixed`: a remote change
+//! meeting a write; `graphCancel`: parking with the driver's reports of cancelled reads and the
+//! stop request as steps of their own) and `spec/document.py` exports them as `spec/*.graph.json` (how to regenerate
 //! them: `spec/README.md`). A node is the machine and its driver's and world's state, an edge is one
 //! input of the machine (or one step of the environment that is no input) with its flush, and
 //! carries the commands the machine emits. [`Rig`] is the driver and the world: it keeps the calls
@@ -37,6 +38,7 @@ use super::*;
 
 const PARK: &str = include_str!("../spec/park.graph.json");
 const WRITE: &str = include_str!("../spec/write.graph.json");
+const WRITERS: &str = include_str!("../spec/writers.graph.json");
 const MIXED: &str = include_str!("../spec/mixed.graph.json");
 const CANCEL: &str = include_str!("../spec/cancel.graph.json");
 
@@ -52,6 +54,8 @@ struct Shape {
     remotes: usize,
     nlocal: usize,
     burst: usize,
+    /// The individuals that write the document: `writer(0)` to `writer(writers - 1)`.
+    writers: usize,
     qcap: usize,
     stale_max: u32,
     members: u64,
@@ -85,6 +89,7 @@ impl Graph {
             remotes: num("remotes") as usize,
             nlocal: num("nlocal") as usize,
             burst: num("burst") as usize,
+            writers: num("writers") as usize,
             qcap: num("qcap") as usize,
             stale_max: num("stale_max") as u32,
             members: num("members"),
@@ -210,7 +215,8 @@ struct Rig {
     encrypting: Option<(CallId, Vec<usize>)>,
     committing: Option<(CallId, Vec<usize>, Plan)>,
     publishing: Option<(CallId, Vec<ChangeHash>, Rev)>,
-    actor_call: Option<CallId>,
+    /// The call out for a fresh actor, and the writer it is for.
+    actor_call: Option<(CallId, IndividualId)>,
     audit_call: Option<CallId>,
     /// Cancelled reads the driver has yet to report.
     cancelled: Vec<(CallId, ReadKind)>,
@@ -233,6 +239,13 @@ struct Rig {
     members_left: u64,
     stop_req: bool,
     stopped: bool,
+}
+
+/// The writer `by` is, by index: the model's writer.
+fn writer_index(by: IndividualId) -> usize {
+    (0..2)
+        .find(|n| writer(*n) == by)
+        .expect("the rig's writers are the only ones that write") as usize
 }
 
 /// A change an author built on a document of their own that adds the key `c{id}`.
@@ -260,7 +273,8 @@ impl Rig {
             },
             Start {
                 generation: 1,
-                actor: ActorId::from(vec![0xa0, 0]),
+                // each writer's base: the machine takes its writers' actors from here, one each
+                actors: ActorOf::new(|by| ActorId::from(vec![0xa0, writer_index(by) as u8])),
                 readable: true,
                 heads: true,
                 known_rev: 0,
@@ -420,15 +434,17 @@ impl Rig {
                 .map(|queued| match queued {
                     Queued::Write {
                         ticket,
+                        by,
                         work: Work::Op(_),
-                    } => format!("{ticket}w{ticket}"),
+                    } => format!("{ticket}w{ticket}@{}", writer_index(*by)),
                     Queued::Write {
                         ticket,
+                        by,
                         work: Work::Changes(changes),
                     } => {
                         let ids: Vec<usize> =
                             changes.iter().map(|c| self.by_hash[&c.hash()].0).collect();
-                        format!("{ticket}i{}", seq_text(&ids))
+                        format!("{ticket}i{}@{}", seq_text(&ids), writer_index(*by))
                     }
                     Queued::Plan { .. } => unreachable!("the model has no plans"),
                 })
@@ -497,13 +513,14 @@ impl Rig {
             .map(|draft| self.id_of_bytes(&draft.bytes))
             .collect();
         format!(
-            "[{ticket}.{}.{}.{}.{attempts}]",
+            "[{ticket}.{}.{}.{}.{attempts}@{}]",
             seq_text(&ids),
             built
                 .frontier
                 .as_ref()
                 .map_or(-1, |row| row.if_prior_rev as i64),
             if built.out.is_none() { 'i' } else { 'w' },
+            writer_index(built.by),
         )
     }
 
@@ -529,12 +546,14 @@ impl Rig {
             }
         }
         let budget = shape.remotes + shape.nlocal;
-        if self.handle.is_some() && self.m.queue.len() < shape.qcap && self.next_id < budget {
-            events.push(json!({"kind": "req_write"}));
-        }
-        for k in 1..=shape.burst {
-            if self.m.queue.len() < shape.qcap && self.next_id + k <= budget {
-                events.push(json!({"kind": "req_ingest", "a": k}));
+        for w in 0..shape.writers {
+            if self.handle.is_some() && self.m.queue.len() < shape.qcap && self.next_id < budget {
+                events.push(json!({"kind": "req_write", "w": w}));
+            }
+            for k in 1..=shape.burst {
+                if self.m.queue.len() < shape.qcap && self.next_id + k <= budget {
+                    events.push(json!({"kind": "req_ingest", "a": k, "w": w}));
+                }
             }
         }
         if self.handle.is_some() && self.m.reads.is_empty() {
@@ -617,9 +636,10 @@ impl Rig {
         events
     }
 
-    fn fresh_actor(&mut self) -> ActorId {
+    /// An actor no earlier one of the rig is, for the writer `by`.
+    fn fresh_actor(&mut self, by: IndividualId) -> ActorId {
         self.next_actor += 1;
-        ActorId::from(vec![0xa0, self.next_actor])
+        ActorId::from(vec![0xa1, writer_index(by) as u8, self.next_actor])
     }
 
     /// The changes of the tree that the keys of `snap` open, and those they do not.
@@ -756,6 +776,7 @@ impl Rig {
         let kind = event["kind"].as_str().unwrap();
         let res = event["res"].as_str().unwrap_or("");
         let arg = event["a"].as_u64().unwrap_or(0) as usize;
+        let by = writer(event["w"].as_u64().unwrap_or(0) as u8);
         match kind {
             "none" => return vec![],
             "open" => self.handle = Some(self.m.opened()),
@@ -769,6 +790,7 @@ impl Rig {
                 self.m.write(
                     id as Ticket,
                     self.handle.unwrap(),
+                    by,
                     Edit::new(move |tx| {
                         built.lock().unwrap().push_back(id);
                         tx.put(ROOT, format!("c{id}"), 0_i64)?;
@@ -786,7 +808,7 @@ impl Rig {
                         change
                     })
                     .collect();
-                self.m.ingest(first as Ticket, changes);
+                self.m.ingest(first as Ticket, by, changes);
             }
             "req_read" => self.m.read(
                 READ,
@@ -825,8 +847,8 @@ impl Rig {
                 self.report_cancelled(call, read);
             }
             "actor" => {
-                let call = self.actor_call.take().unwrap();
-                let actor = self.fresh_actor();
+                let (call, by) = self.actor_call.take().unwrap();
+                let actor = self.fresh_actor(by);
                 self.m.actor_assigned(call, actor);
             }
             "tick" => self.now = self.m.retry.until.unwrap(),
@@ -892,7 +914,7 @@ impl Rig {
                 self.decrypting = Some((call, self.keys.clone()));
                 json!({"kind": "Decrypt", "a": rev, "set": self.closure(&heads)})
             }
-            Command::PrepareEncrypt { call, changes } => {
+            Command::PrepareEncrypt { call, by, changes } => {
                 let ids: Vec<usize> = changes
                     .into_iter()
                     .map(|draft| {
@@ -920,7 +942,7 @@ impl Rig {
                     "a batch's encryption is prepared only after the previous one was settled"
                 );
                 assert!(self.encrypting.is_none());
-                let value = json!({"kind": "Prepare", "set": ids});
+                let value = json!({"kind": "Prepare", "w": writer_index(by), "set": ids});
                 self.encrypting = Some((call, ids));
                 value
             }
@@ -955,10 +977,16 @@ impl Rig {
                     json!({"kind": "Reply", "a": ticket, "s": s, "set": []})
                 }
             }
+            Command::Wrote { ticket, result } => {
+                let s = result
+                    .as_ref()
+                    .map_or_else(|error| rejected(error), |_| "ok");
+                json!({"kind": "Reply", "a": ticket, "s": s, "set": []})
+            }
             Command::Ingested { ticket, result } => {
                 let s = result
                     .as_ref()
-                    .map_or_else(|error| rejected(error), |()| "ok");
+                    .map_or_else(|error| rejected(error), |_| "ok");
                 json!({"kind": "Ingested", "a": ticket, "s": s})
             }
             Command::Notify { origin, heads } => json!({
@@ -985,9 +1013,9 @@ impl Rig {
                 self.cancelled.push((call, read));
                 json!({"kind": "Cancel"})
             }
-            Command::NewActor { call } => {
-                self.actor_call = Some(call);
-                json!({"kind": "NewActor"})
+            Command::NewActor { call, by } => {
+                self.actor_call = Some((call, by));
+                json!({"kind": "NewActor", "w": writer_index(by)})
             }
             Command::Cover { call } => {
                 // the model's driver answers the question in the step that asks it (no checkpoint
@@ -1073,6 +1101,11 @@ fn every_edge_matches_the_model_of_parking() {
 #[test]
 fn every_edge_matches_the_model_of_writing() {
     check_graph(WRITE);
+}
+
+#[test]
+fn every_edge_matches_the_model_of_two_writers_of_one_document() {
+    check_graph(WRITERS);
 }
 
 #[test]

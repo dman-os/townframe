@@ -108,7 +108,9 @@ async fn dropped_placement_caller_releases_the_command_worker() {
             None,
         );
         assert_eq!(
-            node.core().state.docs_of(target)
+            node.core()
+                .state
+                .docs_of(target)
                 .await
                 .unwrap()
                 .get(&next)
@@ -212,10 +214,10 @@ async fn drawer_drop_and_stop_reclaim_state_and_recover_interrupted_placement() 
                 node.core()
                     .state
                     .docs_of(target)
-                .await
-                .unwrap()
-                .get(&document)
-                .copied(),
+                    .await
+                    .unwrap()
+                    .get(&document)
+                    .copied(),
                 Some(Access::Admin)
             );
             assert!(
@@ -367,7 +369,11 @@ async fn an_add_interrupted_at_either_boundary_is_finished_by_a_retry_or_at_boot
             .map(|listed| (listed.doc_id, listed.access))
             .collect()
     }
-    let written = node.core().roster_receipt(&RequestContext::root(), &shared).await.unwrap();
+    let written = node
+        .core()
+        .roster_receipt(&RequestContext::root(), &shared)
+        .await
+        .unwrap();
     node.core().settle_roster(&written).await.unwrap();
     assert_eq!(
         listed(&node, &alice, &shared).await,
@@ -554,9 +560,32 @@ async fn long_test_mirrored_cost_by_known_drawers() {
     let before = crate::doc::gate::instr_snapshot(); // INSTR
     let answer = median_wall("projected").await;
     let after = crate::doc::gate::instr_snapshot(); // INSTR
-    let names = ["gate_total", "reconstruct", "claim_status", "native_signed", "native_current", "entries(claim)", "read_signature", "actor_binding", "aliases", "datum_value(claim)", "predecessors", "sig_verify", "attribution", "entries(current)", "hydrate(read)", "version", "verifies(count)"]; // INSTR
-    for (name, (b, a)) in names.iter().zip(before.iter().zip(&after)) { // INSTR
-        println!("INSTRGATE {name} total_ms={:.1} per_verify_us={:.1}", (a - b) as f64 / 1e6, (a - b) as f64 / 1e3 / ((after[16] - before[16]).max(1)) as f64); // INSTR
+    let names = [
+        "gate_total",
+        "reconstruct",
+        "claim_status",
+        "native_signed",
+        "native_current",
+        "entries(claim)",
+        "read_signature",
+        "actor_binding",
+        "aliases",
+        "datum_value(claim)",
+        "predecessors",
+        "sig_verify",
+        "attribution",
+        "entries(current)",
+        "hydrate(read)",
+        "version",
+        "verifies(count)",
+    ]; // INSTR
+    for (name, (b, a)) in names.iter().zip(before.iter().zip(&after)) {
+        // INSTR
+        println!(
+            "INSTRGATE {name} total_ms={:.1} per_verify_us={:.1}",
+            (a - b) as f64 / 1e6,
+            (a - b) as f64 / 1e3 / ((after[16] - before[16]).max(1)) as f64
+        ); // INSTR
     } // INSTR
     assert_eq!(answer.groups.len(), known + 2 * mirrored_count);
     assert_eq!(answer.docs.len(), 0);

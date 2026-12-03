@@ -17,7 +17,6 @@ use sqlite_rs::Database;
 use subduction_core::connection::test_utils::ChannelTransport;
 use subduction_core::transport::Transport;
 
-use crate::HivePartStore;
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -59,7 +58,7 @@ use keyline::power::Power;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.
-pub(super) struct Client(InProcessClient<HivePartStore<Db>, RuntimeTimer>);
+pub(super) struct Client(InProcessClient<big_automata_sqlite::SqlitePartStore<Db>, RuntimeTimer>);
 
 impl Client {
     /// The service of `served`, called as the hive whose key is `reader`.
@@ -207,13 +206,14 @@ impl Acting {
         self.hive.create_doc(self.me, new).await
     }
 
-    pub(super) async fn get_doc(
-        &self,
-        document_id: &DocumentId,
-    ) -> Result<BigDocHandle<Db>, Draining> {
-        self.hive
-            .get_doc(self.me, document_id, crate::OpenOptions::default())
-            .await
+    pub(super) async fn get_doc(&self, document_id: &DocumentId) -> Result<ActingHandle, Draining> {
+        Ok(ActingHandle {
+            handle: self
+                .hive
+                .get_doc(document_id, crate::OpenOptions::default())
+                .await?,
+            me: self.me,
+        })
     }
 
     pub(super) async fn grant_doc_access(
@@ -269,6 +269,45 @@ impl std::ops::Deref for Acting {
 
     fn deref(&self) -> &Self::Target {
         &self.hive
+    }
+}
+
+/// A handle on a document, which writes as the individual that opened it through [`Acting`]: a
+/// handle is of no individual and a write names its writer, so the fixture of the tests that have
+/// one individual says it once. Derefs to the handle for everything that names none.
+pub(super) struct ActingHandle {
+    handle: BigDocHandle<Db>,
+    pub(super) me: IndividualId,
+}
+
+impl ActingHandle {
+    pub(super) async fn edit<R, E>(
+        &self,
+        edit: crate::DocEdit<R, E>,
+    ) -> Result<crate::Edited<R>, crate::coordinator::PlanError<E, std::convert::Infallible>>
+    where
+        R: Send + 'static,
+        E: Send + 'static,
+    {
+        self.handle.edit(self.me, edit).await
+    }
+
+    pub(super) async fn ingest(
+        &self,
+        changes: Vec<automerge::Change>,
+    ) -> Result<
+        crate::Edited<()>,
+        crate::coordinator::PlanError<Box<dyn std::any::Any + Send>, std::convert::Infallible>,
+    > {
+        self.handle.ingest(self.me, changes).await
+    }
+}
+
+impl std::ops::Deref for ActingHandle {
+    type Target = BigDocHandle<Db>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
     }
 }
 
@@ -446,7 +485,10 @@ impl Seat<'_> {
         use big_automata::part_store::PartStoreServe;
         use big_automata::rev::Cursor;
         use big_automata::rev::Limits;
-        let parts = self.node().part_store();
+        let parts = big_automata::part_store::PartStoreHost::serve(
+            &self.node().part_store(),
+            &crate::HIVE_DOCS,
+        );
         let head = PartStoreServe::latest_rev(&parts).await.unwrap();
         let mut page = AuthorizedPage::default();
         parts

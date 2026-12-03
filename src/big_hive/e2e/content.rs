@@ -169,7 +169,12 @@ async fn a_revocation_stops_what_b_may_pull() {
     let part = big_automata_rpc_core::PartKey::new(&b.local_peer_id().to_bytes());
     use big_automata::part_store::PartStoreRead as _;
     assert_eq!(
-        a.node().part_store().member_count(&part).await.unwrap(),
+        a.node()
+            .part_store()
+            .ns(&crate::HIVE_DOCS)
+            .member_count(&part)
+            .await
+            .unwrap(),
         0,
         "b's part holds nothing of the document after the revocation"
     );
@@ -210,6 +215,7 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     assert_eq!(
         a.node()
             .part_store()
+            .ns(&crate::HIVE_DOCS)
             .member_count(&part_of_b)
             .await
             .unwrap(),
@@ -218,6 +224,7 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     assert_eq!(
         b.node()
             .part_store()
+            .ns(&crate::HIVE_DOCS)
             .member_count(&part_of_a)
             .await
             .unwrap(),
@@ -237,6 +244,7 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     assert_eq!(
         a.node()
             .part_store()
+            .ns(&crate::HIVE_DOCS)
             .member_count(&part_of_b)
             .await
             .unwrap(),
@@ -246,6 +254,7 @@ async fn each_node_lists_in_a_declared_part_the_documents_it_holds() {
     assert_eq!(
         b.node()
             .part_store()
+            .ns(&crate::HIVE_DOCS)
             .member_count(&part_of_a)
             .await
             .unwrap(),

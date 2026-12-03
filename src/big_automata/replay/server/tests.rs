@@ -8,7 +8,7 @@ use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 use crate::part_store::laws::payload;
 use crate::part_store::laws::principal;
-use crate::part_store::memory::MemoryPartStore;
+use crate::part_store::memory::NamespacedMemoryStore;
 
 fn at(secs: u64) -> Instant {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -38,6 +38,7 @@ fn update(
     removals: &[TargetId],
 ) -> UpdateSession {
     UpdateSession {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         session_id,
         seq,
         additions: additions
@@ -54,6 +55,7 @@ fn update(
 
 fn round(session_id: SessionId, targets: &[(TargetId, Rev)]) -> PageSession {
     PageSession {
+        namespace: crate::part_store::laws::NAMESPACE.clone(),
         session_id,
         targets: targets
             .iter()
@@ -238,6 +240,7 @@ fn law_5_close_sweep_and_restart_forget_alike() {
     closed.close(
         &principal(0),
         &CloseSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(1),
         },
     );
@@ -263,6 +266,7 @@ fn law_5_close_sweep_and_restart_forget_alike() {
     closed.close(
         &principal(0),
         &CloseSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(1),
         },
     );
@@ -314,10 +318,78 @@ fn sessions_belong_to_their_principal() {
     server.close(
         &principal(1),
         &CloseSession {
+            namespace: crate::part_store::laws::NAMESPACE.clone(),
             session_id: session(1),
         },
     );
     assert_eq!(targets(&server, session(1)).len(), 2);
+}
+
+/// Law 16: a session is one namespace's. An update, a round or a close naming another namespace
+/// is answered as for a session the server does not hold, and does not touch the session; the
+/// session stays open for its own namespace.
+#[test]
+fn law_16_a_session_is_one_namespaces() {
+    let mut server = opened();
+    let mut round_buf = Round::default();
+    let other = crate::part_store::laws::OTHER_NAMESPACE.clone();
+    let mut next = update(session(1), 1, &[(3, part_route(3))], &[]);
+    next.namespace = other.clone();
+    assert_eq!(
+        server.update(&principal(0), &next, at(1), never_asked),
+        Err(SessionError::UnknownSession)
+    );
+    let mut paged = round(session(1), &[(1, 0)]);
+    paged.namespace = other.clone();
+    assert_eq!(
+        server.resolve_round(&principal(0), &paged, at(1), &mut round_buf),
+        Err(SessionError::UnknownSession)
+    );
+    server.close(
+        &principal(0),
+        &CloseSession {
+            namespace: other.clone(),
+            session_id: session(1),
+        },
+    );
+    // Nothing of it happened: the session is held as it was, and serves its own namespace.
+    assert_eq!(targets(&server, session(1)).len(), 2);
+    assert_eq!(
+        server
+            .session(&principal(0), &session(1))
+            .expect("held")
+            .seq,
+        0
+    );
+    server
+        .resolve_round(
+            &principal(0),
+            &round(session(1), &[(1, 0)]),
+            at(1),
+            &mut round_buf,
+        )
+        .unwrap();
+    // Law 14 counts the principal's sessions across namespaces: with 7 more, in both namespaces,
+    // the principal is at the cap, and one more opening evicts the idlest whatever its namespace.
+    for index in 0..(MAX_SESSIONS_PER_CLIENT as u128 - 1) {
+        let mut open = update(session(10 + index), 0, &[], &[]);
+        if index % 2 == 0 {
+            open.namespace = other.clone();
+        }
+        server
+            .update(&principal(0), &open, at(2 + index as u64), admit_all)
+            .unwrap();
+    }
+    assert!(server.session(&principal(0), &session(1)).is_some());
+    let mut open = update(session(99), 0, &[], &[]);
+    open.namespace = other;
+    server
+        .update(&principal(0), &open, at(100), admit_all)
+        .unwrap();
+    assert!(
+        server.session(&principal(0), &session(1)).is_none(),
+        "the cap did not count sessions across namespaces"
+    );
 }
 
 #[test]

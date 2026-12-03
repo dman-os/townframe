@@ -76,6 +76,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::HiveNamespaces as _;
 use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::RevSource;
@@ -121,6 +122,7 @@ use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::Skeleton;
 use crate::sqlite::queries;
 use crate::translate::Directory;
+use crate::translate::Planned;
 use crate::translate::Translator;
 use crate::translate::Write;
 
@@ -695,6 +697,7 @@ where
             .map(|doc| self.translator.names(*doc).frontier)
             .collect();
         self.parts
+            .heads()
             .obj_states(&frontiers)
             .await
             .expect("the part store failed a read")
@@ -868,13 +871,18 @@ where
         writes: Vec<Write>,
         rows: Option<Rows>,
     ) -> Result<Verdict, CommitFailed> {
-        // a plan may span views of several individuals: each one's sealed keyhive rows are
+        // a plan may carry writes by several individuals: each one's sealed keyhive rows are
         // written under its own keys (the translator keeps them apart)
-        let (docs, keyhive) = self.translator.plan(writes).await;
+        let Planned {
+            docs,
+            keyhive,
+            content_heads,
+        } = self.translator.plan(writes).await;
         let plan = CommitPlan {
             docs,
             certificates: Vec::new(),
             keyhive,
+            content_heads,
             parts: PartRows::default(),
             rows,
         };
@@ -900,11 +908,16 @@ where
         rows: Option<Rows>,
     ) -> BoxFuture<'a, Result<Written, Stop>> {
         Box::pin(async move {
-            let (docs, keyhive) = self.translator.plan(writes).await;
+            let Planned {
+                docs,
+                keyhive,
+                content_heads,
+            } = self.translator.plan(writes).await;
             let plan = CommitPlan {
                 docs,
                 certificates: Vec::new(),
                 keyhive,
+                content_heads,
                 parts: PartRows::default(),
                 rows,
             };

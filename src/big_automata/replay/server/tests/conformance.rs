@@ -221,6 +221,7 @@ fn apply_counting(
             admitted,
         } => {
             let update = UpdateSession {
+                namespace: crate::part_store::laws::NAMESPACE.clone(),
                 session_id: session_id(session_index),
                 seq: *seq,
                 additions: additions
@@ -250,6 +251,7 @@ fn apply_counting(
             server.close(
                 &principal(0),
                 &CloseSession {
+                    namespace: crate::part_store::laws::NAMESPACE.clone(),
                     session_id: session_id(session_index),
                 },
             );

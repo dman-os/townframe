@@ -48,12 +48,14 @@ use proptest::prelude::*;
 use web_time::Instant;
 
 use super::*;
+use crate::document::ActorOf;
 use crate::document::Command as DocCommand;
 use crate::document::Config as DocConfig;
 use crate::document::Document;
 use crate::document::Edit;
 use crate::document::Start;
 use crate::document::tests::oracle::World;
+use crate::document::tests::writer;
 use big_automata_rpc_core::Rev;
 
 mod cases;
@@ -61,6 +63,12 @@ mod cases;
 type Out = Vec<String>;
 
 pub(super) const DOCS: usize = 3;
+
+/// The individual that writes `doc`'s entry of every plan: the documents have one each, so a plan
+/// holds several writers and the coordinator must carry each entry's to its encryption.
+fn writer_of(doc: usize) -> IndividualId {
+    writer(doc as u8)
+}
 
 enum Ask {
     Hydrate,
@@ -70,7 +78,8 @@ enum Ask {
         rev: Rev,
         epoch: u64,
     },
-    Actor,
+    /// A fresh actor for this writer.
+    Actor(IndividualId),
     Encrypt {
         plan: PlanId,
         doc: usize,
@@ -240,7 +249,12 @@ impl Sim {
                 DocConfig::default(),
                 Start {
                     generation: self.generation,
-                    actor: ActorId::from(vec![0xa0, doc as u8, self.generation as u8]),
+                    actors: {
+                        let generation = self.generation as u8;
+                        ActorOf::new(move |by| {
+                            ActorId::from(vec![0xa0, doc as u8, generation, by.as_bytes()[0]])
+                        })
+                    },
                     readable: model.readable,
                     heads: true,
                     known_rev: model.tree_rev,
@@ -276,7 +290,9 @@ impl Sim {
                     rev,
                     epoch,
                 } => self.fly(Owner::Doc(doc), call, Ask::Publish { heads, rev, epoch }),
-                DocCommand::NewActor { call } => self.fly(Owner::Doc(doc), call, Ask::Actor),
+                DocCommand::NewActor { call, by } => {
+                    self.fly(Owner::Doc(doc), call, Ask::Actor(by))
+                }
                 DocCommand::Cancel { call } => self.cancel(&Owner::Doc(doc), call),
                 // no keyhive here, so no checkpoint is ever due: the question ends at once
                 DocCommand::Cover { call } => self.docs[doc].covered(call, Outcome::Done(())),
@@ -288,6 +304,7 @@ impl Sim {
                 | DocCommand::Commit { .. }
                 | DocCommand::SettleEncrypt { .. }
                 | DocCommand::Reply { .. }
+                | DocCommand::Wrote { .. }
                 | DocCommand::Ingested { .. }
                 | DocCommand::Notify { .. }
                 | DocCommand::Evictable => {}
@@ -336,8 +353,14 @@ impl Sim {
     /// A coordinator command, checked against the laws and carried out.
     fn on_command(&mut self, command: Command<Out>) {
         match command {
-            Command::Prepare { doc, plan, work } => {
+            Command::Prepare {
+                doc,
+                by,
+                plan,
+                work,
+            } => {
                 let doc = doc as usize;
+                assert_eq!(by, writer_of(doc), "an entry is prepared by its own writer");
                 let seen = self.plans.get_mut(&plan).expect("a submitted plan");
                 if !seen.started {
                     seen.started = true;
@@ -363,15 +386,21 @@ impl Sim {
                     self.epoch_snapshot
                         .insert(plan, self.world.docs.iter().map(|d| d.epoch).collect());
                 }
-                self.docs[doc].prepare_work(plan, work);
+                self.docs[doc].prepare_work(plan, by, work);
                 self.flush_doc(doc);
             }
             Command::PrepareEncrypt {
                 call,
                 plan,
                 doc,
+                by,
                 changes,
             } => {
+                assert_eq!(
+                    by,
+                    writer_of(doc as usize),
+                    "an entry is encrypted as its own writer"
+                );
                 self.fly(
                     Owner::Coordinator,
                     call,
@@ -574,7 +603,11 @@ impl Sim {
                 .nth(at)
                 .expect("a part per document");
             docs.push(doc);
-            writes.push((doc as DocId, self.work(doc, part)));
+            writes.push(Entry {
+                doc: doc as DocId,
+                by: writer_of(doc),
+                work: self.work(doc, part),
+            });
         }
         let plan = self.coordinator.submit(ticket, writes, kind);
         self.order.push(plan);
@@ -700,9 +733,9 @@ impl Sim {
                 self.docs[doc].published(flight.call, out);
                 self.flush_doc(doc);
             }
-            (Owner::Doc(doc), Ask::Actor) => {
+            (Owner::Doc(doc), Ask::Actor(by)) => {
                 self.next_actor += 1;
-                let mut actor = vec![0xa1, doc as u8];
+                let mut actor = vec![0xa1, doc as u8, by.as_bytes()[0]];
                 actor.extend(self.next_actor.to_be_bytes());
                 self.docs[doc].actor_assigned(flight.call, ActorId::from(actor));
                 self.flush_doc(doc);
@@ -1049,7 +1082,7 @@ impl Sim {
                 Ask::Hydrate => "hydrate",
                 Ask::Decrypt => "decrypt",
                 Ask::Publish { .. } => "publish",
-                Ask::Actor => "actor",
+                Ask::Actor(_) => "actor",
                 Ask::Encrypt { .. } => "encrypt",
                 Ask::Commit { .. } => "commit",
             })

@@ -23,8 +23,8 @@ use crate::OpenOptions;
 use crate::Plan;
 use crate::Roots;
 
-async fn open(hive: &Arc<BigHive<Db>>, by: IndividualId, doc: DocumentId) -> BigDocHandle<Db> {
-    hive.get_doc(by, &doc, OpenOptions::default())
+async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
+    hive.get_doc(&doc, OpenOptions::default())
         .await
         .expect("the hive runs")
 }
@@ -113,11 +113,11 @@ async fn census(members: u8, docs: usize) -> (Census, Census) {
     let (hive, who, documents, old) = rotation_scene(members, docs).await;
     let a = who[0];
     let roster = &who[3..];
-    let ha = open(&hive, a, documents[0]).await;
+    let ha = open(&hive, documents[0]).await;
 
     let started = Counters::now();
     let mut batch = MembershipBatch::new();
-    let role = batch.found_group(Roots::Admins(vec![]));
+    let role = batch.found_group(Roots::Admins(vec![]), None);
     for doc in &documents {
         batch.add(role, *doc, Power::Edit);
     }
@@ -128,7 +128,7 @@ async fn census(members: u8, docs: usize) -> (Census, Census) {
         batch.revoke(old, *doc, true);
     }
     let mut plan = Plan::new(&hive);
-    plan.edit(&ha, put("k", "rotated"));
+    plan.edit(&ha, a, put("k", "rotated"));
     plan.memberships(a, batch);
     hive.write_docs(plan).await.expect("the rotation commits");
     let batched = started.since();
@@ -198,14 +198,14 @@ async fn the_lock_a_batch_plan_holds_grows_with_its_documents() {
         let mut handles = Vec::new();
         for _ in 0..docs {
             let doc = hive.create_doc(a, NewDoc::default()).await.unwrap();
-            handles.push(open(&hive, a, doc).await);
+            handles.push(open(&hive, doc).await);
         }
         let mut plan = Plan::new(&hive);
         for handle in &handles {
-            plan.edit(handle, put("k", "v"));
+            plan.edit(handle, a, put("k", "v"));
         }
         let mut batch = MembershipBatch::new();
-        let role = batch.found_group(Roots::Admins(vec![]));
+        let role = batch.found_group(Roots::Admins(vec![]), None);
         batch.add(b, role, Power::Edit);
         plan.memberships(a, batch);
         crate::keyhive_driver::LOCK_HOLDS.lock().unwrap().clear();

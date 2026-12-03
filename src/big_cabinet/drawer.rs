@@ -270,7 +270,7 @@ impl Drawers {
                 context.child(),
                 authorization.metadata(),
                 MintDrawerCapability {
- capability: None,
+                    capability: None,
                     scope: DrawerScope {
                         drawers: BTreeMap::from([(drawer_id.clone(), access)]),
                         create: false,
@@ -491,7 +491,7 @@ impl Core {
                 context.child(),
                 Authorization::identity(self.issuer).metadata(),
                 MintDocCapability {
- capability: None,
+                    capability: None,
                     scope,
                     rights: Rights::USE,
                     subject: None,

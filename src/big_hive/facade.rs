@@ -40,15 +40,17 @@
 //! and keeps none in its database: keeping them is the embedder's (secret material lives outside
 //! the database), and the hive asks whenever it opens an individual.
 //!
-//! # Individuals and views
+//! # Individuals and documents
 //!
 //! The hive is a service over several individuals (keyhive's key-holding agents, one per
-//! drawer, say) sharing one database, one Keyline and one copy of everything public. Every
-//! operation that acts as one takes it as an argument (`by`), as `big_repo`'s calls take what
-//! they need: nothing is opened as, and no handle stands for, an individual. A document is
-//! shared by the individuals that hold it, and each has its own *view* of it: a Document machine
-//! that decrypts with that individual's keys, writes under its signature and actor, and is
-//! readable by its standing (see [`directory`]).
+//! drawer, say) sharing one database, one Keyline and one copy of everything public. They are
+//! perfectly connected: one Document machine per document, whichever of them stand over it. A
+//! **write** names its writer (`by`: the signature, the automerge actor and the standing it is
+//! judged by), **interest** names the individual that asks peers, and a **read** names none: it is
+//! authorized when some registered individual stands at `Read` or more (one Keyline snapshot,
+//! recomputed on access moves and when an individual is registered) and refused as unreadable
+//! when none does. Nothing is opened as, and no handle stands for, an individual (see
+//! [`directory`]).
 //!
 //! # Documents
 //!
@@ -102,9 +104,11 @@ use std::task::Poll;
 
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
+use big_automata::part_store::Holding;
+use big_automata::part_store::SharedPolicy;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
-use big_automata_sqlite::SqlitePartStore;
 use future_form::Sendable;
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -138,14 +142,16 @@ use crate::backend::Backend as _;
 use crate::backend::SqliteBackend;
 use crate::coordinator;
 use crate::coordinator::DocId;
+use crate::coordinator::Entry;
 use crate::coordinator::PlanError;
 use crate::coordinator::driver::CoordinatorHandle;
-use crate::declared::GroupPartPolicy;
+use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::document::Epoch;
 use crate::document::Rejected;
 use crate::document::Work;
+use crate::document::Written;
 use crate::document::driver::DocumentHandle;
 use crate::executor::Executor;
 use crate::executor::Fault;
@@ -176,6 +182,7 @@ use crate::translate::Genesis;
 use crate::translate::Translator;
 
 mod admission;
+pub mod certificates;
 mod connection;
 mod content;
 pub(crate) mod directory;
@@ -215,6 +222,7 @@ pub use sync::SyncKeyhiveError;
 mod edit;
 
 pub use edit::DocEdit;
+pub use edit::Edited;
 
 pub use crate::document::NotYet;
 pub use crate::document::driver::Notified;
@@ -353,8 +361,8 @@ pub struct Config {
     pub group_parts: crate::group_parts::Config,
 }
 
-/// The embedder's choice of base actor for a view of a document, by the individual acting and the
-/// document's keyhive id ([`Config::actor_base`]).
+/// The embedder's choice of base actor for the writes of an individual to a document, by the
+/// individual writing and the document's keyhive id ([`Config::actor_base`]).
 #[derive(Clone)]
 pub struct ActorBase(Arc<dyn Fn(IndividualId, DocumentId) -> automerge::ActorId + Send + Sync>);
 
@@ -608,6 +616,38 @@ impl std::fmt::Debug for DocReservation {
     }
 }
 
+/// An identity to found a group under, known before the group exists ([`BigHive::reserve_group`]),
+/// for a plan whose own entries name the group it founds ([`MembershipBatch::found_group`]). It
+/// holds the group's signing key in memory only, under the rules of a [`DocReservation`]: only
+/// a commit spends it, a plan that fails before its commit leaves it for a retry under the same
+/// identity, and a restart forgets it. A retry whose earlier plan did commit re-signs the same
+/// root edges (Ed25519 is deterministic), which store nothing new. It is not `Clone`.
+pub struct GroupReservation {
+    id: GroupId,
+    key: Arc<crate::cipher::ReservedKey>,
+}
+
+impl GroupReservation {
+    /// The identity a group founded under this reservation has.
+    pub fn id(&self) -> GroupId {
+        self.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_spent(&self) -> bool {
+        self.key.is_spent()
+    }
+}
+
+impl std::fmt::Debug for GroupReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the key is the group's signing authority: only its identity is shown
+        f.debug_struct("GroupReservation")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a document is founded with ([`BigHive::create_doc`]).
 #[derive(Debug, Default)]
 pub struct NewDoc<'a> {
@@ -803,8 +843,9 @@ pub struct BigHive<D: SqliteDb> {
     /// that acts as one is of a member. Public methods of a hive that clones freely
     /// (`register_individual(&self)`, `individuals`, and every operation's membership check), so
     /// callers on any task contend for it; each use is an insert or a `contains` with no await,
-    /// so a `std` mutex.
-    registered: Mutex<BTreeSet<IndividualId>>,
+    /// so a `std` mutex. Shared with the Hub's catalog, which reads it: a document is readable
+    /// while some of these individuals reads it.
+    registered: Arc<Mutex<BTreeSet<IndividualId>>>,
     keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
     /// these are the stores a node is built over.
@@ -889,20 +930,17 @@ impl<D: SqliteDb> BigHive<D> {
         let (wall, rng, observer) = Self::environment(&embedder, &mut config);
         let opened = Arc::new(Opened::default());
         let keys = Keys::new(&embedder, &opened);
-        let registered = SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
-            .await
-            .expect("the registered individuals load")
-            .into_iter()
-            .collect();
+        let registered: Arc<Mutex<BTreeSet<IndividualId>>> = Arc::new(Mutex::new(
+            SqliteKeyhiveStore::<Ref, D>::registered_individuals(&db)
+                .await
+                .expect("the registered individuals load")
+                .into_iter()
+                .collect(),
+        ));
 
-        let parts = SqlitePartStore::open(
-            db.clone(),
-            Arc::clone(&clock),
-            rng.clone(),
-            GroupPartPolicy::default(),
-        )
-        .await
-        .expect("the part store opens");
+        let parts = crate::declared::open_parts(db.clone(), Arc::clone(&clock), rng.clone())
+            .await
+            .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
         let heads = ScopeCell::new(config.automerge_heads_scope.clone());
@@ -953,6 +991,7 @@ impl<D: SqliteDb> BigHive<D> {
             keyhive.clone(),
             parts.clone(),
             heads.watch(),
+            Arc::clone(&registered),
         ));
         #[cfg(test)]
         let ungated = catalog.ungate();
@@ -994,7 +1033,7 @@ impl<D: SqliteDb> BigHive<D> {
             hub,
             keyhive,
             directory,
-            registered: Mutex::new(registered),
+            registered,
             keyring: keys,
             parts,
             group_parts,
@@ -1079,7 +1118,7 @@ impl<D: SqliteDb> BigHive<D> {
         (trees, backend)
     }
 
-    /// The Hub's config, with the actor base the embedder chose for a view (if it did) as the
+    /// The Hub's config, with the actor base the embedder chose for a document (if it did) as the
     /// Hub's.
     fn hub_config(
         mut hub_config: crate::hub::driver::Config,
@@ -1092,11 +1131,11 @@ impl<D: SqliteDb> BigHive<D> {
                 "the hive's actor base is the facade's: the Hub's is set from it"
             );
             let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
-                let (keyhive, individual) = directory
-                    .view_of(doc)
-                    .expect("a view the Hub starts is registered");
-                base(individual, keyhive)
+            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
+                let keyhive = directory
+                    .keyhive_of(doc)
+                    .expect("a document the Hub starts is registered");
+                base(by, keyhive)
             }));
         }
         hub_config
@@ -1146,28 +1185,39 @@ impl<D: SqliteDb> BigHive<D> {
         }
     }
 
+    /// Hold another [namespace](Namespace) in the hive's part store and return its handle, which
+    /// is served over every individual's endpoint from the next request on (the store's registry
+    /// is read at request time), and shares transactions with the hive's own namespaces, so a row
+    /// of it commits at one rev with a document's. A consumer opens the hive first, builds its
+    /// policy from it (a policy that reads the hive's keyhive, say), then registers its namespace
+    /// here.
+    ///
+    /// The policy is the namespace's own under every individual: only [`HIVE_DOCS`] is judged by
+    /// the individual's [`GroupPartPolicy`], whoever serves. Holding a name again as it is
+    /// already held returns its handle; holding it as the other kind (served, local-only) panics.
+    pub async fn add_namespace(
+        &self,
+        namespace: Namespace,
+        holding: Holding<SharedPolicy<D::Read>>,
+    ) -> HivePartStore<D> {
+        self.parts
+            .store()
+            .add_namespace(namespace, holding)
+            .await
+            .expect("the namespace registers: the hive's database is writable")
+    }
+
     /// The part store a local consumer lists **automerge heads** from (`big_repo`'s
     /// `frontier_part_store`): a document's automerge-heads object (the heads of its materialized
     /// copy, with the tree revision they reflect) is a member of the
-    /// [`automerge_heads_part`](Self::automerge_heads_part) of every group part the document's object is in, so
-    /// the consumer knows which group parts a document comes from. The parts are local: nobody is
-    /// ever granted them, so no peer is served or replays an automerge-heads object (executor law 6). Read it, do
-    /// not write it.
+    /// [`heads::part`](crate::heads::part) of every group part the document's object is in, so
+    /// the consumer knows which group parts a document comes from. This is the handle on the
+    /// local-only [`HIVE_HEADS`](crate::HIVE_HEADS) namespace, where a row is keyed by the bare
+    /// document id ([`heads::key`](crate::heads::key)): the store refuses every remote's request
+    /// naming it, so no peer is served or replays an automerge-heads object (executor law 6). Read
+    /// it, do not write it.
     pub fn automerge_heads_part_store(&self) -> HivePartStore<D> {
-        self.parts.clone()
-    }
-
-    /// The part that lists the automerge heads of the documents in the group part `group`, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_part(group: &PartKey) -> PartKey {
-        crate::executor::frontier_part(group)
-    }
-
-    /// The part that lists **every** automerge-heads object the scope admits, including those of
-    /// documents in no group part, in
-    /// [`automerge_heads_part_store`](Self::automerge_heads_part_store).
-    pub fn automerge_heads_all_part() -> PartKey {
-        crate::executor::frontier_all_part()
+        self.parts.heads()
     }
 
     /// The part store a local consumer walks the keyhive **access feed** from: one entry per
@@ -1175,10 +1225,11 @@ impl<D: SqliteDb> BigHive<D> {
     /// the transaction that admitted the change. Walk [`access_part`](Self::access_part) with
     /// [`access_selector`](crate::access_feed::access_selector) and decode payloads with
     /// [`AccessDelta::from_payload`](crate::access_feed::AccessDelta::from_payload); see the
-    /// [`access_feed`](crate::access_feed) module. The part is local: nobody is ever granted it, so
-    /// no peer is served the feed. Read it, do not write it.
+    /// [`access_feed`](crate::access_feed) module. This is the handle on the local-only
+    /// [`HIVE_ACCESS`](crate::HIVE_ACCESS) namespace: the store refuses every remote's request naming
+    /// it, so no peer is served the feed. Read it, do not write it.
     pub fn access_part_store(&self) -> HivePartStore<D> {
-        self.parts.clone()
+        self.parts.access()
     }
 
     /// Index and serve the group part of each of these principals: the part keyed by its 32
@@ -1238,7 +1289,7 @@ impl<D: SqliteDb> BigHive<D> {
         &self,
         document_id: &DocumentId,
     ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {
-        let doc = self.directory.any_view(*document_id)?;
+        let doc = self.directory.lookup(*document_id)?;
         self.backend.tree_head_set(doc).await
     }
 
@@ -1246,9 +1297,9 @@ impl<D: SqliteDb> BigHive<D> {
     /// nothing awaited, as a process that dies does. Only what committed is in the database, and
     /// a transaction that was open is rolled back when its task is dropped. The aborted tasks are
     /// dropped the next time the runtime schedules them, so the caller yields before it opens the
-    /// database again.
-    #[cfg(test)]
-    pub(crate) fn crash(&self) {
+    /// database again. For a consumer's tests that fail the hive under a live service.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn crash(&self) {
         self.loops.group_parts.abort();
         self.loops.pump.abort();
         self.loops.plans.abort();
@@ -1377,12 +1428,23 @@ impl<D: SqliteDb> BigHive<D> {
     /// the embedder's to decide, and this is how it tells the hive.
     ///
     /// [`KeyUnavailable`] if the embedder cannot give the keys now; nothing was written.
+    ///
+    /// A document is readable while some registered individual reads it, so registering one that
+    /// Keyline already lists as a member (a grant to its key that arrived before the embedder
+    /// registered it) makes the documents it stands over readable with no epoch move: the Hub is
+    /// asked to read every document again.
     pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
         self.keyring.register(who).await?;
-        self.registered
+        let newly = self
+            .registered
             .lock()
             .expect("never held across a panic")
             .insert(who);
+        // a hive that holds no document has nothing to read again: the rescan is a read of the
+        // change feed and of Keyline, which registering into an empty hive need not pay
+        if newly && !self.directory.documents().is_empty() {
+            self.hub.readers_moved();
+        }
         Ok(())
     }
 
@@ -1442,7 +1504,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// cards), so a hive with no individual knows no agent and answers `None` for one.
     pub async fn known_as(&self, id: Identifier) -> Option<Known> {
         let doc = DocumentId::from(id);
-        if self.directory.holds(doc)
+        if self.directory.lookup(doc).is_some()
             || keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::has_cgka_ops(&self.db, doc)
                 .await
                 .expect("the store answers whether it holds a CGKA operation")
@@ -1484,10 +1546,34 @@ impl<D: SqliteDb> BigHive<D> {
         reach: Reach,
     ) -> BTreeMap<Identifier, BTreeMap<Identifier, Power>> {
         let members = match reach {
-            Reach::Flattened => self.keyline.members_of(resources).await,
-            Reach::Direct => self.keyline.direct_members_of(resources).await,
-        }
-        .expect("Keyline answers its members");
+            Reach::Flattened => self
+                .keyline
+                .members_of(resources)
+                .await
+                .expect("Keyline answers its members"),
+            // the live delegations' audiences, at the most any of them conveys: a revoked one,
+            // or one whose issuer lost standing, conveys nothing and is left out
+            Reach::Direct => self
+                .keyline
+                .delegations_about(resources)
+                .await
+                .expect("Keyline answers its delegations")
+                .into_iter()
+                .map(|about| {
+                    let mut direct = BTreeMap::<Identifier, Power>::new();
+                    for delegated in about {
+                        let Some(power) = delegated.conveys else {
+                            continue;
+                        };
+                        direct
+                            .entry(delegated.audience)
+                            .and_modify(|held| *held = (*held).max(power))
+                            .or_insert(power);
+                    }
+                    direct
+                })
+                .collect(),
+        };
         resources.iter().copied().zip(members).collect()
     }
 
@@ -1529,11 +1615,31 @@ impl<D: SqliteDb> BigHive<D> {
     /// An identity to found a document under, known now: see [`DocReservation`]. No IO and no
     /// row: the key is drawn from the embedder's randomness and held by the caller.
     pub fn reserve_doc(&self) -> DocReservation {
-        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        let (id, key) = self.reserved_key();
         DocReservation {
-            id: DocumentId::from(Identifier::from(&key)),
-            key: Arc::new(crate::cipher::ReservedKey::new(key)),
+            id: DocumentId::from(id),
+            key,
         }
+    }
+
+    /// An identity to found a group under, known now: see [`GroupReservation`]. No IO and no
+    /// row, as [`reserve_doc`](Self::reserve_doc).
+    pub fn reserve_group(&self) -> GroupReservation {
+        let (id, key) = self.reserved_key();
+        GroupReservation {
+            id: GroupId::from(id),
+            key,
+        }
+    }
+
+    /// A fresh signing key from the embedder's randomness, in the cell a reservation holds it in,
+    /// and the identity it signs for.
+    fn reserved_key(&self) -> (Identifier, Arc<crate::cipher::ReservedKey>) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&self.keyring.fresh_key());
+        (
+            Identifier::from(&key),
+            Arc::new(crate::cipher::ReservedKey::new(key)),
+        )
     }
 
     /// Found a document as `by`: a fresh keyhive document with `by` as its admin (and `new`'s
@@ -1588,7 +1694,8 @@ impl<D: SqliteDb> BigHive<D> {
                     .ok_or(CreateError::Unstorable)
             })
             .transpose()?;
-        let Some(doc) = self.directory.reserve(id, self.acting(by)) else {
+        self.acting(by);
+        let Some(doc) = self.directory.reserve(id) else {
             // the first founding under this key committed: its document stands
             reserved.spend();
             return Ok(id);
@@ -1645,35 +1752,34 @@ impl<D: SqliteDb> BigHive<D> {
         self.directory.documents()
     }
 
-    /// A handle on the document `document_id` as `by`, running its view (hydrating it from storage,
-    /// decrypting with `by`'s keys) while the handle is held. For a document the hive does not hold
-    /// the handle is absent ([`BigDocHandle`]): it holds nothing yet, answers
-    /// [`availability`](BigDocHandle::availability) and [`ready`](BigDocHandle::ready), and holds
-    /// the document from its arrival. A document that is held but cannot be read (`by` is not a
-    /// member) or is parked on keys that have not arrived is a bound handle, whose reads and writes
-    /// are refused or wait. Two handles on one document through two individuals are two views, two
-    /// machines: each reads what its own individual may, and writes under its own signature and
-    /// actor.
+    /// A handle on the document `document_id`, running it (hydrating it from storage, decrypting
+    /// with the keys of whichever of the hive's individuals stands over it) while the handle is
+    /// held. The handle is of no individual: the hive's individuals are perfectly connected, so
+    /// there is one machine per document, a read is authorized when some registered individual
+    /// reads the document and is [refused](ReadError::Unreadable) when none does, and a write
+    /// names the individual that makes it ([`BigDocHandle::edit`], [`BigDocHandle::ingest`]). For
+    /// a document the hive does not hold the handle is absent ([`BigDocHandle`]): it holds nothing
+    /// yet, answers [`availability`](BigDocHandle::availability) and
+    /// [`ready`](BigDocHandle::ready), and holds the document from its arrival. A document that is
+    /// held but cannot be read (no individual of the hive is a member) or is parked on keys that
+    /// have not arrived is a bound handle, whose reads and writes are refused or wait.
     ///
     /// `options` say what the hold asks of peers: by default nothing ([`OpenOptions`], a
-    /// projection's read), or interest in the document for as long as the handle lives
-    /// ([`OpenOptions::interested`]), which the handle keeps ([`BigDocHandle::interest`]).
+    /// projection's read), or interest in the document, as an individual, for as long as the
+    /// handle lives ([`OpenOptions::interested`]), which the handle keeps
+    /// ([`BigDocHandle::interest`]).
     pub async fn get_doc(
         self: &Arc<Self>,
-        by: IndividualId,
         document_id: &DocumentId,
         options: OpenOptions,
     ) -> Result<BigDocHandle<D>, Draining> {
-        let by = self.acting(by);
-        let interest = if options.interest {
-            Some(self.interest(by, Subject::Document(*document_id)).await?)
-        } else {
-            None
+        let interest = match options.interest {
+            Some(by) => Some(self.interest(by, Subject::Document(*document_id)).await?),
+            None => None,
         };
         let handle = BigDocHandle {
             hive: Arc::clone(self),
             document_id: *document_id,
-            individual: by,
             bound: tokio::sync::OnceCell::new(),
             interest,
         };
@@ -1692,8 +1798,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// document has caught up to everything stored" (what `wait_for_quiescence` was used to wait
     /// for), and `0` is a revision never written.
     pub async fn doc_head_state(&self, document_id: &DocumentId) -> Option<DocHeadState> {
-        // the tree and the frontier are the document's, shared by its views: any one names them
-        let doc = self.directory.any_view(*document_id)?;
+        let doc = self.directory.lookup(*document_id)?;
         let published = self.backend.frontiers(&[doc]).await.remove(0);
         let tree_rev = self.backend.tree_rev(doc).await;
         let (loose_commits, fragments) = self.backend.tree_shape(doc).await;
@@ -1880,17 +1985,15 @@ async fn pump<D: SqliteDb>(
 pub struct BigDocHandle<D: SqliteDb> {
     hive: Arc<BigHive<D>>,
     document_id: DocumentId,
-    /// The individual the handle is of: whose view of the document this is.
-    individual: IndividualId,
-    /// The view and its hold on the Hub, once the hive holds the document: made when the handle
-    /// is opened if it does, and by the first call that finds it does after.
+    /// The document and its hold on the Hub, once the hive holds it: made when the handle is
+    /// opened if it does, and by the first call that finds it does after.
     bound: tokio::sync::OnceCell<Bound>,
     /// The document wanted from peers while the handle lives, if it was opened that way
-    /// ([`OpenOptions::interest`]).
+    /// ([`OpenOptions::interested`]).
     interest: Option<Interest<D>>,
 }
 
-/// A handle's view of a document the hive holds.
+/// A handle's hold on a document the hive holds.
 struct Bound {
     doc: DocId,
     /// Demands the document from the Hub for as long as the handle lives.
@@ -1915,15 +2018,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
     }
 
     /// The interest this handle holds in its document, if it was opened with
-    /// [`OpenOptions::interest`].
+    /// [`OpenOptions::interested`].
     pub fn interest(&mut self) -> Option<&mut Interest<D>> {
         self.interest.as_mut()
-    }
-
-    /// The individual whose view of the document this handle is: it reads what that individual
-    /// may and writes as it.
-    pub fn individual(&self) -> IndividualId {
-        self.individual
     }
 
     /// Read the live document, which only ever holds committed state, and is held while a local
@@ -1941,10 +2038,9 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .document()
             .read(bound.handle, Box::new(move |doc| Box::new(operation(doc))))
             .await;
-        self.hive.observer.record(
-            "handle.read",
-            &(self.individual, self.document_id, out.is_ok()),
-        );
+        self.hive
+            .observer
+            .record("handle.read", &(self.document_id, out.is_ok()));
         Ok(*out?.downcast::<R>().expect("the read's own output"))
     }
 
@@ -2046,7 +2142,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
     ) -> Result<R, ReadError> {
         self.hive
             .observer
-            .record(what, &(self.individual, self.document_id, out.is_ok()));
+            .record(what, &(self.document_id, out.is_ok()));
         match out {
             Ok(out) => Ok(*out.downcast::<R>().expect("the read's own output")),
             Err(Rejected::NotYet(why)) => Err(ReadError::NotYet(why)),
@@ -2070,8 +2166,13 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the whole call. This does not: the closure runs on the document's loop and sees one
     /// consistent document while it runs, but remote changes may be applied between it and its
     /// persist (see the [module docs](self)), and a refused or failed write is an error value. A
-    /// closure that needs the document unchanged since an earlier read has to check the heads
-    /// itself, or write at them ([`DocEdit::at`]).
+    /// write that needs the document unchanged since an earlier read says so
+    /// ([`DocEdit::if_heads`], judged by the document's machine), or is made at those heads
+    /// ([`DocEdit::at`]).
+    ///
+    /// Answers the closure's value with the document's heads after the commit ([`Edited`]).
+    /// For a document the hive does not hold the write waits for it, unless it was made with
+    /// [`DocEdit::refuse_absent`].
     ///
     /// This goes through the hive's one write path
     /// ([`HubHandle::submit`](crate::hub::driver::HubHandle::submit), with this one document).
@@ -2080,23 +2181,38 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// [`PlanError::Refused`] as [`Rejected::Aborted`]. Writing at heads the document does not
     /// hold is [`Rejected::UnknownHeads`], and nothing was changed. Read the
     /// [module docs](self) on what a write is now.
-    pub async fn edit<R, E>(&self, edit: DocEdit<R, E>) -> Result<R, PlanError<E, Infallible>>
+    pub async fn edit<R, E>(
+        &self,
+        by: IndividualId,
+        edit: DocEdit<R, E>,
+    ) -> Result<Edited<R>, PlanError<E, Infallible>>
     where
         R: Send + 'static,
         E: Send + 'static,
     {
+        let by = self.hive.acting(by);
+        let wait = edit.waits();
         let work = Work::Op(edit.erase());
-        let bound = self.wait_bound().await;
+        let bound = if wait {
+            self.wait_bound().await
+        } else {
+            self.bound()
+                .await
+                .ok_or(PlanError::Absent(self.document_id))?
+        };
         let answered = self
             .hive
             .hub
-            .submit(vec![(bound.doc, work)])
+            .submit(vec![Entry {
+                doc: bound.doc,
+                by,
+                work,
+            }])
             .await
             .expect("the hive cannot drain while a handle is held");
-        self.hive.observer.record(
-            "handle.edit",
-            &(self.individual, self.document_id, answered.is_ok()),
-        );
+        self.hive
+            .observer
+            .record("handle.edit", &(by, self.document_id, answered.is_ok()));
         let mut answer = answered.map_err(|error| {
             error
                 .map_aborted(|typed| {
@@ -2106,10 +2222,14 @@ impl<D: SqliteDb> BigDocHandle<D> {
                 })
                 .map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
-        let (doc, out) = answer.pop().expect("a plan answers each of its documents");
+        let (doc, Written { out, heads }) =
+            answer.pop().expect("a plan answers each of its documents");
         assert_eq!(doc, bound.doc, "the plan was of this document");
         let out = out.expect("a closure's write has an output");
-        Ok(*out.downcast::<R>().expect("the write's own output"))
+        Ok(Edited {
+            value: *out.downcast::<R>().expect("the write's own output"),
+            heads,
+        })
     }
 
     /// Commit changes an external author built on a document of their own, as automerge changes
@@ -2118,26 +2238,38 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// the document's tree, a sedimentree commit per change), and answered once that is durable.
     /// A burst is all or nothing: after an error none of it landed. Changes the document already
     /// holds are a no-op, so sending a burst again is safe.
+    ///
+    /// Answers the document's heads right after the burst was applied, which the commit made
+    /// durable: a receipt reads them here, not from the live document afterwards, where a
+    /// concurrent remote change could already have moved them.
     pub async fn ingest(
         &self,
+        by: IndividualId,
         changes: Vec<automerge::Change>,
-    ) -> Result<(), PlanError<Output, Infallible>> {
+    ) -> Result<Edited<()>, PlanError<Output, Infallible>> {
+        let by = self.hive.acting(by);
         let bound = self.wait_bound().await;
         let answered = self
             .hive
             .hub
-            .submit(vec![(bound.doc, Work::Changes(changes))])
+            .submit(vec![Entry {
+                doc: bound.doc,
+                by,
+                work: Work::Changes(changes),
+            }])
             .await
             .expect("the hive cannot drain while a handle is held");
-        self.hive.observer.record(
-            "handle.ingest",
-            &(self.individual, self.document_id, answered.is_ok()),
-        );
-        let answer = answered.map_err(|error| {
+        self.hive
+            .observer
+            .record("handle.ingest", &(by, self.document_id, answered.is_ok()));
+        let mut answer = answered.map_err(|error| {
             error.map_rows(|()| unreachable!("a write of one document carries no rows"))
         })?;
         assert_eq!(answer.len(), 1, "a plan answers each of its documents");
-        Ok(())
+        let (doc, Written { heads, .. }) =
+            answer.pop().expect("a plan answers each of its documents");
+        assert_eq!(doc, bound.doc, "the plan was of this document");
+        Ok(Edited { value: (), heads })
     }
 
     /// Be told when the live document's heads move. Waits for the document if the handle is
@@ -2157,13 +2289,16 @@ impl<D: SqliteDb> BigDocHandle<D> {
             .is_some()
     }
 
-    /// Where the document stands for this handle's individual now, with nothing started: the
-    /// answer of [`BigHive::availability`] for [`Subject::Document`], which for a handle on a
-    /// document the hive does not hold yet is [`Missing`](Availability::Missing).
+    /// Where the document stands now, with nothing started: the one machine's answer, whoever
+    /// asks ([`BigHive::availability`] for [`Subject::Document`] is the same), which for a handle
+    /// on a document the hive does not hold yet is [`Missing`](Availability::Missing).
     pub async fn availability(&self) -> Availability {
-        self.hive
-            .availability(self.individual, &Subject::Document(self.document_id))
-            .await
+        // asked of the directory and not through [`bound`](Self::bound): reading availability
+        // holds nothing, so it does not start the document's machine
+        match self.hive.directory.lookup(self.document_id) {
+            Some(doc) => self.hive.hub.document_availability(doc).await,
+            None => Availability::Missing,
+        }
     }
 
     /// Wait until the document is [`Availability::Ready`], which for an absent handle includes
@@ -2207,7 +2342,7 @@ impl<D: SqliteDb> BigDocHandle<D> {
         if let Some(bound) = self.bound.get() {
             return Ok(Some(bound));
         }
-        let Some(doc) = self.hive.view_of(self.document_id, self.individual).await else {
+        let Some(doc) = self.hive.directory.lookup(self.document_id) else {
             return Ok(None);
         };
         let bound = self
@@ -2224,23 +2359,5 @@ impl<D: SqliteDb> BigDocHandle<D> {
     /// The hive's name for the document if this handle is bound to it now, for a plan.
     pub(super) fn bound_doc(&self) -> Option<DocId> {
         self.bound.get().map(|bound| bound.doc)
-    }
-}
-
-impl<D: SqliteDb> BigHive<D> {
-    /// `individual`'s view of `document`, registered if the hive holds the document only through
-    /// another individual's view; `None` if the hive holds no such document, which costs no row.
-    pub(super) async fn view_of(
-        &self,
-        document: DocumentId,
-        individual: IndividualId,
-    ) -> Option<DocId> {
-        match self.directory.lookup(document, individual) {
-            Some(doc) => Some(doc),
-            None if self.directory.holds(document) => {
-                Some(self.directory.register(document, individual).await)
-            }
-            None => None,
-        }
     }
 }

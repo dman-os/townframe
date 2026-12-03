@@ -102,10 +102,12 @@
 //!    equals `if_prior_rev`.
 //! 5. **Observers move after the commit**, never before: a store's `committed` is called only
 //!    once the transaction is durable.
-//! 6. **A frontier is local, and follows its document's parts there.** A frontier object is a
-//!    member of exactly the frontier-scope parts ([`frontier_part`]) of the parts its document's
-//!    object is in **that the heads scope admits** ([`GroupScope`]), and of no part a peer is
-//!    granted, so a peer is never served or replayed one.
+//! 6. **A frontier is local, and follows its document's parts there.** A frontier object lives in the
+//!    local-only heads namespace ([`HIVE_HEADS`](crate::HIVE_HEADS)) and is a member of exactly the
+//!    frontier-scope parts ([`frontier_part`]) of the parts its document's object is in **that the
+//!    heads scope admits** ([`GroupScope`]). Nobody is granted these parts, and that is structural:
+//!    the namespace is local-only, so the part store refuses every remote's request naming it
+//!    before any policy runs, so a peer is never served or replayed one.
 //!    What peers replay is each changed tree's object, whose payload is the tree's sedimentree
 //!    heads, written in the same transaction as the tree
 //!    ([`SedimentreeStore::head_payloads`](crate::sedimentree::SedimentreeStore::head_payloads)).
@@ -130,6 +132,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
 
+use crate::HiveNamespaces as _;
 use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
@@ -177,28 +180,27 @@ use crate::sqlite::queries;
 #[cfg(test)]
 pub(crate) mod suite;
 
-/// The local part that stands for the group part `group` in the frontier scope. The part store
-/// has one namespace of parts, so the scope is made by key: a frontier object is a member of
-/// `frontier_part(g)` for each group part `g` its document's object is in, and **nobody is ever
-/// granted access to a frontier-scope part**, so no peer can be served one (a replay is of a
-/// part the peer has access to). Local consumers list frontiers by group part (or all of them,
+/// The part of the heads namespace ([`HIVE_HEADS`](crate::HIVE_HEADS)) that stands for the group
+/// part `group` in the frontier scope: a frontier object is a member of `frontier_part(g)` for
+/// each group part `g` its document's object is in. The part is `group` itself, since the
+/// namespace holds no other family of parts. The namespace is local-only, so the store refuses
+/// every remote's request naming it before any policy runs: no peer is served or replayed a
+/// frontier. Local consumers list frontiers by group part (or all of them,
 /// [`frontier_all_part`]) through
 /// [`BigHive::automerge_heads_part_store`](crate::BigHive::automerge_heads_part_store).
 pub fn frontier_part(group: &PartKey) -> PartKey {
-    PartKey::new(&[FRONTIER_SCOPE, group.as_bytes()].concat())
+    group.clone()
 }
 
-const FRONTIER_SCOPE: &[u8] = b"frontier-scope/";
-
-/// The one local part every frontier the heads scope admits is a member of, whatever parts its
-/// document is in: how a consumer that wants all frontiers (blobs, the cabinet's index) follows
-/// them, and the only part that lists the frontier of a document in no group part (one that
-/// arrived by interest alone is a member of the object lane, which no frontier follows a tree
-/// into, and one no grant has put in a part is a member of nothing). Never granted, like
-/// [`frontier_part`]. The key cannot be a [`frontier_part`]: those are `frontier-scope/` and a
-/// group part's bytes, this one is not under that prefix.
+/// The one part of the heads namespace every frontier the heads scope admits is a member of,
+/// whatever parts its document is in: how a consumer that wants all frontiers (blobs, the
+/// cabinet's index) follows them, and the only part that lists the frontier of a document in no
+/// group part (one that arrived by interest alone is a member of the object lane, which no
+/// frontier follows a tree into, and one no grant has put in a part is a member of nothing). The
+/// key cannot be a [`frontier_part`]: those are group parts' keys, 32-byte principals, and this
+/// one is not.
 pub fn frontier_all_part() -> PartKey {
-    PartKey::new(b"frontier-all")
+    PartKey::new(b"all")
 }
 
 /// A document's frontier row: `heads` (the automerge heads of the materialized document) published
@@ -232,9 +234,7 @@ pub struct DocCommit {
     pub frontier: Option<FrontierWrite>,
     /// The keyhive document whose key epoch [`DocCommit::if_epoch`] is checked against.
     pub keyhive_doc: DocumentId,
-    /// The individual of ours whose view the document is: its epoch is read through that
-    /// individual's store.
-    pub individual: IndividualId,
+
     /// The key epoch the content was encrypted under (the coordinator's
     /// [`DocRows::if_epoch`](crate::coordinator::DocRows::if_epoch)), if the plan expects one.
     pub if_epoch: Option<Epoch>,
@@ -318,11 +318,14 @@ pub struct CommitPlan<T: ContentRef, W> {
     pub docs: Vec<DocCommit>,
     pub certificates: Vec<VerifiedCertificate<W>>,
     /// The sealed keyhive rows (key pairs, content keys, waiting events) by the individual of ours
-    /// they belong to, each written under that individual's key-encryption keys. A plan may cover
-    /// views of several individuals (a write of several documents, each as its own view's
-    /// individual), so the rows are kept apart: a row sealed under one individual's keys is never
-    /// written through another's store.
+    /// they belong to, each written under that individual's key-encryption keys. A plan may carry
+    /// writes by several individuals (a write of several documents, each by its own writer), so
+    /// the rows are kept apart: a row sealed under one individual's keys is never written through
+    /// another's store.
     pub keyhive: BTreeMap<IndividualId, KeyhiveRows<T>>,
+    /// The content heads each frontier of the plan publishes: one copy every individual shares
+    /// (`kh_content_heads`), so no individual's rows and no individual's store.
+    pub content_heads: Vec<(DocumentId, Vec<T>)>,
     pub parts: PartRows,
     /// The caller's own rows, written last, in this transaction ([`Rows`]).
     pub rows: Option<Rows>,
@@ -335,6 +338,7 @@ impl<T: ContentRef, W> CommitPlan<T, W> {
             docs: Vec::new(),
             certificates: Vec::new(),
             keyhive: BTreeMap::new(),
+            content_heads: Vec::new(),
             parts: PartRows::default(),
             rows: None,
         }
@@ -528,6 +532,9 @@ pub struct Executor<D: SqliteDb, M, T, W> {
     keyline: SqliteKeyline<W, D>,
     stores: Stores<T, D>,
     parts: HivePartStore<D>,
+    /// The local-only heads namespace ([`HIVE_HEADS`](crate::HIVE_HEADS)): the frontier objects and
+    /// the frontier-scope parts that list them.
+    frontiers: HivePartStore<D>,
     /// Which group parts' documents publish heads. [`GroupScope::All`] until the hive gives it
     /// its own ([`Executor::scoped`]).
     heads: ScopeWatch,
@@ -558,6 +565,7 @@ where
             trees,
             keyline,
             stores,
+            frontiers: parts.heads(),
             parts,
             heads: ScopeWatch::fixed(GroupScope::All),
         }
@@ -614,7 +622,7 @@ where
             .await
             .map_err(at(Stage::Membership))?;
         let held = self
-            .parts
+            .frontiers
             .obj_states_in(tx, &frontiers)
             .await
             .map_err(at(Stage::Membership))?;
@@ -646,19 +654,19 @@ where
             }
         }
         if !add.is_empty() {
-            self.parts
+            self.frontiers
                 .add_members(tx, &add)
                 .await
                 .map_err(at(Stage::Membership))?;
         }
         if !remove.is_empty() {
-            self.parts
+            self.frontiers
                 .remove_members(tx, &remove)
                 .await
                 .map_err(at(Stage::Membership))?;
         }
         if !dropped.is_empty() {
-            self.parts
+            self.frontiers
                 .drop_payloads(tx, &dropped)
                 .await
                 .map_err(at(Stage::Frontier))?;
@@ -771,6 +779,7 @@ where
             docs,
             certificates,
             keyhive,
+            content_heads,
             mut parts,
             rows,
         } = plan;
@@ -790,6 +799,7 @@ where
             )
         };
 
+        Self::put_heads(x, &content_heads).await?;
         for (individual, keyhive) in &keyhive {
             let store = (self.stores)(*individual);
             let session = store.session(x);
@@ -923,15 +933,24 @@ where
         })
     }
 
+    /// The content heads the plan's frontiers publish, one copy for every individual.
+    async fn put_heads(x: &D::Write, content_heads: &[(DocumentId, Vec<T>)]) -> Result<(), Stop> {
+        for (doc, heads) in content_heads {
+            SqliteKeyhiveStore::<T, D>::put_content_heads_in(x, *doc, heads)
+                .await
+                .map_err(at(Stage::Keyhive))?;
+        }
+        Ok(())
+    }
+
     /// A document whose epoch is not the one its content was encrypted under stops the write.
     async fn check_epochs(&self, x: &D::Write, docs: &[DocCommit]) -> Result<(), Stop> {
         for doc in docs {
             let Some(if_epoch) = doc.if_epoch else {
                 continue;
             };
-            let now = (self.stores)(doc.individual)
-                .session(x)
-                .doc_epoch(doc.keyhive_doc)
+            // the epoch table is the replica's, read as no particular individual
+            let now = SqliteKeyhiveStore::<T, D>::doc_epoch_in(x, doc.keyhive_doc)
                 .await
                 .map_err(at(Stage::Epoch))?;
             if now != if_epoch {
@@ -971,7 +990,7 @@ where
         &self,
         tx: &mut SqlitePartTx<D>,
         parts: PartRows,
-        mut payloads: Vec<(ObjKey, ObjPayload)>,
+        payloads: Vec<(ObjKey, ObjPayload)>,
         heads: Vec<(usize, ObjKey, ObjKey, ObjPayload)>,
     ) -> Result<Vec<usize>, Fault> {
         if !parts.add.is_empty() {
@@ -995,7 +1014,7 @@ where
                 .await
                 .map_err(at(Stage::Membership))?
         };
-        let (mut refused, mut members) = (Vec::new(), Vec::new());
+        let (mut refused, mut members, mut frontiers) = (Vec::new(), Vec::new(), Vec::new());
         for ((report, obj, _, payload), state) in heads.into_iter().zip(states) {
             let like = state.map(|state| state.parts).unwrap_or_default();
             if !self.heads.admits(&like) {
@@ -1008,7 +1027,7 @@ where
                     .map(|part| (obj.clone(), frontier_part(part))),
             );
             members.push((obj.clone(), frontier_all_part()));
-            payloads.push((obj, payload));
+            frontiers.push((obj, payload));
         }
         if !payloads.is_empty() {
             self.parts
@@ -1016,8 +1035,14 @@ where
                 .await
                 .map_err(at(Stage::Frontier))?;
         }
+        if !frontiers.is_empty() {
+            self.frontiers
+                .set_payloads(tx, frontiers)
+                .await
+                .map_err(at(Stage::Frontier))?;
+        }
         if !members.is_empty() {
-            self.parts
+            self.frontiers
                 .add_members(tx, &members)
                 .await
                 .map_err(at(Stage::Membership))?;

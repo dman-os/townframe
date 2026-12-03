@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use sqlite_rs::Database;
 use tokio::task::JoinHandle;
 
@@ -113,9 +114,11 @@ impl World<Watched<Mine>> {
         let (keyhive, rig, cipher, directory) = Keyhive::start(docs, founding).await;
         let mut world = Self::with(keyhive.world.db.clone(), rig, cipher, directory).await;
         if let Some(cell) = &keyhive.world.founder {
-            cell.set(world.backend.clone() as Arc<dyn crate::keyhive_driver::Founder<Database>>)
-                .ok()
-                .expect("a founder is bound once");
+            cell.set(
+                Arc::clone(&world.backend) as Arc<dyn crate::keyhive_driver::Founder<Database>>
+            )
+            .ok()
+            .expect("a founder is bound once");
         }
         world.keyhive = Some(keyhive);
         world
@@ -238,9 +241,14 @@ impl<C> std::ops::Deref for Watched<C> {
 }
 
 impl<C: Cipher + Sync> Cipher for Watched<C> {
-    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        by: IndividualId,
+        plains: Vec<Plain>,
+    ) -> Result<Prepared, Refused> {
         let asked = plains.clone();
-        let prepared = self.inner.prepare_encrypt(doc, plains).await?;
+        let prepared = self.inner.prepare_encrypt(doc, by, plains).await?;
         self.prepared.lock().unwrap().push((doc, prepared.token));
         self.plains
             .lock()
@@ -276,7 +284,7 @@ impl<C: Cipher + Sync> Cipher for Watched<C> {
         &self,
         doc: DocId,
         heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, Refused> {
         self.inner.checkpoint(doc, heads).await
     }
 }
@@ -293,6 +301,7 @@ pub(crate) async fn commit_remote<C: Cipher>(
     let Outcome::Done((encrypted, extras)) = translate::encrypt(
         cipher,
         doc,
+        fixture_individual(),
         vec![Draft {
             bytes: change.raw_bytes().to_vec(),
             fragment: None,

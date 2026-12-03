@@ -23,6 +23,7 @@ use sqlite_rs::SqliteRuntime;
 use std::sync::Arc;
 
 use super::nodes::Acting;
+use super::nodes::ActingHandle;
 use crate::BigHive;
 use crate::Config;
 use crate::DocEdit;
@@ -36,11 +37,11 @@ use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::tests::world::peer;
 
 /// The database every simulated and e2e hive stores in: the real one behind the fault injector
-/// (which passes everything through until a test arms it), under the browser's exclusion rules when
-/// asked (`BIG_HIVE_WEB_RULES=1`, or `Exclusive::strict`): a site where a task holds a snapshot and
+/// (which passes everything through until a test arms it). Under the browser's exclusion rules when
+/// asked (`SQLITE_RS_WEB_RULES=1`, or [`TestEmbedder::strict`]): a site where a task holds a snapshot and
 /// asks for the writer, or the reverse, then panics naming both acquisitions where on the browser it
-/// would hang ([`crate::executor::suite::exclusive`]).
-pub(crate) type TestDb = crate::executor::suite::exclusive::Exclusive<FaultyDb<Database>>;
+/// would hang (`sqlite_rs::RuntimeConfig::web_rules`).
+pub(crate) type TestDb = FaultyDb<Database>;
 
 /// The name the simulated and e2e tests use for [`TestDb`].
 pub(super) type Db = TestDb;
@@ -51,6 +52,14 @@ pub(super) static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLo
     SqliteRuntime::new(RuntimeConfig {
         workers: std::env::var("BIG_HIVE_COSTS_WORKERS")
             .map_or(2, |workers| workers.parse().expect("a count")), // INSTR
+        ..RuntimeConfig::default()
+    })
+});
+
+/// [`SQLITE`] under the browser's exclusion rules, whatever the environment says.
+static SQLITE_STRICT: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
+    SqliteRuntime::new(RuntimeConfig {
+        web_rules: true,
         ..RuntimeConfig::default()
     })
 });
@@ -98,29 +107,24 @@ impl TestEmbedder {
 
     /// An embedder over `db` (empty: the hive's schemas are applied here) and `env`.
     pub(super) async fn on(db: Database, env: Env) -> Arc<Self> {
-        Self::over(db, env, Db::new).await
-    }
-
-    /// [`new`](Self::new) on a database that excludes as the browser's does, whatever the
-    /// environment says ([`Exclusive::strict`](crate::executor::suite::exclusive::Exclusive::strict)).
-    pub(super) async fn strict() -> Arc<Self> {
-        Self::over(
-            SQLITE.ephemeral(&[]).expect("an ephemeral database"),
-            Env::real(),
-            Db::strict,
-        )
-        .await
-    }
-
-    async fn over(db: Database, env: Env, wrap: fn(FaultyDb<Database>) -> Db) -> Arc<Self> {
         for (table, migrations) in BigHive::<Database>::migrations() {
             db.apply_migrations(table, migrations).await.unwrap();
         }
         Arc::new(Self {
-            db: wrap(FaultyDb::new(db)),
+            db: FaultyDb::new(db),
             seeds: Default::default(),
             env,
         })
+    }
+
+    /// [`new`](Self::new) on a database that excludes as the browser's does, whatever the
+    /// environment says (`RuntimeConfig::web_rules`).
+    pub(super) async fn strict() -> Arc<Self> {
+        Self::on(
+            SQLITE_STRICT.ephemeral(&[]).expect("an ephemeral database"),
+            Env::real(),
+        )
+        .await
     }
 
     /// The database the hive stored in, which no fault touches: to look at what is in the file.
@@ -212,6 +216,90 @@ async fn grants_and_revocations_commit_through_keyhive_and_a_refused_one_says_so
             .await,
         Err(MembershipError::Refused)
     );
+    hive.shutdown().await;
+}
+
+/// The certificate reads a listing worker makes (`crate::certificates`), against what the hive
+/// committed: a document supplied into a group names its issuer from either end, a member of the
+/// group stands over the document through it, and the walk past a cursor sees the revocation that
+/// lapses the supply, which both reads then report as conveying nothing.
+#[tokio::test]
+async fn certificate_reads_name_who_supplied_a_document_into_a_group_and_the_walk_sees_it_lapse() {
+    use crate::certificates::Touched;
+    const PAGE: usize = 1024;
+    let embedder = TestEmbedder::new().await;
+    let hive = open(&embedder).await;
+    let me = hive.local_peer_id();
+    let third = peer().await;
+    hive.receive_keyhive_contact_card(&third.get_existing_contact_card().await)
+        .await
+        .expect("the hive takes the third party's card");
+    let third: Identifier = third.id().into();
+    let group = hive.create_group_with_parents(Vec::new()).await.unwrap();
+    let group_id: Identifier = group.into();
+    hive.add_member_to_group(third, group, Power::Read)
+        .await
+        .unwrap();
+    let doc = hive.create_doc().await.expect("the hive founds a document");
+    let subject: Identifier = doc.into();
+    let start = hive.certificates_after(0, PAGE).await;
+    assert!(start.entries.len() < PAGE, "one page holds this history");
+    let cursor = start.through(PAGE);
+    hive.grant_doc_access(doc, group_id, Power::Read)
+        .await
+        .unwrap();
+
+    let supply = |of: &[crate::certificates::Delegated]| {
+        of.iter()
+            .filter(|d| d.subject == subject && d.audience == group_id)
+            .map(|d| (d.issuer, d.power, d.conveys))
+            .collect::<Vec<_>>()
+    };
+    let into = hive.supplies_into(group_id).await;
+    assert_eq!(
+        supply(&into),
+        [(me, Power::Read, Some(Power::Read))],
+        "{into:?}"
+    );
+    let about = hive.delegations_about(&[subject]).await;
+    assert_eq!(
+        supply(&about[&subject]),
+        supply(&into),
+        "both ends name the same supply"
+    );
+    assert_eq!(
+        hive.standing(subject, &[me, group_id, third]).await,
+        [Some(Power::Admin), Some(Power::Read), Some(Power::Read)],
+        "the founder administers it; the group and its member read it"
+    );
+    let granted = hive.certificates_after(cursor, PAGE).await;
+    assert!(granted.entries.iter().all(|entry| entry.seq > cursor));
+    assert!(
+        granted.entries.iter().any(|entry| entry.touched
+            == Touched::Delegation {
+                subject,
+                audience: group_id
+            }),
+        "the walk past the cursor sees the supply: {granted:?}"
+    );
+
+    let cursor = granted.through(PAGE);
+    hive.revoke_doc_access(doc, group_id).await.unwrap();
+    let revoked = hive.certificates_after(cursor, PAGE).await;
+    assert!(
+        revoked.entries.iter().any(|entry| matches!(
+            entry.touched,
+            Touched::Revocation { subject: Some(of), .. } if of == subject
+        )),
+        "the walk sees the revocation, naming the document: {revoked:?}"
+    );
+    assert!(
+        supply(&hive.supplies_into(group_id).await)
+            .iter()
+            .all(|(_, _, conveys)| conveys.is_none()),
+        "the revoked supply is still held and conveys nothing"
+    );
+    assert_eq!(hive.standing(subject, &[third]).await, [None]);
     hive.shutdown().await;
 }
 
@@ -382,7 +470,18 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     };
     let first = crate::e2e::author_chain(&["a", "b", "c", "d", "e"]);
     let before = rev(&hive).await;
-    held.ingest(first.clone()).await.unwrap();
+    let ingested = held.ingest(first.clone()).await.unwrap();
+    // the receipt carries the heads the burst left; with no other writer they are the document's
+    assert!(
+        ingested
+            .heads
+            .contains(&first.last().expect("five changes").hash())
+    );
+    assert_eq!(
+        ingested.heads,
+        held.read(|doc| doc.get_heads()).await.unwrap(),
+        "ingest answers the document's heads after the burst"
+    );
     assert_eq!(
         rev(&hive).await,
         before + 1,
@@ -523,9 +622,7 @@ fn cabinet_node_key(actor: &automerge::ActorId) -> Option<[u8; 32]> {
 
 /// A hive whose documents are evicted almost at once, writing under cabinet-shaped actors, and a
 /// handle on a document it is an admin of.
-async fn evicting_admin(
-    embedder: &Arc<TestEmbedder>,
-) -> (Acting, DocumentId, crate::BigDocHandle<Db>) {
+async fn evicting_admin(embedder: &Arc<TestEmbedder>) -> (Acting, DocumentId, ActingHandle) {
     let mut config = Config::default();
     config.hub.document.machine.idle_ttl = std::time::Duration::from_millis(5);
     config.hub.hub.interest_grace = std::time::Duration::from_millis(5);

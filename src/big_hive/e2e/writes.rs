@@ -12,6 +12,7 @@ use crate::e2e::author_chain;
 use crate::executor::frontier_part;
 use crate::hub::Notice;
 use crate::translate;
+use crate::translate::Planned;
 
 fn value(out: Result<Out, Rejected<Out>>) -> Option<String> {
     out.expect("the read is answered")
@@ -31,10 +32,10 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
         let handle = doc.open().await;
 
         let out = doc
-            .write(handle, put("k", "v"))
+            .write(handle, fixture_individual(), put("k", "v"))
             .await
             .expect("the write commits");
-        assert_eq!(out.as_deref(), Some("v"));
+        assert_eq!(out.out.as_deref(), Some("v"));
 
         // one commit, signed by the node, whose id is the change's hash (which its frontier
         // names)
@@ -108,8 +109,12 @@ fn a_second_write_names_the_first_as_its_parent() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("a", "1")).await.unwrap();
-        doc.write(handle, put("b", "2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
+        doc.write(handle, fixture_individual(), put("b", "2"))
+            .await
+            .unwrap();
 
         let commits = world.commits(0).await;
         assert_eq!(commits.len(), 2);
@@ -148,7 +153,9 @@ fn remote_content_is_applied_and_published_and_only_its_commits_are_opened() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("local", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("local", "1"))
+            .await
+            .unwrap();
         let mut heard = doc.subscribe();
 
         let rev = remote_commit(&world, 0, &made_change("remote", "2")).await;
@@ -188,7 +195,9 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
         let mut world = World::new().await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("local", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("local", "1"))
+            .await
+            .unwrap();
         let first = world.commits(0).await[0].payload().head();
         let mut heard = doc.subscribe();
 
@@ -206,7 +215,9 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
         assert_eq!(value(doc.read(handle, get("remote")).await), None);
 
         // a local write depends on the first change only
-        doc.write(handle, put("local2", "3")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("local2", "3"))
+            .await
+            .unwrap();
         let commits = world.commits(0).await;
         let second = commits
             .iter()
@@ -259,7 +270,9 @@ fn a_commit_names_its_changes_deps_as_parents_not_the_trees_heads() {
             value(doc.read(handle, get("local2")).await).as_deref(),
             Some("3")
         );
-        doc.write(handle, put("local3", "4")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("local3", "4"))
+            .await
+            .unwrap();
         let (_, plain) = world.cipher.plains.lock().unwrap().last().cloned().unwrap();
         assert_eq!(plain.parents, BTreeSet::from([second.head(), remote]));
 
@@ -279,7 +292,9 @@ fn a_checkpoint_that_is_due_is_committed_beside_the_document_and_only_once_per_h
         world.cipher.due.lock().unwrap().insert(0);
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("k", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k", "1"))
+            .await
+            .unwrap();
         // the driver checks after the commit, in a call of its own
         let commits = loop {
             let commits = world.commits(0).await;
@@ -316,7 +331,9 @@ fn a_checkpoint_that_is_due_is_committed_beside_the_document_and_only_once_per_h
             Some("1")
         );
         // a second write moves the heads, which is a new question: it is covered again, and no more
-        doc.write(handle, put("k", "2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k", "2"))
+            .await
+            .unwrap();
         loop {
             if world.commits(0).await.len() == 4 {
                 break;
@@ -346,7 +363,7 @@ fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
         );
 
         world.backend.fail_next(Fail::Before);
-        let refused = doc.write(handle, put("k", "v")).await;
+        let refused = doc.write(handle, fixture_individual(), put("k", "v")).await;
         assert_eq!(refused, Err(Rejected::Failed));
         assert!(world.commits(0).await.is_empty());
         assert!(world.frontier(0).await.is_none());
@@ -367,7 +384,9 @@ fn a_failed_commit_answers_failed_leaves_nothing_and_rehydrates() {
         );
 
         // and the document works afterwards
-        doc.write(handle, put("k", "v2")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k", "v2"))
+            .await
+            .unwrap();
         assert_eq!(
             value(doc.read(handle, get("k")).await).as_deref(),
             Some("v2")
@@ -394,7 +413,7 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
         // again from them (cipher contract 7, 9a).
         world.backend.fail_next(Fail::After);
         assert_eq!(
-            doc.write(handle, put("k", "v")).await,
+            doc.write(handle, fixture_individual(), put("k", "v")).await,
             Err(Rejected::Failed)
         );
         assert_eq!(world.commits(0).await.len(), 1, "it landed all the same");
@@ -405,7 +424,9 @@ fn a_commit_that_landed_but_was_reported_failed_is_found_by_the_rehydration() {
             Some("v")
         );
         // under a fresh actor, so the next change cannot collide with the undecided one
-        doc.write(handle, put("k2", "w")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("k2", "w"))
+            .await
+            .unwrap();
         assert_eq!(world.commits(0).await.len(), 2);
         assert_eq!(
             value(doc.read(handle, get("k")).await).as_deref(),
@@ -433,7 +454,7 @@ fn a_stale_epoch_encrypts_again_and_commits_once() {
 
         // a membership change lands between the encryption and its commit
         world.cipher.bump_epoch_after_next_encryption(0);
-        doc.write(handle, put("k", "v"))
+        doc.write(handle, fixture_individual(), put("k", "v"))
             .await
             .expect("the retry commits");
 
@@ -486,6 +507,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
         let Outcome::Done((encrypted, extras)) = translate::encrypt(
             &*world.cipher,
             did,
+            fixture_individual(),
             vec![Draft {
                 bytes: change.raw_bytes().to_vec(),
                 fragment: None,
@@ -499,7 +521,11 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
             std::sync::Arc::new(|_| MemorySigner::from_bytes(&SIGNER_SEED)),
             world.directory(),
         );
-        let (docs, keyhive) = translator
+        let Planned {
+            docs,
+            keyhive,
+            content_heads,
+        } = translator
             .plan(vec![Write {
                 doc: did,
                 changes: Some((encrypted.clone(), extras)),
@@ -526,6 +552,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                     docs,
                     certificates: Vec::new(),
                     keyhive,
+                    content_heads,
                     parts: PartRows::default(),
                     rows: None,
                 })
@@ -553,9 +580,17 @@ fn several_changes_ingested_together_land_in_one_transaction_a_commit_each() {
         let mut world = World::real(&[0]).await;
         let doc = world.start(0).await;
         let chain = author_chain(&["a", "b", "c"]);
-        doc.ingest(chain.clone())
+        let ingested = doc
+            .ingest(fixture_individual(), chain.clone())
             .await
             .expect("the author's changes commit");
+        // the document machine answers the heads the burst left, with the commit (what the
+        // facade's receipt carries: `hub_keyhive` pins that end)
+        assert_eq!(
+            ingested,
+            vec![chain.last().expect("a chain of three").hash()],
+            "ingest answers the heads the burst left"
+        );
 
         // the tree is the change DAG, less what a fragment of a boundary change covers
         world.assert_tree_is_the_minimized_dag(0, &chain).await;

@@ -10,6 +10,7 @@ use super::sim::Part::Noop;
 use super::sim::Part::Write;
 use super::sim::Sim;
 use super::*;
+use crate::document::tests::writer;
 
 fn keys(keys: &[&str]) -> BTreeSet<String> {
     keys.iter().map(ToString::to_string).collect()
@@ -278,8 +279,16 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
     let plan = machine.submit(
         1,
         vec![
-            (1, Work::Changes(Vec::new())),
-            (2, Work::Changes(Vec::new())),
+            Entry {
+                doc: 1,
+                by: writer(1),
+                work: Work::Changes(Vec::new()),
+            },
+            Entry {
+                doc: 2,
+                by: writer(2),
+                work: Work::Changes(Vec::new()),
+            },
         ],
         PlanKind::Batch,
     );
@@ -302,6 +311,7 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
             changes: vec![draft],
             frontier: None,
             out: None,
+            heads: Vec::new(),
         }),
     );
     machine.prepared(
@@ -311,6 +321,7 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
             changes: Vec::new(),
             frontier: None,
             out: None,
+            heads: Vec::new(),
         }),
     );
     machine.flush(&mut out);
@@ -321,6 +332,11 @@ fn a_batch_plan_commits_its_plain_changes_without_encrypting_them() {
         docs.iter().map(|docs| docs.doc).collect::<Vec<_>>(),
         [1],
         "only the document that changed is committed"
+    );
+    assert_eq!(
+        docs[0].by,
+        writer(1),
+        "the commit's run encrypts the changes as the individual that wrote them"
     );
     let call = *call;
     out.clear();

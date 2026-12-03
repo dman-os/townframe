@@ -41,10 +41,11 @@
 //!
 //! **The frontier law (executor law 6): a frontier is local, and follows its document's parts
 //! there.** The frontier object (`DocNames::frontier`, the automerge heads of a materialized
-//! document, `executor::Frontier`) is a member of the frontier scope's parts only
-//! (`executor::frontier_part`: one per group part its document's object is in, so a local
-//! consumer lists frontiers by group part, as the group-part worker has it), and nobody is
-//! granted those parts, so a peer is never served, replayed or told of one. Automerge heads need a
+//! document, `executor::Frontier`) lives in the local-only heads namespace (`HIVE_HEADS`) and is a member of the frontier scope's
+//! parts only (`executor::frontier_part`: one per group part its document's object is in, so a
+//! local consumer lists frontiers by group part, as the group-part worker has it). The store
+//! refuses every remote request naming the namespace, so a peer is never served, replayed or told
+//! of one. Automerge heads need a
 //! materialized document, which a relay has none of, so a protocol built on them cannot cross
 //! one. The frontier is the local signal for local consumers (the Hub's catch-up, a cabinet
 //! index following [`BigHive::automerge_heads_part_store`](crate::BigHive::automerge_heads_part_store)).

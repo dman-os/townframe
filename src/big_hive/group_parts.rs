@@ -1,9 +1,9 @@
 //! The group-part worker: the membership of the parts a hive declared (ADR 071, decision 7).
 //!
 //! A declared part lists the documents **this node holds** whose effective standing from the part's
-//! principal is at least Relay, in two payload families: the tree objects in the group part (what
-//! peers replay) and the frontier objects in its frontier part (local, for documents whose heads the
-//! hive publishes; the frontier's payload lands in a separate transaction, so its membership is
+//! principal is at least Relay, in two namespaces: the tree objects in the group part of the served docs namespace
+//! (what peers replay) and the frontier objects in its frontier part of the local-only heads
+//! namespace (for documents whose heads the hive publishes; the frontier's payload lands in a separate transaction, so its membership is
 //! pre-created and stays pending until it does). The executor writes the frontier's membership too,
 //! when the payload lands, from the parts the document's object is in: the two writers converge on
 //! one function (`frontier member iff tree member and the heads scope admits the part`), pinned by
@@ -39,7 +39,7 @@
 //! walks from its stored positions.
 //!
 //! Undeclaring marks the row `Retiring` (unserved at once). The worker then drops the part and its
-//! frontier family ([`PartStoreWrite::drop_part`]: every row gone, no tombstone) and deletes the row
+//! frontier part in the heads namespace ([`PartStoreWrite::drop_part`]: every row gone, no tombstone) and deletes the row
 //! in one transaction. A part declared again is a new generation
 //! ([`Generation`](big_automata_rpc_core::part::Generation)), so a client that held the old one
 //! restarts it from 0 and does not read the new rows as a continuation (operator decision,
@@ -89,6 +89,7 @@ use keyline_sqlite::SqliteKeyline;
 use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
 
+use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::frontier_part;
@@ -161,6 +162,7 @@ pub(crate) struct GroupParts<D: SqliteDb> {
     wake: async_channel::Sender<()>,
     status: watch::Receiver<Status>,
     db: D,
+    namespace_id: i64,
 }
 
 impl<D: SqliteDb> GroupParts<D> {
@@ -217,7 +219,7 @@ impl<D: SqliteDb> GroupParts<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x).await;
+        let trees = arrivals_head(&x, self.namespace_id).await;
         let all = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -253,7 +255,12 @@ pub(crate) fn start<D: SqliteDb>(
     });
     // a first look at the table: the declarations of an earlier run resume
     wake.try_send(()).expect("the first wake fits");
-    let handle = GroupParts { wake, status, db };
+    let handle = GroupParts {
+        wake,
+        status,
+        db,
+        namespace_id: parts.namespace_id(),
+    };
     (
         handle,
         stop,
@@ -363,7 +370,7 @@ impl<D: SqliteDb> Env<D> {
         let keyline = SqliteKeyline::<(), D>::head_in(&x)
             .await
             .expect("the keyline head reads");
-        let trees = arrivals_head(&x).await;
+        let trees = arrivals_head(&x, self.parts.namespace_id()).await;
         let rows = queries::declared_all(&x)
             .await
             .expect("the declarations read");
@@ -379,7 +386,7 @@ impl<D: SqliteDb> Env<D> {
                 trees: from_sql(row.trees_through),
                 keyline_head: from_sql(row.keyline_head),
                 trees_head: from_sql(row.trees_head),
-                life: work::life_of(&x, principal).await,
+                life: work::life_of(&x, self.parts.namespace_id(), principal).await,
             });
         }
         D::end_read(x).await.expect("the read ends");
@@ -607,6 +614,7 @@ async fn retire<D: SqliteDb>(env: &Env<D>, principal: Identifier) {
         .await
         .expect("the part is dropped");
     env.parts
+        .heads()
         .drop_part(&mut tx, &frontier_part(&part))
         .await
         .expect("the frontier family is dropped");

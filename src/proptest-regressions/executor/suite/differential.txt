@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc dbf73700b8fbb41e22071a4db8e0987a27cf1c53f7ac688c9373f04d6288b2fb # shrinks to steps = [Step { docs: [DocStep { id: 0, commits: [], frontier: Some(([0], false)), stale_epoch: None }], certificates: [], content_keys: [], rotate: [], extra: [], fault_at: None }]

@@ -54,6 +54,7 @@ use sedimentree_core::depth::Depth;
 
 use super::hub_driver::HubWorld;
 use super::hub_driver::TestCatalog;
+use super::hub_driver::entry;
 use super::*;
 use crate::coordinator::Answer;
 use crate::coordinator::PlanError;
@@ -280,7 +281,12 @@ struct Gated {
 }
 
 impl Cipher for Gated {
-    async fn prepare_encrypt(&self, doc: DocId, plains: Vec<Plain>) -> Result<Prepared, Refused> {
+    async fn prepare_encrypt(
+        &self,
+        doc: DocId,
+        by: IndividualId,
+        plains: Vec<Plain>,
+    ) -> Result<Prepared, Refused> {
         let mut open = self.locked.subscribe();
         self.waiting.fetch_add(1, Ordering::SeqCst);
         open.wait_for(|locked| !*locked)
@@ -290,7 +296,7 @@ impl Cipher for Gated {
         if self.denied.lock().unwrap().contains(&doc) {
             return Err(Refused);
         }
-        self.inner.prepare_encrypt(doc, plains).await
+        self.inner.prepare_encrypt(doc, by, plains).await
     }
 
     fn settle(&self, token: u64, applied: bool) {
@@ -314,7 +320,7 @@ impl Cipher for Gated {
         &self,
         doc: DocId,
         heads: Vec<(sedimentree_core::loose_commit::id::CommitId, Vec<u8>)>,
-    ) -> Result<Option<Plain>, Refused> {
+    ) -> Result<Option<(IndividualId, Plain)>, Refused> {
         self.inner.checkpoint(doc, heads).await
     }
 }
@@ -446,22 +452,22 @@ fn work(
     s: usize,
     i: usize,
     authors: &mut BTreeMap<u8, Vec<automerge::Change>>,
-) -> Vec<(DocId, Work<Out>)> {
+) -> Vec<coordinator::Entry<Out>> {
     let one = |doc: u8, key: String, value: String, message: String| {
-        (DocId::from(doc), Work::Op(edit(key, value, message)))
+        entry(DocId::from(doc), Work::Op(edit(key, value, message)))
     };
     match op {
         Op::Write { .. } | Op::Overwrite { .. } | Op::Plan { .. } => puts(op, s, i)
             .into_iter()
             .map(|(doc, key, value, message)| one(doc, key, value, message))
             .collect(),
-        Op::Failing { doc, typed } => vec![(
+        Op::Failing { doc, typed } => vec![entry(
             DocId::from(*doc),
             Work::Op(failing(format!("x{s}_{i}"), format!("w{s}.{i}"), *typed)),
         )],
         Op::Burst { doc, id, len } => {
             let chain = authors.entry(*id).or_insert_with(|| author(*id));
-            vec![(
+            vec![entry(
                 DocId::from(*doc),
                 Work::Changes(chain[..usize::from(*len)].to_vec()),
             )]
@@ -549,13 +555,12 @@ async fn run(steps: &[Step], route: Route, plant: Option<Plant>) -> Trace {
     let mut traces = Vec::new();
     for (s, step) in steps.iter().enumerate() {
         let mut trace = StepTrace::default();
-        let submit = |hub: &Hub, writes: Vec<(DocId, Work<Out>)>| {
+        let submit = |hub: &Hub, writes: Vec<coordinator::Entry<Out>>| {
             let hub = hub.clone();
             tokio::task::spawn_local(async move {
-                format!(
-                    "{:?}",
-                    hub.submit(writes).await.expect("the Hub is not draining")
-                )
+                // the heads of an answer are change hashes, which runs do not share (see above)
+                let answer = hub.submit(writes).await.expect("the Hub is not draining");
+                format!("{:?}", outputs_of(answer))
             })
         };
         match step {
@@ -744,6 +749,15 @@ impl Model {
     }
 }
 
+/// An answer without the heads it names: the outputs by document, or why nothing committed.
+fn outputs_of(answer: Answer<Out>) -> Result<Vec<(DocId, Option<Out>)>, PlanError<Out>> {
+    answer.map(|docs| {
+        docs.into_iter()
+            .map(|(doc, written)| (doc, written.out))
+            .collect()
+    })
+}
+
 /// What an answer must be.
 enum Expect {
     Exact(String),
@@ -751,7 +765,7 @@ enum Expect {
 }
 
 fn ok_answer(op: &Op, s: usize, i: usize) -> String {
-    let answer: Answer<Out> = Ok(match op {
+    let answer: Result<Vec<(DocId, Option<Out>)>, PlanError<Out>> = Ok(match op {
         Op::Burst { doc, .. } => vec![(DocId::from(*doc), None)],
         _ => puts(op, s, i)
             .into_iter()
@@ -762,7 +776,7 @@ fn ok_answer(op: &Op, s: usize, i: usize) -> String {
 }
 
 fn err_answer(error: PlanError<Out>) -> String {
-    format!("{:?}", Answer::<Out>::Err(error))
+    format!("{:?}", outputs_of(Answer::<Out>::Err(error)))
 }
 
 /// The answer an op gets, with no fault, and whether it committed.
@@ -1146,7 +1160,7 @@ fn parked_write_waits_alone_and_a_plan_of_one_refuses() {
             let rig = Arc::new(Rig::authored(db.clone()).await);
             let world = world_on(db.clone(), Arc::clone(&rig), None).await;
             let hub = world.hub.clone();
-            hub.submit(vec![(1, Work::Op(put("old", "x")))])
+            hub.submit(vec![entry(1, Work::Op(put("old", "x")))])
                 .await
                 .unwrap()
                 .expect("the first write commits");
@@ -1165,7 +1179,7 @@ fn parked_write_waits_alone_and_a_plan_of_one_refuses() {
             let write = {
                 let hub = hub.clone();
                 tokio::task::spawn_local(async move {
-                    hub.submit(vec![(1, Work::Op(put("new", "y")))])
+                    hub.submit(vec![entry(1, Work::Op(put("new", "y")))])
                         .await
                         .unwrap()
                 })
@@ -1222,7 +1236,7 @@ fn ingest_whose_dependency_is_not_held_is_not_ready_rather_than_denied() {
             let chain = author(7);
             let first = automerge::ChangeHash(chain[0].hash().0);
             let answer = hub
-                .submit(vec![(0, Work::Changes(chain[1..].to_vec()))])
+                .submit(vec![entry(0, Work::Changes(chain[1..].to_vec()))])
                 .await
                 .unwrap();
             assert_eq!(
@@ -1234,7 +1248,7 @@ fn ingest_whose_dependency_is_not_held_is_not_ready_rather_than_denied() {
                 "{route:?}"
             );
             assert_eq!(world.backend.commits.load(Ordering::SeqCst), 0);
-            hub.submit(vec![(0, Work::Changes(chain))])
+            hub.submit(vec![entry(0, Work::Changes(chain))])
                 .await
                 .unwrap()
                 .expect("the whole burst lands");
@@ -1265,7 +1279,7 @@ fn a_write_without_write_standing_is_denied_on_every_route_and_stores_nothing() 
                 Route::ThroughCoordinator => world.hub.clone().through_coordinator(),
             };
             let one = hub
-                .submit(vec![(
+                .submit(vec![entry(
                     0,
                     Work::Op(edit("k".into(), "v".into(), "m".into())),
                 )])
@@ -1274,14 +1288,14 @@ fn a_write_without_write_standing_is_denied_on_every_route_and_stores_nothing() 
             assert_eq!(one, Err(PlanError::Denied { doc: 0 }), "{route:?}");
             let plan = hub
                 .submit(vec![
-                    (1, Work::Op(edit("k".into(), "v".into(), "m".into()))),
-                    (0, Work::Op(edit("k".into(), "v".into(), "m".into()))),
+                    entry(1, Work::Op(edit("k".into(), "v".into(), "m".into()))),
+                    entry(0, Work::Op(edit("k".into(), "v".into(), "m".into()))),
                 ])
                 .await
                 .unwrap();
             assert_eq!(plan, Err(PlanError::Denied { doc: 0 }), "{route:?}");
             let burst = hub
-                .submit(vec![(0, Work::Changes(author(7)))])
+                .submit(vec![entry(0, Work::Changes(author(7)))])
                 .await
                 .unwrap();
             assert_eq!(burst, Err(PlanError::Denied { doc: 0 }), "{route:?}");
@@ -1291,7 +1305,7 @@ fn a_write_without_write_standing_is_denied_on_every_route_and_stores_nothing() 
                 "{route:?}: nothing was stored, not even the writable document's part"
             );
             world.catalog.unwritable.lock().unwrap().clear();
-            hub.submit(vec![(
+            hub.submit(vec![entry(
                 0,
                 Work::Op(edit("k".into(), "v".into(), "m".into())),
             )])

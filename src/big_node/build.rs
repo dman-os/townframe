@@ -4,8 +4,8 @@
 //! The component is built by a nested cargo over the `src/wasm_utils_rs` workspace, the one that
 //! holds every guest. The nested build:
 //!
-//! - uses that workspace's own target directory (`src/wasm_utils_rs/target`, which the mbx shim
-//!   manages like the root's), never this build's: the outer build's `CARGO_TARGET_DIR`,
+//! - uses that workspace's own target directory (`src/wasm_utils_rs/target`, which mbx manages
+//!   like the root's when the nested build runs through `mbx build`, see below), never this build's: the outer build's `CARGO_TARGET_DIR`,
 //!   `RUSTFLAGS` and wrapper are removed from its environment, because they describe a native
 //!   build of this crate and would otherwise decide the guest's;
 //! - passes `--locked`, so the guest's lockfile is what builds it and a stale one fails the build
@@ -40,11 +40,19 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 
-    // `cargo` from `PATH`, not `$CARGO`: cargo sets `$CARGO` to the toolchain's own binary, which
-    // would bypass the mbx shim the dev shell puts first on `PATH`, and with it the managed
-    // target of the guest workspace (the nested build would neither find it when it has been
-    // pruned nor share the machine-wide cache).
-    let status = Command::new("cargo")
+    // Not `$CARGO`, which cargo sets to the toolchain's own binary. Under mbx (`MBX_BUILD` is set
+    // in every build it runs) not `cargo` from `PATH` either: the shim takes itself off `PATH`
+    // for what it runs, so `cargo` there is the toolchain's too, and the nested build would write
+    // a real, never-pruned `src/wasm_utils_rs/target` beside the checkout (1.1 GiB, outside the
+    // cache's capped filesystem) instead of the managed target mbx gives the guest workspace.
+    // `mbx build` is the shim's entry under its own name. Outside mbx (CI's bare shell) `cargo`
+    // from `PATH` is the build's own.
+    let program = if std::env::var_os("MBX_BUILD").is_some() {
+        "mbx"
+    } else {
+        "cargo"
+    };
+    let status = Command::new(program)
         .args(["build", "--locked", "--manifest-path"])
         .arg(&manifest)
         .args(["-p", GUEST, "--target", "wasm32-wasip3", "--release"])

@@ -34,11 +34,12 @@ use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
+use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::executor::frontier_part;
-use crate::facade::directory::frontier_key;
 use crate::facade::directory::object_key;
+use crate::heads::key as automerge_heads_key;
 use crate::scope::ScopeWatch;
 use crate::scope::group_part;
 use crate::sedimentree::arrivals_part;
@@ -53,12 +54,16 @@ pub(crate) enum Source {
     Trees,
 }
 
-/// What a job holds until its batch commits: the rows to add and remove, in both payload
-/// families (the tree's object, which peers replay, and the frontier's, which stays local).
+/// What a job holds until its batch commits: the rows to add and remove, in both namespaces (the
+/// tree's object in the served docs namespace, which peers replay, and the frontier's in the
+/// local-only heads namespace).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Intent {
     pub add: Vec<(ObjKey, PartKey)>,
     pub remove: Vec<(ObjKey, PartKey)>,
+    /// The same, for the frontier objects in the heads namespace.
+    pub heads_add: Vec<(ObjKey, PartKey)>,
+    pub heads_remove: Vec<(ObjKey, PartKey)>,
     /// A change large enough to rescan: the part is `Rescanning` until its Keyline position
     /// reaches this.
     pub rescan_to: Option<Pos>,
@@ -66,7 +71,7 @@ pub(crate) struct Intent {
 
 impl Intent {
     pub(crate) fn rows(&self) -> usize {
-        self.add.len() + self.remove.len()
+        self.add.len() + self.remove.len() + self.heads_add.len() + self.heads_remove.len()
     }
 }
 
@@ -97,8 +102,8 @@ impl Default for Tuning {
 
 /// The part-store rev of the arrivals part's latest member row: the head of the trees source. Zero
 /// before any tree arrived.
-pub(crate) async fn arrivals_head(x: &impl QueryExecutor) -> u64 {
-    let head = queries::part_latest_cursor(x, arrivals_part().blob())
+pub(crate) async fn arrivals_head(x: &impl QueryExecutor, namespace_id: i64) -> u64 {
+    let head = queries::part_latest_cursor(x, namespace_id, arrivals_part().blob())
         .await
         .expect("the arrivals head reads");
     head.map_or(0, |head| {
@@ -231,15 +236,15 @@ pub(crate) async fn judge(
     for document in documents {
         let subject = Identifier::from(document);
         let member = subject != principal && is_member(x, subject, principal).await;
-        let (tree, frontier) = (object_key(document), frontier_key(document));
+        let (tree, frontier) = (object_key(document), automerge_heads_key(document));
         if member {
             intent.add.push((tree, part.clone()));
             if admitted {
-                intent.add.push((frontier, frontier_part(&part)));
+                intent.heads_add.push((frontier, frontier_part(&part)));
             }
         } else {
             intent.remove.push((tree, part.clone()));
-            intent.remove.push((frontier, frontier_part(&part)));
+            intent.heads_remove.push((frontier, frontier_part(&part)));
         }
     }
     intent
@@ -261,8 +266,12 @@ async fn is_member(x: &impl QueryExecutor, document: Identifier, principal: Iden
 /// The generation of the part of `principal` in the part store: one life of a declaration (it is
 /// minted when the declaration makes the part and ends when the part is dropped), which the worker
 /// holds positions for. `None` when the store holds no such part.
-pub(crate) async fn life_of(x: &impl QueryExecutor, principal: Identifier) -> Option<Vec<u8>> {
-    queries::part_generation(x, group_part(principal).blob())
+pub(crate) async fn life_of(
+    x: &impl QueryExecutor,
+    namespace_id: i64,
+    principal: Identifier,
+) -> Option<Vec<u8>> {
+    queries::part_generation(x, namespace_id, group_part(principal).blob())
         .await
         .expect("the generation reads")
 }
@@ -301,14 +310,17 @@ pub(crate) async fn write<D: SqliteDb>(
         .chain(carried.iter().map(|(p, _)| *p))
     {
         if let Some(expected) = lives.get(&principal)
-            && life_of(tx.executor(), principal).await.as_ref() != Some(expected)
+            && life_of(tx.executor(), parts.namespace_id(), principal)
+                .await
+                .as_ref()
+                != Some(expected)
         {
             stale.insert(principal);
         }
     }
     let mut touched = BTreeSet::new();
-    let mut add = Vec::new();
-    let mut remove = Vec::new();
+    let (mut add, mut remove) = (Vec::new(), Vec::new());
+    let (mut heads_add, mut heads_remove) = (Vec::new(), Vec::new());
     for job in &jobs {
         let live = queries::declared_state(tx.executor(), job.principal.to_bytes().to_vec())
             .await?
@@ -318,6 +330,8 @@ pub(crate) async fn write<D: SqliteDb>(
         }
         add.extend(job.intent.add.iter().cloned());
         remove.extend(job.intent.remove.iter().cloned());
+        heads_add.extend(job.intent.heads_add.iter().cloned());
+        heads_remove.extend(job.intent.heads_remove.iter().cloned());
         if let Some(to) = job.intent.rescan_to {
             queries::declared_raise_keyline_head(
                 tx.executor(),
@@ -333,6 +347,13 @@ pub(crate) async fn write<D: SqliteDb>(
     }
     if !remove.is_empty() {
         parts.remove_members(&mut tx, &remove).await?;
+    }
+    let heads = parts.heads();
+    if !heads_add.is_empty() {
+        heads.add_members(&mut tx, &heads_add).await?;
+    }
+    if !heads_remove.is_empty() {
+        heads.remove_members(&mut tx, &heads_remove).await?;
     }
     let positions = jobs
         .iter()
@@ -373,7 +394,10 @@ pub(crate) async fn write<D: SqliteDb>(
         }
     }
     if !changed.is_empty() {
-        tx.policy_changed(big_automata::part_store::PolicyChange::Parts(changed));
+        tx.policy_changed(
+            parts.namespace(),
+            big_automata::part_store::PolicyChange::Parts(changed),
+        );
     }
     tx.commit().await?;
     Ok(())

@@ -2,11 +2,12 @@
 # packaged outputs live in ./packages.nix.
 _: {
   perSystem =
-    { pkgs, inputs', ... }:
+    { pkgs, ... }:
     let
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
-      mbx = inputs'.mr-boxington.packages.mbx;
+      wash = import ./wash.nix { inherit pkgs; };
+      mbx = import ./mbx.nix { inherit pkgs; };
       inherit (tools) rustRust rustAndroid rustFull;
 
       androidBuildToolsVersion = "37.0.0";
@@ -204,10 +205,12 @@ _: {
         ktlint
       ];
 
+      # Android and the Kotlin app only (off the validation path): the SDK/NDK, two of the three
+      # JDKs and bundletool, about 4 GiB of every shell that carries them. The default shell
+      # does not; `nix develop .#android` does.
       androidBuildInputs = with pkgs; [
         androidSdkOnly.androidsdk
         openjdk21
-        cmake
         bundletool
       ];
 
@@ -225,6 +228,8 @@ _: {
 
       devTools = with pkgs; [
         mbx
+        # fetches the gitignored wit/deps (x/wit-fetch.ts); see the shell hook
+        wash
         rogcat
         opentofu
         terragrunt
@@ -279,21 +284,21 @@ _: {
         pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) desktopRuntimeLibPackages
       );
 
-      devShellBuildInputs =
+      # What every dev shell carries, without a Rust toolchain (the default and the Android
+      # shell each add their own) and without Android.
+      devShellCommonInputs =
         baseBuildInputs
         ++ rustLintInputs
         ++ dioxusBuildInputs
-        ++ androidBuildInputs
         ++ desktopBuildInputs
         ++ devTools
-        ++ kotliLintTools
         ++ devOnlyInputs
         ++ desktopRuntimeLibPackages
+        ++ [ pkgs.cmake ]
         ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
           pkgs.linuxHeaders
           pkgs.valgrind
-        ]
-        ++ [ rustFull ];
+        ];
 
       ciRustShell = pkgs.mkShell (
         {
@@ -382,55 +387,98 @@ _: {
         // ghjkMainEnv
       );
 
-      devShell = pkgs.mkShell (
+      # The default dev shell, or (`android = true`) the same plus Android and the Kotlin tools
+      # with the toolchain that has the Android targets. The default uses CI's toolchain
+      # (rustRust), so the two share one store path.
+      mkDevShell =
         {
-          name = "dev";
+          android ? false,
+        }:
+        let
+          devShellBuildInputs =
+            devShellCommonInputs
+            ++ (if android then androidBuildInputs ++ kotliLintTools ++ [ rustFull ] else [ rustRust ]);
+        in
+        pkgs.mkShell (
+          {
+            name = if android then "android" else "dev";
 
-          buildInputs = devShellBuildInputs;
+            buildInputs = devShellBuildInputs;
 
-          shellHook = ''
-            export XDG_DATA_DIRS=${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share:$XDG_DATA_DIRS
-            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-            ''}
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$PWD/target/debug/:${
-              pkgs.lib.makeLibraryPath (
-                pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) (
-                  devShellBuildInputs ++ desktopRuntimeLibPackages
-                )
-              )
-            }"
-            if [ "$(uname -s)" = "Darwin" ]; then
-              export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
-            fi
-            export PATH=$PATH:$PWD/x/
-            # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
-            # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
-            # and recompiles there, so the shim goes first rather than relying on `mbx build`.
-            export PATH="${mbx}/libexec/mbx:$PATH"
-            # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
-            # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
-            # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
-            unset CC CXX
-            if [ -e .env ]; then
-              source "$PWD/x/load-dotenv-safe.sh" .env
-            fi
-            if [[ -t 0 && -z "$NIX_SHELL_NO_EXEC" ]]; then
-              exec $(getent passwd $USER | cut -d: -f7)
-            fi
-          '';
-        }
-        // ghjkMainEnv
-        // ghjkDevEnv
-        // playwrightEnv
-        // (androidEnvVars { androidSdk = androidSdkOnly.androidsdk; })
-      );
+            shellHook = ''
+                export XDG_DATA_DIRS=${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share:$XDG_DATA_DIRS
+                ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                  export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
+                ''}
+                export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$PWD/target/debug/:${
+                  pkgs.lib.makeLibraryPath (
+                    pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) (
+                      devShellBuildInputs ++ desktopRuntimeLibPackages
+                    )
+                  )
+                }"
+                if [ "$(uname -s)" = "Darwin" ]; then
+                  export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+                fi
+                export PATH=$PATH:$PWD/x/
+                # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
+                # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
+                # and recompiles there, so the shim goes first rather than relying on `mbx build`.
+                # A machine with a system install (/opt/mbx/current) uses it in every worktree, so
+                # they all run one mbx whatever they pin (the shim and cache agent refuse to talk
+                # across versions); elsewhere the pinned release binary (./mbx.nix).
+                if [ -x /opt/mbx/current/libexec/mbx/cargo ]; then
+                  export PATH="/opt/mbx/current/bin:/opt/mbx/current/libexec/mbx:$PATH"
+                else
+                  export PATH="${mbx}/libexec/mbx:$PATH"
+                fi
+                # A machine with a bounded build volume (alpha: /home/dman-os/build, a fixed-size image) keeps
+              # build temporaries there too: `nix develop` points TMPDIR at /tmp/nix-shell.*, on the root
+              # filesystem, so a compile's temporary files (and anything else a build writes to TMPDIR)
+              # would otherwise grow root, which the host shares with its k3s node.
+              if [ -d "$HOME/build/tmp" ] && [ -w "$HOME/build/tmp" ]; then
+                export TMPDIR="$HOME/build/tmp"
+              fi
+              # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
+                # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
+                # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
+                unset CC CXX
+                # `wit/deps` is gitignored, so a fresh worktree has none, and every crate that imports
+                # WIT (big_node's guest build through big_ndk, the wasm guests) fails to build. Fetch
+                # them once, with the pinned wash above, when a crate whose lock names packages has
+                # none. A failed fetch (no network) only warns: the shell is still usable.
+                for lock in src/*/wkg.lock; do
+                  if grep -q "^\[\[packages\]\]" "$lock" 2>/dev/null && [ ! -d "$(dirname "$lock")/wit/deps" ]; then
+                    echo "dev shell: $(dirname "$lock")/wit/deps is missing; running x/wit-fetch.ts" >&2
+                    deno run --allow-all x/wit-fetch.ts \
+                      || echo "dev shell: x/wit-fetch.ts failed; run it again once the registries are reachable" >&2
+                    break
+                  fi
+                done
+                if [ -e .env ]; then
+                  source "$PWD/x/load-dotenv-safe.sh" .env
+                fi
+                if [[ -t 0 && -z "$NIX_SHELL_NO_EXEC" ]]; then
+                  exec $(getent passwd $USER | cut -d: -f7)
+                fi
+            '';
+          }
+          // ghjkMainEnv
+          // ghjkDevEnv
+          // playwrightEnv
+          // pkgs.lib.optionalAttrs android (androidEnvVars {
+            androidSdk = androidSdkOnly.androidsdk;
+          })
+        );
+
+      devShell = mkDevShell { };
 
     in
     {
       devShells = {
         default = devShell;
         dev = devShell;
+        android = mkDevShell { android = true; };
         ci-rust = ciRustShell;
         ci-android = ciAndroidShell;
         ci-desktop = ciDesktopShell;

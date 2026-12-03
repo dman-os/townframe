@@ -14,6 +14,7 @@ use big_automata::okv::OkvStore;
 use big_automata::okv::Selector;
 use big_automata::okv::laws::Backend as OkvBackend;
 use big_automata::okv::laws::{self as okv_laws};
+use big_automata::part_store::Holding;
 use big_automata::part_store::laws::Backend;
 use big_automata::part_store::laws::{self};
 use big_automata::rev::Cursor;
@@ -76,6 +77,10 @@ impl Executor for RecordingWrite {
         record(&self.log, sql, &params);
         self.tx.execute(sql, params).await
     }
+
+    async fn execute_batch(&self, sql: &str) -> SqlResult<ExecuteResult> {
+        self.tx.execute_batch(sql).await
+    }
 }
 
 impl QueryExecutor for RecordingRead {
@@ -121,6 +126,26 @@ impl SqliteDb for Recording {
     }
 }
 
+/// A store of the two test namespaces over a fresh database whose statements are recorded to `log`.
+async fn open_recording(log: &Log) -> Res<SqlitePartStore<Recording>> {
+    let db = Recording {
+        db: RUNTIME.ephemeral(MIGRATIONS)?,
+        log: Arc::clone(log),
+    };
+    SqlitePartStore::open(
+        db,
+        super::clock(),
+        big_automata::kit::Rng::os(),
+        [laws::NAMESPACE.clone(), laws::OTHER_NAMESPACE.clone()]
+            .into_iter()
+            .map(|name| {
+                let rows = SqliteAccessRows::new(name.clone());
+                (name, Holding::served(rows))
+            }),
+    )
+    .await
+}
+
 #[derive(Clone)]
 struct RecordingBackend {
     log: Log,
@@ -128,20 +153,10 @@ struct RecordingBackend {
 
 #[async_trait]
 impl Backend for RecordingBackend {
-    type Store = SqlitePartStore<Recording>;
+    type Store = NamespacedStore<Recording>;
 
     async fn open(&self) -> Res<Self::Store> {
-        let db = Recording {
-            db: RUNTIME.ephemeral(MIGRATIONS)?,
-            log: Arc::clone(&self.log),
-        };
-        SqlitePartStore::open(
-            db,
-            super::clock(),
-            big_automata::kit::Rng::os(),
-            SqliteAccessRows,
-        )
-        .await
+        Ok(open_recording(&self.log).await?.ns(&laws::NAMESPACE))
     }
 
     async fn begin(&self, store: &Self::Store) -> Res<SqlitePartTx<Recording>> {
@@ -171,17 +186,7 @@ impl OkvBackend for RecordingOkvBackend {
     type Store = SqliteOkv<Recording>;
 
     async fn open(&self) -> Res<Self::Db> {
-        let db = Recording {
-            db: RUNTIME.ephemeral(MIGRATIONS)?,
-            log: Arc::clone(&self.log),
-        };
-        SqlitePartStore::open(
-            db,
-            super::clock(),
-            big_automata::kit::Rng::os(),
-            SqliteAccessRows,
-        )
-        .await
+        open_recording(&self.log).await
     }
 
     async fn table(&self, db: &Self::Db) -> Res<Self::Store> {
@@ -386,6 +391,7 @@ fn part_less_objects_are_a_partial_index_range() -> Res<()> {
                  SELECT obj_key
                    FROM big_automata_objs
                   WHERE part_count = 0
+                    AND namespace_id = 1
                   ORDER BY obj_key",
                 (),
             )

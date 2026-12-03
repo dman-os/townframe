@@ -3,11 +3,15 @@
 
 use crate::interlude::*;
 use crate::part_store::AccessLevel;
+use crate::part_store::Holding;
 use crate::part_store::PartStoreWrite;
 use crate::part_store::memory::MemoryAccessRows;
 use crate::part_store::memory::MemoryPartStore;
 use crate::part_store::memory::MemoryPartTx;
+use crate::part_store::memory::MemoryPolicy;
+use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
+use big_automata_rpc_core::Namespace;
 use big_automata_rpc_core::part::ObjPayload;
 
 /// A store whose access policy is stored grants (`AccessRows`), which a law writes in the
@@ -26,13 +30,15 @@ pub trait GrantStore: PartStoreWrite {
     ) -> impl Future<Output = Res<()>> + Send;
 }
 
-impl GrantStore for MemoryPartStore<MemoryAccessRows> {
+impl GrantStore for NamespacedMemoryStore {
     fn grant_access(
         &self,
         tx: &mut MemoryPartTx,
         grants: &[(PartKey, PeerKey, AccessLevel)],
     ) -> impl Future<Output = Res<()>> + Send {
-        self.policy().grant(tx, grants);
+        self.policy::<MemoryAccessRows>()
+            .expect("a served namespace has its policy")
+            .grant(tx, grants);
         std::future::ready(Ok(()))
     }
 
@@ -41,9 +47,51 @@ impl GrantStore for MemoryPartStore<MemoryAccessRows> {
         tx: &mut MemoryPartTx,
         revokes: &[(PartKey, PeerKey)],
     ) -> impl Future<Output = Res<()>> + Send {
-        self.policy().revoke(tx, revokes);
+        self.policy::<MemoryAccessRows>()
+            .expect("a served namespace has its policy")
+            .revoke(tx, revokes);
         std::future::ready(Ok(()))
     }
+}
+
+/// The namespaces the laws and the crate's other tests run in: a store holds both, and the laws run
+/// on each in turn with the other present and untouched, so a law that passes on both also shows
+/// that a namespace is blind to its neighbour.
+pub static NAMESPACE: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.part.test.one"));
+pub static OTHER_NAMESPACE: std::sync::LazyLock<Namespace> =
+    std::sync::LazyLock::new(|| Namespace::literal("org.townframe.part.test.two"));
+
+/// A memory store holding [`NAMESPACE`] and [`OTHER_NAMESPACE`], served under their own stock
+/// access rows, and its handle on `NAMESPACE`: the store of the crate's tests that need one
+/// namespace.
+pub fn memory_store() -> NamespacedMemoryStore {
+    memory_store_on(&NAMESPACE)
+}
+
+/// [`memory_store`], as a handle on `namespace`, one of [`NAMESPACE`] and [`OTHER_NAMESPACE`].
+pub fn memory_store_on(namespace: &Namespace) -> NamespacedMemoryStore {
+    memory_store_with(Arc::new(crate::kit::Instant::now), None, namespace)
+}
+
+/// [`memory_store_on`] with its long-poll hubs on `clock` and its generations drawn from `mints` (see
+/// [`MemoryPartStore::new`]): for tests that own time or replay a seed.
+pub fn memory_store_with(
+    clock: crate::kit::Clock,
+    mints: Option<Arc<std::sync::atomic::AtomicU64>>,
+    namespace: &Namespace,
+) -> NamespacedMemoryStore {
+    MemoryPartStore::new(
+        clock,
+        mints,
+        [NAMESPACE.clone(), OTHER_NAMESPACE.clone()]
+            .into_iter()
+            .map(|name| {
+                let rows = MemoryAccessRows::new(name.clone());
+                (name, Holding::Served(Arc::new(rows) as MemoryPolicy))
+            }),
+    )
+    .ns(namespace)
 }
 
 /// The small universe every law and generated sequence draws from.

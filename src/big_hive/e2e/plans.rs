@@ -2,6 +2,7 @@
 //! failure, a retry that encrypts only the document whose epoch moved, and a refusal that
 //! releases every document.
 
+use super::hub_driver::entry;
 use super::*;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
@@ -18,7 +19,7 @@ fn outputs(answer: coordinator::Answer<Out>) -> Vec<(DocId, Option<String>)> {
     answer
         .expect("the plan commits")
         .into_iter()
-        .map(|(doc, out)| (doc, out.flatten()))
+        .map(|(doc, written)| (doc, written.out.flatten()))
         .collect()
 }
 
@@ -31,7 +32,7 @@ fn a_plan_over_two_documents_lands_in_one_transaction() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 None,
             )
@@ -88,7 +89,7 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 None,
             )
@@ -118,7 +119,7 @@ fn a_plan_whose_commit_fails_writes_nothing_and_releases_both_documents() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 None,
             )
@@ -146,7 +147,7 @@ fn a_stale_plan_encrypts_again_only_the_document_whose_epoch_moved() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 None,
             )
@@ -185,7 +186,9 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
         // document 1 has content that, on this node, has no key
         let one = world.start(1).await;
         let h1 = one.open().await;
-        one.write(h1, put("old", "x")).await.unwrap();
+        one.write(h1, fixture_individual(), put("old", "x"))
+            .await
+            .unwrap();
         one.close(h1);
         world.stop(1, one).await;
         world.cipher.withheld.lock().unwrap().insert(1);
@@ -195,7 +198,7 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 None,
             )
@@ -211,7 +214,9 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
 
         // document 0 was released: it writes on its own
         let h0 = zero.open().await;
-        zero.write(h0, put("a", "1")).await.unwrap();
+        zero.write(h0, fixture_individual(), put("a", "1"))
+            .await
+            .unwrap();
         assert_eq!(world.commits(0).await.len(), 1);
 
         zero.close(h0);
@@ -290,7 +295,7 @@ fn a_plans_rows_commit_with_its_documents() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 Some(caller::rows("r", &runs, false)),
             )
@@ -322,7 +327,7 @@ fn a_plans_rows_that_fail_abort_the_whole_plan() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 Some(caller::rows("r", &runs, true)),
             )
@@ -343,7 +348,7 @@ fn a_plans_rows_that_fail_abort_the_whole_plan() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 Some(caller::rows("r", &runs, false)),
             )
@@ -372,7 +377,7 @@ fn a_plans_rows_run_in_the_attempt_that_commits_after_an_epoch_moved() {
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 None,
                 Some(caller::rows("r", &runs, false)),
             )
@@ -462,7 +467,7 @@ fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_foun
         let answer = world
             .coordinator
             .submit(
-                vec![(0, put_in("a", "1")), (1, put_in("b", "2"))],
+                vec![entry(0, put_in("a", "1")), entry(1, put_in("b", "2"))],
                 Some(founding),
                 None,
             )

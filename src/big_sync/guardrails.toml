@@ -174,7 +174,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 code = "ERROR_INLINE_TEST_MOD"
 path = "src/big_sync/part_store/sqlite.rs"
 symbol = "module::tests"
-ceiling = 1577
+ceiling = 1573
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: move large inline #[cfg(test)] modules to a sibling file so test and production edits do not conflict"
 reference = "docs/scratch/agent-guardrails-open-items.md"
@@ -283,15 +283,6 @@ code = "ERROR_SHARED_ASYNC_STATE"
 path = "src/big_sync/keyed_frontier/memory.rs"
 symbol = "module"
 ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_SHARED_ASYNC_STATE"
-path = "src/big_sync/part_store/host_contract.rs"
-symbol = "module"
-ceiling = 3
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: use single-owner state/message passing; do not mechanically replace async locks with blocking locks"
 reference = "docs/scratch/agent-guardrails-open-items.md"

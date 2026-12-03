@@ -109,7 +109,6 @@ pub(super) async fn arrive(
         fragments,
         frontier: None,
         keyhive_doc: doc_key(doc),
-        individual: crate::executor::suite::fixture_individual(),
         if_epoch: None,
     });
     committed(rig.exec.execute(arriving).await.unwrap());
@@ -253,7 +252,9 @@ fn an_item_that_opens_to_garbage_is_skipped_counted_and_does_not_hide_the_rest()
         let mut world = World::new().await;
         let doc = world.start(0).await;
         let handle = doc.open().await;
-        doc.write(handle, put("good", "1")).await.unwrap();
+        doc.write(handle, fixture_individual(), put("good", "1"))
+            .await
+            .unwrap();
         doc.close(handle);
         world.stop(0, doc).await;
 

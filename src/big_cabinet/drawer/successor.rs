@@ -119,7 +119,9 @@ impl DrawerService {
         params: SetDrawerSuccessor,
     ) -> Result<(), DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, metadata, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         // Write+ on the old drawer's descriptor-bearing doc: the pointer is discovery, not a
         // grant, and the successor is never touched by this write.
         core.authorize(context, &caller.authority, &params.drawer_id, Access::Write)
@@ -157,7 +159,9 @@ impl DrawerService {
         params: ResolveDrawerSuccessor,
     ) -> Result<SuccessorResolution, DrawersError> {
         let core = &self.core;
-        let caller = core.invocation(context, metadata, params.capability).await?;
+        let caller = core
+            .invocation(context, metadata, params.capability)
+            .await?;
         core.resolve_successor(context, &caller.authority, &params.drawer_id)
             .await
     }
@@ -180,7 +184,10 @@ impl Handler<ResolveDrawerSuccessor> for DrawerService {
         &self,
         request: Envelope<ResolveDrawerSuccessor>,
     ) -> Result<ResponseEnvelope<SuccessorResolution>, DrawersError> {
-        Ok(self.resolve(&request.context, &request.metadata, request.params).await?.into())
+        Ok(self
+            .resolve(&request.context, &request.metadata, request.params)
+            .await?
+            .into())
     }
 }
 

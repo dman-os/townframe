@@ -522,7 +522,8 @@ impl Node {
     }
     pub(crate) async fn disconnect_peer(&self, peer_id: PeerKey) -> crate::Res<()> {
         self.worker.remove_peer(peer_id.clone()).await?;
-        if let Some(connection) = self.connections.lock().await.remove(&peer_id) {
+        let connection = self.connections.lock().await.remove(&peer_id);
+        if let Some(connection) = connection {
             connection.stop().await?;
         }
         Ok(())
@@ -547,13 +548,14 @@ impl Node {
     }
 
     pub(crate) async fn shutdown(self) {
-        for connection in self
+        let connections: Vec<_> = self
             .connections
             .lock()
             .await
             .drain()
             .map(|(_, connection)| connection)
-        {
+            .collect();
+        for connection in connections {
             if !connection.is_closed() {
                 connection
                     .stop()

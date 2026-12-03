@@ -1405,7 +1405,7 @@ dependencies = [
 [[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -1479,11 +1479,13 @@ dependencies = [
  "autosurgeon",
  "blake3",
  "bs58",
+ "datum_core",
  "irpc",
  "json-canon",
  "method_core",
  "schemars",
  "serde",
+ "serde_json",
  "service_core_rs",
  "siphasher",
  "structstruck",
@@ -1822,13 +1824,17 @@ name = "big_hive_iroh"
 version = "0.1.0"
 dependencies = [
  "automerge 0.12.0",
+ "axum",
  "big_automata",
  "big_automata_rpc",
  "big_automata_rpc_core",
  "big_automata_sqlite",
  "big_hive",
+ "data-encoding",
  "ed25519-dalek 2.2.0",
+ "future_form",
  "futures",
+ "http",
  "iroh",
  "iroh-relay",
  "keyhive_core 0.12.3",
@@ -1845,9 +1851,11 @@ dependencies = [
  "service_utils_rs",
  "sqlite_rs",
  "subduction_core 0.21.0",
+ "subduction_crypto 0.12.0",
  "subduction_iroh 0.13.0",
  "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
  "utils_rs",
  "web-time",
@@ -8486,7 +8494,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -8495,7 +8503,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -8538,7 +8546,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -8588,7 +8596,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -8635,7 +8643,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -8652,7 +8660,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=c1ba1cd6ae06a2025e01b5a9992546f299c49605#c1ba1cd6ae06a2025e01b5a9992546f299c49605"
+source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
 dependencies = [
  "async-lock",
  "future_form",

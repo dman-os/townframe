@@ -149,7 +149,10 @@ use crate::document::PlanPrepared;
 use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
+use crate::document::Written;
+use automerge::ChangeHash;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 
 pub mod driver;
 #[cfg(test)]
@@ -282,7 +285,7 @@ pub enum CommitStop {
 
 /// A plan's answer: each document's output, in the order the plan named its documents, or why
 /// nothing was committed.
-pub type Answer<O> = Result<Vec<(DocId, Option<O>)>, PlanError<O>>;
+pub type Answer<O> = Result<Vec<(DocId, Written<Option<O>>)>, PlanError<O>>;
 
 /// One document's rows of a plan's commit, by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,19 +317,31 @@ pub enum PlanKind {
     Batch,
 }
 
+/// One document of a plan: the work to do on it and the individual that does it. The plan names
+/// each document once, and a plan's entries may be by different individuals: the work is made
+/// under its writer's actor, and encrypted and judged as the writer.
+pub struct Entry<O> {
+    pub doc: DocId,
+    pub by: IndividualId,
+    pub work: Work<O>,
+}
+
 /// One document's changes of a [`PlanKind::Batch`] plan, which the commit's run encrypts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocChanges {
     pub doc: DocId,
+    /// The individual that wrote the changes.
+    pub by: IndividualId,
     pub changes: Vec<Draft>,
     pub frontier: Option<FrontierRow>,
 }
 
 #[derive(Debug)]
 pub enum Command<O> {
-    /// Tell a Document machine to prepare `work` for `plan`.
+    /// Tell a Document machine to prepare `work` by `by` for `plan`.
     Prepare {
         doc: DocId,
+        by: IndividualId,
         plan: PlanId,
         work: Work<O>,
     },
@@ -335,6 +350,7 @@ pub enum Command<O> {
         call: CallId,
         plan: PlanId,
         doc: DocId,
+        by: IndividualId,
         changes: Vec<Draft>,
     },
     /// Commit every row of the plan in one transaction.
@@ -370,7 +386,7 @@ pub enum Command<O> {
 struct Queued<O> {
     ticket: Ticket,
     plan: PlanId,
-    writes: Vec<(DocId, Work<O>)>,
+    writes: Vec<Entry<O>>,
     kind: PlanKind,
 }
 
@@ -380,6 +396,7 @@ struct Prepared<O> {
     changes: Vec<Draft>,
     frontier: Option<FrontierRow>,
     out: Option<O>,
+    heads: Vec<ChangeHash>,
 }
 
 enum Stage<O> {
@@ -406,6 +423,8 @@ struct Running<O> {
     ticket: Ticket,
     /// The plan's documents in the order it named them.
     docs: Vec<DocId>,
+    /// Who writes each of them.
+    writers: BTreeMap<DocId, IndividualId>,
     stage: Stage<O>,
     /// Encryptions repeated so far because the commit found an epoch stale.
     stale_retries: u32,
@@ -469,19 +488,15 @@ impl<O> Coordinator<O> {
         }
     }
 
-    /// Queue a plan: `writes` names each document once, with its work. Answers the plan's id,
-    /// which is how the Documents know it. The answer to the caller is [`Command::Reply`].
-    pub fn submit(
-        &mut self,
-        ticket: Ticket,
-        writes: Vec<(DocId, Work<O>)>,
-        kind: PlanKind,
-    ) -> PlanId {
+    /// Queue a plan: `writes` names each document once, with its work and its writer. Answers
+    /// the plan's id, which is how the Documents know it. The answer to the caller is
+    /// [`Command::Reply`].
+    pub fn submit(&mut self, ticket: Ticket, writes: Vec<Entry<O>>, kind: PlanKind) -> PlanId {
         assert!(
             !writes.is_empty() || kind != PlanKind::Documents,
             "a plan writes or carries a keyhive operation"
         );
-        let docs: BTreeSet<_> = writes.iter().map(|(doc, _)| doc).collect();
+        let docs: BTreeSet<_> = writes.iter().map(|entry| entry.doc).collect();
         assert_eq!(docs.len(), writes.len(), "a plan names a document once");
         self.next_plan += 1;
         let plan = self.next_plan;
@@ -519,6 +534,7 @@ impl<O> Coordinator<O> {
                         changes: answer.changes,
                         frontier: answer.frontier,
                         out: answer.out,
+                        heads: answer.heads,
                     },
                 );
                 if waiting.is_empty() {
@@ -690,6 +706,7 @@ impl<O> Coordinator<O> {
             unreachable!("just set");
         };
         calls.insert(call, doc);
+        let by = running.writers[&doc];
         self.pending.push(Command::SettleEncrypt {
             token: stale.token,
             applied: false,
@@ -698,6 +715,7 @@ impl<O> Coordinator<O> {
             call,
             plan,
             doc,
+            by,
             changes,
         });
     }
@@ -745,13 +763,16 @@ impl<O> Coordinator<O> {
                     || queued
                         .writes
                         .iter()
-                        .all(|(doc, _)| !self.busy.contains(doc));
-                let behind = queued.writes.iter().any(|(doc, _)| passed.contains(doc));
+                        .all(|entry| !self.busy.contains(&entry.doc));
+                let behind = queued
+                    .writes
+                    .iter()
+                    .any(|entry| passed.contains(&entry.doc));
                 if free && (!behind || overtake) {
                     found = Some(at);
                     break;
                 }
-                passed.extend(queued.writes.iter().map(|(doc, _)| *doc));
+                passed.extend(queued.writes.iter().map(|entry| entry.doc));
             }
             let Some(at) = found else {
                 return;
@@ -769,10 +790,16 @@ impl<O> Coordinator<O> {
             kind,
         } = queued;
         let no_entries = writes.is_empty();
-        let docs: Vec<DocId> = writes.iter().map(|(doc, _)| *doc).collect();
+        let docs: Vec<DocId> = writes.iter().map(|entry| entry.doc).collect();
+        let writers = writes.iter().map(|entry| (entry.doc, entry.by)).collect();
         self.busy.extend(docs.iter().copied());
-        for (doc, work) in writes {
-            self.pending.push(Command::Prepare { doc, plan, work });
+        for Entry { doc, by, work } in writes {
+            self.pending.push(Command::Prepare {
+                doc,
+                by,
+                plan,
+                work,
+            });
         }
         self.running.insert(
             plan,
@@ -783,6 +810,7 @@ impl<O> Coordinator<O> {
                     prepared: BTreeMap::new(),
                 },
                 docs,
+                writers,
                 stale_retries: 0,
                 kind,
             },
@@ -816,6 +844,7 @@ impl<O> Coordinator<O> {
                 .filter(|doc| !prepared[doc].changes.is_empty())
                 .map(|doc| DocChanges {
                     doc: *doc,
+                    by: running.writers[doc],
                     changes: prepared[doc].changes.clone(),
                     frontier: prepared[doc].frontier.clone(),
                 })
@@ -850,10 +879,12 @@ impl<O> Coordinator<O> {
         for (doc, changes) in changed {
             let call = self.fresh_call();
             calls.insert(call, doc);
+            let by = self.running[&plan].writers[&doc];
             self.pending.push(Command::PrepareEncrypt {
                 call,
                 plan,
                 doc,
+                by,
                 changes,
             });
         }
@@ -944,7 +975,16 @@ impl<O> Coordinator<O> {
         let outs = running
             .docs
             .iter()
-            .map(|doc| (*doc, prepared.get_mut(doc).and_then(|p| p.out.take())))
+            .map(|doc| {
+                let prepared = prepared
+                    .get_mut(doc)
+                    .expect("every document of a plan prepared");
+                let written = Written {
+                    out: prepared.out.take(),
+                    heads: std::mem::take(&mut prepared.heads),
+                };
+                (*doc, written)
+            })
             .collect();
         self.pending.push(Command::Reply {
             ticket: running.ticket,

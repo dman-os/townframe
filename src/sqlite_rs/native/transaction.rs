@@ -11,6 +11,8 @@ pub struct Tx {
     pub(crate) lease: Option<Lease>,
     pub(super) queue: Option<Arc<SerialQueue>>,
     pub(crate) next_savepoint: u64,
+    /// The browser rules' lock, held until the transaction is gone (`web_rules.rs`).
+    pub(super) _rules: Option<super::web_rules::Lock>,
 }
 
 pub(crate) struct PendingRollback {
@@ -285,24 +287,7 @@ impl Drop for Savepoint<'_> {
     }
 }
 
-macro_rules! query_executor {
-    ($($ty:ty),+) => {$(
-        impl QueryExecutor for $ty {
-            async fn query(&self, sql: &str, params: impl IntoParams) -> SqlResult<ResultSet> {
-                self.query(sql, params).await
-            }
-        }
-    )+};
-}
-query_executor!(Database, Tx, ReadTx, Savepoint<'_>);
-
-macro_rules! executor {
-    ($($ty:ty),+) => {$(
-        impl Executor for $ty {
-            async fn execute(&self, sql: &str, params: impl IntoParams) -> SqlResult<ExecuteResult> {
-                self.execute(sql, params).await
-            }
-        }
-    )+};
-}
-executor!(Database, Tx, Savepoint<'_>);
+crate::query::delegate_executors!(
+    query: [Database, Tx, ReadTx, Savepoint<'_>],
+    execute: [Database, Tx, Savepoint<'_>],
+);
