@@ -38,6 +38,13 @@
 //!   instance holds), and the next use loads it from the rows (a preparation made on the old
 //!   state is stale at its commit, as after another process's change).
 //!   after another process's change).
+//! - **Content keys are shared for use.** The secret tables are per individual, but the local
+//!   individuals are perfectly connected for content: a decryption that finds no key in
+//!   `who`'s own instance and store, and a write whose predecessors only a sibling has read,
+//!   use a key a sibling holds (`Hive::sibling_keys`). Automatic and internal, no API; allowed
+//!   only if `who` itself has `Read` standing over the document in the committed Keyline
+//!   (revocations counted), and the key is then kept under `who`'s own scope. Signatures,
+//!   actors and sessions stay `who`'s own.
 //! - **Liveness across individuals.** Events that committed through one machine are in the one
 //!   store every instance reads, but only that machine queued them for its own sessions. The
 //!   loop hands them on ([`Command::Told`], [`KeyhiveBoundary::told_by_sibling`]) to every other

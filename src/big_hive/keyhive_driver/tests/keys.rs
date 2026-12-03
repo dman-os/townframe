@@ -262,7 +262,7 @@ async fn an_encryption_names_the_callers_head_and_carries_its_rows() {
 /// whose group-secret header names an epoch the CGKA group has no secret for, under the key B's
 /// envelope lists for it: a key that is reachable only through B, as for content written in an
 /// update our membership was not part of.
-async fn concurrent_epoch_pair(world: &World<Database>) -> (Scene, Plain, Plain, Sealed, Sealed) {
+pub(super) async fn concurrent_epoch_pair(world: &World<Database>) -> (Scene, Plain, Plain, Sealed, Sealed) {
     let scene = world.founded().await;
     let a = Author::new().change("a");
     let (written, a_key) = scene
