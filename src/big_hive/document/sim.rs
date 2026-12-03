@@ -325,6 +325,7 @@ impl Sim {
                 generation: self.generation,
                 actor: ActorId::from(vec![0xa0, doc as u8, self.generation as u8]),
                 readable: model.readable,
+                heads: true,
                 known_rev: model.tree_rev,
                 frontier_rev: self.world.frontier_rev(doc),
             },

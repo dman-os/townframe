@@ -158,6 +158,8 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
+use crate::scope::GroupScope;
+use crate::scope::ScopeCell;
 use crate::translate::Directory;
 use crate::translate::Translator;
 
@@ -265,6 +267,9 @@ pub struct Config {
     /// [`ACTOR_TAG`](crate::hub::ACTOR_TAG) bytes (hub law 12). `None` is an actor unique to this
     /// process.
     pub actor_base: Option<ActorBase>,
+    /// Which group parts' documents the hive materializes and publishes heads for, to begin with;
+    /// [`BigHive::set_heads_scope`] changes it while the hive runs. See [`crate::scope`].
+    pub heads_scope: GroupScope,
 }
 
 /// The embedder's choice of base actor for a view of a document, by the individual acting and the
@@ -295,6 +300,11 @@ impl std::fmt::Debug for ActorBase {
 /// copies the hive made of what it was handed.
 #[derive(Default)]
 struct Opened {
+    /// Written by whichever machine first opens an individual (the keyhive driver's loop, a node
+    /// start) and read by the translator, the executor and the nodes, each on its own loop, so
+    /// the table is shared. It only grows and every use is one lookup or insert with no await, so
+    /// `std` mutexes. (The old runtime held a single identity seed in its `Config`, with no table
+    /// to share: `node_identity_seed`, `big_repo/lib.rs:219`.)
     signers: Mutex<BTreeMap<IndividualId, SubductionSigner>>,
     keks: Mutex<BTreeMap<IndividualId, Arc<dyn KekSource>>>,
 }
@@ -514,6 +524,10 @@ impl<T> DocLookup<T> {
 /// that panicked is reported.
 #[derive(Clone, Default)]
 struct Spawner {
+    /// Spawned into by the Hub driver's loop (`Spawn::spawn` takes `&self`) and joined by
+    /// shutdown, which is not that loop: two owners across the hive's lifetime. A `std` mutex
+    /// held for a reap and a spawn, neither of which awaits. (The old runtime kept its child
+    /// tasks in an `AbortableJoinSet` shared the same way, `big_repo/runtime2/native.rs:137`.)
     loops: Arc<Mutex<JoinSet<()>>>,
 }
 
@@ -568,7 +582,10 @@ pub struct BigHive<D: SqliteDb> {
     keyhive: Handle,
     directory: DocDirectory<D>,
     /// The individuals this database holds ([`BigHive::register_individual`]). Every operation
-    /// that acts as one is of a member.
+    /// that acts as one is of a member. Public methods of a hive that clones freely
+    /// (`register_individual(&self)`, `individuals`, and every operation's membership check), so
+    /// callers on any task contend for it; each use is an insert or a `contains` with no await,
+    /// so a `std` mutex.
     registered: Mutex<BTreeSet<IndividualId>>,
     keyring: Arc<dyn Keyring>,
     /// What a node serving the hive needs of it ([`BigHive::serve`]): the hive opens with none, and
@@ -586,6 +603,9 @@ pub struct BigHive<D: SqliteDb> {
     registry: Arc<Registry<Output>>,
     loops: Loops,
     backend: Arc<Backend<D>>,
+    /// Which group parts' documents publish heads, which the executor, the keyhive driver and the
+    /// Hub's catalog read.
+    heads: ScopeCell,
 }
 
 impl<D: SqliteDb> BigHive<D> {
@@ -629,6 +649,8 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("the part store opens");
         let directory = DocDirectory::load(db.clone()).await;
 
+        let heads = ScopeCell::new(config.heads_scope.clone());
+        config.keyhive.heads = heads.watch();
         let (keyhive, notices, keyhive_loop) = Handle::start(
             config.keyhive,
             Arc::clone(&clock),
@@ -672,7 +694,8 @@ impl<D: SqliteDb> BigHive<D> {
                 Arc::new(move |who| opened.store(&db, who))
             },
             parts.clone(),
-        );
+        )
+        .scoped(heads.watch());
         let backend: Arc<Backend<D>> = Arc::new(SqliteBackend::new(
             db.clone(),
             executor,
@@ -703,23 +726,11 @@ impl<D: SqliteDb> BigHive<D> {
             directory.clone(),
             SqliteKeyline::new(db.clone()),
             keyhive.clone(),
+            parts.clone(),
+            heads.watch(),
         ));
-        let mut hub_config = config.hub;
-        if let Some(ActorBase(base)) = config.actor_base {
-            assert!(
-                hub_config.hub.actor_base.is_none(),
-                "the hive's actor base is the facade's: the Hub's is set from it"
-            );
-            let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
-                let (keyhive, individual) = directory
-                    .view_of(doc)
-                    .expect("a view the Hub starts is registered");
-                base(individual, keyhive)
-            }));
-        }
         let (hub, hub_loop) = HubHandle::start(
-            hub_config,
+            Self::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
             Arc::clone(&backend),
             cipher,
@@ -765,7 +776,47 @@ impl<D: SqliteDb> BigHive<D> {
                 keyhive: keyhive_loop,
             },
             backend,
+            heads,
         })
+    }
+
+    /// The Hub's config, with the actor base the embedder chose for a view (if it did) as the
+    /// Hub's.
+    fn hub_config(
+        mut hub_config: crate::hub::driver::Config,
+        actor_base: Option<ActorBase>,
+        directory: &DocDirectory<D>,
+    ) -> crate::hub::driver::Config {
+        if let Some(ActorBase(base)) = actor_base {
+            assert!(
+                hub_config.hub.actor_base.is_none(),
+                "the hive's actor base is the facade's: the Hub's is set from it"
+            );
+            let directory = directory.clone();
+            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc| {
+                let (keyhive, individual) = directory
+                    .view_of(doc)
+                    .expect("a view the Hub starts is registered");
+                base(individual, keyhive)
+            }));
+        }
+        hub_config
+    }
+
+    /// Change which group parts' documents the hive materializes and publishes heads for
+    /// ([`Config::heads_scope`], and [`crate::scope`] for what a scoped-out document still does).
+    /// The work follows at once: a document that entered the scope and is behind is caught up, and
+    /// one that left it stops and has its heads retracted, as the Hub driver reads every document
+    /// again. The call returns when the change is made, not when the rescan is done.
+    pub fn set_heads_scope(&self, scope: GroupScope) {
+        if self.heads.set(scope) {
+            self.hub.scope_moved();
+        }
+    }
+
+    /// The heads scope as it is now.
+    pub fn heads_scope(&self) -> GroupScope {
+        self.heads.get()
     }
 
     /// Wait until no document is loaded: every handle is dropped and every machine has gone idle

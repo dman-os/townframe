@@ -136,6 +136,8 @@ use crate::cipher::SealedId;
 use crate::coordinator::DocId;
 use crate::coordinator::driver::CoordinatorHandle;
 use crate::document::FrontierRow;
+use crate::executor::FrontierOutcome;
+use crate::executor::Verdict;
 use crate::hub::Notice;
 use crate::hub::Report;
 use crate::hub::Status;
@@ -259,6 +261,10 @@ impl<O> DocumentHandle<O> {
             plan_items: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next_ticket: 0,
+            cover_wanted: false,
+            covering: None,
+            last_cover: None,
+            next_cover: CallId::MAX,
             plans,
             reports,
             notified: notified.clone(),
@@ -337,9 +343,20 @@ impl<O> DocumentHandle<O> {
 enum Call {
     Hydrate,
     Decrypt,
-    Encrypt { changes: Vec<Draft> },
-    Commit { write: Write },
-    Publish { write: Write },
+    Encrypt {
+        changes: Vec<Draft>,
+    },
+    Commit {
+        write: Write,
+    },
+    Publish {
+        write: Write,
+    },
+    /// The driver's own: whether the tree is due a checkpoint, and writing it if so (see
+    /// [`cover`]). `asked` is what the last one asked about, which is not asked again.
+    Cover {
+        asked: Option<Vec<CommitId>>,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -349,6 +366,7 @@ enum Kind {
     Encrypt,
     Commit,
     Publish,
+    Cover,
 }
 
 /// What a call came back with.
@@ -373,6 +391,11 @@ enum Done {
     Published {
         call: CallId,
         outcome: Outcome<()>,
+    },
+    /// A [`Call::Cover`] ended, having asked about `asked`.
+    Covered {
+        call: CallId,
+        asked: Vec<CommitId>,
     },
     Cancelled {
         call: CallId,
@@ -408,6 +431,7 @@ async fn run_call<B: Backend, C: Cipher>(
     match what {
         Call::Hydrate => read(&*backend, &*cipher, doc, Arc::default(), call, true).await,
         Call::Decrypt => read(&*backend, &*cipher, doc, seen, call, false).await,
+        Call::Cover { asked } => cover(&*backend, &*cipher, doc, call, asked).await,
         Call::Encrypt { changes } => Done::Encrypted {
             call,
             outcome: translate::encrypt(&*cipher, doc, changes).await,
@@ -443,15 +467,77 @@ async fn run_call<B: Backend, C: Cipher>(
         }
         Call::Publish { write } => Done::Published {
             call,
-            outcome: match translate::landed(backend.commit(vec![write]).await) {
-                Outcome::Done(_) => Outcome::Done(()),
-                Outcome::Failed => Outcome::Failed,
-                Outcome::Cancelled => Outcome::Cancelled,
-                Outcome::Denied => unreachable!("only an encryption is denied"),
-                Outcome::Stale { .. } => unreachable!("a frontier-only commit checks no epoch"),
+            outcome: match backend.commit(vec![write]).await {
+                // The store refused the row: the document is out of the heads scope now, which
+                // the machine is about to be told. Nothing was published, so the machine must not
+                // take the frontier for current; a failure keeps it from asking again at once.
+                Ok(Verdict::Committed(executed))
+                    if executed
+                        .docs
+                        .iter()
+                        .any(|doc| doc.frontier == FrontierOutcome::OutOfScope) =>
+                {
+                    Outcome::Failed
+                }
+                verdict => match translate::landed(verdict) {
+                    Outcome::Done(_) => Outcome::Done(()),
+                    Outcome::Failed => Outcome::Failed,
+                    Outcome::Cancelled => Outcome::Cancelled,
+                    Outcome::Denied => unreachable!("only an encryption is denied"),
+                    Outcome::Stale { .. } => {
+                        unreachable!("a frontier-only commit checks no epoch")
+                    }
+                },
             },
         },
     }
+}
+
+/// The checkpoint, if the tree is due one: ask the cipher, with the tree's heads and the epoch each
+/// was made under, whether a member added beside the epoch of a head cannot derive it (the rule is
+/// the cipher's, over keyhive's operation graph). If so the checkpoint is a commit of its own: no
+/// change of the document, so it goes through no machine, and it moves neither the document's
+/// heads nor its frontier. Writing it is the ordinary write: a reader cannot (keyhive refuses, and
+/// nothing is written), and an editor that holds the heads can. What was asked is not asked again
+/// until the heads move, so a checkpoint the cipher keeps saying is due costs one attempt per
+/// change of the tree's heads.
+async fn cover<B: Backend, C: Cipher>(
+    backend: &B,
+    cipher: &C,
+    doc: DocId,
+    call: CallId,
+    asked: Option<Vec<CommitId>>,
+) -> Done {
+    let mut heads = backend.tree_heads(doc).await;
+    heads.sort();
+    let ids: Vec<CommitId> = heads.iter().map(|(head, _)| *head).collect();
+    let done = |ids| Done::Covered { call, asked: ids };
+    if heads.is_empty() || asked.as_ref() == Some(&ids) {
+        return done(ids);
+    }
+    let due = cipher.checkpoint(doc, heads).await;
+    tracing::debug!(doc, heads = ids.len(), due = ?due.as_ref().map(|due| due.is_some()), "checkpoint asked");
+    let Ok(Some(plain)) = due else {
+        return done(ids);
+    };
+    let Outcome::Done((batch, extras)) = translate::checkpoint(cipher, doc, plain).await else {
+        tracing::debug!(doc, "a checkpoint is due and could not be written");
+        return done(ids);
+    };
+    let token = batch.token;
+    let write = Write {
+        doc,
+        if_epoch: Some(batch.epoch),
+        changes: Some((batch, extras)),
+        frontier: None,
+    };
+    let landed = matches!(
+        backend.commit(vec![write]).await,
+        Ok(crate::executor::Verdict::Committed(_))
+    );
+    // a commit that went stale or whose outcome was lost is dropped, as the machine's would be
+    cipher.settle(token, landed);
+    done(ids)
 }
 
 /// Read the commits of the tree not in `seen` and open them.
@@ -524,6 +610,15 @@ struct Driver<B, C, O> {
     plan_items: BTreeMap<PlanId, Vec<SealedId>>,
     tickets: BTreeMap<Ticket, Answer<O>>,
     next_ticket: Ticket,
+    /// The tree changed (a read applied what it found) since the last [`cover`] was asked, and
+    /// none is out: the checkpoint is checked on what arrives, and after a local write's commit
+    /// has come back through the feed as a read of the tree.
+    cover_wanted: bool,
+    /// The call of the [`cover`] in flight, and what the last one asked about. The calls the
+    /// machine issues count up from zero; these count down from the top, so they never meet.
+    covering: Option<CallId>,
+    last_cover: Option<Vec<CommitId>>,
+    next_cover: CallId,
     plans: CoordinatorHandle<O>,
     reports: Reports,
     notified: broadcast::Sender<Notified>,
@@ -619,6 +714,9 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
             }
             Input::Notice(notice) => {
                 self.consumed += 1;
+                if let Some(heads) = notice.heads {
+                    self.machine.heads_moved(heads);
+                }
                 if let Some(rev) = notice.tree {
                     self.machine.tree_changed(rev);
                 }
@@ -683,6 +781,9 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                             .store(self.skipped.len(), Ordering::SeqCst);
                     }
                 }
+                // what a read applied may be what a checkpoint is due for
+                self.cover_wanted |=
+                    matches!(&outcome, Outcome::Done(found) if found.blocked.is_empty());
                 // law 4: an outcome the machine cancelled is not one it took
                 if !self.cancelled.remove(&call) && matches!(outcome, Outcome::Done(_)) {
                     if hydrate {
@@ -721,6 +822,8 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 self.cancelled.remove(&call);
                 if matches!(outcome, Outcome::Done(_)) {
                     Arc::make_mut(&mut self.seen).extend(items);
+                    // a write of ours may be the first under a new epoch
+                    self.cover_wanted = true;
                 }
                 self.machine.committed(call, outcome);
             }
@@ -729,9 +832,15 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 self.cancelled.remove(&call);
                 self.machine.published(call, outcome);
             }
+            Done::Covered { call, asked } => {
+                self.aborts.finish(&call);
+                self.covering = None;
+                self.last_cover = Some(asked);
+            }
             Done::Cancelled { call, kind } => {
                 self.aborts.finish(&call);
                 match kind {
+                    Kind::Cover => self.covering = None,
                     Kind::Hydrate => {
                         self.cancelled.remove(&call);
                         self.machine.hydrated(call, Outcome::Cancelled);
@@ -853,6 +962,14 @@ impl<B: Backend, C: Cipher, O> Driver<B, C, O> {
                 Command::NewActor { call } => self.report(Report::NeedsActor { call }),
                 Command::Evictable => self.report(Report::Evictable),
             }
+        }
+        if self.cover_wanted && self.covering.is_none() {
+            self.cover_wanted = false;
+            let call = self.next_cover;
+            self.next_cover -= 1;
+            self.covering = Some(call);
+            let asked = self.last_cover.clone();
+            issued.push(self.issue(call, Kind::Cover, Call::Cover { asked }));
         }
         issued
     }

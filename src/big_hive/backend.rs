@@ -78,6 +78,9 @@ use crate::translate::Directory;
 use crate::translate::Translator;
 use crate::translate::Write;
 
+/// How many documents' heads one transaction of [`Backend::align_heads`] aligns.
+const ALIGN_BATCH: usize = 512;
+
 /// The backend declined to run a commit and wrote nothing. The real one never does (a fault is
 /// the executor's trap); a stand-in uses it to exercise the machines' failed-commit path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -158,11 +161,21 @@ pub trait Backend {
     /// The revision of `doc`'s tree now (0 if it was never written).
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
 
+    /// The heads of `doc`'s tree with their ciphertexts (see
+    /// [`SedimentreeStore::heads_with_blobs`]): what [`Cipher::checkpoint`] is asked about.
+    fn tree_heads(&self, doc: DocId) -> impl Future<Output = Vec<(CommitId, Vec<u8>)>>;
+
     /// Judge again which stored fragments of `docs` may cover, after the local Keyline's standing
     /// over them moved: a fragment stored before its author's grant arrived is promoted now, and
     /// what it covers is pruned (the sedimentree store's law 1). Moves a tree's revision only if
     /// a fragment was promoted, so call it before reading the revisions that follow the move.
     fn rejudge_covering(&self, docs: &[DocId]) -> impl Future<Output = ()>;
+
+    /// Make the heads published for `docs` what the heads scope admits now ([`crate::scope`]):
+    /// retract the frontier of a document that left it, and move the frontier of one that kept
+    /// only some of its parts to those. It publishes nothing; catching a document that entered
+    /// the scope up is the Hub's.
+    fn align_heads(&self, docs: &[DocId]) -> impl Future<Output = ()>;
 
     /// The Hub's saved feed cursor (0 on a hive that never saved one).
     fn load_cursor(&self) -> impl Future<Output = Rev>;
@@ -190,7 +203,10 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N, K> {
     keyline: SqliteKeyline<(), D>,
     /// The `(keyhive document, author)` pairs found to have held `Edit`. Only "is an editor" is
     /// kept: positive power never goes down, so that answer never flips, while "is not yet" is
-    /// asked again (a grant may have arrived).
+    /// asked again (a grant may have arrived). Shared by the concurrent authorizations of a
+    /// backend used through `&self` (several writers' commits), read and extended in a few
+    /// non-await statements around the Keyline read, so a `std` mutex; two overlapping checks may
+    /// both ask Keyline for the same pair, which is only a repeated read.
     editors: Mutex<BTreeSet<([u8; 32], [u8; 32])>>,
     /// A planted bug (see the laws in `e2e/authors.rs`): every author is an editor.
     #[cfg(test)]
@@ -333,6 +349,28 @@ where
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.trees
             .rev(self.translator.names(doc).tree)
+            .await
+            .expect("the sedimentree store failed a read")
+    }
+
+    async fn align_heads(&self, docs: &[DocId]) {
+        // the views of a document share its objects: once each
+        let objects: BTreeSet<_> = docs
+            .iter()
+            .map(|doc| {
+                let names = self.translator.names(*doc);
+                (names.object, names.frontier)
+            })
+            .collect();
+        let objects: Vec<_> = objects.into_iter().collect();
+        for batch in objects.chunks(ALIGN_BATCH) {
+            self.executor.align_or_trap(batch, &self.trap).await;
+        }
+    }
+
+    async fn tree_heads(&self, doc: DocId) -> Vec<(CommitId, Vec<u8>)> {
+        self.trees
+            .heads_with_blobs(self.translator.names(doc).tree)
             .await
             .expect("the sedimentree store failed a read")
     }

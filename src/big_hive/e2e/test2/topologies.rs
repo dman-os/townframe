@@ -16,23 +16,9 @@ use super::super::nodes::link;
 use super::super::nodes::until;
 use super::heads;
 use super::stored_anywhere;
+use super::until_converged;
 use super::write;
 use crate::document::Rejected;
-
-/// Wait until every node of `nodes` reads `doc` at the same heads.
-async fn until_converged(nodes: &[&Node], doc: DocumentId) {
-    until(
-        "every node reads the document at the same heads",
-        async || {
-            let mut all = Vec::new();
-            for node in nodes {
-                all.push(heads(node, doc).await);
-            }
-            all.windows(2).all(|pair| pair[0] == pair[1])
-        },
-    )
-    .await;
-}
 
 /// Three editors in a line, A to B to C, where A and C are not connected: what each writes
 /// reaches the others through B, and all three stand at the same heads.

@@ -123,7 +123,10 @@ caller cannot choose the peer or the document (whole-part replay).
 
 ### Tests that no longer test the original guarantee (section 10)
 
-Weaker: access_matrix stranger tests (post-connection write not barriered), restart matrix (delivery
+**Closed by the parity lane (2026-11-28, section 10.4):** every group below now has native tests
+through the public API, and the weakened ones are strengthened; what is left is listed in 10.4.
+The state before that lane: Weaker: access_matrix stranger tests (post-connection write not
+barriered), restart matrix (delivery
 order no longer forced), revocation negative half (control-document ordering), edge ED3/ED4 (refusal
 kind unobservable), conn_lifecycle CN2. None: capability (20 tests), cgka (17, CG1 also unbuilt),
 convergence (7), ladder LD1/LD2/LD5, fragmentation at two hives, topologies triangle/cycle/mesh/
@@ -1163,6 +1166,99 @@ ED2 (`test2-coverage.md:75`) repeats "D (manual sync API)". Who: `test2-port-cat
 on test2 in the evidence (`adr-evidence/069.md:63-66`) are about parity and the choice of a behaviour
 port, not about removing the call. So the removal of a caller-driven per-peer sync is an
 **inference from ADRs 064/069 and INV, not an explicit decision**, and the CN3 citation is wrong.
+
+### 10.4 The parity lane (2026-11-28, `stack/automata-88-test-parity`, on `4d2cd09a`)
+
+The operator's meaning of "port" is that the new e2e suite covers the same **behaviours**, through
+big_hive's public API. This lane wrote 55 new native tests in `src/big_hive/e2e/test2/` (capability 18,
+cgka 11, convergence 6, ladder 6, fragmentation 1, conn_lifecycle 2, mesh 7, restart forced-order 4)
+and strengthened five existing ones. They use the real keyhive through `e2e/nodes.rs` (`Node`, `link`,
+and `Wire`, which cuts one transport so that two nodes are really apart and heals it with a fresh
+connection) and lane 85's calls where an old test asserted **between** its rounds
+(`sync_doc_with_peer` for "which peer, and has the Document applied it", `sync_keyhive_with_peer`
+for "the round's events are ingested"); the background pipeline is waited on (a read, `until`)
+only where the old test relied on it. No `FakeCipher`. `test2-coverage.md` is updated row by row.
+
+| Old file | New | Verdict |
+|---|---|---|
+| `access_matrix` stranger tests | `access_matrix::a_stranger_*`: a barrier after the post-connection write (a keyhive round, then a pull of the held and of an absent document, refused as the same kind) | **same** (was weaker) |
+| `capability` (20) | `capability.rs`, 18 tests (CP2-CP16 and the half of CP1 that holds) | **same** for 16 rows; CP1 and CP13 are findings F1-F3; the 2 ignored old tests are dropped (F6) |
+| `cgka` (17) | `cgka.rs`, 11 tests | **same** for CG2-CG6, CG8; CG1 GAP4-pending (F5); CG7, CG9, CG10 dropped (design / janitor loop); CG11 half (F7) |
+| `conn_lifecycle` CN2 | `conn_lifecycle`: four cycles over a cut and healed transport, plus the handle held across a reconnect (ED5) | **same** (was weaker); CN1, CN3 are lane 85's |
+| `convergence` (7) | `convergence.rs`, 6 tests (CV1-CV6; CV3 and ED7 through a hive with a 5 ms idle TTL and `until_evicted`) | **same** |
+| `fragmentation` | `fragmentation.rs`: two real hives, a tree with fragments, both reload | **same** |
+| `ladder` LD1, LD2, LD5 | `ladder.rs`, 6 tests (LD5 writes until the tree holds a fragment, then rehydrates, diverges and reopens) | **same** |
+| `restart` | `restart::forced_order_cases` (4): the reader asks for the payload while it holds no standing (refused, nothing stored), the nodes restart or not, then the grant arrives and the same ask applies | **stronger** (the order is forced by the calls, not by who wrote first) |
+| `revocation` negative half | `assert_refused`: the revoked reader's pull of the document under test is refused before its tree is compared; the control document stays | **same** (was weaker) |
+| `topologies` rest | `mesh.rs`, 7 tests (triangle, cycle, two roads to one node, partition and heal, cycle split in halves, late grant, payload before membership) | **same**, except the public-grant legs (F8) |
+
+**Findings.** Each failing claim below was run as a narrow test on this lane's tree and failed as
+stated; the tests are not in the tree, because a failing test would break the suite, and neither
+`#[ignore]` nor a weaker assertion was used.
+
+- **F1 (CP1). A downgraded editor's next write reaches the owner.** Old `tier6_downgrade_edit_to_read`
+  asserted "post-downgrade write must not propagate to the owner". Here the owner applies it:
+  its author has held `Edit` (ADR 070, the order-independent rule), and the `retain` watermark a
+  revocation records is not enforced at read (known problems P2). Not small: enforcing it is the open P2.
+  ```rust
+  link(&a, &b).await;
+  let doc = shared(&a, &b, Power::Edit, "downgrade-base").await;
+  write(&b, doc, "phase", "editor-writes").await;
+  a.revoke_doc_access(doc, b.local_peer_id()).await.unwrap();
+  a.grant_doc_access(doc, b.local_peer_id(), Power::Read).await.unwrap();
+  until_power(&b, b.local_peer_id(), doc, Some(Power::Read)).await;
+  let _ = try_write(&b, doc, "status", "downgraded-try-write").await;
+  a.node().sync_keyhive_with_peer(b.local_peer_id()).await.unwrap();
+  assert_eq!(a.node().sync_doc_with_peer(doc, b.local_peer_id()).await.unwrap(), SyncDocReceipt::Applied);
+  assert_eq!(peek(&a, doc, "status").await, None); // fails: Some("downgraded-try-write")
+  ```
+- **F2 (CP1, CP13). A node that holds only `Read` is not refused a local write.** Old
+  `tier6_offline_downgrade_stale_write_rejected` required "a node that has observed Read access must
+  reject a new local write before persisting it" ("local access is not writable"). keyhive lets a
+  reader encrypt, so there is no `PlanError::Denied`, and `access_matrix` relies on it (a reader's
+  write reaches the owner's tree and the owner does not apply it). A design choice to confirm, or a
+  gate in the Write coordinator on the acting individual's power. **Needs operator decision.**
+  ```rust
+  // after the downgrade above
+  try_write(&b, doc, "attempt", "post-downgrade").await
+      .expect_err("a node that holds only Read refuses to write"); // fails: the write commits
+  ```
+- **F3 (CP13). The owner admits an offline editor's write after the editor was downgraded.** A
+  behaviour change from the old active `tier6_offline_downgrade_stale_write_rejected` (which pinned the
+  current-membership policy) to what the old ignored `tier6_concurrent_offline_write_survives_downgrade`
+  asked for. It is ADR 070's rule and is asserted as such
+  (`capability::an_offline_write_made_under_edit_survives_a_downgrade_that_arrives_after_it`);
+  the operator is asked to confirm that the old pin was meant to go. The revoke case is different
+  and matches the old active test: the owner pulls from no peer it revoked (`SyncDocError::Policy`).
+- **F4. A refused `sync_doc_with_peer` registers the document it was asked for.** The call allocates
+  the hive's number for the document (`directory.register`) before the pull, so a stranger that asks
+  for the owner's document, or for one that does not exist, then holds an empty document: it is in
+  `doc_ids()`, `get_doc` is `Ready` (every read `Unreadable`) and `doc_head_state` is `Some` with no
+  commit. test2's stranger tests asserted `Missing` and `None`. Both ids behave alike, so there is no
+  oracle, and the stranger names the id itself; but a typo leaves a row. The tests assert the new
+  shape (`access_matrix::a_stranger_learns_nothing`). Lane 85's call: whether a refused ask should
+  leave nothing. **Needs operator decision.**
+- **F5 (CG1, ED9). GAP4.** Content concurrent with a member's invitation and with no descendant stays
+  closed to the member: the reader's pull of the old-epoch write says `Pending { blocked }`
+  (`cgka::an_offline_writers_old_epoch_write_...`, asserted and marked `GAP4-pending`, lane 84); with
+  any descendant written the reader reads it through the descendant, which is asserted too. The old
+  test asserted `Applied` with no descendant.
+- **F6. Old ignored tests.** `tier6_concurrent_offline_write_survives_revoke` was `#[ignore]` in test2
+  ("requires causal authorization of signed Sedimentree writes across revocation") and is still unmet:
+  dropped with the old suite's own ignore, as pending.
+- **F7. Dropped halves.** CG6 `tier6_grant_after_content_explicit_frontier` (a Keyline delegation has
+  no `after_content`: `audience, subject, power, citation`; the checkpoint on grant is removed, design
+  "No `ensure_causal_coverage`"); CG9 and CG10 (the prekey janitor loop is dropped, inventory);
+  CG11's "pre-join blobs undecryptable directly" (keyhive internals; **needs operator decision** if a
+  public observable of forward secrecy of pre-join epochs is wanted); CG7 and the "checkpointed exactly
+  once" half of CG5 (the checkpoint design).
+- **F8. Public grant.** `tier3_late_peer_learns_public_grant_after_partition_heal` and the public-agent
+  legs of the cycle tests are dropped with AM10 (the pinned keyhive has no public agent); readers are
+  granted by name. AM10 is `dropped-unapproved`: **needs operator decision**.
+
+**Still uncovered, outside this lane's list:** AM7 (`is_event_permitted` fail closed, sim law),
+ED10, ED11, ED12, ED17 (pinned regressions of runtime2's worker and admission, driver-level),
+ST1 (the stress, on branch 65), the NT2 patch filters and the other `dropped-unapproved` rows above.
 
 ## 11. Stress: `test2/stress.rs` against `e2e/stress.rs`
 
