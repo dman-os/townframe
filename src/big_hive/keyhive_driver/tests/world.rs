@@ -621,7 +621,8 @@ where
         config,
         idle,
         crate::Observer::default(),
-        Arc::new(web_time::Instant::now),
+        // Use the timer's clock, including when a test pauses Tokio time.
+        Arc::new(|| tokio::time::Instant::now().into_std()),
         Arc::clone(&world.hive),
     );
     let mine = Mine {
