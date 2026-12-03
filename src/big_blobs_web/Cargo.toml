@@ -1,0 +1,20 @@
+[package]
+name = "big_blobs_web"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# internal
+big_blobs.workspace = true
+utils_rs.workspace = true
+
+#
+# misc
+iroh-blobs = { workspace = true, features = ["rpc"] }

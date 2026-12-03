@@ -1558,6 +1558,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "big_blobs_web"
+version = "0.1.0"
+dependencies = [
+ "big_blobs",
+ "iroh-blobs",
+ "utils_rs",
+]
+
+[[package]]
 name = "big_cabinet"
 version = "0.1.0"
 dependencies = [

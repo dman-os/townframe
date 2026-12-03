@@ -21,6 +21,7 @@ members = [
   "./src/big_blobs/",
   "./src/big_blobs_core/",
   "./src/big_blobs_native/",
+  "./src/big_blobs_web/",
   "./src/big_automata_rpc_core/",
   "./src/big_automata/",
   "./src/big_automata_rpc/",
@@ -175,6 +176,7 @@ big_cabinet_core = { path = "./src/big_cabinet_core/", default-features = false 
 big_blobs = { path = "./src/big_blobs/" }
 big_blobs_core = { path = "./src/big_blobs_core/" }
 big_blobs_native = { path = "./src/big_blobs_native/" }
+big_blobs_web = { path = "./src/big_blobs_web/" }
 macros = { path = "./src/macros/" }
 method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
