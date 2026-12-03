@@ -301,6 +301,7 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         .expect("projection starts before shutdown");
     let worker = WorkerParts {
         hive: Arc::clone(&config.hive),
+        reader: config.acting.for_node(),
         sql: config.sql.clone(),
         service: Arc::clone(&config.service),
         docs: config.docs.clone(),
@@ -409,7 +410,17 @@ fn spawn_worker(
                                 else { (report.retained, pins, pending || !report.deferred.is_empty()) }
                             }
                         }
-                        Err(ClientError::Method(error @ (DocsError::Denied | DocsError::Access(_)))) => { tracing::info!(%document, ?error, inventory_doc, "INSTR blob worker read denied; parking"); /* INSTR */ (Vec::new(), BTreeMap::new(), true) }
+                        Err(ClientError::Method(error @ (DocsError::Denied | DocsError::Access(_)))) => {
+                            // INSTR: who was refused which doc, and what the graph and the mirror say about it
+                            let reader = config.reader;
+                            let standing = match Identifier::from_bytes(document.to_bytes32()?) {
+                                Ok(resource) => config.hive.agent_access_on(Identifier::from(reader), resource).await,
+                                Err(_) => None,
+                            };
+                            let drawers: Vec<String> = crate::drawers::drawers_listing(&config.sql, &document).await?;
+                            tracing::info!(%document, ?error, inventory_doc, reader = ?reader, ?standing, listed_in = ?drawers, content_capability = ?content_capability, "INSTR blob worker read denied; parking");
+                            (Vec::new(), BTreeMap::new(), true)
+                        }
                         Err(ClientError::Method(error @ (DocsError::DocNotFound { .. } | DocsError::Pending { .. } | DocsError::UnknownHeads { .. } | DocsError::AuthorityUnavailable(_)))) => {
                             tracing::info!(%document, ?error, inventory_doc, "INSTR blob worker read not ready; parking"); // INSTR
                             queue.finish(&document, generation, true).await?;
@@ -471,6 +482,8 @@ fn spawn_worker(
 
 struct WorkerParts {
     hive: Arc<Hive>,
+    /// The individual the workers read as (INSTR).
+    reader: keyhive_core::principal::individual::id::IndividualId,
     sql: Database,
     service: Arc<BlobService>,
     docs: Client<DocsProtocol>,
