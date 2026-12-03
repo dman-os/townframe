@@ -3,6 +3,8 @@
 **Status:** Accepted in **direction** (operator, 2026-11-28). Decisions 1 to 4 are settled and, revised 2026-11-28, built (the multi-individual work, phases 0 to 5 of [the design](../scratch/big-hive-multi-identity.md)).
 Decision 5 is new ground that the operator describes as still blurry; it is recorded as a direction with its open
 questions listed at the end of the Decision section, not as a design.
+[ADR 074](074-one-machine-per-document.md) supersedes per-individual document views, and
+[ADR 075](075-one-iroh-endpoint-per-node.md) supersedes the requirement for an endpoint per individual.
 
 **Evidence:** [`docs/scratch/adr-evidence/066.md`](../scratch/adr-evidence/066.md).
 

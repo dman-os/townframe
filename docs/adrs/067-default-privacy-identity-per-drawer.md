@@ -4,7 +4,8 @@
 includes **individuals that read and write**, several per hive, each with secrets under its own key-encryption keys and its own
 connections (`7bff38db`, `3d0cb637`, `833fe198`, `0b7410e5`); decision 2 is therefore *possible* in the hive, but no drawer yet uses it.
 The invite protocol, forward-secrecy retention, the observer simulation and the messaging shape are still unbuilt. The mechanism of
-forward secrecy and the messaging-first shape are marked open.
+forward secrecy and the messaging-first shape are marked open. As of [ADR 075](075-one-iroh-endpoint-per-node.md),
+individuals on the same default endpoint **are linkable by its QUIC key**; distinct drawer identities alone do not prevent that correlation.
 
 **Evidence:** [`docs/scratch/adr-evidence/067.md`](../scratch/adr-evidence/067.md).
 
