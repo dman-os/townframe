@@ -99,7 +99,7 @@ when it acts toward remotes.
   individuals in one transaction (several realms written atomically). The asserts "a plan's
   foundings run as one individual" and "entries of a plan whose run encrypts them are views of the
   individual that runs it" become "each entry names its writer". The keyhive part of a plan (the
-  membership batch) keeps one signer `by` unless section 7(b) says otherwise.
+  membership batch) keeps one signer `by` (section 7(b)).
 - **Checkpoint and cover.** These run once per document, as some authorized individual with a leaf
   (the most senior), not once per view.
 - **Notifications, heads part, frontier.** One per document instead of one per view. Every
@@ -128,10 +128,11 @@ a. **Keyhive instance shape.** Keep one instance per individual with a node-scop
    holding every local individual's leaf (one replay of the CGKA log instead of N, but every
    boundary-machine law and its Quint model changes). Recommendation: the first, until a census
    shows the N replays matter.
-b. **Two-steward admin acts.** Including a child drawer is the one act that spans two drawers and
-   names both. If its keyhive changes need both stewards' signatures in one atomic batch, the
-   membership batch needs a signer per step (a fork change). To confirm against the realm lane's
-   Links implementation.
+b. **Two-steward admin acts: resolved (nodules, 2026-12-03), none needed.** Including a parent in a child is a membership
+   written entirely in the CHILD (ADR 073 §6): the child's Drawer node (or its Links role) delegates to the parent's
+   Drawer node, and the parent side admits nothing. The signer is the child's realm: its device for a direct inclusion,
+   its steward when the child routes inclusions through Links. Cutting it has the same signer. A single-signer membership
+   batch is enough, with no fork change.
 c. **Migration.** Existing `hive_document` rows are per view. Since nothing below the cabinet has
    landed on main, the schema changes in place (no migration debt, per the operator's rule for
    unlanded work).
