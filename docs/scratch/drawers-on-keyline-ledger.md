@@ -501,3 +501,13 @@ ADR as drawn. Each was pinned by a test on a real hive.
   no drawer and authors no doc under realms; whether it should exist at all, or be a device key of a device-management
   realm, is the open identity question above. Realm devices' cards reach an inviter because every local individual takes
   the cards a node receives.
+
+## big_node e2e suites to port when Links/Sensitive land (nodule-e2e lane, 12-03)
+- `src/big_node/e2e/blob_discovery/` (nested drawers: parent/child links, selections over nested inventories, transitive
+  access through the parent's proxy, sensitive roots, relay-only grants): kept on disk outside the module tree, still on
+  the deleted drawer protocol. Port when the descriptor's Links and the Sensitive role are built on Keyline.
+- `src/big_node/e2e/blobs/metadata.rs` (the old `CreateMetaDoc` model: public and sensitive metadata docs): same, outside the
+  module tree; port with Sensitive.
+- Deleted for good (concept gone): root-scoped named inventories (`named_inventory_distribution_is_root_scoped_and_survives_restart`;
+  its Sensitive-inventory half returns with Sensitive) and self-doc children (`self_doc_child_uses_containing_drawer_inventories`).
+- Ported: `e2e::blobs` (service tests on the default drawer, `blobs/transfer.rs` = a member receives a blob a drawer document references).
