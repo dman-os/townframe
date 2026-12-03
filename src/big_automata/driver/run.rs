@@ -315,23 +315,32 @@ where
     async fn run(mut self, inputs: async_channel::Receiver<Input<C>>) {
         let mut calls = Pool::default();
         let mut closes = Pool::default();
+        // Outcomes of calls that ended while a route update read its cursors inline, fed after
+        // the flush that owes their cancels (`Pool::drive`).
+        let mut ended = Vec::new();
         loop {
             // Outcomes that arrive while a cursor write is awaited are fed at its end, and the
             // machine is owed a flush after them (law 4), so flush until a flush persists nothing.
             loop {
                 let (issued, persists) = self.flush();
                 calls.extend(issued);
-                if persists.is_empty() {
+                let fed = !ended.is_empty();
+                for (call, done) in ended.drain(..) {
+                    self.feed(call, done);
+                }
+                if persists.is_empty() && !fed {
                     break;
                 }
-                self.persist(persists, &mut calls).await;
+                if !persists.is_empty() {
+                    self.persist(persists, &mut calls).await;
+                }
             }
             let now = (self.clock)();
             let due = self.conn.as_ref().and_then(|conn| conn.sync.next_due());
             // the closes' arm is the driver's own (law 4 orders it after inputs)
             match calls.wait(&inputs, closes.next(), now, due).await {
                 Event::Input(Some(Input::Routes(update, applied))) => {
-                    self.update_routes(update).await;
+                    ended = self.update_routes(update, &mut calls).await;
                     // the caller may have stopped waiting: the update stands either way
                     applied.try_send(()).ok();
                 }
@@ -375,7 +384,14 @@ where
         parts.iter().cloned().zip(cursors).collect()
     }
 
-    async fn update_routes(&mut self, update: RouteUpdate) {
+    /// Apply a route update. It reads the cursors of the parts it adds inline, driving `calls`
+    /// meanwhile (law 9 of the skeleton): a call of the pool may hold a connection the read
+    /// waits for. The outcomes that came meanwhile are returned, to be fed after the next flush.
+    async fn update_routes<Call: Future>(
+        &mut self,
+        update: RouteUpdate,
+        calls: &mut Pool<Call>,
+    ) -> Vec<Call::Output> {
         let removed_parts: Vec<_> = update
             .removed_parts
             .into_iter()
@@ -403,13 +419,16 @@ where
             self.facts.publish(&self.config.peer, part, Fact::Unsynced);
         }
         if self.conn.is_none() {
-            return;
+            return Vec::new();
         }
-        let added = Self::cursors_of(&self.cursors, &self.config, &added_parts).await;
+        let (added, ended) = calls
+            .drive(Self::cursors_of(&self.cursors, &self.config, &added_parts))
+            .await;
         if let Some(conn) = self.conn.as_mut() {
             conn.sync
                 .update(&added, &removed_parts, &added_objects, &removed_objects);
         }
+        ended
     }
 
     /// Law 6: a fresh machine and session, given the current routes with their persisted

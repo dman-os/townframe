@@ -1,5 +1,5 @@
-//! [`HiveSync`]: the wants and held tables over the hive's part store, and the two backends
-//! built on them. The mechanism is in the [module docs](super).
+//! [`HiveSync`]: the wants table over the hive's part store, and the two backends built on it.
+//! The mechanism is in the [module docs](super).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -8,38 +8,39 @@ use std::sync::atomic::Ordering;
 
 use big_automata::ByteKey;
 use big_automata::ObjKey;
-use big_automata::PartKey;
 use big_automata::PeerKey;
 use big_automata::driver::ObjJob;
 use big_automata::driver::Settle;
 use big_automata::driver::SyncBackend;
 use big_automata::durable_outbox::Advert;
 use big_automata::durable_outbox::Fetched;
-use big_automata::durable_outbox::HeldConfig;
-use big_automata::durable_outbox::HeldTable;
 use big_automata::durable_outbox::Job;
 use big_automata::durable_outbox::OutboxBackend;
 use big_automata::durable_outbox::Version;
 use big_automata::durable_outbox::WantsTable;
 use big_automata::part_store::ObjPayload;
-use big_automata::part_store::PartStoreRead;
 use big_automata_sqlite::SqliteOkv;
 use big_automata_sqlite::SqlitePartStore;
-use big_automata_sqlite::SqlitePartTx;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 
+use super::NotServed;
 use super::Pull;
 use crate::translate::DocNames;
 
 /// The hive's registry of documents, as sync needs it: which document a tree object
 /// belongs to. Implemented by whatever owns the registry (the Hub).
 pub trait Documents {
-    /// The names of the document whose tree object is `object`, or `None` if this hive knows no
-    /// such document (yet): a notification of it is held as one of an object we are not a member
-    /// of.
+    /// The names of the document whose tree object is `object`, or `None` if `object` names no
+    /// document: a notification of it is a peer's malformed input.
     fn by_object(&self, object: &ObjKey) -> Option<DocNames>;
+
+    /// Whether every one of `ends` holds [`serves`](crate::sync::serves)-level standing over the
+    /// document in **our** Keyline: what our own policy asks of both ends of a pull before it
+    /// exchanges a tree. A pull that is not served while this is false was withheld by us, not
+    /// refused by the provider.
+    fn serving(&self, names: &DocNames, ends: &[PeerKey]) -> impl Future<Output = bool> + Send;
 
     /// The document `names` is the hive's from now on, before a tree of it is pulled: the
     /// node's storage policy knows a tree only by the documents the hive holds, so a pull of an
@@ -47,16 +48,18 @@ pub trait Documents {
     fn register(&self, names: &DocNames) -> impl Future<Output = ()> + Send;
 }
 
-/// The writer's clock in milliseconds since the Unix epoch: a want's age, and a held want's TTL,
-/// which both outlive a process.
+/// The writer's clock in milliseconds since the Unix epoch: a want's age, which outlives a
+/// process.
 pub type NowMs = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 struct Inner<D: SqliteDb, P, N> {
     parts: SqlitePartStore<D>,
     wants: WantsTable<SqliteOkv<D>>,
-    held: HeldTable<SqliteOkv<D>>,
     pull: P,
     docs: N,
+    /// The identity the node serves as, if it is not the hive's own: our policy asks standing of
+    /// it too.
+    local: Option<PeerKey>,
     now_ms: NowMs,
     /// Notifications rejected for a malformed payload, over the hive's life.
     rejected: AtomicU64,
@@ -106,39 +109,31 @@ where
     P: Pull,
     N: Documents,
 {
-    /// The hive's sync backend over `parts`' database: opens (or reopens) the `wants` and `held`
-    /// okv tables there, so a want and the membership that releases it share transactions.
-    /// `scope` is appended to the tables' names: the empty scope is the hive's own identity's,
-    /// and a node serving another identity of the hive keeps tables of its own.
+    /// The hive's sync backend over `parts`' database: opens (or reopens) the `wants` okv table
+    /// there, so a want and the rows it is recorded beside share transactions. `scope` is
+    /// appended to the table's name: the empty scope is the hive's own identity's, and a node
+    /// serving another identity of the hive keeps a table of its own. `local` is that identity
+    /// (`None` for the hive's own), whose standing our policy asks beside the provider's.
     pub async fn open(
         parts: SqlitePartStore<D>,
         pull: P,
         docs: N,
-        held: HeldConfig,
+        local: Option<PeerKey>,
         now_ms: NowMs,
         scope: &str,
     ) -> Res<Self> {
         let wants = WantsTable::new(SqliteOkv::open(&parts, &format!("wants{scope}")).await?);
-        let held = HeldTable::new(
-            SqliteOkv::open(&parts, &format!("held{scope}")).await?,
-            held,
-        );
         Ok(Self {
             inner: Arc::new(Inner {
                 parts,
                 wants,
-                held,
                 pull,
                 docs,
+                local,
                 now_ms,
                 rejected: AtomicU64::new(0),
             }),
         })
-    }
-
-    /// The held table: wants parked until their membership arrives.
-    pub fn held_store(&self) -> SqliteOkv<D> {
-        self.inner.held.store().clone()
     }
 
     /// The wants table the outbox follows: hand it to `OutboxHandle::start`.
@@ -159,49 +154,6 @@ where
             peer,
         }
     }
-
-    /// The membership source's hook (held wants, law 19): call it in the transaction that adds
-    /// `names.object` to `part`. Releases the want held for the document's tree object, if a
-    /// notification named `part`, into the wants table, advertised by every peer that held it,
-    /// so a crash keeps both the membership and the want or neither. Whether a want was
-    /// released.
-    pub async fn release_in(
-        &self,
-        tx: &mut SqlitePartTx<D>,
-        names: &DocNames,
-        part: &PartKey,
-    ) -> Res<bool> {
-        let inner = &self.inner;
-        let Some(want) = inner.held.release(tx, &names.object, part).await? else {
-            return Ok(false);
-        };
-        let now_ms = (inner.now_ms)();
-        for provider in want.providers {
-            let advert = Advert::new(provider, want.priority, want.identity.clone());
-            inner
-                .wants
-                .record(tx, &names.object, advert, now_ms)
-                .await?;
-        }
-        Ok(true)
-    }
-
-    /// The first of `parts` that the document's own object is a member of, pending memberships
-    /// included.
-    async fn member_part(&self, names: &DocNames, parts: &[PartKey]) -> Res<Option<PartKey>> {
-        let state = self
-            .inner
-            .parts
-            .obj_states(std::slice::from_ref(&names.object))
-            .await?
-            .remove(0);
-        Ok(state.and_then(|state| {
-            parts
-                .iter()
-                .find(|part| state.parts.contains(*part))
-                .cloned()
-        }))
-    }
 }
 
 impl<D, P, N> OutboxBackend for HiveSync<D, P, N>
@@ -219,8 +171,41 @@ where
             .by_object(&job.obj)
             .ok_or_else(|| eyre::eyre!("no document for the tree object {}", job.obj))?;
         self.inner.docs.register(&names).await;
-        self.inner.pull.pull(&job.provider, names.tree).await?;
-        Ok(Fetched::Durable)
+        // Not served is ambiguous: the provider refused (a revocation can land between its replay
+        // and our fetch), or our own policy withheld the exchange because our Keyline has not
+        // yet heard of the standing it asks of both ends, the race with our keyhive's pull of the
+        // grant. Only the first is the provider's answer: it is final for that provider (law 16),
+        // and its next notification of the object brings it back. The second is a gap of ours,
+        // so it is a retry (the outbox's next provider, then its backoff), which the keyhive
+        // pull closes. Our Keyline is asked **before** the pull: asked after, a grant that landed
+        // meanwhile would make our own refusal look like the provider's.
+        let mut ends = vec![job.provider.clone()];
+        ends.extend(self.inner.local.clone());
+        let serving = self.inner.docs.serving(&names, &ends).await;
+        let pulled = self.inner.pull.pull(&job.provider, names.tree).await;
+        match pulled {
+            Ok(()) => Ok(Fetched::Durable),
+            Err(error) if error.downcast_ref::<NotServed>().is_some() => {
+                if serving {
+                    tracing::debug!(%error, "a provider refused a want; dropping it for the object");
+                    Ok(Fetched::Refused)
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn refuse(&self, obj: &ObjKey, version: Version, provider: &PeerKey) -> Res<bool> {
+        let inner = &self.inner;
+        let mut tx = inner.parts.begin().await?;
+        let dropped = inner
+            .wants
+            .drop_provider(&mut tx, obj, version, provider)
+            .await?;
+        tx.commit().await?;
+        Ok(dropped)
     }
 
     async fn land(&self, obj: &ObjKey, version: Version) -> Res<bool> {
@@ -232,8 +217,8 @@ where
     }
 }
 
-/// The `SyncBackend` of one peer's driver: a peer's notifications become wants or held wants of
-/// the hive (see the [module docs](super)).
+/// The `SyncBackend` of one peer's driver: a peer's notifications become wants of the hive (see
+/// the [module docs](super)).
 pub struct PeerBackend<D: SqliteDb, P, N> {
     sync: HiveSync<D, P, N>,
     peer: PeerKey,
@@ -271,42 +256,28 @@ where
                 return Ok(Settle::Done);
             }
         };
-        if let Some(names) = inner.docs.by_object(&job.obj)
-            && self.sync.member_part(&names, &job.add).await?.is_some()
-        {
-            let advert = Advert::new(self.peer.clone(), 0, identity);
-            let mut tx = inner.parts.begin().await?;
-            inner
-                .wants
-                .record(&mut tx, &job.obj, advert, (inner.now_ms)())
-                .await?;
-            tx.commit().await?;
+        // A key that names no document is a peer's malformed input too.
+        if inner.docs.by_object(&job.obj).is_none() {
+            inner.rejected.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(
+                peer = ?self.peer,
+                obj = ?job.obj,
+                "rejected a peer's notification of an object that is no document's"
+            );
             return Ok(Settle::Done);
         }
-
-        // Not a member (or not a known document): hold it, under one identity for every advert
-        // of the object so that the providers union; what a held want is for is the object's
-        // current content, whichever peer holds it.
-        let advert = Advert::new(self.peer.clone(), 0, ByteKey::new(&[])).naming(job.add.clone());
+        // Every notification is a want, whether or not our own keyhive has made us a member yet:
+        // the peer replayed the part to us because, by its Keyline, we may read it, and the pull
+        // is authorized by that same Keyline, so a fetch that succeeds proves the grant. Waiting
+        // for our own group-part worker adds nothing, and what lands for a document we never
+        // read costs disk only (no Document starts on an unreadable one).
+        let advert = Advert::new(self.peer.clone(), 0, identity);
         let mut tx = inner.parts.begin().await?;
-        let held = inner
-            .held
-            .hold(&mut tx, &job.obj, advert, (inner.now_ms)())
+        inner
+            .wants
+            .record(&mut tx, &job.obj, advert, (inner.now_ms)())
             .await?;
         tx.commit().await?;
-        if !held.dropped.is_empty() {
-            tracing::debug!(dropped = ?held.dropped, "held wants were dropped");
-        }
-
-        // The membership source may have added the object between the check and the hold, and
-        // its hook found nothing to release: look again, now that the want is visible to it.
-        if let Some(names) = inner.docs.by_object(&job.obj)
-            && let Some(part) = self.sync.member_part(&names, &job.add).await?
-        {
-            let mut tx = inner.parts.begin().await?;
-            self.sync.release_in(&mut tx, &names, &part).await?;
-            tx.commit().await?;
-        }
         Ok(Settle::Done)
     }
 

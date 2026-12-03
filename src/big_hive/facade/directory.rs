@@ -277,4 +277,24 @@ impl<D: SqliteDb> crate::sync::Documents for DocDirectory<D> {
     async fn register(&self, names: &DocNames) {
         DocDirectory::register(self, names.keyhive).await;
     }
+
+    async fn serving(&self, names: &DocNames, ends: &[big_automata::PeerKey]) -> bool {
+        let keyline = keyline_sqlite::SqliteKeyline::<(), D>::new(self.db.clone());
+        let subject: Identifier = names.keyhive.into();
+        for end in ends {
+            // a peer key is a handshake-verified key
+            let end =
+                Identifier::from_bytes(end.as_bytes().try_into().expect("a peer key is 32 bytes"))
+                    .expect("a peer key is a valid key");
+            let power = keyline
+                .effective_powers(end, &[subject])
+                .await
+                .expect("Keyline answers an effective power")
+                .remove(0);
+            if !crate::sync::serves(power) {
+                return false;
+            }
+        }
+        true
+    }
 }

@@ -24,10 +24,12 @@
 //!   ([`SubductionPull`]) over the connection, which the peer's policy answers by Keyline
 //!   standing and ours accepts by the peer's standing in our Keyline.
 //!
-//! A tree object we are not yet a member of (keyhive has not told us of the grant) is held, and
-//! released by the keyhive driver in the transaction that adds the membership ([`OnMember`]); a
-//! want whose pull is refused meanwhile is retried by the outbox on its backoff, which is how
-//! the sync races keyhive membership by design.
+//! A tree object we are not yet a member of (keyhive has not told us of the grant) is wanted at
+//! once all the same: the peer replayed the part to us because, by its Keyline, we may read it,
+//! and its answer to the pull is by the same Keyline. A pull the peer does not serve (a
+//! revocation can land between its replay and our fetch) is its final answer for that object: the
+//! outbox drops the peer from the want without a retry, and the peer's next notification of the
+//! object brings it back.
 //!
 //! # Routes
 //!
@@ -48,7 +50,6 @@ use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
 use big_automata::driver::RouteUpdate;
 use big_automata::durable_outbox::DriverConfig as OutboxConfig;
-use big_automata::durable_outbox::HeldConfig;
 use big_automata::durable_outbox::OutboxHandle;
 use big_automata::kit::Clock;
 use big_automata::replay::wire::CloseSession;
@@ -68,21 +69,15 @@ use big_automata::sync::rpc::summary::PartSummariesError;
 use big_automata::sync::rpc::summary::PartSummariesRequest;
 use big_automata::sync::rpc::summary::PartSummariesResponse;
 use big_automata_sqlite::SqlitePartStore;
-use big_automata_sqlite::SqlitePartTx;
 use big_automata_sqlite::SqlitePeerCursors;
-use futures::FutureExt;
 use futures::future::BoxFuture;
-use keyhive_core::principal::document::id::DocumentId;
 use n0_future::task::JoinSet;
 use sqlite_rs::SqliteDb;
 use subduction_core::peer::id::PeerId;
 use subduction_core::peer::session::Session;
-use utils_rs::prelude::Res;
 
 use super::directory::DocDirectory;
-use super::directory::names_of;
 use super::net::Node;
-use crate::keyhive_driver::OnMember;
 use crate::sync::HiveSync;
 use crate::sync::SubductionPull;
 
@@ -210,27 +205,8 @@ pub(super) struct Content<D: SqliteDb> {
     loops: Mutex<JoinSet<()>>,
 }
 
-/// The sync backend releases the wants held for a membership in the transaction that adds it.
-struct Release<D: SqliteDb>(SyncOf<D>);
-
-impl<D: SqliteDb> OnMember<D> for Release<D> {
-    fn added<'a>(
-        &'a self,
-        tx: &'a mut SqlitePartTx<D>,
-        doc: DocumentId,
-        part: &'a PartKey,
-    ) -> BoxFuture<'a, Res<()>> {
-        async move {
-            self.0.release_in(tx, &names_of(doc), part).await?;
-            Ok(())
-        }
-        .boxed()
-    }
-}
-
 impl<D: SqliteDb> Content<D> {
-    /// Open the content path over `parts` and start the outbox. Returns the hook the keyhive
-    /// driver calls when a membership lands.
+    /// Open the content path over `parts` and start the outbox.
     #[expect(clippy::too_many_arguments, reason = "the pieces of one content path")]
     pub(super) async fn start(
         db: D,
@@ -242,10 +218,10 @@ impl<D: SqliteDb> Content<D> {
         ours: PartKey,
         primary: bool,
         backoff: Backoff,
-    ) -> (Self, Arc<dyn OnMember<D>>) {
-        // Each node has wants and held wants of its own: a want is advertised by a peer of one
-        // node and fetched over that node's session, and landing it must not take it from
-        // another's. The hive's own identity keeps the tables it always had.
+    ) -> Self {
+        // Each node has a wants table of its own: a want is advertised by a peer of one node and
+        // fetched over that node's session, and landing it must not take it from another's. The
+        // hive's own identity keeps the table it always had.
         let scope = if primary {
             String::new()
         } else {
@@ -274,7 +250,7 @@ impl<D: SqliteDb> Content<D> {
             parts.clone(),
             SubductionPull::new(node, sessions),
             directory,
-            HeldConfig::default(),
+            (!primary).then(|| PeerKey::new(us.as_bytes())),
             now_ms,
             &scope,
         )
@@ -291,21 +267,17 @@ impl<D: SqliteDb> Content<D> {
         );
         let mut loops = JoinSet::new();
         loops.spawn(outbox_loop);
-        let release: Arc<dyn OnMember<D>> = Arc::new(Release(sync.clone()));
-        (
-            Self {
-                sync,
-                outbox,
-                db,
-                parts,
-                clock,
-                ours,
-                backoff,
-                drivers: Mutex::default(),
-                loops: Mutex::new(loops),
-            },
-            release,
-        )
+        Self {
+            sync,
+            outbox,
+            db,
+            parts,
+            clock,
+            ours,
+            backoff,
+            drivers: Mutex::default(),
+            loops: Mutex::new(loops),
+        }
     }
 
     /// A connection to `peer` is up, with `rpc` to its part store: pull our part from it.

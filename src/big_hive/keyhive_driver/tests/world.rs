@@ -158,7 +158,6 @@ impl<D: SqliteDb> World<D> {
                 signer.clone(),
                 Arc::new(|| OsRng),
                 partitions(),
-                crate::keyhive_driver::MemberHook::new(),
                 64,
             )
             .await
@@ -321,7 +320,6 @@ where
         world.signer.clone(),
         Arc::new(|| OsRng),
         partitions(),
-        crate::keyhive_driver::MemberHook::new(),
     )
     .await;
     let (exit, out) = futures::join!(run, body(handle, notices));

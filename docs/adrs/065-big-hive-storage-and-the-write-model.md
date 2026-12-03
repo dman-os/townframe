@@ -182,7 +182,6 @@ Several were first lost on a pin bump and rediscovered missing.
 
 ## Deferred
 
-- Re-evaluating fragment covering (and re-minimizing) when Keyline changes.
 - The concurrent-epoch checkpoint (decision 9) and the epoch on the frontier row.
 - Lazy loading's eviction policy (memory grows with the documents a process touches); a per-document version check for a read-only
   process's hydrated CGKA.
@@ -197,6 +196,7 @@ These are critique, not decisions.
 - **The covering verdict is made once, so a late grant leaves storage non-minimal.** This is not about rejecting bytes: every byte from everyone is stored. It is only that a fragment whose author's Edit grant arrives *after* the fragment (the usual keyhive race, the same
   one the big_sync retry loop exists for) is stored non-covering and is never re-asked, so on a node that heard of the grant late its spanned commits stay as loose rows forever. Correctness is unaffected; storage is not minimal and the extra commits are re-sent. The fix is the one
   above: re-evaluate covering on a Keyline change, as the author filter does, which is safe because the verdict is monotone.
+  **Resolved:** the Hub driver rejudges a document's non-covering fragments when the keyhive reports its epoch or standing moved (`Mutation::Rejudge`, see the sedimentree module docs, law 1). The check uses the standing *now*, not `positive_power`, so it is monotone only in that a promotion is never undone; a grant revoked before the rejudge promotes nothing.
 - **The durability invariant's second half (CGKA op reaches peers) has no stated mechanism.** Decision 6 says it must; the
   evidence shows the lane meant to verify it, not that it was verified.
 - **The `covers` default is 1 for old rows.** Rows from before migration 004 were stored under no such rule and keep covering, which

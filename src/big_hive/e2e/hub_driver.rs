@@ -105,23 +105,82 @@ impl Rounds<Peer> for FakeRounds {
     }
 }
 
+/// The change feed of [`Faulty`], whose reads take the world's one turn (when a test installed
+/// it) and hold it until the test opens the gate: a call of the Hub's pool that holds a
+/// connection between two of its statements.
+struct TurnTrees {
+    inner: <Faulty as Backend>::Trees,
+    backend: Arc<Faulty>,
+}
+
+impl big_automata::rev::RevSource for TurnTrees {
+    type Key = SedimentreeId;
+    type Value = ();
+    type Selector = ();
+
+    fn latest_rev(&self) -> impl Future<Output = utils_rs::prelude::Res<Rev>> + Send {
+        self.inner.latest_rev()
+    }
+
+    fn read(
+        &self,
+        selector: &(),
+        after: Rev,
+        until: Rev,
+        limits: big_automata::rev::Limits,
+        page: &mut big_automata::rev::Page<SedimentreeId, ()>,
+    ) -> impl Future<Output = utils_rs::prelude::Res<()>> + Send {
+        let turn = self.backend.turn.lock().unwrap().clone();
+        let read = self.inner.read(selector, after, until, limits, page);
+        async move {
+            match turn {
+                Some((turn, mut gate)) => {
+                    turn.take(async {
+                        gate.wait_for(|open| *open)
+                            .await
+                            .expect("the test holds the gate");
+                        read.await
+                    })
+                    .await
+                }
+                None => read.await,
+            }
+        }
+    }
+
+    fn watch(&self) -> big_automata::rev::RevWatch {
+        self.inner.watch()
+    }
+}
+
 /// [`Faulty`] in the `Local` future form, as a browser hive runs: its loops need not be `Send`.
 struct LocalForm(Arc<Faulty>);
 
 impl Backend for LocalForm {
-    type Trees = <Faulty as Backend>::Trees;
+    type Trees = TurnTrees;
     type Form = Local;
 
     fn trees(&self) -> Self::Trees {
-        self.0.trees()
+        TurnTrees {
+            inner: self.0.trees(),
+            backend: Arc::clone(&self.0),
+        }
     }
 
     async fn frontier_revs(&self, docs: &[DocId]) -> Vec<Rev> {
-        self.0.frontier_revs(docs).await
+        let turn = self.0.turn.lock().unwrap().clone();
+        match turn {
+            Some((turn, _)) => turn.take(self.0.frontier_revs(docs)).await,
+            None => self.0.frontier_revs(docs).await,
+        }
     }
 
     async fn tree_rev(&self, doc: DocId) -> Rev {
         self.0.tree_rev(doc).await
+    }
+
+    async fn rejudge_covering(&self, docs: &[DocId]) {
+        self.0.rejudge_covering(docs).await;
     }
 
     async fn load_cursor(&self) -> Rev {
@@ -406,6 +465,36 @@ fn a_remote_change_reaches_a_running_document_and_a_document_that_is_not_running
         running.close(handle);
         one.close(handle_one);
         drop((held, held_one));
+        world.finish().await;
+    });
+}
+
+/// Law 9 of the driver skeleton (`big_automata::kit::calls`), for the Hub: an inline await of the
+/// loop never starves a call of its pool that holds the turn. The feed's read holds the one turn
+/// across polls; a demand arriving meanwhile starts its document, which reads inline. A loop
+/// that awaited that read without polling its pool hung here (the Hub did, in a relay that was
+/// handed a change and asked for its document at once). Missed because every other test of the
+/// Hub reads from a database with two read connections nobody holds across polls.
+#[test]
+fn law_9_an_inline_read_of_the_loop_does_not_starve_a_call_that_holds_the_turn() {
+    local(async {
+        let world = HubWorld::new(Config::default()).await;
+        world.enroll(0).await;
+        let (turn, gate) = world.backend.one_turn();
+        // the change reaches the feed, whose read takes the turn and holds it until the gate opens
+        remote_put(&world.rig, 0, "k", "v").await;
+        world.until(async || turn.is_held()).await;
+        // the demand starts the document while the pooled read holds the turn, and the gate
+        // opens a moment after the demand is made
+        let (held, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            futures::join!(world.hub.open(0), async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                gate.send(true).unwrap();
+            })
+        })
+        .await
+        .expect("the Hub serves a demand while its feed read holds the turn");
+        drop(held.unwrap());
         world.finish().await;
     });
 }
