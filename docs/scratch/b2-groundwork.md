@@ -7,7 +7,7 @@ Scope: The portable boot (`big_node_core`) and its dependency tree for the brows
 
 ## Done here (big_node_core's own manifest and code)
 
-- `Db` is the node's database type: `sqlite_rs::Database` natively, `sqlite_rs::WebDb` on wasm32. It is a stand-in for automata's per-target alias in `sqlite_rs` and goes away when that lands.
+- No crate-local database alias: the node names `sqlite_rs::Database`, which automata's `sqlite_rs` lane makes the name on both targets (an alias of `WebDb` on wasm32), so nothing here changes when it lands.
 - Timers are `n0_future::time` (`Instant`, `sleep_until`), not `tokio::time`, whose clock panics on wasm32-unknown-unknown.
 - A browser endpoint binds no sockets: `bind_endpoint` binds loopback or a fixed port only on native, and refuses those settings on wasm32.
 - The manifest asks tokio only for `sync`, `rt`, `macros`; the `net` features (tokio and `service_utils_rs`) belong to `big_node`, the native composition.

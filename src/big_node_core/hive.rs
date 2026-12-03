@@ -13,7 +13,6 @@
 //! same 32 bytes; the iroh endpoint has a key of its own (`peers`). A change's Automerge actor names its author, and a verifier takes the expected issuer of a datum's attribution certificate from it, so the authority's node key is this seed too. [`Acting`] is the seam that later
 //! picks the individual per document (the drawer is the realm; ADR 073).
 
-use crate::Db;
 use std::sync::Arc;
 
 use big_cabinet::hive::Acting;
@@ -28,6 +27,7 @@ use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use secret_utils_rs::SecretStore;
+use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 
 /// The keyring service holding the hive's key-encryption key.
@@ -40,18 +40,18 @@ pub(crate) fn kek_name(node_id: &str) -> String {
 /// What the hive asks its embedder for: the database, clocks, entropy, and the seed and
 /// key-encryption key of the node's individual.
 struct NodeEmbedder {
-    db: Db,
+    db: Database,
     individual: IndividualId,
     seed: [u8; 32],
     kek: Kek,
 }
 
 impl Embedder for NodeEmbedder {
-    type Db = Db;
+    type Db = Database;
     type Keks = Kek;
     type Rng = rand08::rngs::OsRng;
 
-    fn db(&self) -> Db {
+    fn db(&self) -> Database {
         self.db.clone()
     }
 
@@ -84,7 +84,7 @@ pub(crate) struct NodeHive {
     pub acting: Acting,
     /// Shared with the network attachment, which holds its clone until it stops; `stop` takes
     /// the last one.
-    pub serving: Arc<ServingNode<Db>>,
+    pub serving: Arc<ServingNode<Database>>,
 }
 
 impl NodeHive {
@@ -94,9 +94,9 @@ impl NodeHive {
         identity_seed: &[u8; 32],
         node_id: &str,
         secrets: &SecretStore,
-        sql: Db,
+        sql: Database,
     ) -> Res<Self> {
-        for (table, migrations) in BigHive::<Db>::migrations() {
+        for (table, migrations) in BigHive::<Database>::migrations() {
             sql.apply_migrations(table, migrations).await?;
         }
         let individual = IndividualId::try_from(

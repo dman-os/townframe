@@ -42,7 +42,6 @@
 //! backend where a peer is reached when its connection becomes the peer's slot, and withdraws it
 //! when that connection ends.
 
-use crate::Db;
 use crate::blob_boot::BLOB_PARTS_ALPN;
 use crate::blob_boot::BlobTransfer;
 use big_automata_rpc_core::PeerKey;
@@ -65,6 +64,7 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use n0_future::time::Instant;
+use sqlite_rs::Database;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
@@ -276,7 +276,7 @@ impl Peers {
 pub(crate) struct PeersStop {
     tasks: service_utils_rs::StopToken,
     router: iroh::protocol::Router,
-    iroh: Arc<IrohHive<Db>>,
+    iroh: Arc<IrohHive<Database>>,
     /// The individual added to `iroh`, removed before it stops.
     individual: IndividualId,
     /// The blob part store's service, which stops with the router and before the iroh half.
@@ -314,11 +314,11 @@ impl PeersStop {
 /// What the peers service serves and what it is built over.
 pub(crate) struct Node<'a> {
     pub hive: &'a Arc<Hive>,
-    pub serving: &'a Arc<ServingNode<Db>>,
+    pub serving: &'a Arc<ServingNode<Database>>,
     pub blobs: &'a big_blobs::Blobs,
     pub blob_workers: &'a big_blobs::workers::BlobWorkers,
     /// The database of the blob part store, which the blob drivers keep their cursors in.
-    pub blob_parts: Db,
+    pub blob_parts: Database,
 }
 
 #[derive(Debug)]
@@ -503,7 +503,7 @@ enum Internal {
 
 struct Actor {
     hive: Arc<Hive>,
-    iroh: Arc<IrohHive<Db>>,
+    iroh: Arc<IrohHive<Database>>,
     endpoint: iroh::Endpoint,
     /// Where the blob downloader and the blob drivers reach each connected peer.
     blob: BlobSyncBackend,

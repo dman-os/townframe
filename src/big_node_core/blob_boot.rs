@@ -15,7 +15,6 @@
 //! ([`BlobSyncBackend`]); the bytes move over iroh-blobs, which the admission state machine
 //! schedules from those observations.
 
-use crate::Db;
 use super::*;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
@@ -69,9 +68,9 @@ fn mint(docs: &DocsRepo, signer: CapId) -> MintCapability {
 
 /// What the workers are wired from.
 pub(super) struct BlobBoot<'a> {
-    pub sql: Db,
+    pub sql: Database,
     /// The database of the blob part store.
-    pub parts: Db,
+    pub parts: Database,
     pub hive: &'a Arc<Hive>,
     pub acting: Acting,
     pub blobs: &'a big_blobs::Blobs,
@@ -115,11 +114,11 @@ pub(super) async fn boot(
 /// The sync drivers of the blob part store, one per connected peer: the sink of
 /// [`InventoryMirrors::drive_routes`].
 pub(crate) struct BlobRoutes {
-    iroh: Arc<IrohHive<Db>>,
+    iroh: Arc<IrohHive<Database>>,
     backend: BlobSyncBackend,
     parts: Parts,
     /// The database of the part store, which holds the drivers' cursors.
-    db: Db,
+    db: Database,
     ours: Identifier,
     facts: Facts,
     tasks: service_utils_rs::Spawner,
@@ -182,11 +181,11 @@ impl BlobTransfer {
     /// downloader dials peers through.
     pub(crate) fn start(
         workers: &big_blobs::workers::BlobWorkers,
-        iroh: &Arc<IrohHive<Db>>,
+        iroh: &Arc<IrohHive<Database>>,
         individual: Identifier,
         endpoint: iroh::Endpoint,
         lookup: iroh::address_lookup::MemoryLookup,
-        parts_db: Db,
+        parts_db: Database,
         tasks: &service_utils_rs::Spawner,
     ) -> Self {
         let host = iroh.serve_part_store(individual, workers.parts.store().clone());
