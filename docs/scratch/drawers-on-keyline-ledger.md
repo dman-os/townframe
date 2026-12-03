@@ -467,3 +467,14 @@ ADR as drawn. Each was pinned by a test on a real hive.
 - Invariant to design to (operator, 2026-12-03): a node's local individuals behave as perfectly connected peers. A
   committed change is readable at once by every local individual authorized over the document (both hold CGKA secrets
   in the same keyring); their views never differ except where access differs. Any lag is implementation, not protocol.
+
+### Which calls carry a realm (operator, 2026-12-03)
+
+- Only writes are realm-sensitive (signer, actor attestation, sealing are visible to remotes). For today every write
+  method takes a mandatory `drawer` parameter; the write acts as that drawer's realm device (steward for admin acts) and
+  is refused unless the handle reaches the drawer at write level and the doc is in (or being created into) it.
+- Reads, polls and indexes carry no realm: one shared tree, pooled decryption, authorized through any local realm with
+  standing; the datum-set index stays realm-free. Interest opens per anchor as the most senior local individual.
+- Open (operator): mint N ocaps (one per realm) and make realms a wider concept, possibly with more layers of metadata
+  privacy. Multi-realm handles exist today (nodule routines granted several drawers), which a one-realm-per-ocap rule
+  would split.
