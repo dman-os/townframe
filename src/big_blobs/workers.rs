@@ -338,18 +338,9 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
     Ok((workers, stop.then(mirror_stop)))
 }
 
-/// The prefix of a document's row in the heads part (`big_hive::heads::key`). The facade names the
-/// key of a document and not the document of a key, so the reading of a page repeats the prefix.
-const HEADS_KEY_PREFIX: &[u8] = b"frontier/";
-
+/// The document a row of the heads part is of ([`big_hive::heads::doc`]: the key is the bare document id).
 fn heads_document(obj: &ObjKey) -> DocId {
-    let bytes: [u8; 32] = obj
-        .as_bytes()
-        .strip_prefix(HEADS_KEY_PREFIX)
-        .expect("the heads part lists only heads objects")
-        .try_into()
-        .expect("a document id is 32 bytes");
-    DocId::new(bytes)
+    big_cabinet::hive::doc_id(big_hive::heads::doc(obj).expect("the heads part lists only heads objects"))
 }
 
 fn spawn_worker(
