@@ -54,7 +54,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 big_hive.workspace = true
 big_automata.workspace = true
 keyhive_sqlite.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "054cb93b1743511867063ba6e295ab5cc8485174" }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
 ed25519-dalek.workspace = true
