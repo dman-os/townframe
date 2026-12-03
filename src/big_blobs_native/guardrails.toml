@@ -1,0 +1,14 @@
+version = 1
+role = "runtime"
+dependency_reason = "The native composition of the blob service: a filesystem store under an owner lock, the working mounts workloads read blobs from, and reading a descriptor, all built on the portable big_blobs core."
+allowed_dependencies = [
+    "big_blobs",
+    "big_blobs_core",
+    "big_cabinet_core",
+    "method_core",
+    "service_utils_rs",
+    "utils_rs",
+]
+allow_external_api_types = true
+
+[builds.native]

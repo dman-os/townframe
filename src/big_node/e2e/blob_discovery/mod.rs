@@ -448,7 +448,7 @@ async fn selection_fixture() -> SelectionFixture {
     );
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
-    reader_cfg.blob_storage = big_blobs::Storage::filesystem(dir.path().join("blobs"))
+    reader_cfg.blob_storage = big_blobs_native::filesystem(dir.path().join("blobs"))
         .await
         .unwrap();
     let (reader, reader_stop) = BigNode::boot(reader_cfg).await.unwrap();
@@ -538,7 +538,7 @@ async fn selecting_only_a_discovers_deep_inventories_and_reopens_without_reselec
     );
     reader_cfg.repo.node_identity_seed = [142; 32];
     reader_cfg.peers = network::peers();
-    reader_cfg.blob_storage = big_blobs::Storage::filesystem(dir.path().join("blobs"))
+    reader_cfg.blob_storage = big_blobs_native::filesystem(dir.path().join("blobs"))
         .await
         .unwrap();
     let (reader, reader_stop) = BigNode::boot(reader_cfg).await.unwrap();

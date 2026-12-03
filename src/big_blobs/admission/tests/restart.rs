@@ -380,3 +380,48 @@ async fn restart_clears_reserved_fetch_and_preserves_same_inventory_gating() -> 
     stop.stop().await;
     Ok(())
 }
+
+/// The store lost the bytes of a blob a pair had: the pair has no bytes and is dirty again, so the
+/// projection withdraws what it advertised and the workers fetch it again.
+#[tokio::test]
+async fn bytes_the_store_lost_make_the_pair_dirty_and_byteless() -> Res<()> {
+    let inventory = DocId::new([95; 32]);
+    let digest = BlobId::new([96; 32]);
+    let other = BlobId::new([97; 32]);
+    let peer = PeerKey::new(&[98; 32]);
+    let pins = BTreeMap::from([(digest, 42)]);
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let (admission, stop) = Admission::boot(runtime.ephemeral(&[])?).await?;
+    admission.select(&inventory, "root", true).await?;
+    admission.authorize(&inventory, true).await?;
+    admission.pins(&inventory, 1, &pins, true).await?;
+    admission
+        .observe(&inventory, digest, &peer, 10, true, None)
+        .await?;
+    let attempt = admission.begin(&inventory, digest).await?.unwrap();
+    assert!(admission.complete(&attempt, true).await?);
+    admission.available(&inventory, digest, true).await?;
+    assert!(admission.state(&inventory, digest).await?.unwrap().bytes);
+
+    admission.bytes_lost(&[other]).await?;
+    assert!(
+        admission.state(&inventory, digest).await?.unwrap().bytes,
+        "another blob's loss changes nothing"
+    );
+    admission.bytes_lost(&[digest]).await?;
+    let state = admission.state(&inventory, digest).await?.unwrap();
+    assert!(!state.bytes && !state.retains_bytes() && !state.advertisable());
+    assert!(
+        admission
+            .dirty()
+            .await?
+            .iter()
+            .any(
+                |(pair_inventory, pair_digest, _)| *pair_inventory == inventory
+                    && *pair_digest == digest
+            ),
+        "the projection is due"
+    );
+    stop.stop().await;
+    Ok(())
+}

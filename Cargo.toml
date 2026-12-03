@@ -20,6 +20,8 @@ members = [
   "./src/big_ndk_testing/",
   "./src/big_blobs/",
   "./src/big_blobs_core/",
+  "./src/big_blobs_native/",
+  "./src/big_blobs_web/",
   "./src/big_automata_rpc_core/",
   "./src/big_automata/",
   "./src/big_automata_rpc/",
@@ -50,6 +52,8 @@ members = [
   "./src/service_utils_rs/",
   "./src/sim_rs/",
   "./src/sqlite_rs/",
+  "./src/iroh_blobs_opfs/",
+  "./src/iroh_blobs_opfs_web/",
   "./src/utils_rs",
   "./src/wash_plugin_sqlite/",
   "./src/wash_plugin_wflow/",
@@ -139,6 +143,7 @@ utils_rs = { path = "./src/utils_rs", default-features = false }
 native_utils_rs = { path = "./src/native_utils_rs" }
 sim_rs = { path = "./src/sim_rs" }
 sqlite_rs = { path = "./src/sqlite_rs", default-features = false }
+iroh_blobs_opfs = { path = "./src/iroh_blobs_opfs", default-features = false }
 wasm_utils_rs = { path = "./src/wasm_utils_rs", default-features = false }
 am_utils_rs = { path = "./src/am_utils_rs", default-features = false  }
 # btress_api = { path = "./src/btress_api" }
@@ -173,6 +178,8 @@ big_cabinet = { path = "./src/big_cabinet/" }
 big_cabinet_core = { path = "./src/big_cabinet_core/", default-features = false }
 big_blobs = { path = "./src/big_blobs/" }
 big_blobs_core = { path = "./src/big_blobs_core/" }
+big_blobs_native = { path = "./src/big_blobs_native/" }
+big_blobs_web = { path = "./src/big_blobs_web/" }
 macros = { path = "./src/macros/" }
 method_lexicon = { path = "./src/method_lexicon/" }
 big_cartridges = { path = "./src/big_cartridges/" }
@@ -421,13 +428,12 @@ iroh = "1"
 iroh-relay = "1"
 iroh-tickets = "1"
 # iroh-blobs = "0.103.0"
-iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "8e077111e91f818af22cc549b52b7369110e59bb" }
+iroh-blobs = { git = "https://github.com/dman-os/iroh-blobs", rev = "088a0b32e2947b98fd4fdbe7a82bed3bc2bf1c55", default-features = false }
 
 
 #
 # actors
-irpc = { version = "0.17.0", features = ["derive"] }
-irpc-iroh = "0.17.0"
+irpc = { version = "1", default-features = false, features = ["derive"] }
 # Sleep and clocks that are tokio's natively and the browser's on wasm32-unknown-unknown; irpc
 # already depends on it.
 n0-future = "0.3.2"

@@ -56,7 +56,7 @@ serde.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 data-encoding.workspace = true
-iroh-blobs.workspace = true
+iroh-blobs = { workspace = true, features = ["rpc"] }
 tracing.workspace = true
 ed25519-dalek.workspace = true
 keyhive_sqlite.workspace = true
